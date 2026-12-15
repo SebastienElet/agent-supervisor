@@ -3,6 +3,7 @@ use std::{
     process::ExitCode,
 };
 
+use agent_supervisor::digest::{DigestArgs, run_cli as run_digest_cli};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -19,8 +20,8 @@ enum SupervisorCommand {
         #[arg(long, help = "Emit the routing decision as JSON")]
         json: bool,
     },
-    #[command(about = "Summarize repository activity (not implemented)")]
-    Digest,
+    #[command(about = "Collect normalized GitHub pull request and issue activity")]
+    Digest(DigestArgs),
     #[command(about = "Evaluate events and decisions (not implemented)")]
     Run,
 }
@@ -28,10 +29,7 @@ enum SupervisorCommand {
 fn main() -> ExitCode {
     match Cli::parse().command {
         SupervisorCommand::Route { json } => agent_supervisor::route::run_cli(json),
-        SupervisorCommand::Digest => {
-            let _ = writeln!(io::stderr().lock(), "digest: not implemented yet");
-            ExitCode::FAILURE
-        }
+        SupervisorCommand::Digest(args) => run_digest_cli(&args),
         SupervisorCommand::Run => {
             let _ = writeln!(io::stderr().lock(), "run: not implemented yet");
             ExitCode::FAILURE
