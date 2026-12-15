@@ -1,0 +1,329 @@
+{
+  "data": {
+    "rateLimit": {
+      "cost": 28,
+      "remaining": 4972,
+      "limit": 5000,
+      "resetAt": "2026-12-15T15:00:00Z"
+    },
+    "r0": {
+      "nameWithOwner": "acme/service",
+      "pullRequests": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "number": 41,
+            "title": "feat(api): add health endpoint",
+            "state": "OPEN",
+            "isDraft": false,
+            "headRefOid": "1111111111111111111111111111111111111111",
+            "updatedAt": "2026-12-15T14:00:00Z",
+            "author": {
+              "login": "alice"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "1111111111111111111111111111111111111111",
+                    "statusCheckRollup": {
+                      "contexts": {
+                        "pageInfo": {
+                          "hasNextPage": false
+                        },
+                        "nodes": [
+                          {
+                            "__typename": "CheckRun",
+                            "id": "CR_kwDO_service_ci_1",
+                            "databaseId": 152691931732,
+                            "name": "ci",
+                            "status": "COMPLETED",
+                            "conclusion": "SUCCESS",
+                            "completedAt": "2026-12-15T13:59:30Z",
+                            "startedAt": "2026-12-15T13:58:00Z",
+                            "checkSuite": {
+                              "workflowRun": {
+                                "databaseId": 49586357925,
+                                "runAttempt": 2
+                              }
+                            }
+                          },
+                          {
+                            "__typename": "CheckRun",
+                            "id": "CR_kwDO_service_lint_2",
+                            "databaseId": 152691931799,
+                            "name": "lint",
+                            "status": "IN_PROGRESS",
+                            "conclusion": null,
+                            "completedAt": null,
+                            "startedAt": "2026-12-15T13:59:45Z",
+                            "checkSuite": {
+                              "workflowRun": {
+                                "databaseId": 49586357925,
+                                "runAttempt": 2
+                              }
+                            }
+                          },
+                          {
+                            "__typename": "StatusContext",
+                            "id": "SC_kwDO_service_ext_1",
+                            "context": "deploy/preview",
+                            "state": "ERROR",
+                            "createdAt": "2026-12-15T13:57:00Z",
+                            "updatedAt": "2026-12-15T13:57:30Z"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "reviews": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": [
+                {
+                  "id": "PRR_kwDO_41_1",
+                  "state": "CHANGES_REQUESTED",
+                  "submittedAt": "2026-12-15T13:55:00Z",
+                  "author": {
+                    "login": "bob"
+                  }
+                },
+                {
+                  "id": "PRR_kwDO_41_2",
+                  "state": "PENDING",
+                  "submittedAt": null,
+                  "author": {
+                    "login": "carol"
+                  }
+                }
+              ]
+            },
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": [
+                {
+                  "id": "IC_kwDO_41_10",
+                  "createdAt": "2026-12-15T13:50:00Z",
+                  "updatedAt": "2026-12-15T13:51:00Z",
+                  "author": {
+                    "login": "dependabot"
+                  }
+                }
+              ]
+            },
+            "reviewThreads": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": [
+                {
+                  "id": "PRRT_kwDO_41_7",
+                  "isResolved": false,
+                  "isOutdated": false,
+                  "comments": {
+                    "pageInfo": {
+                      "hasNextPage": false
+                    },
+                    "nodes": [
+                      {
+                        "id": "PRRC_kwDO_41_11",
+                        "createdAt": "2026-12-15T13:54:00Z",
+                        "updatedAt": "2026-12-15T13:55:00Z",
+                        "author": {
+                          "login": "bob"
+                        }
+                      },
+                      {
+                        "id": "PRRC_kwDO_41_12",
+                        "createdAt": "2026-12-15T13:56:00Z",
+                        "updatedAt": "2026-12-15T13:56:00Z",
+                        "author": {
+                          "login": "alice"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "number": 42,
+            "title": "chore(deps): bump runtime",
+            "state": "OPEN",
+            "isDraft": true,
+            "headRefOid": "2222222222222222222222222222222222222222",
+            "updatedAt": "2026-12-15T13:30:00Z",
+            "author": null,
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "2222222222222222222222222222222222222222",
+                    "statusCheckRollup": {
+                      "contexts": {
+                        "pageInfo": {
+                          "hasNextPage": false
+                        },
+                        "nodes": [
+                          {
+                            "__typename": "CheckRun",
+                            "id": "CR_kwDO_service_boot_1",
+                            "databaseId": null,
+                            "name": "bootstrap",
+                            "status": "COMPLETED",
+                            "conclusion": "STARTUP_FAILURE",
+                            "completedAt": "2026-12-15T13:29:00Z",
+                            "startedAt": "2026-12-15T13:28:50Z",
+                            "checkSuite": null
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "reviews": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "reviewThreads": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          }
+        ]
+      },
+      "issues": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "id": "I_kwDO_service_101",
+            "number": 101,
+            "title": "feat(digest): collect issues in the same query",
+            "state": "OPEN",
+            "updatedAt": "2026-12-15T13:40:00Z",
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": [
+                {
+                  "id": "IC_kwDO_issue_101_1",
+                  "createdAt": "2026-12-15T13:35:00Z",
+                  "updatedAt": "2026-12-15T13:36:00Z",
+                  "author": {
+                    "login": "alice"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "I_kwDO_service_102",
+            "number": 102,
+            "title": "fix(ci): handle startup failure",
+            "state": "OPEN",
+            "updatedAt": "2026-12-15T12:00:00Z",
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          }
+        ]
+      }
+    },
+    "r1": {
+      "nameWithOwner": "acme/docs",
+      "pullRequests": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "number": 7,
+            "title": "docs: document supervisor commands",
+            "state": "OPEN",
+            "isDraft": false,
+            "headRefOid": "3333333333333333333333333333333333333333",
+            "updatedAt": "2026-12-15T11:00:00Z",
+            "author": {
+              "login": "carol"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "3333333333333333333333333333333333333333",
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "reviews": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "reviewThreads": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          }
+        ]
+      },
+      "issues": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "id": "I_kwDO_docs_3",
+            "number": 3,
+            "title": "docs: add architecture diagram",
+            "state": "OPEN",
+            "updatedAt": "2026-12-15T10:00:00Z",
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          }
+        ]
+      }
+    }
+  }
+}
