@@ -1,0 +1,9 @@
+{
+  "provider": "cursor",
+  "window": "weekly",
+  "minimumRemainingPercent": 10,
+  "remainingPercent": 84.1875,
+  "decision": "ok",
+  "unavailableReason": null,
+  "exitCode": 0
+}

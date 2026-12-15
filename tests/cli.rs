@@ -21,7 +21,7 @@ fn help_lists_the_three_commands() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn unimplemented_commands_fail_explicitly() -> Result<(), Box<dyn Error>> {
-    for command in ["route", "digest", "run"] {
+    for command in ["digest", "run"] {
         let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
             .arg(command)
             .output()?;
