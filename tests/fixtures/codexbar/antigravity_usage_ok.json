@@ -1,0 +1,65 @@
+[
+  {
+    "source": "cli",
+    "provider": "antigravity",
+    "rateWindowLabels": {
+      "primary": "Gemini Models",
+      "secondary": "Claude and GPT"
+    },
+    "usage": {
+      "identity": {
+        "providerID": "antigravity"
+      },
+      "extraRateWindows": [
+        {
+          "title": "Gemini 5-hour",
+          "id": "antigravity-quota-summary-gemini-5h",
+          "window": {
+            "usedPercent": 14.766734838485718,
+            "windowMinutes": 300,
+            "resetDescription": "You have used some of your 5-hour limit, it will fully refresh in 2 hours, 52 minutes.",
+            "resetsAt": "2026-12-15T20:58:26Z"
+          }
+        },
+        {
+          "title": "Gemini weekly",
+          "id": "antigravity-quota-summary-gemini-weekly",
+          "window": {
+            "usedPercent": 3.6916792392730713,
+            "windowMinutes": 10080,
+            "resetDescription": "You have used some of your weekly limit, it will fully refresh in 6 days, 21 hours.",
+            "resetsAt": "2026-12-22T15:52:27Z"
+          }
+        },
+        {
+          "title": "Claude/GPT 5-hour",
+          "id": "antigravity-quota-summary-3p-5h",
+          "window": {
+            "windowMinutes": 300,
+            "usedPercent": 0
+          }
+        },
+        {
+          "title": "Claude/GPT weekly",
+          "id": "antigravity-quota-summary-3p-weekly",
+          "window": {
+            "windowMinutes": 10080,
+            "usedPercent": 0
+          }
+        }
+      ],
+      "primary": {
+        "windowMinutes": 300,
+        "usedPercent": 14.766734838485718,
+        "resetDescription": "You have used some of your 5-hour limit, it will fully refresh in 2 hours, 52 minutes.",
+        "resetsAt": "2026-12-15T20:58:26Z"
+      },
+      "updatedAt": "2026-12-15T18:06:12Z",
+      "tertiary": null,
+      "secondary": {
+        "windowMinutes": 300,
+        "usedPercent": 0
+      }
+    }
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "provider": "cursor",
+  "window": "session",
+  "minimumRemainingPercent": 10,
+  "remainingPercent": 85.31526717557252,
+  "decision": "ok",
+  "unavailableReason": null,
+  "exitCode": 0
+}

@@ -1,0 +1,80 @@
+[
+  {
+    "provider": "codex",
+    "source": "oauth",
+    "version": "0.177.4",
+    "rateWindowLabels": {
+      "secondary": "Weekly"
+    },
+    "credits": {
+      "creditsAvailable": true,
+      "remaining": 50000.0,
+      "events": [],
+      "updatedAt": "2026-12-15T18:06:08Z",
+      "balanceIsWorkspace": false,
+      "balanceReadSucceeded": true
+    },
+    "resetCredits": {
+      "nextExpiresAt": "2026-12-26T06:09:35Z",
+      "available": 1
+    },
+    "pace": {
+      "secondary": {
+        "summary": "2% in deficit | Expected 12% used | Runs out in 5d 2h",
+        "willLastToReset": false,
+        "etaSeconds": 441009,
+        "stage": "slightlyAhead",
+        "deltaPercent": 2,
+        "expectedUsedPercent": 12
+      }
+    },
+    "usage": {
+      "planObservation": {
+        "observedAt": "2026-12-15T18:06:08Z",
+        "source": "usage_response",
+        "rawPlan": "prolite"
+      },
+      "codexResetCredits": {
+        "credits": [
+          {
+            "description": "Thanks for using Codex! You've been granted one free rate limit reset.",
+            "reset_type": "codex_rate_limits",
+            "status": "available",
+            "granted_at": "2026-11-26T06:09:35Z",
+            "id": "codex-reset-credit-v1-0000000000000000000000000000000000000000000000000000000000000000",
+            "title": "Full reset",
+            "expires_at": "2026-12-26T06:09:35Z"
+          }
+        ],
+        "availableCount": 1,
+        "updatedAt": "2026-12-15T18:06:08Z"
+      },
+      "updatedAt": "2026-12-15T18:06:08Z",
+      "identity": {
+        "loginMethod": "prolite",
+        "accountEmail": "user@example.test",
+        "providerID": "codex"
+      },
+      "providerCost": {
+        "limit": 0,
+        "updatedAt": "2026-12-15T18:06:08Z",
+        "period": "Extra usage",
+        "balanceUpdatedAt": "2026-12-15T18:06:08Z",
+        "used": 0,
+        "currencyCode": "Credits",
+        "balance": 50000.0
+      },
+      "accountEmail": "user@example.test",
+      "loginMethod": "prolite",
+      "primary": null,
+      "dataConfidence": "exact",
+      "secondary": {
+        "windowMinutes": 10080,
+        "usedPercent": 14,
+        "resetsAt": "2026-12-21T22:09:37Z",
+        "resetDescription": "Dec 21 at 11:09 PM"
+      },
+      "tertiary": null
+    }
+  }
+]
