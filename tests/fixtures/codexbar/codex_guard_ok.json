@@ -1,0 +1,9 @@
+{
+  "provider": "codex",
+  "window": "weekly",
+  "minimumRemainingPercent": 10,
+  "remainingPercent": 86,
+  "decision": "ok",
+  "unavailableReason": null,
+  "exitCode": 0
+}

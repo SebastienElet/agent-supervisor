@@ -1,0 +1,9 @@
+{
+  "provider": "codex",
+  "window": "weekly",
+  "minimumRemainingPercent": 10,
+  "remainingPercent": null,
+  "decision": "unknown",
+  "unavailableReason": "window-unavailable",
+  "exitCode": 69
+}

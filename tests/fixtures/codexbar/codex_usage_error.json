@@ -1,0 +1,11 @@
+[
+  {
+    "error": {
+      "kind": "provider",
+      "code": 1,
+      "message": "Error: failed to read quota"
+    },
+    "provider": "codex",
+    "source": "oauth"
+  }
+]
