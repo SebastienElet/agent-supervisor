@@ -1,0 +1,352 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    num::NonZeroU64,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::state::{AdapterId, AdapterResult, NonEmptyText, Timestamp};
+
+use super::{DecisionId, DecisionRecord, DecisionStatus, StoreError};
+
+pub const STATE_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunMode {
+    Live,
+    DryRun,
+}
+
+impl RunMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::DryRun => "dry_run",
+        }
+    }
+}
+
+impl fmt::Display for RunMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineStateInput {
+    pub schema_version: u32,
+    pub mode: RunMode,
+    pub updated_at: Timestamp,
+    pub adapters: BTreeMap<AdapterId, AdapterResult>,
+    pub decisions: Vec<DecisionRecord>,
+    pub history: Vec<DecisionRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "MachineStateInput")]
+pub struct MachineState {
+    schema_version: u32,
+    mode: RunMode,
+    updated_at: Timestamp,
+    adapters: BTreeMap<AdapterId, AdapterResult>,
+    decisions: Vec<DecisionRecord>,
+    history: Vec<DecisionRecord>,
+}
+
+impl MachineState {
+    /// Creates an empty validated machine state for the given mode and timestamp.
+    #[must_use]
+    pub const fn empty(mode: RunMode, updated_at: Timestamp) -> Self {
+        Self {
+            schema_version: STATE_SCHEMA_VERSION,
+            mode,
+            updated_at,
+            adapters: BTreeMap::new(),
+            decisions: Vec::new(),
+            history: Vec::new(),
+        }
+    }
+
+    /// Validates and constructs a [`MachineState`] from raw fields.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if `schema_version` is unsupported, an adapter key mismatches its
+    /// payload, active/history buckets hold wrong decision statuses, or decision IDs collide.
+    pub fn new(input: MachineStateInput) -> Result<Self, StoreError> {
+        if input.schema_version != STATE_SCHEMA_VERSION {
+            return Err(StoreError::UnsupportedSchemaVersion {
+                found: input.schema_version,
+                expected: STATE_SCHEMA_VERSION,
+            });
+        }
+        for (adapter_key, snapshot) in &input.adapters {
+            if *adapter_key != snapshot.adapter() {
+                return Err(StoreError::InvalidCombination {
+                    reason: "adapter map key must match adapter_result.adapter",
+                });
+            }
+        }
+
+        let mut seen_ids = BTreeSet::new();
+        for decision in &input.decisions {
+            if !decision.status().is_active() {
+                return Err(StoreError::InvalidCombination {
+                    reason: "active decisions list may only contain pending, sent, or claimed decisions",
+                });
+            }
+            if decision.updated_at() > &input.updated_at {
+                return Err(StoreError::InvalidCombination {
+                    reason: "decision updated_at cannot exceed machine state updated_at",
+                });
+            }
+            if !seen_ids.insert(decision.id()) {
+                return Err(StoreError::DuplicateDecision {
+                    id: decision.id().to_string(),
+                });
+            }
+        }
+        for decision in &input.history {
+            if !decision.status().is_terminal() {
+                return Err(StoreError::InvalidCombination {
+                    reason: "history may only contain handled or obsolete decisions",
+                });
+            }
+            if decision.updated_at() > &input.updated_at {
+                return Err(StoreError::InvalidCombination {
+                    reason: "historical decision updated_at cannot exceed machine state updated_at",
+                });
+            }
+            if !seen_ids.insert(decision.id()) {
+                return Err(StoreError::DuplicateDecision {
+                    id: decision.id().to_string(),
+                });
+            }
+        }
+
+        Ok(Self {
+            schema_version: input.schema_version,
+            mode: input.mode,
+            updated_at: input.updated_at,
+            adapters: input.adapters,
+            decisions: input.decisions,
+            history: input.history,
+        })
+    }
+
+    #[must_use]
+    pub const fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    #[must_use]
+    pub const fn mode(&self) -> RunMode {
+        self.mode
+    }
+
+    #[must_use]
+    pub const fn updated_at(&self) -> &Timestamp {
+        &self.updated_at
+    }
+
+    #[must_use]
+    pub const fn adapters(&self) -> &BTreeMap<AdapterId, AdapterResult> {
+        &self.adapters
+    }
+
+    #[must_use]
+    pub fn adapter(&self, id: AdapterId) -> Option<&AdapterResult> {
+        self.adapters.get(&id)
+    }
+
+    #[must_use]
+    pub fn decisions(&self) -> &[DecisionRecord] {
+        &self.decisions
+    }
+
+    #[must_use]
+    pub fn history(&self) -> &[DecisionRecord] {
+        &self.history
+    }
+
+    #[must_use]
+    pub fn active_decision(&self, id: &DecisionId) -> Option<&DecisionRecord> {
+        self.decisions.iter().find(|d| d.id() == id)
+    }
+
+    #[must_use]
+    pub fn historical_decision(&self, id: &DecisionId) -> Option<&DecisionRecord> {
+        self.history.iter().find(|d| d.id() == id)
+    }
+
+    #[must_use]
+    pub fn find_decision(&self, id: &DecisionId) -> Option<&DecisionRecord> {
+        self.active_decision(id)
+            .or_else(|| self.historical_decision(id))
+    }
+
+    /// Advances the state's `updated_at` timestamp.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::InvalidCombination`] if `updated_at` precedes the current timestamp.
+    pub fn set_updated_at(&mut self, updated_at: Timestamp) -> Result<(), StoreError> {
+        if updated_at < self.updated_at {
+            return Err(StoreError::InvalidCombination {
+                reason: "machine state updated_at cannot move backwards",
+            });
+        }
+        self.updated_at = updated_at;
+        Ok(())
+    }
+
+    /// Stores or replaces the latest normalized snapshot for its adapter.
+    pub fn upsert_adapter(&mut self, snapshot: AdapterResult) {
+        self.adapters.insert(snapshot.adapter(), snapshot);
+    }
+
+    /// Adds a new `pending` decision to the active set.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is not `pending` or its ID already exists in either
+    /// active decisions or history.
+    pub fn insert_pending_decision(&mut self, decision: DecisionRecord) -> Result<(), StoreError> {
+        if decision.status() != DecisionStatus::Pending {
+            return Err(StoreError::InvalidCombination {
+                reason: "new decisions must start in `pending` state",
+            });
+        }
+        if self.find_decision(decision.id()).is_some() {
+            return Err(StoreError::DuplicateDecision {
+                id: decision.id().to_string(),
+            });
+        }
+        if decision.updated_at() > &self.updated_at {
+            self.updated_at = decision.updated_at().clone();
+        }
+        self.decisions.push(decision);
+        Ok(())
+    }
+
+    fn active_decision_index(&self, id: &DecisionId) -> Result<usize, StoreError> {
+        self.decisions
+            .iter()
+            .position(|d| d.id() == id)
+            .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })
+    }
+
+    /// Marks an active `pending` decision as `sent`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is absent or the transition is invalid.
+    pub fn mark_decision_sent(&mut self, id: &DecisionId, at: Timestamp) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.mark_sent(at.clone())?;
+        if at > self.updated_at {
+            self.updated_at = at;
+        }
+        Ok(())
+    }
+
+    /// Marks an active `sent` decision as `claimed` with a strictly increasing claim number.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is absent or the transition is invalid.
+    pub fn mark_decision_claimed(
+        &mut self,
+        id: &DecisionId,
+        claim_number: NonZeroU64,
+        at: Timestamp,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.mark_claimed(claim_number, at.clone())?;
+        if at > self.updated_at {
+            self.updated_at = at;
+        }
+        Ok(())
+    }
+
+    /// Returns a `sent` or `claimed` decision to `pending` for re-evaluation.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is absent or the transition is invalid.
+    pub fn requeue_decision_pending(
+        &mut self,
+        id: &DecisionId,
+        at: Timestamp,
+        reason: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.requeue_pending(at.clone(), reason)?;
+        if at > self.updated_at {
+            self.updated_at = at;
+        }
+        Ok(())
+    }
+
+    /// Marks a `sent` or `claimed` decision as `handled` and archives it into `history`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is absent or the transition is invalid.
+    pub fn mark_decision_handled(
+        &mut self,
+        id: &DecisionId,
+        at: Timestamp,
+        claim_number: Option<NonZeroU64>,
+        note: Option<NonEmptyText>,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.mark_handled(at.clone(), claim_number, note)?;
+        let archived = self.decisions.remove(index);
+        self.history.push(archived);
+        if at > self.updated_at {
+            self.updated_at = at;
+        }
+        Ok(())
+    }
+
+    /// Marks an active decision as `obsolete` and archives it into `history`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is absent or the transition is invalid.
+    pub fn mark_decision_obsolete(
+        &mut self,
+        id: &DecisionId,
+        at: Timestamp,
+        reason: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.mark_obsolete(at.clone(), reason)?;
+        let archived = self.decisions.remove(index);
+        self.history.push(archived);
+        if at > self.updated_at {
+            self.updated_at = at;
+        }
+        Ok(())
+    }
+}
+
+impl TryFrom<MachineStateInput> for MachineState {
+    type Error = StoreError;
+
+    fn try_from(input: MachineStateInput) -> Result<Self, Self::Error> {
+        Self::new(input)
+    }
+}
