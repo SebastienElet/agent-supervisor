@@ -1,0 +1,256 @@
+{
+  "id": "cli:api:snapshot",
+  "result": {
+    "type": "session_snapshot",
+    "snapshot": {
+      "version": "0.9.5",
+      "protocol": 22,
+      "focused_workspace_id": "w2",
+      "focused_tab_id": "w2:t1",
+      "focused_pane_id": "w2:p1",
+      "workspaces": [
+        {
+          "workspace_id": "w1",
+          "number": 1,
+          "label": "workspace-alpha",
+          "focused": false,
+          "pane_count": 3,
+          "tab_count": 2,
+          "active_tab_id": "w1:t1",
+          "agent_status": "blocked",
+          "worktree": {
+            "checkout_path": "/tmp/example/repo-alpha",
+            "is_linked_worktree": false,
+            "repo_key": "/tmp/example/repo-alpha/.git",
+            "repo_name": "repo-alpha",
+            "repo_root": "/tmp/example/repo-alpha"
+          }
+        },
+        {
+          "workspace_id": "w2",
+          "number": 2,
+          "label": "workspace-beta",
+          "focused": true,
+          "pane_count": 3,
+          "tab_count": 1,
+          "active_tab_id": "w2:t1",
+          "agent_status": "working",
+          "worktree": {
+            "checkout_path": "/tmp/example/worktrees/repo-beta/task-2",
+            "is_linked_worktree": true,
+            "repo_key": "/tmp/example/repo-beta/.git",
+            "repo_name": "repo-beta",
+            "repo_root": "/tmp/example/repo-beta"
+          }
+        }
+      ],
+      "tabs": [
+        {
+          "tab_id": "w1:t1",
+          "workspace_id": "w1",
+          "number": 1,
+          "label": "tab-1",
+          "focused": false,
+          "pane_count": 2,
+          "agent_status": "blocked"
+        },
+        {
+          "tab_id": "w1:t2",
+          "workspace_id": "w1",
+          "number": 2,
+          "label": "tab-2",
+          "focused": false,
+          "pane_count": 1,
+          "agent_status": "unknown"
+        },
+        {
+          "tab_id": "w2:t1",
+          "workspace_id": "w2",
+          "number": 1,
+          "label": "tab-1",
+          "focused": true,
+          "pane_count": 3,
+          "agent_status": "working"
+        }
+      ],
+      "panes": [
+        {
+          "pane_id": "w1:p1",
+          "terminal_id": "term_0001",
+          "workspace_id": "w1",
+          "tab_id": "w1:t1",
+          "focused": false,
+          "agent": "codex",
+          "agent_status": "blocked",
+          "cwd": "/tmp/example/repo-alpha",
+          "foreground_cwd": "/tmp/example/repo-alpha",
+          "revision": 12,
+          "scroll": {
+            "max_offset_from_bottom": 120,
+            "offset_from_bottom": 0,
+            "viewport_rows": 40
+          },
+          "terminal_title": "SENSITIVE_PROMPT_SHOULD_NOT_LEAK",
+          "terminal_title_stripped": "SENSITIVE_PROMPT_SHOULD_NOT_LEAK"
+        },
+        {
+          "pane_id": "w1:p2",
+          "terminal_id": "term_0002",
+          "workspace_id": "w1",
+          "tab_id": "w1:t1",
+          "focused": false,
+          "agent": "agy",
+          "agent_status": "done",
+          "cwd": "/tmp/example/repo-alpha",
+          "foreground_cwd": "/tmp/example/repo-alpha",
+          "revision": 20,
+          "terminal_title": "done-title",
+          "terminal_title_stripped": "done-title"
+        },
+        {
+          "pane_id": "w1:p3",
+          "terminal_id": "term_0003",
+          "workspace_id": "w1",
+          "tab_id": "w1:t2",
+          "focused": false,
+          "agent": null,
+          "agent_status": "unknown",
+          "cwd": "/tmp/example/repo-alpha",
+          "foreground_cwd": "/tmp/example/repo-alpha",
+          "revision": 3,
+          "terminal_title": "shell",
+          "terminal_title_stripped": "shell"
+        },
+        {
+          "pane_id": "w2:p1",
+          "terminal_id": "term_0004",
+          "workspace_id": "w2",
+          "tab_id": "w2:t1",
+          "focused": true,
+          "agent": "codex",
+          "agent_status": "working",
+          "cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "foreground_cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "revision": 45,
+          "terminal_title": "working-title",
+          "terminal_title_stripped": "working-title"
+        },
+        {
+          "pane_id": "w2:p2",
+          "terminal_id": "term_0005",
+          "workspace_id": "w2",
+          "tab_id": "w2:t1",
+          "focused": false,
+          "agent": "claude",
+          "agent_status": "idle",
+          "cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "foreground_cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "revision": 8,
+          "terminal_title": "idle-title",
+          "terminal_title_stripped": "idle-title"
+        },
+        {
+          "pane_id": "w2:p3",
+          "terminal_id": "term_0006",
+          "workspace_id": "w2",
+          "tab_id": "w2:t1",
+          "focused": false,
+          "agent": null,
+          "agent_status": "unknown",
+          "cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "foreground_cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "revision": 1,
+          "terminal_title": "unknown-agent-title",
+          "terminal_title_stripped": "unknown-agent-title"
+        }
+      ],
+      "layouts": [
+        {
+          "area": { "height": 40, "width": 120, "x": 0, "y": 0 },
+          "focused_pane_id": "w2:p1",
+          "panes": [],
+          "splits": [],
+          "tab_id": "w2:t1",
+          "workspace_id": "w2",
+          "zoomed": false
+        }
+      ],
+      "agents": [
+        {
+          "agent": "codex",
+          "agent_status": "working",
+          "cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "focused": true,
+          "foreground_cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "pane_id": "w2:p1",
+          "revision": 45,
+          "state_change_seq": 310,
+          "tab_id": "w2:t1",
+          "terminal_id": "term_0004",
+          "terminal_title": "working-title",
+          "terminal_title_stripped": "working-title",
+          "workspace_id": "w2"
+        },
+        {
+          "agent": "claude",
+          "agent_status": "idle",
+          "completion_seq": 305,
+          "cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "focused": false,
+          "foreground_cwd": "/tmp/example/worktrees/repo-beta/task-2",
+          "interactive_ready": true,
+          "name": "agent-idle",
+          "pane_id": "w2:p2",
+          "revision": 8,
+          "state_change_seq": 305,
+          "tab_id": "w2:t1",
+          "terminal_id": "term_0005",
+          "terminal_title": "idle-title",
+          "terminal_title_stripped": "idle-title",
+          "workspace_id": "w2"
+        },
+        {
+          "agent": null,
+          "agent_status": "unknown",
+          "focused": false,
+          "pane_id": "w2:p3",
+          "revision": 1,
+          "tab_id": "w2:t1",
+          "terminal_id": "term_0006",
+          "workspace_id": "w2"
+        },
+        {
+          "agent": "agy",
+          "agent_status": "done",
+          "completion_seq": 299,
+          "cwd": "/tmp/example/repo-alpha",
+          "focused": false,
+          "foreground_cwd": "/tmp/example/repo-alpha",
+          "pane_id": "w1:p2",
+          "revision": 20,
+          "state_change_seq": 299,
+          "tab_id": "w1:t1",
+          "terminal_id": "term_0002",
+          "terminal_title": "done-title",
+          "terminal_title_stripped": "done-title",
+          "workspace_id": "w1"
+        },
+        {
+          "agent": "codex",
+          "agent_status": "blocked",
+          "cwd": "/tmp/example/repo-alpha",
+          "focused": false,
+          "foreground_cwd": "/tmp/example/repo-alpha",
+          "pane_id": "w1:p1",
+          "revision": 12,
+          "state_change_seq": 288,
+          "tab_id": "w1:t1",
+          "terminal_id": "term_0001",
+          "terminal_title": "SENSITIVE_PROMPT_SHOULD_NOT_LEAK",
+          "terminal_title_stripped": "SENSITIVE_PROMPT_SHOULD_NOT_LEAK",
+          "workspace_id": "w1"
+        }
+      ]
+    }
+  }
+}
