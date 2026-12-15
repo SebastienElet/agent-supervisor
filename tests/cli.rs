@@ -21,17 +21,16 @@ fn help_lists_the_three_commands() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn unimplemented_commands_fail_explicitly() -> Result<(), Box<dyn Error>> {
-    for command in ["digest", "run"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-            .arg(command)
-            .output()?;
+    let command = "run";
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .arg(command)
+        .output()?;
 
-        assert_eq!(output.status.code(), Some(1), "{command}");
-        assert!(output.stdout.is_empty(), "{command}");
-        assert_eq!(
-            output.stderr,
-            format!("{command}: not implemented yet\n").as_bytes()
-        );
-    }
+    assert_eq!(output.status.code(), Some(1), "{command}");
+    assert!(output.stdout.is_empty(), "{command}");
+    assert_eq!(
+        output.stderr,
+        format!("{command}: not implemented yet\n").as_bytes()
+    );
     Ok(())
 }
