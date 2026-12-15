@@ -1,0 +1,192 @@
+{
+  "data": {
+    "rateLimit": {
+      "cost": 28,
+      "remaining": 4944,
+      "limit": 5000,
+      "resetAt": "2026-12-15T15:00:00Z"
+    },
+    "r0": {
+      "nameWithOwner": "acme/service",
+      "pullRequests": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "number": 41,
+            "title": "feat(api): add health endpoint",
+            "state": "OPEN",
+            "isDraft": false,
+            "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "updatedAt": "2026-12-15T14:02:00Z",
+            "author": {
+              "login": "alice"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "statusCheckRollup": {
+                      "contexts": {
+                        "pageInfo": {
+                          "hasNextPage": false
+                        },
+                        "nodes": [
+                          {
+                            "__typename": "CheckRun",
+                            "id": "CR_kwDO_service_ci_1",
+                            "databaseId": 152691931732,
+                            "name": "ci",
+                            "status": "COMPLETED",
+                            "conclusion": "SUCCESS",
+                            "completedAt": "2026-12-15T14:01:30Z",
+                            "startedAt": "2026-12-15T14:01:00Z",
+                            "checkSuite": {
+                              "workflowRun": {
+                                "databaseId": 49586357925,
+                                "runAttempt": 2
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "reviews": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": [
+                {
+                  "id": "PRR_kwDO_41_1",
+                  "state": "CHANGES_REQUESTED",
+                  "submittedAt": "2026-12-15T13:55:00Z",
+                  "author": {
+                    "login": "bob"
+                  }
+                },
+                {
+                  "id": "PRR_kwDO_41_3",
+                  "state": "APPROVED",
+                  "submittedAt": "2026-12-15T14:01:45Z",
+                  "author": {
+                    "login": "bob"
+                  }
+                }
+              ]
+            },
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": [
+                {
+                  "id": "IC_kwDO_41_10",
+                  "createdAt": "2026-12-15T13:50:00Z",
+                  "updatedAt": "2026-12-15T13:51:00Z",
+                  "author": {
+                    "login": "dependabot"
+                  }
+                }
+              ]
+            },
+            "reviewThreads": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          },
+          {
+            "number": 42,
+            "title": "chore(deps): bump runtime",
+            "state": "OPEN",
+            "isDraft": true,
+            "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "updatedAt": "2026-12-15T14:02:00Z",
+            "author": {
+              "login": "bob"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "reviews": null,
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "reviewThreads": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          }
+        ]
+      },
+      "issues": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "id": "I_kwDO_service_101",
+            "number": 101,
+            "title": "feat(digest): collect issues in the same query",
+            "state": "OPEN",
+            "updatedAt": "2026-12-15T14:01:00Z",
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          },
+          {
+            "id": "I_kwDO_service_102",
+            "number": 102,
+            "title": "fix(ci): handle startup failure",
+            "state": "OPEN",
+            "updatedAt": "2026-12-15T14:01:30Z",
+            "comments": null
+          }
+        ]
+      }
+    },
+    "r1": null
+  },
+  "errors": [
+    {
+      "type": "INTERNAL",
+      "path": ["r0", "pullRequests", "nodes", 1, "reviews"],
+      "locations": [{"line": 31, "column": 9}],
+      "message": "Something went wrong while resolving reviews."
+    },
+    {
+      "type": "INTERNAL",
+      "path": ["r0", "issues", "nodes", 1, "comments"],
+      "locations": [{"line": 55, "column": 9}],
+      "message": "Something went wrong while resolving issue comments."
+    },
+    {
+      "type": "NOT_FOUND",
+      "path": ["r1"],
+      "locations": [{"line": 70, "column": 3}],
+      "message": "Could not resolve to a Repository with the name 'acme/docs'."
+    }
+  ]
+}

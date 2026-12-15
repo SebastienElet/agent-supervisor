@@ -1,0 +1,144 @@
+{
+  "data": {
+    "rateLimit": {
+      "cost": 18,
+      "remaining": 4926,
+      "limit": 5000,
+      "resetAt": "2026-12-15T15:00:00Z"
+    },
+    "r0": {
+      "nameWithOwner": "acme/service",
+      "pullRequests": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "number": 41,
+            "title": "feat(api): add health endpoint",
+            "state": "OPEN",
+            "isDraft": false,
+            "headRefOid": "1111111111111111111111111111111111111111",
+            "updatedAt": "2026-12-15T14:00:00Z",
+            "author": {
+              "login": "alice"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "1111111111111111111111111111111111111111",
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "reviews": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "reviewThreads": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          },
+          {
+            "number": 42,
+            "title": "chore(deps): truncated reviews",
+            "state": "OPEN",
+            "isDraft": false,
+            "headRefOid": "2222222222222222222222222222222222222222",
+            "updatedAt": "2026-12-15T14:00:00Z",
+            "author": {
+              "login": "bob"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "2222222222222222222222222222222222222222",
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "reviews": {
+              "pageInfo": {
+                "hasNextPage": true
+              },
+              "nodes": []
+            },
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "reviewThreads": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          },
+          {
+            "number": 43,
+            "title": "fix(race): commit oid lags behind headRefOid",
+            "state": "OPEN",
+            "isDraft": false,
+            "headRefOid": "4444444444444444444444444444444444444444",
+            "updatedAt": "2026-12-15T14:00:00Z",
+            "author": {
+              "login": "carol"
+            },
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "oid": "5555555555555555555555555555555555555555",
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "reviews": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "comments": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            },
+            "reviewThreads": {
+              "pageInfo": {
+                "hasNextPage": false
+              },
+              "nodes": []
+            }
+          },
+          null
+        ]
+      },
+      "issues": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": []
+      }
+    }
+  }
+}
