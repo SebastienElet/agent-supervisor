@@ -1,0 +1,7 @@
+{
+  "id": "cli:api:snapshot",
+  "error": {
+    "code": "server_unavailable",
+    "message": "herdr server is not running"
+  }
+}
