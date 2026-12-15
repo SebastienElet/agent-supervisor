@@ -1,0 +1,75 @@
+[
+  {
+    "provider": "cursor",
+    "source": "web",
+    "rateWindowLabels": {
+      "primary": "Total",
+      "secondary": "Cursor",
+      "tertiary": "Third Party"
+    },
+    "pace": {
+      "primary": {
+        "expectedUsedPercent": 36,
+        "stage": "farBehind",
+        "deltaPercent": -21,
+        "willLastToReset": true,
+        "summary": "21% in reserve | Expected 36% used | Lasts until reset"
+      },
+      "secondary": {
+        "expectedUsedPercent": 36,
+        "stage": "farBehind",
+        "deltaPercent": -20,
+        "willLastToReset": true,
+        "summary": "20% in reserve | Expected 36% used | Lasts until reset"
+      },
+      "tertiary": {
+        "expectedUsedPercent": 36,
+        "stage": "farBehind",
+        "deltaPercent": -33,
+        "willLastToReset": true,
+        "summary": "33% in reserve | Expected 36% used | Lasts until reset"
+      }
+    },
+    "usage": {
+      "accountEmail": "user@example.test",
+      "updatedAt": "2026-12-15T18:06:13Z",
+      "identity": {
+        "providerID": "cursor",
+        "loginMethod": "Cursor Pro+",
+        "accountID": "user_00000000000000000000000000",
+        "accountEmail": "user@example.test"
+      },
+      "loginMethod": "Cursor Pro+",
+      "primary": {
+        "usedPercent": 14.684732824427481,
+        "resetsAt": "2027-01-04T15:47:12Z",
+        "windowMinutes": 44640,
+        "resetDescription": "Resets Jan 4 at 4:47PM"
+      },
+      "secondary": {
+        "usedPercent": 15.812499999999998,
+        "resetsAt": "2027-01-04T15:47:12Z",
+        "windowMinutes": 44640,
+        "resetDescription": "Resets Jan 4 at 4:47PM"
+      },
+      "tertiary": {
+        "usedPercent": 2.381818181818182,
+        "resetsAt": "2027-01-04T15:47:12Z",
+        "windowMinutes": 44640,
+        "resetDescription": "Resets Jan 4 at 4:47PM"
+      },
+      "extraRateWindows": [
+        {
+          "id": "cursor-grok-bot",
+          "title": "Grok Bot",
+          "window": {
+            "resetsAt": "2026-12-16T07:07:03Z",
+            "resetDescription": "Resets Dec 16 at 8:07AM",
+            "windowMinutes": 10080,
+            "usedPercent": 85.094314
+          }
+        }
+      ]
+    }
+  }
+]

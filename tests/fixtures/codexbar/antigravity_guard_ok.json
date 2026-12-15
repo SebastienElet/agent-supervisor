@@ -1,0 +1,9 @@
+{
+  "provider": "antigravity",
+  "window": "session",
+  "minimumRemainingPercent": 10,
+  "remainingPercent": 85.23326516151428,
+  "decision": "ok",
+  "unavailableReason": null,
+  "exitCode": 0
+}
