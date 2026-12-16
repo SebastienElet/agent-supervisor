@@ -10,6 +10,7 @@ use std::{error::Error, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    budget::{BudgetDeferral, BudgetError, BudgetGate, BudgetPolicy, evaluate_state_budget_gate},
     digest::{DigestError, DigestSnapshot, is_rate_limit_skipped, reconcile_snapshot},
     herdr::{HerdrError, HerdrSnapshot, SnapshotCounters},
     route::{Agent, CodexbarRunner, RouteDecision, route_with_runner},
@@ -70,6 +71,7 @@ pub enum RunError {
     WakeupDispatch {
         message: String,
     },
+    Budget(BudgetError),
     InvalidJson {
         message: String,
     },
@@ -94,6 +96,7 @@ impl fmt::Display for RunError {
                 "run timestamp `{current}` precedes previous state timestamp `{previous}`"
             ),
             Self::WakeupDispatch { message } => write!(f, "wakeup dispatch failed: {message}"),
+            Self::Budget(err) => write!(f, "budget evaluation failed: {err}"),
             Self::InvalidJson { message } => write!(f, "JSON serialization failed: {message}"),
         }
     }
@@ -106,6 +109,7 @@ impl Error for RunError {
             Self::Digest(err) => Some(err),
             Self::Store(err) => Some(err),
             Self::Validation(err) => Some(err),
+            Self::Budget(err) => Some(err),
             Self::InvalidConfig { .. }
             | Self::AdapterMismatch { .. }
             | Self::ClockRegression { .. }
@@ -168,6 +172,8 @@ pub struct RunReport {
     pub sent_decisions: Vec<DecisionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wakeup_deferral: Option<WakeupDeferral>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_deferral: Option<BudgetDeferral>,
 }
 
 /// Executes a single deterministic supervisor pass.
@@ -200,6 +206,7 @@ pub fn run_pass(
         RunPassOptions {
             policy: &policy,
             blocked_config: BlockedConfig::default(),
+            budget_policy: None,
         },
     )
 }
@@ -231,6 +238,7 @@ pub fn run_pass_with_policy(
         RunPassOptions {
             policy,
             blocked_config: BlockedConfig::default(),
+            budget_policy: None,
         },
     )
 }
@@ -260,6 +268,44 @@ pub fn run_pass_with_blocked_config(
         RunPassOptions {
             policy: &policy,
             blocked_config,
+            budget_policy: None,
+        },
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RunPolicies {
+    pub wakeup: WakeupPolicy,
+    pub budget: BudgetPolicy,
+    pub blocked: BlockedConfig,
+}
+
+/// Executes a single deterministic supervisor pass with explicit debounce, budget, and blocked
+/// policies.
+///
+/// # Errors
+/// Returns [`RunError`] on lock/store I/O errors, Herdr or adapter read failures, validation
+/// errors, timestamp regression, budget errors, or wake-up dispatch failures.
+pub fn run_pass_with_budget(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapter: &dyn AdapterSource,
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    policies: &RunPolicies,
+) -> Result<RunReport, RunError> {
+    execute_run_pass(
+        store,
+        now,
+        herdr,
+        adapter,
+        codexbar,
+        dispatcher,
+        RunPassOptions {
+            policy: &policies.wakeup,
+            blocked_config: policies.blocked,
+            budget_policy: Some(&policies.budget),
         },
     )
 }
@@ -268,6 +314,7 @@ pub fn run_pass_with_blocked_config(
 struct RunPassOptions<'a> {
     policy: &'a WakeupPolicy,
     blocked_config: BlockedConfig,
+    budget_policy: Option<&'a BudgetPolicy>,
 }
 
 fn execute_run_pass(
@@ -325,7 +372,7 @@ fn execute_run_pass(
 
     match previous_state {
         None => initialize_baseline_pass(lock, pass_inputs),
-        Some(state) => evaluate_diff_pass(lock, state, pass_inputs, dispatcher, options.policy),
+        Some(state) => evaluate_diff_pass(lock, state, pass_inputs, codexbar, dispatcher, options),
     }
 }
 
@@ -379,6 +426,7 @@ const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -
         pending_decisions: Vec::new(),
         sent_decisions: Vec::new(),
         wakeup_deferral: None,
+        budget_deferral: None,
     }
 }
 
@@ -417,6 +465,7 @@ fn initialize_baseline_pass(
         pending_decisions: Vec::new(),
         sent_decisions: Vec::new(),
         wakeup_deferral: None,
+        budget_deferral: None,
     })
 }
 
@@ -424,8 +473,9 @@ fn evaluate_diff_pass(
     lock: crate::store::RunLock,
     mut state: MachineState,
     inputs: PassInputs,
+    codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
-    policy: &WakeupPolicy,
+    options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = is_rate_limit_skipped(&inputs.adapter_result);
     let partial_errors = inputs.adapter_result.partial_errors().to_vec();
@@ -488,15 +538,16 @@ fn evaluate_diff_pass(
     lock.save_state(&state).map_err(RunError::Store)?;
     blocked::save_blocked_state(lock.paths(), &blocked_state)?;
 
-    let (sent_decisions, wakeup_deferral) = dispatch_wakeups_if_allowed(
+    let dispatch = dispatch_wakeups_if_allowed(
         &lock,
         &mut state,
         &inputs,
         &justified_pending,
+        codexbar,
         dispatcher,
-        policy,
+        options,
     )?;
-    if !sent_decisions.is_empty() {
+    if !dispatch.sent_decisions.is_empty() {
         counters.wakeups = 1;
     }
 
@@ -523,9 +574,16 @@ fn evaluate_diff_pass(
         created_decisions,
         obsoleted_decisions,
         pending_decisions,
-        sent_decisions,
-        wakeup_deferral,
+        sent_decisions: dispatch.sent_decisions,
+        wakeup_deferral: dispatch.wakeup_deferral,
+        budget_deferral: dispatch.budget_deferral,
     })
+}
+
+struct DispatchResult {
+    sent_decisions: Vec<DecisionId>,
+    wakeup_deferral: Option<WakeupDeferral>,
+    budget_deferral: Option<BudgetDeferral>,
 }
 
 fn dispatch_wakeups_if_allowed(
@@ -533,39 +591,60 @@ fn dispatch_wakeups_if_allowed(
     state: &mut MachineState,
     inputs: &PassInputs,
     justified_pending: &[DecisionRecord],
+    codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
-    policy: &WakeupPolicy,
-) -> Result<(Vec<DecisionId>, Option<WakeupDeferral>), RunError> {
+    options: RunPassOptions<'_>,
+) -> Result<DispatchResult, RunError> {
+    let mut result = DispatchResult {
+        sent_decisions: Vec::new(),
+        wakeup_deferral: None,
+        budget_deferral: None,
+    };
     if inputs.mode != RunMode::Live
         || justified_pending.is_empty()
         || inputs.route_decision.agent == Agent::None
     {
-        return Ok((Vec::new(), None));
+        return Ok(result);
     }
-    match debounce::evaluate_state_wakeup_gate(state, &inputs.now, policy)? {
-        WakeupGate::Allow { .. } => {
-            let batch = WakeupBatch {
-                evaluated_at: inputs.now.clone(),
-                route: inputs.route_decision.clone(),
-                decisions: justified_pending.to_vec(),
-            };
-            match dispatcher.dispatch(&batch)? {
-                WakeupOutcome::Sent => {
-                    let mut sent_decisions = Vec::with_capacity(justified_pending.len());
-                    for decision in justified_pending {
-                        state
-                            .mark_decision_sent(decision.id(), inputs.now.clone())
-                            .map_err(RunError::Store)?;
-                        sent_decisions.push(decision.id().clone());
-                    }
-                    lock.save_state(state).map_err(RunError::Store)?;
-                    Ok((sent_decisions, None))
-                }
-                WakeupOutcome::Skipped => Ok((Vec::new(), None)),
+
+    match debounce::evaluate_state_wakeup_gate(state, &inputs.now, options.policy)? {
+        WakeupGate::Allow { .. } => {}
+        WakeupGate::Defer(deferral) => {
+            result.wakeup_deferral = Some(deferral);
+            return Ok(result);
+        }
+    }
+
+    if let Some(budget_policy) = options.budget_policy {
+        match evaluate_state_budget_gate(state, &inputs.now, codexbar, budget_policy)
+            .map_err(RunError::Budget)?
+        {
+            BudgetGate::Allow { .. } => {}
+            BudgetGate::Block(deferral) => {
+                result.budget_deferral = Some(deferral);
+                return Ok(result);
             }
         }
-        WakeupGate::Defer(deferral) => Ok((Vec::new(), Some(deferral))),
     }
+
+    let batch = WakeupBatch {
+        evaluated_at: inputs.now.clone(),
+        route: inputs.route_decision.clone(),
+        decisions: justified_pending.to_vec(),
+    };
+    match dispatcher.dispatch(&batch)? {
+        WakeupOutcome::Sent => {
+            for decision in justified_pending {
+                state
+                    .mark_decision_sent(decision.id(), inputs.now.clone())
+                    .map_err(RunError::Store)?;
+                result.sent_decisions.push(decision.id().clone());
+            }
+            lock.save_state(state).map_err(RunError::Store)?;
+        }
+        WakeupOutcome::Skipped => {}
+    }
+    Ok(result)
 }
 
 fn reconcile_sent_decisions(
