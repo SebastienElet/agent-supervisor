@@ -173,11 +173,16 @@ pub fn reconcile_snapshot(previous: &DigestSnapshot, current: &AdapterResult) ->
 
     for ticket in current.tickets() {
         let key = (ticket.tracker(), ticket.id().as_str());
-        let event_id = ticket.event_id();
-        let prev_event_id = previous_tickets.get(&key).map(|prev| prev.event_id());
-        if prev_event_id.as_ref() != Some(&event_id) {
-            new_events.push(event_id);
-        }
+        let previous_events: BTreeSet<EventId> = previous_tickets
+            .get(&key)
+            .map(|previous| previous.event_ids().into_iter().collect())
+            .unwrap_or_default();
+        new_events.extend(
+            ticket
+                .event_ids()
+                .into_iter()
+                .filter(|event| !previous_events.contains(event)),
+        );
         seen_tickets.insert(key);
         next_tickets.push(ticket.clone());
     }

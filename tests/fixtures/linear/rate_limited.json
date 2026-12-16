@@ -1,0 +1,10 @@
+{
+  "errors": [
+    {
+      "message": "Rate limited",
+      "extensions": {
+        "code": "RATELIMITED"
+      }
+    }
+  ]
+}

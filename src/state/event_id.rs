@@ -42,6 +42,11 @@ pub enum EventId {
         state: TicketState,
         updated_at: Timestamp,
     },
+    TicketComment {
+        tracker: Tracker,
+        ticket_id: ExternalId,
+        comment_id: ExternalId,
+    },
     Herdr {
         terminal_id: HerdrId,
         status: AgentStatus,
@@ -75,6 +80,11 @@ impl fmt::Display for EventId {
                 f,
                 "{tracker}:{ticket_id}:state={state}:updated={updated_at}"
             ),
+            Self::TicketComment {
+                tracker,
+                ticket_id,
+                comment_id,
+            } => write!(f, "{tracker}:{ticket_id}:comment={comment_id}"),
             Self::Herdr {
                 terminal_id,
                 status,
@@ -240,6 +250,18 @@ fn parse_ticket_event(tracker: Tracker, rest: &str) -> Result<EventId, Validatio
     let state_part = parts.next().ok_or(ValidationError::InvalidEventId {
         reason: "missing `state=<state>` segment in ticket event id",
     })?;
+    if let Some(comment_id) = state_part.strip_prefix("comment=") {
+        if parts.next().is_some() {
+            return Err(ValidationError::InvalidEventId {
+                reason: "unexpected ticket comment segment",
+            });
+        }
+        return Ok(EventId::TicketComment {
+            tracker,
+            ticket_id: ExternalId::parse(ticket_id_raw)?,
+            comment_id: ExternalId::parse(comment_id)?,
+        });
+    }
     let updated_part = parts.next().ok_or(ValidationError::InvalidEventId {
         reason: "missing `updated=<timestamp>` segment in ticket event id",
     })?;

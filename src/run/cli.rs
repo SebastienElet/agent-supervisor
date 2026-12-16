@@ -27,8 +27,22 @@ use super::{
 
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
-    #[arg(long = "repo", required = true, value_name = "OWNER/NAME")]
+    #[arg(
+        long = "repo",
+        required_unless_present = "linear_team",
+        conflicts_with = "linear_team",
+        value_name = "OWNER/NAME"
+    )]
     pub repos: Vec<String>,
+
+    #[arg(long, value_name = "KEY")]
+    pub linear_team: Option<String>,
+
+    #[arg(long, requires = "linear_team", value_name = "SLUG")]
+    pub linear_workspace: Option<String>,
+
+    #[arg(long, requires = "linear_team", value_name = "ID")]
+    pub linear_assignee_id: Option<String>,
 
     #[arg(
         long,
@@ -42,10 +56,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH", help = "Override the state root directory")]
     pub state_dir: Option<PathBuf>,
 
-    #[arg(long, default_value_t = DEFAULT_MIN_REMAINING_PERCENT, value_name = "PERCENT")]
+    #[arg(long, conflicts_with = "linear_team", default_value_t = DEFAULT_MIN_REMAINING_PERCENT, value_name = "PERCENT")]
     pub min_remaining_percent: u8,
 
-    #[arg(long)]
+    #[arg(long, conflicts_with = "linear_team")]
     pub no_issues: bool,
 
     #[arg(long, default_value_t = DEFAULT_GH_TIMEOUT_SECS, value_name = "SECONDS")]
@@ -106,17 +120,40 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         .with_weekly_morning_reports_cost_percent(args.morning_reports_cost_percent)
         .map_err(RunError::Budget)?;
 
-    let repos = args
-        .repos
-        .iter()
-        .map(|raw| GithubRepo::parse(raw))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(RunError::Digest)?;
-    let digest_config = DigestConfig::new(repos)
-        .map_err(RunError::Digest)?
-        .with_include_issues(!args.no_issues)
-        .with_min_remaining_percent(args.min_remaining_percent)
-        .map_err(RunError::Digest)?;
+    let adapter: Box<dyn super::AdapterSource> = if let Some(team) = &args.linear_team {
+        let mut config =
+            crate::linear::LinearConfig::new(team.clone()).map_err(RunError::Linear)?;
+        if let Some(workspace) = &args.linear_workspace {
+            config = config
+                .with_workspace(workspace.clone())
+                .map_err(RunError::Linear)?;
+        }
+        if let Some(assignee) = &args.linear_assignee_id {
+            config = config
+                .with_assignee_id(assignee.clone())
+                .map_err(RunError::Linear)?;
+        }
+        Box::new(crate::linear::LinearAdapterSource::new(
+            config,
+            crate::linear::LinearCliTransport::new(Duration::from_secs(args.timeout_secs)),
+        ))
+    } else {
+        let repos = args
+            .repos
+            .iter()
+            .map(|raw| GithubRepo::parse(raw))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(RunError::Digest)?;
+        let config = DigestConfig::new(repos)
+            .map_err(RunError::Digest)?
+            .with_include_issues(!args.no_issues)
+            .with_min_remaining_percent(args.min_remaining_percent)
+            .map_err(RunError::Digest)?;
+        Box::new(GithubAdapterSource::new(
+            config,
+            GhCliTransport::new(Duration::from_secs(args.timeout_secs)),
+        ))
+    };
 
     let mode = if args.dry_run {
         RunMode::DryRun
@@ -130,8 +167,6 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
 
     let now = now_utc_timestamp().map_err(RunError::Digest)?;
     let herdr = HerdrSnapshotReader::new();
-    let transport = GhCliTransport::new(Duration::from_secs(args.timeout_secs));
-    let adapter = GithubAdapterSource::new(digest_config, transport);
     let codexbar = SystemCodexbarRunner::new();
     let dispatcher = crate::webhook::EnvWebhookDispatcher::from_env_for_mode(
         mode,
@@ -150,7 +185,7 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         &store,
         now,
         &herdr,
-        &adapter,
+        adapter.as_ref(),
         &codexbar,
         &dispatcher,
         &policies,

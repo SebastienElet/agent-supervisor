@@ -1,0 +1,30 @@
+{
+  "data": {
+    "issues": {
+      "nodes": [
+        {
+          "id": "b6bfed59-57c4-458d-b954-5326e41066f2",
+          "identifier": "ENG-42",
+          "title": "Handle supervisor work",
+          "state": {"type": "started"},
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "labels": {"nodes": [{"name": "coord:supervisor"}], "pageInfo": {"hasNextPage": false}},
+          "comments": {
+            "nodes": [{"id": "adcd900b-58f8-4f79-8498-b7ab54e08ed4", "user": {"id": "c3201086-0134-4a90-b2d0-224aff570759"}, "createdAt": "2026-12-01T09:00:00.000Z", "updatedAt": "2026-12-01T09:00:00.000Z"}],
+            "pageInfo": {"hasNextPage": false}
+          }
+        },
+        {
+          "id": "72f87fce-a3ec-46f6-bb58-214f1326580b",
+          "identifier": "ENG-43",
+          "title": "Owned by DOT",
+          "state": {"type": "unstarted"},
+          "updatedAt": "2026-12-01T09:00:00.000Z",
+          "labels": {"nodes": [{"name": "coord:DOT"}], "pageInfo": {"hasNextPage": false}},
+          "comments": {"nodes": [], "pageInfo": {"hasNextPage": false}}
+        }
+      ],
+      "pageInfo": {"hasNextPage": false}
+    }
+  }
+}
