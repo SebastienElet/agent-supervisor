@@ -29,7 +29,7 @@ use agent_supervisor::{
         PullRequest, PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId,
         SCHEMA_VERSION, Timestamp,
     },
-    store::{DecisionStatus, RunLockAcquisition, RunMode, StateStore},
+    store::{DecisionId, DecisionStatus, HandledRecord, RunLockAcquisition, RunMode, StateStore},
 };
 
 const HERDR_MIXED_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_mixed_statuses.json");
@@ -357,6 +357,17 @@ impl LiveHarness {
             policy,
         )
     }
+
+    fn record_handled(&self, ids: &[DecisionId], at: &Timestamp) -> Result<(), Box<dyn Error>> {
+        let RunLockAcquisition::Acquired(lock) = self.store.try_acquire_run_lock()? else {
+            return Err("expected run lock to record handled decision".into());
+        };
+        for id in ids {
+            lock.write_handled_record(&HandledRecord::new(id.clone(), at.clone(), None, None))?;
+        }
+        lock.release()?;
+        Ok(())
+    }
 }
 
 fn assert_deferral_unlocks_at_next_allowed(
@@ -546,6 +557,7 @@ fn hourly_cap_of_4_blocks_fifth_wakeup_and_releases_grouped_pending_after_rollin
         comments.push(comment(&format!("c-cap-{step}"), "alice", &now)?);
         let report = h.poll_pr(Vec::new(), comments.clone())?;
         assert_eq!(report.counters.wakeups, 1);
+        h.record_handled(&report.sent_decisions, &now)?;
     }
 
     let t_1040 = h.clock.advance(Duration::from_mins(10))?;
@@ -649,12 +661,9 @@ fn weekday_window_08_to_18_blocks_evenings_and_weekends_while_preserving_and_ree
     let t_fri_in = h.clock.advance(Duration::from_secs(119))?;
     assert_eq!(t_fri_in, ts("2026-12-18T17:59:59Z")?);
     let c_fri_in = comment("c-fri-in", "alice", &t_fri_in)?;
-    assert_eq!(
-        h.poll_pr(Vec::new(), vec![c_fri_in.clone()])?
-            .counters
-            .wakeups,
-        1
-    );
+    let pass_fri_in = h.poll_pr(Vec::new(), vec![c_fri_in.clone()])?;
+    assert_eq!(pass_fri_in.counters.wakeups, 1);
+    h.record_handled(&pass_fri_in.sent_decisions, &t_fri_in)?;
 
     let t_fri_1800 = h.clock.advance(Duration::from_secs(1))?;
     let c_fri_after = comment("c-fri-1800", "bob", &t_fri_1800)?;
