@@ -8,6 +8,9 @@ use std::{
 use clap::Args;
 
 use crate::{
+    budget::{
+        BudgetPolicy, DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT, PLAN_WAKEUP_COST_HIGH_PERCENT,
+    },
     digest::{
         DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, GhCliTransport,
         GithubRepo, now_utc_timestamp,
@@ -18,8 +21,8 @@ use crate::{
 };
 
 use super::{
-    BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, GithubAdapterSource, RunError, RunReport,
-    RunStatus, run_pass_with_blocked_config,
+    BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, GithubAdapterSource, RunError, RunPolicies,
+    RunReport, RunStatus, WakeupPolicy, run_pass_with_budget,
 };
 
 #[derive(Debug, Clone, Args)]
@@ -55,6 +58,22 @@ pub struct RunArgs {
         help = "Declare a work item blocked after this many seconds without progress"
     )]
     pub blocked_after_secs: u64,
+
+    #[arg(
+        long,
+        default_value_t = PLAN_WAKEUP_COST_HIGH_PERCENT,
+        value_name = "PERCENT",
+        help = "Configured average Grok Bot cost per wake-up in percent (plan assumptions: 0.04, 0.06, 0.09)"
+    )]
+    pub wakeup_cost_percent: f64,
+
+    #[arg(
+        long,
+        default_value_t = DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT,
+        value_name = "PERCENT",
+        help = "Weekly Grok Bot cost reserved for the 08:00 weekday health reports in percent"
+    )]
+    pub morning_reports_cost_percent: f64,
 }
 
 #[must_use]
@@ -81,6 +100,11 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         });
     }
     let blocked_config = BlockedConfig::from_secs(args.blocked_after_secs)?;
+    let budget_policy = BudgetPolicy::default()
+        .with_average_wakeup_cost_percent(args.wakeup_cost_percent)
+        .map_err(RunError::Budget)?
+        .with_weekly_morning_reports_cost_percent(args.morning_reports_cost_percent)
+        .map_err(RunError::Budget)?;
 
     let repos = args
         .repos
@@ -117,14 +141,19 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         message: err.to_string(),
     })?;
 
-    let report = run_pass_with_blocked_config(
+    let policies = RunPolicies {
+        wakeup: WakeupPolicy::default(),
+        budget: budget_policy,
+        blocked: blocked_config,
+    };
+    let report = run_pass_with_budget(
         &store,
         now,
         &herdr,
         &adapter,
         &codexbar,
         &dispatcher,
-        blocked_config,
+        &policies,
     )?;
 
     if args.json {
