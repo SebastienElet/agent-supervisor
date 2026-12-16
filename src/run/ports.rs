@@ -27,6 +27,18 @@ impl HerdrSource for HerdrSnapshotReader {
 pub trait AdapterSource {
     fn adapter_id(&self) -> AdapterId;
 
+    /// Collects a pass with the previous observation available for adapter polling guards.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if collection fails.
+    fn collect_with_previous(
+        &self,
+        previous: Option<&AdapterResult>,
+        collected_at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        self.collect(previous.map(AdapterResult::api_consumption), collected_at)
+    }
+
     /// Collects a normalized [`AdapterResult`] for this pass.
     ///
     /// # Errors

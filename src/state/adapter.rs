@@ -24,6 +24,8 @@ pub struct ApiConsumption {
     remaining: Option<u64>,
     limit: Option<NonZeroU64>,
     reset_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_poll_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +36,7 @@ struct RawApiConsumption {
     remaining: Option<u64>,
     limit: Option<u64>,
     reset_at: Option<Timestamp>,
+    next_poll_at: Option<Timestamp>,
 }
 
 impl ApiConsumption {
@@ -68,7 +71,19 @@ impl ApiConsumption {
             remaining,
             limit,
             reset_at,
+            next_poll_at: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_next_poll_at(mut self, next_poll_at: Timestamp) -> Self {
+        self.next_poll_at = Some(next_poll_at);
+        self
+    }
+
+    #[must_use]
+    pub const fn next_poll_at(&self) -> Option<&Timestamp> {
+        self.next_poll_at.as_ref()
     }
 
     #[must_use]
@@ -101,13 +116,15 @@ impl TryFrom<RawApiConsumption> for ApiConsumption {
     type Error = ValidationError;
 
     fn try_from(raw: RawApiConsumption) -> Result<Self, Self::Error> {
-        Self::new(
+        let mut consumption = Self::new(
             raw.unit,
             raw.consumed,
             raw.remaining,
             raw.limit,
             raw.reset_at,
-        )
+        )?;
+        consumption.next_poll_at = raw.next_poll_at;
+        Ok(consumption)
     }
 }
 
@@ -387,7 +404,7 @@ impl AdapterResult {
             ids.extend(pr.event_ids());
         }
         for ticket in &self.tickets {
-            ids.push(ticket.event_id());
+            ids.extend(ticket.event_ids());
         }
         ids
     }
