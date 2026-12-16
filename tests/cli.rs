@@ -20,17 +20,19 @@ fn help_lists_the_three_commands() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn unimplemented_commands_fail_explicitly() -> Result<(), Box<dyn Error>> {
-    let command = "run";
+fn run_help_exposes_dry_run_and_json_flags() -> Result<(), Box<dyn Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .arg(command)
+        .args(["run", "--help"])
         .output()?;
 
-    assert_eq!(output.status.code(), Some(1), "{command}");
-    assert!(output.stdout.is_empty(), "{command}");
-    assert_eq!(
-        output.stderr,
-        format!("{command}: not implemented yet\n").as_bytes()
-    );
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let help = String::from_utf8(output.stdout)?;
+    for flag in ["--dry-run", "--json", "--repo", "--state-dir"] {
+        assert!(
+            help.contains(flag),
+            "{flag} is missing from `run --help`: {help}"
+        );
+    }
     Ok(())
 }
