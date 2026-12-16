@@ -14,7 +14,7 @@ use std::{
 };
 
 use agent_supervisor::{
-    claims::{Clock, ManualClock},
+    claims::{ClaimNumber, ClaimStore, Clock, ExecutionId, ManualClock},
     herdr::{
         AgentSnapshot, AgentSnapshotInput, AgentStatus, HerdrError, HerdrId, HerdrSnapshot,
         HerdrSnapshotInput, SnapshotCounters,
@@ -496,6 +496,19 @@ fn default_threshold_is_three_hours_and_config_is_adjustable_with_strict_validat
     Ok(())
 }
 
+fn claim_sent_decisions(
+    store: &StateStore,
+    decision_ids: &[agent_supervisor::store::DecisionId],
+    clock: &ManualClock,
+) -> Result<(), Box<dyn Error>> {
+    let claims = ClaimStore::from_store(store);
+    let exec_id = ExecutionId::parse("blocked-test-routine")?;
+    for decision_id in decision_ids {
+        let _ = claims.try_acquire(decision_id, ClaimNumber::first(), &exec_id, clock)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_unchanged()
 -> Result<(), Box<dyn Error>> {
@@ -554,6 +567,7 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
     assert_eq!(p2.counters.wakeups, 1);
     assert_eq!(p2.sent_decisions.len(), 2);
     assert_eq!(dispatcher.batches().len(), 1);
+    claim_sent_decisions(&store, &p2.sent_decisions, &clock)?;
 
     let t_later = clock.advance(Duration::from_hours(3))?;
     let p3 = run_pass(
