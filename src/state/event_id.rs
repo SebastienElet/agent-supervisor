@@ -2,6 +2,8 @@ use std::{fmt, num::NonZeroU32, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::herdr::{AgentStatus, HerdrId};
+
 use super::{
     CiConclusion, CommitSha, ExternalId, Forge, PullRequestKey, PullRequestNumber, RepositoryId,
     ReviewDecision, TaskState, TicketState, Timestamp, Tracker, ValidationError,
@@ -40,6 +42,11 @@ pub enum EventId {
         state: TicketState,
         updated_at: Timestamp,
     },
+    Herdr {
+        terminal_id: HerdrId,
+        status: AgentStatus,
+        state_change_seq: u64,
+    },
 }
 
 impl fmt::Display for EventId {
@@ -67,6 +74,14 @@ impl fmt::Display for EventId {
             } => write!(
                 f,
                 "{tracker}:{ticket_id}:state={state}:updated={updated_at}"
+            ),
+            Self::Herdr {
+                terminal_id,
+                status,
+                state_change_seq,
+            } => write!(
+                f,
+                "herdr:status={status}:seq={state_change_seq}:terminal={terminal_id}"
             ),
         }
     }
@@ -247,6 +262,55 @@ fn parse_ticket_event(tracker: Tracker, rest: &str) -> Result<EventId, Validatio
     })
 }
 
+fn parse_canonical_non_negative_u64(raw: &str) -> Result<u64, ValidationError> {
+    if raw.is_empty()
+        || (raw.len() > 1 && raw.starts_with('0'))
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(ValidationError::InvalidEventId {
+            reason: "state_change_seq must be a canonical non-negative integer without leading zeros",
+        });
+    }
+    raw.parse().map_err(|_| ValidationError::InvalidEventId {
+        reason: "state_change_seq overflows u64",
+    })
+}
+
+fn parse_herdr_event(rest: &str) -> Result<EventId, ValidationError> {
+    let mut parts = rest.splitn(3, ':');
+    let status_part = parts.next().ok_or(ValidationError::InvalidEventId {
+        reason: "missing `status=<status>` segment in herdr event id",
+    })?;
+    let seq_part = parts.next().ok_or(ValidationError::InvalidEventId {
+        reason: "missing `seq=<n>` segment in herdr event id",
+    })?;
+    let terminal_part = parts.next().ok_or(ValidationError::InvalidEventId {
+        reason: "missing `terminal=<id>` segment in herdr event id",
+    })?;
+    let status_raw =
+        status_part
+            .strip_prefix("status=")
+            .ok_or(ValidationError::InvalidEventId {
+                reason: "herdr event id requires `status=<status>`",
+            })?;
+    let seq_raw = seq_part
+        .strip_prefix("seq=")
+        .ok_or(ValidationError::InvalidEventId {
+            reason: "herdr event id requires `seq=<n>`",
+        })?;
+    let terminal_raw =
+        terminal_part
+            .strip_prefix("terminal=")
+            .ok_or(ValidationError::InvalidEventId {
+                reason: "herdr event id requires `terminal=<id>`",
+            })?;
+    Ok(EventId::Herdr {
+        terminal_id: HerdrId::parse(terminal_raw)?,
+        status: status_raw.parse()?,
+        state_change_seq: parse_canonical_non_negative_u64(seq_raw)?,
+    })
+}
+
 impl FromStr for EventId {
     type Err = ValidationError;
 
@@ -254,6 +318,9 @@ impl FromStr for EventId {
         let (prefix, rest) = s.split_once(':').ok_or(ValidationError::InvalidEventId {
             reason: "missing source prefix before `:`",
         })?;
+        if prefix == "herdr" {
+            return parse_herdr_event(rest);
+        }
         if let Ok(forge) = prefix.parse::<Forge>() {
             return parse_pr_event(forge, rest);
         }
