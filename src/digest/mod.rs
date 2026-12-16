@@ -12,7 +12,7 @@ use crate::state::{
     PartialErrorScope, SCHEMA_VERSION, Timestamp, ValidationError,
 };
 
-pub use cli::{DigestArgs, run_cli};
+pub use cli::{DigestArgs, DigestForge, run_cli};
 pub use clock::{now_utc_timestamp, timestamp_from_unix_secs};
 pub use parser::parse_graphql_response;
 pub use query::{GithubRepo, GraphqlRequest, build_graphql_request};
@@ -22,6 +22,7 @@ pub use transport::{GhCliTransport, GraphqlTransport, RawGraphqlResponse, parse_
 pub const DEFAULT_MIN_REMAINING_PERCENT: u8 = 20;
 pub const DEFAULT_GH_TIMEOUT_SECS: u64 = 20;
 pub const RATE_LIMIT_LOW_CODE: &str = "rate_limit_low";
+pub const POLL_INTERVAL_CODE: &str = "poll_interval";
 pub const GRAPHQL_PARTIAL_CODE: &str = "graphql_partial";
 pub const GRAPHQL_TRUNCATED_CODE: &str = "graphql_truncated";
 pub const GRAPHQL_ISSUES_PARTIAL_CODE: &str = "graphql_issues_partial";
@@ -91,6 +92,9 @@ pub struct RateLimitSkip {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DigestError {
+    Bitbucket {
+        message: String,
+    },
     InvalidConfig {
         reason: &'static str,
     },
@@ -134,6 +138,7 @@ pub enum DigestError {
 impl fmt::Display for DigestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Bitbucket { message } => write!(f, "{message}"),
             Self::InvalidConfig { reason } => write!(f, "invalid digest configuration: {reason}"),
             Self::InvalidRepository { raw, reason } => {
                 write!(f, "invalid GitHub repository `{raw}`: {reason}")

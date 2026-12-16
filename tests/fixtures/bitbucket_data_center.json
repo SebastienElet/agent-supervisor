@@ -1,0 +1,72 @@
+{
+  "/rest/api/1.0/projects/ACME/repos/service/pull-requests?state=OPEN&limit=100": {
+    "isLastPage": true,
+    "values": [
+      {
+        "id": 42,
+        "title": "Fix billing",
+        "state": "OPEN",
+        "draft": false,
+        "fromRef": {
+          "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "author": {
+          "user": {
+            "id": 123
+          }
+        },
+        "updatedDate": 1797418800123
+      }
+    ]
+  },
+  "/rest/build-status/1.0/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?limit=100": {
+    "isLastPage": true,
+    "values": [
+      {
+        "key": "tests:unit",
+        "state": "SUCCESSFUL",
+        "dateAdded": 1797418860123
+      }
+    ]
+  },
+  "/rest/api/1.0/projects/ACME/repos/service/pull-requests/42/activities?limit=100": {
+    "isLastPage": true,
+    "values": [
+      {
+        "id": 1,
+        "action": "COMMENTED",
+        "comment": {
+          "id": 9007199254740993,
+          "author": {
+            "id": 124
+          },
+          "createdDate": 1797415200000,
+          "updatedDate": 1797415201000,
+          "comments": [
+            {
+              "id": 9007199254740994,
+              "author": {
+                "id": 123
+              },
+              "createdDate": 1797415260000,
+              "updatedDate": 1797415260000,
+              "comments": []
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "/rest/api/1.0/projects/ACME/repos/service/pull-requests/42/blocker-comments?limit=100": {
+    "isLastPage": true,
+    "values": [
+      {
+        "id": 9223372036854775807,
+        "state": "OPEN",
+        "severity": "BLOCKER",
+        "text": "Add regression test",
+        "updatedDate": 1797415320123
+      }
+    ]
+  }
+}

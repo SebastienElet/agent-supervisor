@@ -1,0 +1,17 @@
+{
+  "values": [
+    {
+      "uuid": "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}",
+      "name": "Unit tests",
+      "run_number": 2,
+      "state": {
+        "name": "COMPLETED",
+        "result": {
+          "name": "SUCCESSFUL"
+        }
+      },
+      "started_on": "2026-12-16T11:10:00+00:00",
+      "completed_on": "2026-12-16T11:11:00+00:00"
+    }
+  ]
+}

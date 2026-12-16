@@ -8,8 +8,8 @@ use crate::state::{
 };
 
 use super::{
-    GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, RATE_LIMIT_LOW_CODE,
-    is_rate_limit_skipped,
+    GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, POLL_INTERVAL_CODE,
+    RATE_LIMIT_LOW_CODE, is_rate_limit_skipped,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -127,6 +127,19 @@ impl<'a> PreservationPolicy<'a> {
 /// [`EventId`]s.
 #[must_use]
 pub fn reconcile_snapshot(previous: &DigestSnapshot, current: &AdapterResult) -> ReconciledDigest {
+    if current.partial_errors().iter().any(|error| {
+        error.scope() == &PartialErrorScope::Adapter
+            && error.code().map(crate::state::ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
+    }) {
+        return ReconciledDigest {
+            snapshot: DigestSnapshot {
+                api_consumption: Some(current.api_consumption().clone()),
+                ..previous.clone()
+            },
+            new_events: Vec::new(),
+            skipped: true,
+        };
+    }
     let skipped = is_rate_limit_skipped(current);
     let policy = PreservationPolicy::from_result(current);
 

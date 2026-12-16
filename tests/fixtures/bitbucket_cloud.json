@@ -1,0 +1,106 @@
+{
+  "/repositories/acme/service/pullrequests?state=OPEN&pagelen=100": {
+    "values": [
+      {
+        "id": 42,
+        "title": "Fix billing",
+        "state": "OPEN",
+        "draft": false,
+        "source": {
+          "commit": {
+            "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "author": {
+          "uuid": "{alice}"
+        },
+        "updated_on": "2026-12-16T11:00:00.123456+00:00"
+      }
+    ]
+  },
+  "/repositories/acme/service/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/statuses?pagelen=100": {
+    "values": [
+      {
+        "key": "tests:unit",
+        "state": "SUCCESSFUL",
+        "updated_on": "2026-12-16T11:01:00+00:00",
+        "name": "Unit tests"
+      }
+    ]
+  },
+  "/repositories/acme/service/pullrequests/42/comments?pagelen=100": {
+    "values": [
+      {
+        "id": 9007199254740993,
+        "user": {
+          "uuid": "{bob}"
+        },
+        "created_on": "2026-12-16T10:00:00+00:00",
+        "updated_on": "2026-12-16T10:00:01+00:00",
+        "deleted": false
+      },
+      {
+        "id": 9007199254740994,
+        "user": {
+          "uuid": "{bob}"
+        },
+        "created_on": "2026-12-16T10:01:00Z",
+        "updated_on": "2026-12-16T10:01:00Z",
+        "deleted": false,
+        "parent": {
+          "id": 9007199254740993
+        }
+      }
+    ]
+  },
+  "/repositories/acme/service/pullrequests/42/tasks?pagelen=100": {
+    "values": [
+      {
+        "id": 9223372036854775807,
+        "state": "UNRESOLVED",
+        "content": {
+          "raw": "Add regression test"
+        },
+        "updated_on": "2026-12-16T10:02:00+00:00"
+      }
+    ]
+  },
+  "/repositories/acme/service/pipelines?target.commit.hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&pagelen=100": {
+    "values": [
+      {
+        "uuid": "{11111111-2222-3333-4444-555555555555}",
+        "build_number": 4294967297,
+        "target": {
+          "commit": {
+            "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "state": {
+          "name": "COMPLETED",
+          "result": {
+            "name": "SUCCESSFUL"
+          }
+        },
+        "created_on": "2026-12-16T10:30:00+00:00",
+        "completed_on": "2026-12-16T11:01:00+00:00"
+      }
+    ]
+  },
+  "/repositories/acme/service/pipelines/%7B11111111-2222-3333-4444-555555555555%7D/steps?pagelen=100": {
+    "values": [
+      {
+        "uuid": "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}",
+        "name": "Unit tests",
+        "run_number": 1,
+        "state": {
+          "name": "COMPLETED",
+          "result": {
+            "name": "SUCCESSFUL"
+          }
+        },
+        "started_on": "2026-12-16T10:30:00+00:00",
+        "completed_on": "2026-12-16T11:01:00+00:00"
+      }
+    ]
+  }
+}
