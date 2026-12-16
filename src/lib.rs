@@ -1,3 +1,4 @@
+pub mod budget;
 pub mod claims;
 pub mod digest;
 pub mod herdr;
