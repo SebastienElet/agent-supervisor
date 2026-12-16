@@ -1,0 +1,494 @@
+mod cli;
+mod decision_id;
+mod evaluate;
+mod ports;
+
+use std::{error::Error, fmt};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    digest::{DigestError, DigestSnapshot, is_rate_limit_skipped, reconcile_snapshot},
+    herdr::{HerdrError, SnapshotCounters},
+    route::{Agent, CodexbarRunner, RouteDecision, route_with_runner},
+    state::{
+        AdapterId, AdapterResult, AdapterResultInput, EventId, NonEmptyText, PartialError,
+        PullRequest, SCHEMA_VERSION, Ticket, Timestamp, ValidationError,
+    },
+    store::{
+        DecisionId, DecisionRecord, DecisionStatus, MachineState, RunLockAcquisition, RunMode,
+        StateStore, StoreError,
+    },
+};
+
+pub use cli::{RunArgs, run_cli};
+pub use decision_id::derive_decision_id;
+pub use evaluate::{
+    DegradedScopes, KIND_CI_FAILURE, KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT,
+    KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_UPDATE, ReevaluationOutcome,
+    evaluate_pending_decision,
+};
+pub use ports::{
+    AdapterSource, DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, WakeupBatch,
+    WakeupDispatcher, WakeupOutcome,
+};
+
+#[derive(Debug)]
+pub enum RunError {
+    InvalidConfig {
+        reason: &'static str,
+    },
+    Herdr(HerdrError),
+    Digest(DigestError),
+    Store(StoreError),
+    Validation(ValidationError),
+    AdapterMismatch {
+        expected: AdapterId,
+        found: AdapterId,
+    },
+    ClockRegression {
+        previous: Timestamp,
+        current: Timestamp,
+    },
+    WakeupDispatch {
+        message: String,
+    },
+    InvalidJson {
+        message: String,
+    },
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfig { reason } => write!(f, "invalid run configuration: {reason}"),
+            Self::Herdr(err) => write!(f, "herdr snapshot failed: {err}"),
+            Self::Digest(err) => write!(f, "adapter digest failed: {err}"),
+            Self::Store(err) => write!(f, "state store failed: {err}"),
+            Self::Validation(err) => write!(f, "state validation failed: {err}"),
+            Self::AdapterMismatch { expected, found } => {
+                write!(
+                    f,
+                    "adapter mismatch: expected `{expected}`, found `{found}`"
+                )
+            }
+            Self::ClockRegression { previous, current } => write!(
+                f,
+                "run timestamp `{current}` precedes previous state timestamp `{previous}`"
+            ),
+            Self::WakeupDispatch { message } => write!(f, "wakeup dispatch failed: {message}"),
+            Self::InvalidJson { message } => write!(f, "JSON serialization failed: {message}"),
+        }
+    }
+}
+
+impl Error for RunError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Herdr(err) => Some(err),
+            Self::Digest(err) => Some(err),
+            Self::Store(err) => Some(err),
+            Self::Validation(err) => Some(err),
+            Self::InvalidConfig { .. }
+            | Self::AdapterMismatch { .. }
+            | Self::ClockRegression { .. }
+            | Self::WakeupDispatch { .. }
+            | Self::InvalidJson { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    BaselineInitialized,
+    Evaluated,
+    LockedBusy,
+}
+
+impl RunStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BaselineInitialized => "baseline_initialized",
+            Self::Evaluated => "evaluated",
+            Self::LockedBusy => "locked_busy",
+        }
+    }
+}
+
+impl fmt::Display for RunStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RunCounters {
+    pub events_detected: usize,
+    pub decisions_needed: usize,
+    pub decisions_created: usize,
+    pub decisions_obsoleted: usize,
+    pub decisions_deferred: usize,
+    pub wakeups: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunReport {
+    pub mode: RunMode,
+    pub status: RunStatus,
+    pub evaluated_at: Timestamp,
+    pub state_path: String,
+    pub counters: RunCounters,
+    pub herdr: Option<SnapshotCounters>,
+    pub route: Option<RouteDecision>,
+    pub rate_limit_skipped: bool,
+    pub partial_errors: Vec<PartialError>,
+    pub new_events: Vec<EventId>,
+    pub created_decisions: Vec<DecisionId>,
+    pub obsoleted_decisions: Vec<DecisionId>,
+    pub pending_decisions: Vec<DecisionId>,
+    pub sent_decisions: Vec<DecisionId>,
+}
+
+/// Executes a single deterministic supervisor pass.
+///
+/// Acquires the mode-scoped run lock, reads Herdr, the normalized forge/tracker adapter, and quota
+/// routing, compares against persisted state, re-evaluates `pending` decisions against current
+/// state before any wake-up, archives unjustified decisions as `obsolete`, and atomically persists
+/// state. In [`RunMode::DryRun`], `dispatcher` is never invoked and writes target only the dry-run
+/// store.
+///
+/// # Errors
+/// Returns [`RunError`] on lock/store I/O errors, Herdr or adapter read failures, validation
+/// errors, timestamp regression, or wake-up dispatch failures.
+pub fn run_pass(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapter: &dyn AdapterSource,
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+) -> Result<RunReport, RunError> {
+    let mode = store.mode();
+    let state_path = store.paths().state_file().display().to_string();
+
+    let lock = match store.try_acquire_run_lock().map_err(RunError::Store)? {
+        RunLockAcquisition::Acquired(lock) => lock,
+        RunLockAcquisition::Busy => return Ok(locked_busy_report(mode, now, state_path)),
+    };
+
+    let previous_state = lock.load_state().map_err(RunError::Store)?;
+    if let Some(prev) = &previous_state
+        && now < *prev.updated_at()
+    {
+        return Err(RunError::ClockRegression {
+            previous: prev.updated_at().clone(),
+            current: now,
+        });
+    }
+
+    let herdr_snapshot = herdr.read_snapshot().map_err(RunError::Herdr)?;
+    let expected_adapter = adapter.adapter_id();
+    let previous_consumption = previous_state
+        .as_ref()
+        .and_then(|s| s.adapter(expected_adapter))
+        .map(AdapterResult::api_consumption);
+    let adapter_result = adapter.collect(previous_consumption, now.clone())?;
+    if adapter_result.adapter() != expected_adapter {
+        return Err(RunError::AdapterMismatch {
+            expected: expected_adapter,
+            found: adapter_result.adapter(),
+        });
+    }
+    let route_decision = route_with_runner(codexbar);
+
+    let pass_inputs = PassInputs {
+        mode,
+        now,
+        state_path,
+        herdr_counters: herdr_snapshot.counters(),
+        expected_adapter,
+        adapter_result,
+        route_decision,
+    };
+
+    match previous_state {
+        None => initialize_baseline_pass(lock, pass_inputs),
+        Some(state) => evaluate_diff_pass(lock, state, pass_inputs, dispatcher),
+    }
+}
+
+struct PassInputs {
+    mode: RunMode,
+    now: Timestamp,
+    state_path: String,
+    herdr_counters: SnapshotCounters,
+    expected_adapter: AdapterId,
+    adapter_result: AdapterResult,
+    route_decision: RouteDecision,
+}
+
+const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -> RunReport {
+    RunReport {
+        mode,
+        status: RunStatus::LockedBusy,
+        evaluated_at: now,
+        state_path,
+        counters: RunCounters {
+            events_detected: 0,
+            decisions_needed: 0,
+            decisions_created: 0,
+            decisions_obsoleted: 0,
+            decisions_deferred: 0,
+            wakeups: 0,
+        },
+        herdr: None,
+        route: None,
+        rate_limit_skipped: false,
+        partial_errors: Vec::new(),
+        new_events: Vec::new(),
+        created_decisions: Vec::new(),
+        obsoleted_decisions: Vec::new(),
+        pending_decisions: Vec::new(),
+        sent_decisions: Vec::new(),
+    }
+}
+
+fn initialize_baseline_pass(
+    lock: crate::store::RunLock,
+    inputs: PassInputs,
+) -> Result<RunReport, RunError> {
+    let rate_limit_skipped = is_rate_limit_skipped(&inputs.adapter_result);
+    let partial_errors = inputs.adapter_result.partial_errors().to_vec();
+    let mut baseline = MachineState::empty(inputs.mode, inputs.now.clone());
+    let stored_adapter = build_reconciled_adapter(
+        &inputs.adapter_result,
+        inputs.adapter_result.pull_requests().to_vec(),
+        inputs.adapter_result.tickets().to_vec(),
+    )?;
+    baseline.upsert_adapter(stored_adapter);
+    lock.save_state(&baseline).map_err(RunError::Store)?;
+    lock.release().map_err(RunError::Store)?;
+    Ok(RunReport {
+        mode: inputs.mode,
+        status: RunStatus::BaselineInitialized,
+        evaluated_at: inputs.now,
+        state_path: inputs.state_path,
+        counters: RunCounters::default(),
+        herdr: Some(inputs.herdr_counters),
+        route: Some(inputs.route_decision),
+        rate_limit_skipped,
+        partial_errors,
+        new_events: Vec::new(),
+        created_decisions: Vec::new(),
+        obsoleted_decisions: Vec::new(),
+        pending_decisions: Vec::new(),
+        sent_decisions: Vec::new(),
+    })
+}
+
+fn evaluate_diff_pass(
+    lock: crate::store::RunLock,
+    mut state: MachineState,
+    inputs: PassInputs,
+    dispatcher: &dyn WakeupDispatcher,
+) -> Result<RunReport, RunError> {
+    let rate_limit_skipped = is_rate_limit_skipped(&inputs.adapter_result);
+    let partial_errors = inputs.adapter_result.partial_errors().to_vec();
+    state
+        .set_updated_at(inputs.now.clone())
+        .map_err(RunError::Store)?;
+    let degraded = DegradedScopes::from_adapter_result(&inputs.adapter_result);
+
+    let new_events =
+        reconcile_into_state(&mut state, inputs.expected_adapter, &inputs.adapter_result)?;
+
+    let obsoleted_decisions =
+        reevaluate_existing_pending(&mut state, inputs.expected_adapter, &degraded, &inputs.now)?;
+
+    let candidates = evaluate::derive_new_decisions(
+        &new_events,
+        state.adapters(),
+        inputs.expected_adapter,
+        &degraded,
+        &inputs.now,
+    )
+    .map_err(RunError::Store)?;
+
+    let mut created_decisions = Vec::new();
+    for candidate in candidates {
+        if state.find_decision(candidate.id()).is_none() {
+            let id = candidate.id().clone();
+            state
+                .insert_pending_decision(candidate)
+                .map_err(RunError::Store)?;
+            created_decisions.push(id);
+        }
+    }
+
+    let (justified_pending, deferred_count) =
+        classify_pending_decisions(&state, inputs.expected_adapter, &degraded);
+
+    let mut counters = RunCounters {
+        events_detected: new_events.len(),
+        decisions_needed: justified_pending.len(),
+        decisions_created: created_decisions.len(),
+        decisions_obsoleted: obsoleted_decisions.len(),
+        decisions_deferred: deferred_count,
+        wakeups: 0,
+    };
+
+    lock.save_state(&state).map_err(RunError::Store)?;
+
+    let mut sent_decisions = Vec::new();
+    if inputs.mode == RunMode::Live
+        && !justified_pending.is_empty()
+        && inputs.route_decision.agent != Agent::None
+    {
+        let batch = WakeupBatch {
+            evaluated_at: inputs.now.clone(),
+            route: inputs.route_decision.clone(),
+            decisions: justified_pending.clone(),
+        };
+        match dispatcher.dispatch(&batch)? {
+            WakeupOutcome::Sent => {
+                for decision in &justified_pending {
+                    state
+                        .mark_decision_sent(decision.id(), inputs.now.clone())
+                        .map_err(RunError::Store)?;
+                    sent_decisions.push(decision.id().clone());
+                }
+                counters.wakeups = 1;
+                lock.save_state(&state).map_err(RunError::Store)?;
+            }
+            WakeupOutcome::Skipped => {}
+        }
+    }
+
+    let pending_decisions = state
+        .decisions()
+        .iter()
+        .filter(|d| d.status() == DecisionStatus::Pending)
+        .map(|d| d.id().clone())
+        .collect();
+
+    lock.release().map_err(RunError::Store)?;
+
+    Ok(RunReport {
+        mode: inputs.mode,
+        status: RunStatus::Evaluated,
+        evaluated_at: inputs.now,
+        state_path: inputs.state_path,
+        counters,
+        herdr: Some(inputs.herdr_counters),
+        route: Some(inputs.route_decision),
+        rate_limit_skipped,
+        partial_errors,
+        new_events,
+        created_decisions,
+        obsoleted_decisions,
+        pending_decisions,
+        sent_decisions,
+    })
+}
+
+fn reconcile_into_state(
+    state: &mut MachineState,
+    expected_adapter: AdapterId,
+    adapter_result: &AdapterResult,
+) -> Result<Vec<EventId>, RunError> {
+    if let Some(prev_adapter) = state.adapter(expected_adapter) {
+        let previous_snapshot = DigestSnapshot {
+            pull_requests: prev_adapter.pull_requests().to_vec(),
+            tickets: prev_adapter.tickets().to_vec(),
+            api_consumption: Some(prev_adapter.api_consumption().clone()),
+        };
+        let reconciled = reconcile_snapshot(&previous_snapshot, adapter_result);
+        let stored_adapter = build_reconciled_adapter(
+            adapter_result,
+            reconciled.snapshot.pull_requests,
+            reconciled.snapshot.tickets,
+        )?;
+        state.upsert_adapter(stored_adapter);
+        Ok(reconciled.new_events)
+    } else {
+        let stored_adapter = build_reconciled_adapter(
+            adapter_result,
+            adapter_result.pull_requests().to_vec(),
+            adapter_result.tickets().to_vec(),
+        )?;
+        state.upsert_adapter(stored_adapter);
+        Ok(Vec::new())
+    }
+}
+
+fn build_reconciled_adapter(
+    source: &AdapterResult,
+    pull_requests: Vec<PullRequest>,
+    tickets: Vec<Ticket>,
+) -> Result<AdapterResult, RunError> {
+    AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: source.adapter(),
+        collected_at: source.collected_at().clone(),
+        api_consumption: source.api_consumption().clone(),
+        pull_requests,
+        tickets,
+        partial_errors: Vec::new(),
+    })
+    .map_err(RunError::Validation)
+}
+
+fn reevaluate_existing_pending(
+    state: &mut MachineState,
+    refreshed_adapter: AdapterId,
+    degraded: &DegradedScopes,
+    now: &Timestamp,
+) -> Result<Vec<DecisionId>, RunError> {
+    let to_obsolete: Vec<(DecisionId, String)> = state
+        .decisions()
+        .iter()
+        .filter(|d| d.status() == DecisionStatus::Pending)
+        .filter_map(|decision| {
+            match evaluate_pending_decision(decision, refreshed_adapter, degraded, state.adapters())
+            {
+                ReevaluationOutcome::Obsolete { reason } => Some((decision.id().clone(), reason)),
+                ReevaluationOutcome::Justified | ReevaluationOutcome::DeferredDegraded => None,
+            }
+        })
+        .collect();
+
+    let mut obsoleted_ids = Vec::with_capacity(to_obsolete.len());
+    for (id, reason_raw) in to_obsolete {
+        let reason = NonEmptyText::parse(reason_raw).map_err(RunError::Validation)?;
+        state
+            .mark_decision_obsolete(&id, now.clone(), reason)
+            .map_err(RunError::Store)?;
+        obsoleted_ids.push(id);
+    }
+    Ok(obsoleted_ids)
+}
+
+fn classify_pending_decisions(
+    state: &MachineState,
+    refreshed_adapter: AdapterId,
+    degraded: &DegradedScopes,
+) -> (Vec<DecisionRecord>, usize) {
+    let mut justified = Vec::new();
+    let mut deferred: usize = 0;
+
+    for decision in state
+        .decisions()
+        .iter()
+        .filter(|d| d.status() == DecisionStatus::Pending)
+    {
+        match evaluate_pending_decision(decision, refreshed_adapter, degraded, state.adapters()) {
+            ReevaluationOutcome::Justified => justified.push(decision.clone()),
+            ReevaluationOutcome::DeferredDegraded => deferred = deferred.saturating_add(1),
+            ReevaluationOutcome::Obsolete { .. } => {}
+        }
+    }
+
+    (justified, deferred)
+}

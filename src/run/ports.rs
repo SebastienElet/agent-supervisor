@@ -1,0 +1,102 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    digest::{DigestConfig, GraphqlTransport, digest_github},
+    herdr::{HerdrError, HerdrSnapshot, HerdrSnapshotReader},
+    route::RouteDecision,
+    state::{AdapterId, AdapterResult, ApiConsumption, Timestamp},
+    store::DecisionRecord,
+};
+
+use super::RunError;
+
+pub trait HerdrSource {
+    /// Reads a validated read-only Herdr snapshot.
+    ///
+    /// # Errors
+    /// Returns [`HerdrError`] if execution or snapshot validation fails.
+    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError>;
+}
+
+impl HerdrSource for HerdrSnapshotReader {
+    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
+        Self::read_snapshot(self)
+    }
+}
+
+pub trait AdapterSource {
+    fn adapter_id(&self) -> AdapterId;
+
+    /// Collects a normalized [`AdapterResult`] for this pass.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if adapter execution, transport, or validation fails.
+    fn collect(
+        &self,
+        previous_consumption: Option<&ApiConsumption>,
+        collected_at: Timestamp,
+    ) -> Result<AdapterResult, RunError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct GithubAdapterSource<T: GraphqlTransport> {
+    config: DigestConfig,
+    transport: T,
+}
+
+impl<T: GraphqlTransport> GithubAdapterSource<T> {
+    #[must_use]
+    pub const fn new(config: DigestConfig, transport: T) -> Self {
+        Self { config, transport }
+    }
+}
+
+impl<T: GraphqlTransport> AdapterSource for GithubAdapterSource<T> {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Github
+    }
+
+    fn collect(
+        &self,
+        previous_consumption: Option<&ApiConsumption>,
+        collected_at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        digest_github(
+            &self.config,
+            previous_consumption,
+            collected_at,
+            &self.transport,
+        )
+        .map_err(RunError::Digest)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WakeupBatch {
+    pub evaluated_at: Timestamp,
+    pub route: RouteDecision,
+    pub decisions: Vec<DecisionRecord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeupOutcome {
+    Sent,
+    Skipped,
+}
+
+pub trait WakeupDispatcher {
+    /// Dispatches a grouped wake-up carrying all justified `pending` decisions.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if delivery fails.
+    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError>;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DisabledWakeupDispatcher;
+
+impl WakeupDispatcher for DisabledWakeupDispatcher {
+    fn dispatch(&self, _batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+        Ok(WakeupOutcome::Skipped)
+    }
+}

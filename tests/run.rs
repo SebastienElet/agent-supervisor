@@ -1,0 +1,1424 @@
+use std::{
+    collections::HashMap,
+    env,
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+};
+
+use agent_supervisor::{
+    digest::{
+        DigestConfig, DigestError, GRAPHQL_PARTIAL_CODE, GithubRepo, GraphqlRequest,
+        GraphqlTransport, RawGraphqlResponse,
+    },
+    herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
+    route::{Agent, CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
+    run::{
+        AdapterSource, DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, KIND_CI_FAILURE,
+        KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT, KIND_PR_TASK,
+        KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_UPDATE, RunError, RunReport, RunStatus,
+        WakeupBatch, WakeupDispatcher, WakeupOutcome, run_pass,
+    },
+    state::{
+        ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
+        CiStatus, Comment, CommentThread, CommitSha, ConsumptionUnit, ErrorCode, ExternalId, Forge,
+        NonEmptyText, PartialError, PartialErrorScope, PullRequest, PullRequestInput,
+        PullRequestNumber, PullRequestState, PullRequestTask, RepositoryId, Review, ReviewDecision,
+        SCHEMA_VERSION, TaskState, ThreadStatus, Ticket, TicketInput, TicketKey, TicketState,
+        Timestamp, Tracker,
+    },
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, RunLockAcquisition, RunMode,
+        StateStore,
+    },
+};
+
+const HERDR_MIXED_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_mixed_statuses.json");
+const GITHUB_COMPLETE_FIXTURE: &str = include_str!("fixtures/github_graphql_complete.json");
+const CODEX_USAGE_OK: &str = include_str!("fixtures/codexbar/codex_usage_ok.json");
+const CODEX_GUARD_OK: &str = include_str!("fixtures/codexbar/codex_guard_ok.json");
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!(
+            "agent-supervisor-run-{prefix}-{}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct StaticHerdr {
+    snapshot: Result<HerdrSnapshot, String>,
+}
+
+impl StaticHerdr {
+    fn ok() -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            snapshot: Ok(parse_snapshot_str(HERDR_MIXED_FIXTURE)?),
+        })
+    }
+
+    fn failing(message: &str) -> Self {
+        Self {
+            snapshot: Err(message.to_owned()),
+        }
+    }
+}
+
+impl HerdrSource for StaticHerdr {
+    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
+        match &self.snapshot {
+            Ok(snapshot) => Ok(snapshot.clone()),
+            Err(message) => Err(HerdrError::CommandFailed {
+                status_code: Some(1),
+                stderr: message.clone(),
+            }),
+        }
+    }
+}
+
+struct StubCodexbar {
+    usage: HashMap<Provider, Result<CommandOutput, RunnerError>>,
+    guard: HashMap<(Provider, GuardWindow), Result<CommandOutput, RunnerError>>,
+}
+
+impl StubCodexbar {
+    fn codex_eligible() -> Self {
+        let mut usage = HashMap::new();
+        usage.insert(
+            Provider::Codex,
+            Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: CODEX_USAGE_OK.to_owned(),
+                stderr: String::new(),
+            }),
+        );
+        let mut guard = HashMap::new();
+        guard.insert(
+            (Provider::Codex, GuardWindow::Weekly),
+            Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: CODEX_GUARD_OK.to_owned(),
+                stderr: String::new(),
+            }),
+        );
+        Self { usage, guard }
+    }
+
+    fn all_unavailable() -> Self {
+        Self {
+            usage: HashMap::new(),
+            guard: HashMap::new(),
+        }
+    }
+}
+
+impl CodexbarRunner for StubCodexbar {
+    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
+        self.usage
+            .get(&provider)
+            .cloned()
+            .unwrap_or_else(|| Err(RunnerError::SpawnFailed("codexbar unavailable".to_owned())))
+    }
+
+    fn run_guard(
+        &self,
+        provider: Provider,
+        window: GuardWindow,
+    ) -> Result<CommandOutput, RunnerError> {
+        self.guard
+            .get(&(provider, window))
+            .cloned()
+            .unwrap_or_else(|| Err(RunnerError::SpawnFailed("codexbar unavailable".to_owned())))
+    }
+}
+
+struct StubAdapter {
+    adapter: AdapterId,
+    result: Result<AdapterResult, String>,
+}
+
+impl StubAdapter {
+    const fn ok(result: AdapterResult) -> Self {
+        Self {
+            adapter: result.adapter(),
+            result: Ok(result),
+        }
+    }
+
+    fn failing(adapter: AdapterId, message: &str) -> Self {
+        Self {
+            adapter,
+            result: Err(message.to_owned()),
+        }
+    }
+}
+
+impl AdapterSource for StubAdapter {
+    fn adapter_id(&self) -> AdapterId {
+        self.adapter
+    }
+
+    fn collect(
+        &self,
+        _previous_consumption: Option<&ApiConsumption>,
+        _collected_at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        match &self.result {
+            Ok(result) => Ok(result.clone()),
+            Err(message) => Err(RunError::Digest(DigestError::CommandFailed {
+                exit_code: Some(1),
+                stderr: message.clone(),
+            })),
+        }
+    }
+}
+
+struct RecordingDispatcher {
+    outcome: Result<WakeupOutcome, String>,
+    batches: Mutex<Vec<WakeupBatch>>,
+}
+
+impl RecordingDispatcher {
+    const fn accepting() -> Self {
+        Self {
+            outcome: Ok(WakeupOutcome::Sent),
+            batches: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn failing(message: &str) -> Self {
+        Self {
+            outcome: Err(message.to_owned()),
+            batches: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn batches(&self) -> Vec<WakeupBatch> {
+        self.batches
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl WakeupDispatcher for RecordingDispatcher {
+    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+        if let Ok(mut guard) = self.batches.lock() {
+            guard.push(batch.clone());
+        }
+        match &self.outcome {
+            Ok(outcome) => Ok(*outcome),
+            Err(message) => Err(RunError::WakeupDispatch {
+                message: message.clone(),
+            }),
+        }
+    }
+}
+
+struct CountingTransport {
+    calls: Arc<AtomicUsize>,
+    body: String,
+}
+
+impl CountingTransport {
+    const fn new(calls: Arc<AtomicUsize>, body: String) -> Self {
+        Self { calls, body }
+    }
+}
+
+impl GraphqlTransport for CountingTransport {
+    fn execute(&self, _request: &GraphqlRequest) -> Result<RawGraphqlResponse, DigestError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(RawGraphqlResponse {
+            status_code: 200,
+            body: self.body.clone(),
+        })
+    }
+}
+
+struct PrBuilder {
+    number: u64,
+    head: char,
+    is_draft: bool,
+    updated_at: String,
+    ci_runs: Vec<CiRun>,
+    reviews: Vec<Review>,
+    comments: Vec<Comment>,
+    threads: Vec<CommentThread>,
+    tasks: Vec<PullRequestTask>,
+}
+
+impl PrBuilder {
+    fn open(number: u64, head: char, updated_at: &str) -> Self {
+        Self {
+            number,
+            head,
+            is_draft: false,
+            updated_at: updated_at.to_owned(),
+            ci_runs: Vec::new(),
+            reviews: Vec::new(),
+            comments: Vec::new(),
+            threads: Vec::new(),
+            tasks: Vec::new(),
+        }
+    }
+
+    const fn draft(mut self, is_draft: bool) -> Self {
+        self.is_draft = is_draft;
+        self
+    }
+
+    fn ci(mut self, run: CiRun) -> Self {
+        self.ci_runs.push(run);
+        self
+    }
+
+    fn review(mut self, review: Review) -> Self {
+        self.reviews.push(review);
+        self
+    }
+
+    fn comment(mut self, comment: Comment) -> Self {
+        self.comments.push(comment);
+        self
+    }
+
+    fn thread(mut self, thread: CommentThread) -> Self {
+        self.threads.push(thread);
+        self
+    }
+
+    fn task(mut self, task: PullRequestTask) -> Self {
+        self.tasks.push(task);
+        self
+    }
+
+    fn build(self) -> Result<PullRequest, Box<dyn Error>> {
+        Ok(PullRequest::new(PullRequestInput {
+            forge: Forge::Github,
+            repository: RepositoryId::parse("acme/service")?,
+            number: PullRequestNumber::new(self.number)?,
+            title: NonEmptyText::parse(format!("PR #{}", self.number))?,
+            state: PullRequestState::Open,
+            is_draft: self.is_draft,
+            head_sha: CommitSha::parse(std::iter::repeat_n(self.head, 40).collect::<String>())?,
+            author: ActorId::parse("seb")?,
+            updated_at: ts(&self.updated_at)?,
+            ci_runs: self.ci_runs,
+            reviews: self.reviews,
+            comments: self.comments,
+            threads: self.threads,
+            tasks: self.tasks,
+        })?)
+    }
+}
+
+fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
+    Ok(Timestamp::parse(raw)?)
+}
+
+fn consumption(remaining: u64, reset_at: &str) -> Result<ApiConsumption, Box<dyn Error>> {
+    Ok(ApiConsumption::new(
+        ConsumptionUnit::Points,
+        25,
+        Some(remaining),
+        Some(5000),
+        Some(ts(reset_at)?),
+    )?)
+}
+
+fn adapter_result(
+    collected_at: &str,
+    pull_requests: Vec<PullRequest>,
+    tickets: Vec<Ticket>,
+    partial_errors: Vec<PartialError>,
+) -> Result<AdapterResult, Box<dyn Error>> {
+    Ok(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Github,
+        collected_at: ts(collected_at)?,
+        api_consumption: consumption(4800, "2026-12-15T15:00:00Z")?,
+        pull_requests,
+        tickets,
+        partial_errors,
+    })?)
+}
+
+fn ci_run(
+    id: &str,
+    name: &str,
+    attempt: u32,
+    status: CiStatus,
+    conclusion: Option<CiConclusion>,
+    updated_at: &str,
+) -> Result<CiRun, Box<dyn Error>> {
+    Ok(CiRun::new(
+        ExternalId::parse(id)?,
+        NonEmptyText::parse(name)?,
+        attempt,
+        status,
+        conclusion,
+        Some(ts(updated_at)?),
+    )?)
+}
+
+fn comment(id: &str, author: &str, at: &str) -> Result<Comment, Box<dyn Error>> {
+    let stamp = ts(at)?;
+    Ok(Comment::new(
+        ExternalId::parse(id)?,
+        ActorId::parse(author)?,
+        stamp.clone(),
+        stamp,
+    )?)
+}
+
+fn review(
+    id: &str,
+    author: &str,
+    decision: ReviewDecision,
+    at: &str,
+) -> Result<Review, Box<dyn Error>> {
+    Ok(Review::new(
+        ExternalId::parse(id)?,
+        ActorId::parse(author)?,
+        decision,
+        Some(ts(at)?),
+    )?)
+}
+
+fn task(id: &str, state: TaskState, at: &str) -> Result<PullRequestTask, Box<dyn Error>> {
+    Ok(PullRequestTask::new(
+        ExternalId::parse(id)?,
+        state,
+        NonEmptyText::parse(format!("Task {id}"))?,
+        Some(ts(at)?),
+    ))
+}
+
+fn ticket(id: &str, state: &str, at: &str) -> Result<Ticket, Box<dyn Error>> {
+    Ok(Ticket::new(TicketInput {
+        tracker: Tracker::GithubIssues,
+        id: ExternalId::parse(id)?,
+        key: TicketKey::parse(format!("acme/service#{id}"))?,
+        title: NonEmptyText::parse(format!("Issue {id}"))?,
+        state: TicketState::parse(state)?,
+        updated_at: ts(at)?,
+        coordinator: None,
+        comments: Vec::new(),
+    })?)
+}
+
+fn ci_running(id: &str, name: &str, attempt: u32, at: &str) -> Result<CiRun, Box<dyn Error>> {
+    ci_run(id, name, attempt, CiStatus::InProgress, None, at)
+}
+
+fn ci_done(
+    id: &str,
+    name: &str,
+    attempt: u32,
+    conclusion: CiConclusion,
+    at: &str,
+) -> Result<CiRun, Box<dyn Error>> {
+    ci_run(id, name, attempt, CiStatus::Completed, Some(conclusion), at)
+}
+
+fn run_with_result(
+    store: &StateStore,
+    at: &str,
+    result: AdapterResult,
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+) -> Result<RunReport, Box<dyn Error>> {
+    let herdr = StaticHerdr::ok()?;
+    Ok(run_pass(
+        store,
+        ts(at)?,
+        &herdr,
+        &StubAdapter::ok(result),
+        codexbar,
+        dispatcher,
+    )?)
+}
+
+fn write_executable(path: &Path, contents: &str) -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::write(path, contents)?;
+    let mut perms = fs::metadata(path)?.permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms)?;
+    Ok(())
+}
+
+fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf, String), Box<dyn Error>> {
+    let bin_dir = root.join("bin");
+    let state_root = root.join("state");
+    fs::create_dir_all(&bin_dir)?;
+
+    let herdr_log = root.join("herdr.log");
+    let gh_fixture_file = root.join("gh_body.json");
+    let codex_usage_file = root.join("codex_usage.json");
+    let codex_guard_file = root.join("codex_guard.json");
+    let herdr_fixture_file = root.join("herdr_snapshot.json");
+
+    fs::write(&herdr_fixture_file, HERDR_MIXED_FIXTURE)?;
+    fs::write(&gh_fixture_file, GITHUB_COMPLETE_FIXTURE)?;
+    fs::write(&codex_usage_file, CODEX_USAGE_OK)?;
+    fs::write(&codex_guard_file, CODEX_GUARD_OK)?;
+
+    write_executable(
+        &bin_dir.join("herdr"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncat '{}'\n",
+            herdr_log.display(),
+            herdr_fixture_file.display()
+        ),
+    )?;
+    write_executable(
+        &bin_dir.join("gh"),
+        &format!(
+            "#!/bin/sh\ncat > /dev/null\nprintf 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n'\ncat '{}'\n",
+            gh_fixture_file.display()
+        ),
+    )?;
+    write_executable(
+        &bin_dir.join("codexbar"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then\n  cat '{}'\n  exit 0\nfi\nif [ \"$1\" = \"guard\" ]; then\n  cat '{}'\n  exit 0\nfi\nexit 1\n",
+            codex_usage_file.display(),
+            codex_guard_file.display()
+        ),
+    )?;
+
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.display(),
+        env::var("PATH").unwrap_or_default()
+    );
+    Ok((state_root, herdr_log, gh_fixture_file, path_env))
+}
+
+#[test]
+fn dry_run_distinguishes_events_decisions_and_wakeups_and_writes_only_dry_run_state()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("dry-run-isolation")?;
+    let dry_store = StateStore::new(tmp.path(), RunMode::DryRun);
+    let live_store = StateStore::new(tmp.path(), RunMode::Live);
+    let codexbar = StubCodexbar::codex_eligible();
+    let dispatcher = RecordingDispatcher::accepting();
+
+    let pr_t0 = PrBuilder::open(42, 'a', "2026-12-15T14:00:00Z")
+        .ci(ci_running("ci-main", "ci", 1, "2026-12-15T14:00:00Z")?)
+        .build()?;
+    let pass1 = run_with_result(
+        &dry_store,
+        "2026-12-15T14:00:00Z",
+        adapter_result("2026-12-15T14:00:00Z", vec![pr_t0], Vec::new(), Vec::new())?,
+        &codexbar,
+        &dispatcher,
+    )?;
+
+    assert_eq!(pass1.mode, RunMode::DryRun);
+    assert_eq!(pass1.status, RunStatus::BaselineInitialized);
+    assert_eq!(pass1.counters.events_detected, 0);
+    assert_eq!(pass1.counters.decisions_needed, 0);
+    assert_eq!(pass1.counters.wakeups, 0);
+    assert!(dry_store.paths().state_file().exists());
+    assert!(!live_store.paths().state_file().exists());
+
+    let pr_t1 = PrBuilder::open(42, 'b', "2026-12-15T14:02:00Z")
+        .ci(ci_done(
+            "ci-main",
+            "ci",
+            1,
+            CiConclusion::Failure,
+            "2026-12-15T14:02:00Z",
+        )?)
+        .ci(ci_done(
+            "ci-docs",
+            "docs",
+            1,
+            CiConclusion::Skipped,
+            "2026-12-15T14:02:00Z",
+        )?)
+        .thread(CommentThread::new(
+            ExternalId::parse("thread-1")?,
+            ThreadStatus::Unresolved,
+            false,
+            vec![
+                comment("c-1", "alice", "2026-12-15T14:01:00Z")?,
+                comment("c-2", "bob", "2026-12-15T14:01:30Z")?,
+            ],
+        )?)
+        .build()?;
+
+    let pass2 = run_with_result(
+        &dry_store,
+        "2026-12-15T14:02:00Z",
+        adapter_result("2026-12-15T14:02:00Z", vec![pr_t1], Vec::new(), Vec::new())?,
+        &codexbar,
+        &dispatcher,
+    )?;
+
+    assert_eq!(pass2.status, RunStatus::Evaluated);
+    assert_eq!(pass2.counters.events_detected, 5);
+    assert_eq!(pass2.counters.decisions_created, 2);
+    assert_eq!(pass2.counters.decisions_needed, 2);
+    assert_eq!(pass2.counters.wakeups, 0);
+    assert!(dispatcher.batches().is_empty());
+    assert!(!live_store.paths().state_file().exists());
+    assert!(!live_store.paths().lock_file().exists());
+    assert!(!live_store.paths().claims_dir().exists());
+    assert!(!live_store.paths().handled_dir().exists());
+    assert!(!dry_store.paths().claims_dir().exists());
+    assert!(!dry_store.paths().handled_dir().exists());
+
+    let persisted = dry_store.load_state()?.ok_or("expected dry-run state")?;
+    let kinds: Vec<&str> = persisted
+        .decisions()
+        .iter()
+        .map(|d| d.kind().as_str())
+        .collect();
+    assert_eq!(persisted.mode(), RunMode::DryRun);
+    assert_eq!(kinds.len(), 2);
+    assert!(kinds.contains(&KIND_CI_FAILURE));
+    assert!(kinds.contains(&KIND_PR_COMMENT));
+    Ok(())
+}
+
+#[test]
+fn dry_run_leaves_existing_live_state_untouched() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("dry-run-preserves-live")?;
+    let live_store = StateStore::new(tmp.path(), RunMode::Live);
+    let dry_store = StateStore::new(tmp.path(), RunMode::DryRun);
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::codex_eligible();
+    let dispatcher = DisabledWakeupDispatcher;
+
+    let pr = PrBuilder::open(9, 'a', "2026-12-15T14:00:00Z").build()?;
+    let snap = adapter_result("2026-12-15T14:00:00Z", vec![pr], Vec::new(), Vec::new())?;
+    let _ = run_pass(
+        &live_store,
+        ts("2026-12-15T14:00:00Z")?,
+        &herdr,
+        &StubAdapter::ok(snap.clone()),
+        &codexbar,
+        &dispatcher,
+    )?;
+    let live_bytes_before = fs::read(live_store.paths().state_file())?;
+
+    let _ = run_pass(
+        &dry_store,
+        ts("2026-12-15T14:01:00Z")?,
+        &herdr,
+        &StubAdapter::ok(snap),
+        &codexbar,
+        &dispatcher,
+    )?;
+
+    assert_eq!(
+        fs::read(live_store.paths().state_file())?,
+        live_bytes_before
+    );
+    assert!(dry_store.paths().state_file().exists());
+    Ok(())
+}
+
+fn reevaluation_snapshots() -> Result<[AdapterResult; 3], Box<dyn Error>> {
+    let s0 = adapter_result(
+        "2026-12-15T14:00:00Z",
+        vec![
+            PrBuilder::open(42, 'a', "2026-12-15T14:00:00Z")
+                .ci(ci_running("ci-main", "ci", 1, "2026-12-15T14:00:00Z")?)
+                .build()?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    let s1 = adapter_result(
+        "2026-12-15T14:02:00Z",
+        vec![
+            PrBuilder::open(42, 'a', "2026-12-15T14:02:00Z")
+                .ci(ci_done(
+                    "ci-main",
+                    "ci",
+                    1,
+                    CiConclusion::Failure,
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .review(review(
+                    "rev-1",
+                    "alice",
+                    ReviewDecision::ChangesRequested,
+                    "2026-12-15T14:01:00Z",
+                )?)
+                .thread(CommentThread::new(
+                    ExternalId::parse("thread-1")?,
+                    ThreadStatus::Unresolved,
+                    false,
+                    vec![comment("c-1", "alice", "2026-12-15T14:01:10Z")?],
+                )?)
+                .task(task("task-1", TaskState::Open, "2026-12-15T14:01:20Z")?)
+                .build()?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    let s2 = adapter_result(
+        "2026-12-15T14:05:00Z",
+        vec![
+            PrBuilder::open(42, 'a', "2026-12-15T14:05:00Z")
+                .ci(ci_done(
+                    "ci-main",
+                    "ci",
+                    1,
+                    CiConclusion::Failure,
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .ci(ci_done(
+                    "ci-main",
+                    "ci",
+                    2,
+                    CiConclusion::Success,
+                    "2026-12-15T14:04:30Z",
+                )?)
+                .review(review(
+                    "rev-1",
+                    "alice",
+                    ReviewDecision::ChangesRequested,
+                    "2026-12-15T14:01:00Z",
+                )?)
+                .review(review(
+                    "rev-2",
+                    "alice",
+                    ReviewDecision::Approved,
+                    "2026-12-15T14:04:40Z",
+                )?)
+                .comment(comment("c-top", "bob", "2026-12-15T14:04:50Z")?)
+                .thread(CommentThread::new(
+                    ExternalId::parse("thread-1")?,
+                    ThreadStatus::Resolved,
+                    false,
+                    vec![comment("c-1", "alice", "2026-12-15T14:01:10Z")?],
+                )?)
+                .task(task("task-1", TaskState::Resolved, "2026-12-15T14:04:00Z")?)
+                .build()?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    Ok([s0, s1, s2])
+}
+
+#[test]
+fn pending_decisions_are_reevaluated_before_send_and_obsoleted_when_unjustified()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("reevaluate-before-send")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let dispatcher = RecordingDispatcher::accepting();
+    let [s0, s1, s2] = reevaluation_snapshots()?;
+
+    let _ = run_with_result(
+        &store,
+        "2026-12-15T14:00:00Z",
+        s0,
+        &StubCodexbar::all_unavailable(),
+        &dispatcher,
+    )?;
+    let pass2 = run_with_result(
+        &store,
+        "2026-12-15T14:02:00Z",
+        s1,
+        &StubCodexbar::all_unavailable(),
+        &dispatcher,
+    )?;
+    assert_eq!(pass2.counters.events_detected, 4);
+    assert_eq!(pass2.counters.decisions_created, 4);
+    assert_eq!(pass2.counters.wakeups, 0);
+    assert!(dispatcher.batches().is_empty());
+    let old_pending_ids = pass2.pending_decisions;
+
+    let pass3 = run_with_result(
+        &store,
+        "2026-12-15T14:05:00Z",
+        s2,
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(pass3.counters.events_detected, 4);
+    assert_eq!(pass3.counters.decisions_obsoleted, 4);
+    assert_eq!(pass3.counters.decisions_created, 3);
+    assert_eq!(pass3.counters.decisions_needed, 3);
+    assert_eq!(pass3.counters.wakeups, 1);
+
+    let batches = dispatcher.batches();
+    let sent_batch = batches.first().ok_or("expected one wakeup batch")?;
+    assert_eq!(batches.len(), 1);
+    assert_eq!(sent_batch.route.agent, Agent::Codex);
+    let sent_kinds: Vec<&str> = sent_batch
+        .decisions
+        .iter()
+        .map(|d| d.kind().as_str())
+        .collect();
+    assert_eq!(sent_kinds.len(), 3);
+    assert!(sent_kinds.contains(&KIND_CI_PASSED));
+    assert!(sent_kinds.contains(&KIND_PR_APPROVED));
+    assert!(sent_kinds.contains(&KIND_PR_COMMENT));
+    for obsolete_id in &old_pending_ids {
+        assert!(!sent_batch.decisions.iter().any(|d| d.id() == obsolete_id));
+    }
+
+    let persisted = store.load_state()?.ok_or("expected state.json")?;
+    let obsolete_kinds: Vec<&str> = persisted
+        .history()
+        .iter()
+        .map(|d| d.kind().as_str())
+        .collect();
+    assert_eq!(obsolete_kinds.len(), 4);
+    assert!(obsolete_kinds.contains(&KIND_CI_FAILURE));
+    assert!(obsolete_kinds.contains(&KIND_REVIEW_CHANGES_REQUESTED));
+    assert!(obsolete_kinds.contains(&KIND_PR_COMMENT));
+    assert!(obsolete_kinds.contains(&KIND_PR_TASK));
+    assert!(
+        persisted
+            .history()
+            .iter()
+            .all(|d| d.status() == DecisionStatus::Obsolete)
+    );
+    Ok(())
+}
+
+fn draft_and_ticket_snapshots() -> Result<[AdapterResult; 3], Box<dyn Error>> {
+    let s0 = adapter_result(
+        "2026-12-15T14:00:00Z",
+        vec![
+            PrBuilder::open(7, 'a', "2026-12-15T14:00:00Z")
+                .ci(ci_running("ci-1", "build", 1, "2026-12-15T14:00:00Z")?)
+                .build()?,
+        ],
+        vec![ticket("10", "open", "2026-12-15T13:50:00Z")?],
+        Vec::new(),
+    )?;
+    let s1 = adapter_result(
+        "2026-12-15T14:02:00Z",
+        vec![
+            PrBuilder::open(7, 'a', "2026-12-15T14:02:00Z")
+                .ci(ci_done(
+                    "ci-1",
+                    "build",
+                    1,
+                    CiConclusion::Success,
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .review(review(
+                    "rev-app",
+                    "bob",
+                    ReviewDecision::Approved,
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .build()?,
+        ],
+        vec![ticket("10", "open", "2026-12-15T14:01:00Z")?],
+        Vec::new(),
+    )?;
+    let s2 = adapter_result(
+        "2026-12-15T14:05:00Z",
+        vec![
+            PrBuilder::open(7, 'a', "2026-12-15T14:05:00Z")
+                .draft(true)
+                .ci(ci_done(
+                    "ci-1",
+                    "build",
+                    1,
+                    CiConclusion::Success,
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .review(review(
+                    "rev-app",
+                    "bob",
+                    ReviewDecision::Approved,
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .build()?,
+        ],
+        vec![ticket("10", "closed", "2026-12-15T14:04:00Z")?],
+        Vec::new(),
+    )?;
+    Ok([s0, s1, s2])
+}
+
+#[test]
+fn obsoletes_pending_decisions_on_pr_draft_ticket_close_and_preserves_unknown_kinds()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("obsolete-edge-cases")?;
+    let store = StateStore::new(tmp.path(), RunMode::DryRun);
+    let codexbar = StubCodexbar::codex_eligible();
+    let dispatcher = DisabledWakeupDispatcher;
+    let [s0, s1, s2] = draft_and_ticket_snapshots()?;
+
+    let _ = run_with_result(&store, "2026-12-15T14:00:00Z", s0, &codexbar, &dispatcher)?;
+    let pass2 = run_with_result(&store, "2026-12-15T14:02:00Z", s1, &codexbar, &dispatcher)?;
+    assert_eq!(pass2.counters.decisions_created, 3);
+
+    {
+        let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+            return Err("expected dry-run lock".into());
+        };
+        let mut state = lock.load_state()?.ok_or("expected state")?;
+        let custom_event = ticket("10", "open", "2026-12-15T14:01:00Z")?.event_id();
+        state.insert_pending_decision(DecisionRecord::new_pending(
+            DecisionId::parse("declared-blocked-custom")?,
+            DecisionKind::parse("declared_blocked")?,
+            vec![custom_event],
+            NonEmptyText::parse("Custom future decision kind")?,
+            ts("2026-12-15T14:02:00Z")?,
+        )?)?;
+        lock.save_state(&state)?;
+        lock.release()?;
+    }
+
+    let pass3 = run_with_result(&store, "2026-12-15T14:05:00Z", s2, &codexbar, &dispatcher)?;
+    assert_eq!(pass3.counters.decisions_obsoleted, 3);
+    assert_eq!(pass3.counters.decisions_created, 0);
+    assert_eq!(pass3.counters.decisions_needed, 1);
+    assert_eq!(
+        pass3.pending_decisions,
+        vec![DecisionId::parse("declared-blocked-custom")?]
+    );
+
+    let persisted = store.load_state()?.ok_or("expected dry-run state")?;
+    let obsolete_kinds: Vec<&str> = persisted
+        .history()
+        .iter()
+        .map(|d| d.kind().as_str())
+        .collect();
+    assert!(obsolete_kinds.contains(&KIND_CI_PASSED));
+    assert!(obsolete_kinds.contains(&KIND_PR_APPROVED));
+    assert!(obsolete_kinds.contains(&KIND_TICKET_UPDATE));
+    Ok(())
+}
+
+fn switch_scenario_snapshots() -> Result<[AdapterResult; 4], Box<dyn Error>> {
+    let s0 = adapter_result(
+        "2026-12-15T14:00:00Z",
+        vec![
+            PrBuilder::open(10, 'a', "2026-12-15T14:00:00Z")
+                .ci(ci_run(
+                    "ci-1",
+                    "ci",
+                    1,
+                    CiStatus::InProgress,
+                    None,
+                    "2026-12-15T14:00:00Z",
+                )?)
+                .build()?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    let s1 = adapter_result(
+        "2026-12-15T14:02:00Z",
+        vec![
+            PrBuilder::open(10, 'a', "2026-12-15T14:02:00Z")
+                .ci(ci_run(
+                    "ci-1",
+                    "ci",
+                    1,
+                    CiStatus::Completed,
+                    Some(CiConclusion::Failure),
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .comment(comment("c-sim-1", "alice", "2026-12-15T14:01:30Z")?)
+                .build()?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    let s2 = adapter_result(
+        "2026-12-15T14:04:00Z",
+        vec![
+            PrBuilder::open(10, 'a', "2026-12-15T14:04:00Z")
+                .ci(ci_run(
+                    "ci-1",
+                    "ci",
+                    1,
+                    CiStatus::Completed,
+                    Some(CiConclusion::Failure),
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .ci(ci_run(
+                    "ci-1",
+                    "ci",
+                    2,
+                    CiStatus::Completed,
+                    Some(CiConclusion::Success),
+                    "2026-12-15T14:03:30Z",
+                )?)
+                .comment(comment("c-sim-1", "alice", "2026-12-15T14:01:30Z")?)
+                .build()?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    let s3 = adapter_result(
+        "2026-12-15T14:06:00Z",
+        vec![
+            PrBuilder::open(10, 'a', "2026-12-15T14:06:00Z")
+                .ci(ci_run(
+                    "ci-1",
+                    "ci",
+                    1,
+                    CiStatus::Completed,
+                    Some(CiConclusion::Failure),
+                    "2026-12-15T14:02:00Z",
+                )?)
+                .ci(ci_run(
+                    "ci-1",
+                    "ci",
+                    2,
+                    CiStatus::Completed,
+                    Some(CiConclusion::Success),
+                    "2026-12-15T14:03:30Z",
+                )?)
+                .comment(comment("c-sim-1", "alice", "2026-12-15T14:01:30Z")?)
+                .comment(comment("c-real-2", "bob", "2026-12-15T14:05:30Z")?)
+                .build()?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    Ok([s0, s1, s2, s3])
+}
+
+#[test]
+fn dry_run_then_switch_to_live_starts_from_current_snapshot_with_zero_simulated_decisions()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("dry-run-then-switch")?;
+    let dry_store = StateStore::new(tmp.path(), RunMode::DryRun);
+    let live_store = StateStore::new(tmp.path(), RunMode::Live);
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::codex_eligible();
+    let dry_dispatcher = RecordingDispatcher::accepting();
+    let live_dispatcher = RecordingDispatcher::accepting();
+    let [s0, s1, s2, s3] = switch_scenario_snapshots()?;
+
+    let _ = run_pass(
+        &dry_store,
+        ts("2026-12-15T14:00:00Z")?,
+        &herdr,
+        &StubAdapter::ok(s0),
+        &codexbar,
+        &dry_dispatcher,
+    )?;
+    let dry_pass2 = run_pass(
+        &dry_store,
+        ts("2026-12-15T14:02:00Z")?,
+        &herdr,
+        &StubAdapter::ok(s1),
+        &codexbar,
+        &dry_dispatcher,
+    )?;
+    assert_eq!(dry_pass2.counters.decisions_created, 2);
+    let dry_pass3 = run_pass(
+        &dry_store,
+        ts("2026-12-15T14:04:00Z")?,
+        &herdr,
+        &StubAdapter::ok(s2.clone()),
+        &codexbar,
+        &dry_dispatcher,
+    )?;
+    assert_eq!(dry_pass3.counters.decisions_obsoleted, 1);
+    assert_eq!(dry_pass3.counters.decisions_needed, 2);
+    assert!(dry_dispatcher.batches().is_empty());
+    assert!(!live_store.paths().state_file().exists());
+    let dry_before_switch = dry_store.load_state()?.ok_or("expected dry-run state")?;
+
+    let live_pass1 = run_pass(
+        &live_store,
+        ts("2026-12-15T14:04:00Z")?,
+        &herdr,
+        &StubAdapter::ok(s2),
+        &codexbar,
+        &live_dispatcher,
+    )?;
+    assert_eq!(live_pass1.mode, RunMode::Live);
+    assert_eq!(live_pass1.status, RunStatus::BaselineInitialized);
+    assert_eq!(live_pass1.counters.events_detected, 0);
+    assert_eq!(live_pass1.counters.decisions_needed, 0);
+    assert_eq!(live_pass1.counters.wakeups, 0);
+    assert!(live_dispatcher.batches().is_empty());
+
+    let live_state = live_store.load_state()?.ok_or("expected live state")?;
+    assert!(live_state.decisions().is_empty());
+    assert!(live_state.history().is_empty());
+    assert!(live_store.list_handled_ids()?.is_empty());
+    assert_eq!(
+        live_state
+            .adapter(AdapterId::Github)
+            .and_then(|a| a.pull_requests().first())
+            .map(|pr| pr.comments().len()),
+        Some(1)
+    );
+    assert_eq!(dry_store.load_state()?, Some(dry_before_switch));
+
+    let live_pass2 = run_pass(
+        &live_store,
+        ts("2026-12-15T14:06:00Z")?,
+        &herdr,
+        &StubAdapter::ok(s3),
+        &codexbar,
+        &live_dispatcher,
+    )?;
+    assert_eq!(live_pass2.status, RunStatus::Evaluated);
+    assert_eq!(live_pass2.counters.events_detected, 1);
+    assert_eq!(live_pass2.counters.decisions_created, 1);
+    assert_eq!(live_pass2.counters.decisions_needed, 1);
+    assert_eq!(live_pass2.counters.wakeups, 1);
+    assert_eq!(
+        live_pass2.new_events.first().map(ToString::to_string),
+        Some("github:acme/service#10:comment=c-real-2".to_owned())
+    );
+    Ok(())
+}
+
+fn partial_pr1_snapshot(pr2: PullRequest) -> Result<AdapterResult, Box<dyn Error>> {
+    let partial_err_pr1 = PartialError::new(
+        PartialErrorScope::PullRequest {
+            forge: Forge::Github,
+            repository: RepositoryId::parse("acme/service")?,
+            number: PullRequestNumber::new(1)?,
+        },
+        Some(ErrorCode::parse(GRAPHQL_PARTIAL_CODE)?),
+        NonEmptyText::parse("Transient GraphQL error on PR #1")?,
+    );
+    Ok(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Github,
+        collected_at: ts("2026-12-15T14:04:00Z")?,
+        api_consumption: consumption(500, "2026-12-15T15:00:00Z")?,
+        pull_requests: vec![pr2],
+        tickets: Vec::new(),
+        partial_errors: vec![partial_err_pr1],
+    })?)
+}
+
+#[test]
+fn partial_errors_and_rate_limit_skip_preserve_state_and_defer_without_obsoleting()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("partial-and-rate-limit")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::codex_eligible();
+    let dispatcher = RecordingDispatcher::accepting();
+
+    let pr1_t0 = PrBuilder::open(1, 'a', "2026-12-15T14:00:00Z")
+        .ci(ci_running("ci-1", "ci", 1, "2026-12-15T14:00:00Z")?)
+        .build()?;
+    let pr2_t0 = PrBuilder::open(2, 'b', "2026-12-15T14:00:00Z").build()?;
+    let _ = run_with_result(
+        &store,
+        "2026-12-15T14:00:00Z",
+        adapter_result(
+            "2026-12-15T14:00:00Z",
+            vec![pr1_t0, pr2_t0],
+            Vec::new(),
+            Vec::new(),
+        )?,
+        &codexbar,
+        &dispatcher,
+    )?;
+
+    let pr1_t1 = PrBuilder::open(1, 'a', "2026-12-15T14:02:00Z")
+        .ci(ci_done(
+            "ci-1",
+            "ci",
+            1,
+            CiConclusion::Failure,
+            "2026-12-15T14:02:00Z",
+        )?)
+        .build()?;
+    let pr2_t1 = PrBuilder::open(2, 'b', "2026-12-15T14:02:00Z")
+        .comment(comment("c-pr2", "alice", "2026-12-15T14:01:30Z")?)
+        .build()?;
+    let pass2 = run_with_result(
+        &store,
+        "2026-12-15T14:02:00Z",
+        adapter_result(
+            "2026-12-15T14:02:00Z",
+            vec![pr1_t1, pr2_t1.clone()],
+            Vec::new(),
+            Vec::new(),
+        )?,
+        &StubCodexbar::all_unavailable(),
+        &dispatcher,
+    )?;
+    assert_eq!(pass2.counters.decisions_created, 2);
+
+    let pass3 = run_with_result(
+        &store,
+        "2026-12-15T14:04:00Z",
+        partial_pr1_snapshot(pr2_t1)?,
+        &codexbar,
+        &dispatcher,
+    )?;
+    assert_eq!(pass3.counters.decisions_obsoleted, 0);
+    assert_eq!(pass3.counters.decisions_deferred, 1);
+    assert_eq!(pass3.counters.decisions_needed, 1);
+    assert_eq!(pass3.counters.wakeups, 1);
+    assert_eq!(
+        store.load_state()?.and_then(|s| s
+            .adapter(AdapterId::Github)
+            .map(|a| a.pull_requests().len())),
+        Some(2)
+    );
+
+    let digest_config = DigestConfig::new(vec![GithubRepo::parse("acme/service")?])?;
+    let gh_calls = Arc::new(AtomicUsize::new(0));
+    let gh_source = GithubAdapterSource::new(
+        digest_config,
+        CountingTransport::new(Arc::clone(&gh_calls), GITHUB_COMPLETE_FIXTURE.to_owned()),
+    );
+    let pass4 = run_pass(
+        &store,
+        ts("2026-12-15T14:06:00Z")?,
+        &herdr,
+        &gh_source,
+        &codexbar,
+        &dispatcher,
+    )?;
+    assert!(pass4.rate_limit_skipped);
+    assert_eq!(gh_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(pass4.counters.decisions_obsoleted, 0);
+    assert_eq!(pass4.counters.decisions_deferred, 1);
+    assert_eq!(pass4.counters.wakeups, 0);
+    Ok(())
+}
+
+#[test]
+fn failures_clock_regression_and_busy_lock_fail_closed_without_corrupting_state()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("fail-closed")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::codex_eligible();
+    let dispatcher = RecordingDispatcher::accepting();
+
+    let pr_t0 = PrBuilder::open(5, 'a', "2026-12-15T14:00:00Z").build()?;
+    let _ = run_with_result(
+        &store,
+        "2026-12-15T14:00:00Z",
+        adapter_result("2026-12-15T14:00:00Z", vec![pr_t0], Vec::new(), Vec::new())?,
+        &codexbar,
+        &dispatcher,
+    )?;
+    let baseline_bytes = fs::read(store.paths().state_file())?;
+    let empty_t1 = adapter_result("2026-12-15T14:02:00Z", Vec::new(), Vec::new(), Vec::new())?;
+
+    assert!(matches!(
+        run_pass(
+            &store,
+            ts("2026-12-15T14:02:00Z")?,
+            &StaticHerdr::failing("herdr unreachable"),
+            &StubAdapter::ok(empty_t1.clone()),
+            &codexbar,
+            &dispatcher,
+        ),
+        Err(RunError::Herdr(_))
+    ));
+    for step in 0..3_u8 {
+        let minute = 2 + step * 2;
+        assert!(matches!(
+            run_pass(
+                &store,
+                ts(&format!("2026-12-15T14:{minute:02}:00Z"))?,
+                &herdr,
+                &StubAdapter::failing(AdapterId::Github, "network unreachable"),
+                &StubCodexbar::all_unavailable(),
+                &dispatcher,
+            ),
+            Err(RunError::Digest(_))
+        ));
+    }
+    assert!(matches!(
+        run_pass(
+            &store,
+            ts("2026-12-15T13:59:00Z")?,
+            &herdr,
+            &StubAdapter::ok(empty_t1),
+            &codexbar,
+            &dispatcher,
+        ),
+        Err(RunError::ClockRegression { .. })
+    ));
+    assert_eq!(fs::read(store.paths().state_file())?, baseline_bytes);
+
+    let RunLockAcquisition::Acquired(held_lock) = store.try_acquire_run_lock()? else {
+        return Err("expected to hold run lock".into());
+    };
+    let busy_report = run_pass(
+        &store,
+        ts("2026-12-15T14:08:00Z")?,
+        &StaticHerdr::failing("must not run while locked"),
+        &StubAdapter::failing(AdapterId::Github, "must not run while locked"),
+        &codexbar,
+        &dispatcher,
+    )?;
+    assert_eq!(busy_report.status, RunStatus::LockedBusy);
+    held_lock.release()?;
+
+    let pr_t4 = PrBuilder::open(5, 'a', "2026-12-15T14:10:00Z")
+        .comment(comment("c-after-outage", "alice", "2026-12-15T14:09:00Z")?)
+        .build()?;
+    let failing_dispatcher = RecordingDispatcher::failing("HTTP 503");
+    assert!(matches!(
+        run_pass(
+            &store,
+            ts("2026-12-15T14:10:00Z")?,
+            &herdr,
+            &StubAdapter::ok(adapter_result(
+                "2026-12-15T14:10:00Z",
+                vec![pr_t4],
+                Vec::new(),
+                Vec::new(),
+            )?),
+            &codexbar,
+            &failing_dispatcher,
+        ),
+        Err(RunError::WakeupDispatch { .. })
+    ));
+    let recovered = store.load_state()?.ok_or("expected persisted state")?;
+    assert_eq!(
+        recovered.decisions().first().map(DecisionRecord::status),
+        Some(DecisionStatus::Pending)
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Result<(), Box<dyn Error>>
+{
+    let tmp = TempDir::new("cli-e2e")?;
+    let (state_root, herdr_log, gh_fixture_file, path_env) = setup_fake_cli_env(tmp.path())?;
+
+    let pass1_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "run",
+            "--dry-run",
+            "--json",
+            "--repo",
+            "acme/service",
+            "--repo",
+            "acme/web",
+            "--state-dir",
+        ])
+        .arg(&state_root)
+        .env("PATH", &path_env)
+        .output()?;
+    assert!(pass1_out.status.success());
+    let report1: RunReport = serde_json::from_slice(&pass1_out.stdout)?;
+    assert_eq!(report1.mode, RunMode::DryRun);
+    assert_eq!(report1.status, RunStatus::BaselineInitialized);
+    assert_eq!(report1.route.as_ref().map(|r| r.agent), Some(Agent::Codex));
+    assert!(state_root.join("dry-run").join("state.json").exists());
+    assert!(!state_root.join("state.json").exists());
+
+    let mut modified_gh: serde_json::Value = serde_json::from_str(GITHUB_COMPLETE_FIXTURE)?;
+    let comments = modified_gh
+        .pointer_mut("/data/r0/pullRequests/nodes/0/comments/nodes")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("expected comments array in fixture")?;
+    comments.push(serde_json::json!({
+        "id": "IC_NEW_DRY_RUN_COMMENT",
+        "author": { "login": "reviewer" },
+        "createdAt": "2026-12-15T14:05:00Z",
+        "updatedAt": "2026-12-15T14:05:00Z"
+    }));
+    fs::write(&gh_fixture_file, serde_json::to_string(&modified_gh)?)?;
+
+    let pass2_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "run",
+            "--dry-run",
+            "--json",
+            "--repo",
+            "acme/service",
+            "--repo",
+            "acme/web",
+            "--state-dir",
+        ])
+        .arg(&state_root)
+        .env("PATH", &path_env)
+        .output()?;
+    assert!(pass2_out.status.success());
+    let report2: RunReport = serde_json::from_slice(&pass2_out.stdout)?;
+    assert_eq!(report2.status, RunStatus::Evaluated);
+    assert_eq!(report2.counters.events_detected, 1);
+    assert_eq!(report2.counters.decisions_needed, 1);
+    assert_eq!(report2.counters.wakeups, 0);
+    assert!(!state_root.join("state.json").exists());
+
+    let live_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "run",
+            "--repo",
+            "acme/service",
+            "--repo",
+            "acme/web",
+            "--state-dir",
+        ])
+        .arg(&state_root)
+        .env("PATH", &path_env)
+        .output()?;
+    assert!(live_out.status.success());
+    let summary = String::from_utf8(live_out.stdout)?;
+    assert!(summary.contains("run [live baseline_initialized]"));
+    assert!(summary.contains("wakeups=0"));
+
+    let live_state = StateStore::new(&state_root, RunMode::Live)
+        .load_state()?
+        .ok_or("expected live state.json")?;
+    assert!(live_state.decisions().is_empty());
+    assert!(live_state.history().is_empty());
+    for line in fs::read_to_string(&herdr_log)?.lines() {
+        assert_eq!(line.trim(), "api snapshot");
+    }
+
+    let bad_timeout = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "run",
+            "--dry-run",
+            "--repo",
+            "acme/service",
+            "--timeout-secs",
+            "0",
+        ])
+        .output()?;
+    assert_eq!(bad_timeout.status.code(), Some(1));
+    assert!(bad_timeout.stdout.is_empty());
+    assert!(!bad_timeout.stderr.is_empty());
+    Ok(())
+}
