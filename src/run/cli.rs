@@ -18,7 +18,8 @@ use crate::{
 };
 
 use super::{
-    DisabledWakeupDispatcher, GithubAdapterSource, RunError, RunReport, RunStatus, run_pass,
+    BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, DisabledWakeupDispatcher, GithubAdapterSource,
+    RunError, RunReport, RunStatus, run_pass_with_blocked_config,
 };
 
 #[derive(Debug, Clone, Args)]
@@ -46,6 +47,14 @@ pub struct RunArgs {
 
     #[arg(long, default_value_t = DEFAULT_GH_TIMEOUT_SECS, value_name = "SECONDS")]
     pub timeout_secs: u64,
+
+    #[arg(
+        long,
+        default_value_t = DEFAULT_BLOCKED_THRESHOLD_SECS,
+        value_name = "SECONDS",
+        help = "Declare a work item blocked after this many seconds without progress"
+    )]
+    pub blocked_after_secs: u64,
 }
 
 #[must_use]
@@ -71,6 +80,7 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
             reason: "timeout_secs must be >= 1",
         });
     }
+    let blocked_config = BlockedConfig::from_secs(args.blocked_after_secs)?;
 
     let repos = args
         .repos
@@ -101,7 +111,15 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
     let codexbar = SystemCodexbarRunner::new();
     let dispatcher = DisabledWakeupDispatcher;
 
-    let report = run_pass(&store, now, &herdr, &adapter, &codexbar, &dispatcher)?;
+    let report = run_pass_with_blocked_config(
+        &store,
+        now,
+        &herdr,
+        &adapter,
+        &codexbar,
+        &dispatcher,
+        blocked_config,
+    )?;
 
     if args.json {
         serde_json::to_string(&report).map_err(|err| RunError::InvalidJson {

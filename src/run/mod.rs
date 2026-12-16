@@ -1,3 +1,4 @@
+mod blocked;
 mod cli;
 mod debounce;
 mod decision_id;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     digest::{DigestError, DigestSnapshot, is_rate_limit_skipped, reconcile_snapshot},
-    herdr::{HerdrError, SnapshotCounters},
+    herdr::{HerdrError, HerdrSnapshot, SnapshotCounters},
     route::{Agent, CodexbarRunner, RouteDecision, route_with_runner},
     state::{
         AdapterId, AdapterResult, AdapterResultInput, EventId, NonEmptyText, PartialError,
@@ -22,6 +23,13 @@ use crate::{
     },
 };
 
+pub use blocked::{
+    BLOCKED_STATE_FILE_NAME, BLOCKED_STATE_SCHEMA_VERSION, BlockedConfig, BlockedEvaluation,
+    BlockedTracker, BlockedTrackerState, BlockedTrackerStateInput, CiProgress,
+    DEFAULT_BLOCKED_THRESHOLD, DEFAULT_BLOCKED_THRESHOLD_SECS, HerdrProgress,
+    KIND_DECLARED_BLOCKED, PrProgress, ProgressSnapshot, ReviewProgress, TrackedWork, WorkKey,
+    WorkObservation, blocked_state_path,
+};
 pub use cli::{RunArgs, run_cli};
 pub use debounce::{
     DEFAULT_DEBOUNCE_INTERVAL, DEFAULT_DEBOUNCE_INTERVAL_SECS, DEFAULT_HOURLY_WINDOW,
@@ -181,14 +189,18 @@ pub fn run_pass(
     codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
 ) -> Result<RunReport, RunError> {
-    run_pass_with_policy(
+    let policy = WakeupPolicy::default();
+    execute_run_pass(
         store,
         now,
         herdr,
         adapter,
         codexbar,
         dispatcher,
-        &WakeupPolicy::default(),
+        RunPassOptions {
+            policy: &policy,
+            blocked_config: BlockedConfig::default(),
+        },
     )
 }
 
@@ -208,6 +220,64 @@ pub fn run_pass_with_policy(
     codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
     policy: &WakeupPolicy,
+) -> Result<RunReport, RunError> {
+    execute_run_pass(
+        store,
+        now,
+        herdr,
+        adapter,
+        codexbar,
+        dispatcher,
+        RunPassOptions {
+            policy,
+            blocked_config: BlockedConfig::default(),
+        },
+    )
+}
+
+/// Executes a single deterministic supervisor pass with an explicit declared-blocked threshold.
+///
+/// # Errors
+/// Returns [`RunError`] on lock/store I/O errors, Herdr or adapter read failures, validation
+/// errors, timestamp regression, or wake-up dispatch failures.
+pub fn run_pass_with_blocked_config(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapter: &dyn AdapterSource,
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    blocked_config: BlockedConfig,
+) -> Result<RunReport, RunError> {
+    let policy = WakeupPolicy::default();
+    execute_run_pass(
+        store,
+        now,
+        herdr,
+        adapter,
+        codexbar,
+        dispatcher,
+        RunPassOptions {
+            policy: &policy,
+            blocked_config,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct RunPassOptions<'a> {
+    policy: &'a WakeupPolicy,
+    blocked_config: BlockedConfig,
+}
+
+fn execute_run_pass(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapter: &dyn AdapterSource,
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let mode = store.mode();
     let state_path = store.paths().state_file().display().to_string();
@@ -246,15 +316,16 @@ pub fn run_pass_with_policy(
         mode,
         now,
         state_path,
-        herdr_counters: herdr_snapshot.counters(),
+        herdr_snapshot,
         expected_adapter,
         adapter_result,
         route_decision,
+        blocked_config: options.blocked_config,
     };
 
     match previous_state {
         None => initialize_baseline_pass(lock, pass_inputs),
-        Some(state) => evaluate_diff_pass(lock, state, pass_inputs, dispatcher, policy),
+        Some(state) => evaluate_diff_pass(lock, state, pass_inputs, dispatcher, options.policy),
     }
 }
 
@@ -262,10 +333,26 @@ struct PassInputs {
     mode: RunMode,
     now: Timestamp,
     state_path: String,
-    herdr_counters: SnapshotCounters,
+    herdr_snapshot: HerdrSnapshot,
     expected_adapter: AdapterId,
     adapter_result: AdapterResult,
     route_decision: RouteDecision,
+    blocked_config: BlockedConfig,
+}
+
+impl PassInputs {
+    const fn blocked_context<'a>(
+        &'a self,
+        degraded: &'a DegradedScopes,
+    ) -> blocked::BlockedPassContext<'a> {
+        blocked::BlockedPassContext {
+            herdr: &self.herdr_snapshot,
+            refreshed_adapter: self.expected_adapter,
+            degraded,
+            now: &self.now,
+            config: self.blocked_config,
+        }
+    }
 }
 
 const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -> RunReport {
@@ -301,6 +388,8 @@ fn initialize_baseline_pass(
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = is_rate_limit_skipped(&inputs.adapter_result);
     let partial_errors = inputs.adapter_result.partial_errors().to_vec();
+    let degraded = DegradedScopes::from_adapter_result(&inputs.adapter_result);
+    let herdr_counters = inputs.herdr_snapshot.counters();
     let mut baseline = MachineState::empty(inputs.mode, inputs.now.clone());
     let stored_adapter = build_reconciled_adapter(
         &inputs.adapter_result,
@@ -308,7 +397,9 @@ fn initialize_baseline_pass(
         inputs.adapter_result.tickets().to_vec(),
     )?;
     baseline.upsert_adapter(stored_adapter);
+    let blocked_ctx = inputs.blocked_context(&degraded);
     lock.save_state(&baseline).map_err(RunError::Store)?;
+    blocked::seed_and_save_baseline(lock.paths(), inputs.mode, baseline.adapters(), &blocked_ctx)?;
     lock.release().map_err(RunError::Store)?;
     Ok(RunReport {
         mode: inputs.mode,
@@ -316,7 +407,7 @@ fn initialize_baseline_pass(
         evaluated_at: inputs.now,
         state_path: inputs.state_path,
         counters: RunCounters::default(),
-        herdr: Some(inputs.herdr_counters),
+        herdr: Some(herdr_counters),
         route: Some(inputs.route_decision),
         rate_limit_skipped,
         partial_errors,
@@ -338,6 +429,10 @@ fn evaluate_diff_pass(
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = is_rate_limit_skipped(&inputs.adapter_result);
     let partial_errors = inputs.adapter_result.partial_errors().to_vec();
+    let herdr_counters = inputs.herdr_snapshot.counters();
+    let mut blocked_state = blocked::load_blocked_state(lock.paths())?
+        .unwrap_or_else(|| BlockedTrackerState::empty(inputs.mode, inputs.now.clone()));
+
     state
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
@@ -346,10 +441,17 @@ fn evaluate_diff_pass(
     let new_events =
         reconcile_into_state(&mut state, inputs.expected_adapter, &inputs.adapter_result)?;
 
-    let obsoleted_decisions =
+    let mut obsoleted_decisions =
         reevaluate_existing_pending(&mut state, inputs.expected_adapter, &degraded, &inputs.now)?;
 
-    let candidates = evaluate::derive_new_decisions(
+    let blocked_decisions = blocked::evaluate_pass_and_apply_obsoletions(
+        &mut blocked_state,
+        &mut state,
+        &inputs.blocked_context(&degraded),
+        &mut obsoleted_decisions,
+    )?;
+
+    let mut candidates = evaluate::derive_new_decisions(
         &new_events,
         state.adapters(),
         inputs.expected_adapter,
@@ -357,6 +459,7 @@ fn evaluate_diff_pass(
         &inputs.now,
     )
     .map_err(RunError::Store)?;
+    candidates.extend(blocked_decisions);
 
     let mut created_decisions = Vec::new();
     for candidate in candidates {
@@ -382,38 +485,18 @@ fn evaluate_diff_pass(
     };
 
     lock.save_state(&state).map_err(RunError::Store)?;
+    blocked::save_blocked_state(lock.paths(), &blocked_state)?;
 
-    let mut sent_decisions = Vec::new();
-    let mut wakeup_deferral = None;
-    if inputs.mode == RunMode::Live
-        && !justified_pending.is_empty()
-        && inputs.route_decision.agent != Agent::None
-    {
-        match debounce::evaluate_state_wakeup_gate(&state, &inputs.now, policy)? {
-            WakeupGate::Allow { .. } => {
-                let batch = WakeupBatch {
-                    evaluated_at: inputs.now.clone(),
-                    route: inputs.route_decision.clone(),
-                    decisions: justified_pending.clone(),
-                };
-                match dispatcher.dispatch(&batch)? {
-                    WakeupOutcome::Sent => {
-                        for decision in &justified_pending {
-                            state
-                                .mark_decision_sent(decision.id(), inputs.now.clone())
-                                .map_err(RunError::Store)?;
-                            sent_decisions.push(decision.id().clone());
-                        }
-                        counters.wakeups = 1;
-                        lock.save_state(&state).map_err(RunError::Store)?;
-                    }
-                    WakeupOutcome::Skipped => {}
-                }
-            }
-            WakeupGate::Defer(deferral) => {
-                wakeup_deferral = Some(deferral);
-            }
-        }
+    let (sent_decisions, wakeup_deferral) = dispatch_wakeups_if_allowed(
+        &lock,
+        &mut state,
+        &inputs,
+        &justified_pending,
+        dispatcher,
+        policy,
+    )?;
+    if !sent_decisions.is_empty() {
+        counters.wakeups = 1;
     }
 
     let pending_decisions = state
@@ -431,7 +514,7 @@ fn evaluate_diff_pass(
         evaluated_at: inputs.now,
         state_path: inputs.state_path,
         counters,
-        herdr: Some(inputs.herdr_counters),
+        herdr: Some(herdr_counters),
         route: Some(inputs.route_decision),
         rate_limit_skipped,
         partial_errors,
@@ -442,6 +525,46 @@ fn evaluate_diff_pass(
         sent_decisions,
         wakeup_deferral,
     })
+}
+
+fn dispatch_wakeups_if_allowed(
+    lock: &crate::store::RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    justified_pending: &[DecisionRecord],
+    dispatcher: &dyn WakeupDispatcher,
+    policy: &WakeupPolicy,
+) -> Result<(Vec<DecisionId>, Option<WakeupDeferral>), RunError> {
+    if inputs.mode != RunMode::Live
+        || justified_pending.is_empty()
+        || inputs.route_decision.agent == Agent::None
+    {
+        return Ok((Vec::new(), None));
+    }
+    match debounce::evaluate_state_wakeup_gate(state, &inputs.now, policy)? {
+        WakeupGate::Allow { .. } => {
+            let batch = WakeupBatch {
+                evaluated_at: inputs.now.clone(),
+                route: inputs.route_decision.clone(),
+                decisions: justified_pending.to_vec(),
+            };
+            match dispatcher.dispatch(&batch)? {
+                WakeupOutcome::Sent => {
+                    let mut sent_decisions = Vec::with_capacity(justified_pending.len());
+                    for decision in justified_pending {
+                        state
+                            .mark_decision_sent(decision.id(), inputs.now.clone())
+                            .map_err(RunError::Store)?;
+                        sent_decisions.push(decision.id().clone());
+                    }
+                    lock.save_state(state).map_err(RunError::Store)?;
+                    Ok((sent_decisions, None))
+                }
+                WakeupOutcome::Skipped => Ok((Vec::new(), None)),
+            }
+        }
+        WakeupGate::Defer(deferral) => Ok((Vec::new(), Some(deferral))),
+    }
 }
 
 fn reconcile_into_state(

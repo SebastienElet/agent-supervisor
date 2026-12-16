@@ -1,12 +1,15 @@
 use std::{error::Error, num::NonZeroU32};
 
-use agent_supervisor::state::{
-    ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
-    CiStatus, Comment, CommentThread, CommitSha, ConsumptionUnit, CoordinatorId, ErrorCode,
-    EventId, ExternalId, Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest,
-    PullRequestInput, PullRequestKey, PullRequestNumber, PullRequestState, PullRequestTask,
-    RepositoryId, Review, ReviewDecision, SCHEMA_VERSION, TaskState, ThreadStatus, Ticket,
-    TicketInput, TicketKey, TicketState, Timestamp, Tracker, ValidationError,
+use agent_supervisor::{
+    herdr::{AgentStatus, HerdrId},
+    state::{
+        ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
+        CiStatus, Comment, CommentThread, CommitSha, ConsumptionUnit, CoordinatorId, ErrorCode,
+        EventId, ExternalId, Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest,
+        PullRequestInput, PullRequestKey, PullRequestNumber, PullRequestState, PullRequestTask,
+        RepositoryId, Review, ReviewDecision, SCHEMA_VERSION, TaskState, ThreadStatus, Ticket,
+        TicketInput, TicketKey, TicketState, Timestamp, Tracker, ValidationError,
+    },
 };
 use serde_json::{Value, json};
 
@@ -404,6 +407,22 @@ fn event_ids_format_and_round_trip_exact_issue_patterns() -> Result<(), Box<dyn 
             },
             "github_issues:I_kwDO3:state=open:updated=2026-12-15T14:00:00.500Z".to_owned(),
         ),
+        (
+            EventId::Herdr {
+                terminal_id: HerdrId::parse("term_0004")?,
+                status: AgentStatus::Working,
+                state_change_seq: 310,
+            },
+            "herdr:status=working:seq=310:terminal=term_0004".to_owned(),
+        ),
+        (
+            EventId::Herdr {
+                terminal_id: HerdrId::parse("w1:p1")?,
+                status: AgentStatus::Blocked,
+                state_change_seq: 0,
+            },
+            "herdr:status=blocked:seq=0:terminal=w1:p1".to_owned(),
+        ),
     ];
 
     for (event_id, expected) in cases {
@@ -445,6 +464,13 @@ fn event_ids_reject_malformed_or_non_canonical_strings() {
         "linear:a1b2c3d4:state=open:updated=2026-12-15T14:00:00+00:00",
         "linear:a1b2c3d4:state=open:updated=2026-12-15T14:00:00Z:extra",
         "linear:a1b2c3d4:updated=2026-12-15T14:00:00Z",
+        "herdr:status=running:seq=1:terminal=term_1",
+        "herdr:status=working:seq=01:terminal=term_1",
+        "herdr:status=working:seq=:terminal=term_1",
+        "herdr:status=working:seq=1:terminal=",
+        "herdr:status=working:seq=1:terminal=term 1",
+        "herdr:seq=1:terminal=term_1",
+        "herdr:status=working:terminal=term_1",
     ] {
         assert!(
             invalid_event.parse::<EventId>().is_err(),
