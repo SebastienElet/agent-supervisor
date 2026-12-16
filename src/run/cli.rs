@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, DisabledWakeupDispatcher, GithubAdapterSource,
-    RunError, RunReport, RunStatus, run_pass_with_blocked_config,
+    BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, GithubAdapterSource, RunError, RunReport,
+    RunStatus, run_pass_with_blocked_config,
 };
 
 #[derive(Debug, Clone, Args)]
@@ -109,7 +109,13 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
     let transport = GhCliTransport::new(Duration::from_secs(args.timeout_secs));
     let adapter = GithubAdapterSource::new(digest_config, transport);
     let codexbar = SystemCodexbarRunner::new();
-    let dispatcher = DisabledWakeupDispatcher;
+    let dispatcher = crate::webhook::EnvWebhookDispatcher::from_env_for_mode(
+        mode,
+        Duration::from_secs(args.timeout_secs),
+    )
+    .map_err(|err| RunError::WakeupDispatch {
+        message: err.to_string(),
+    })?;
 
     let report = run_pass_with_blocked_config(
         &store,
