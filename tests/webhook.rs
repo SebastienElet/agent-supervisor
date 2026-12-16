@@ -1455,12 +1455,19 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, String), Box<dyn
     let gh_fixture_file = root.join("gh_body.json");
     let codex_usage_file = root.join("codex_usage.json");
     let codex_guard_file = root.join("codex_guard.json");
+    let cursor_usage_file = root.join("cursor_usage.json");
     let herdr_fixture_file = root.join("herdr_snapshot.json");
 
     fs::write(&herdr_fixture_file, HERDR_MIXED_FIXTURE)?;
     fs::write(&gh_fixture_file, GITHUB_COMPLETE_FIXTURE)?;
     fs::write(&codex_usage_file, CODEX_USAGE_OK)?;
     fs::write(&codex_guard_file, CODEX_GUARD_OK)?;
+    let mut cursor_usage: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/codexbar/cursor_usage_ok.json"))?;
+    *cursor_usage
+        .pointer_mut("/0/usage/extraRateWindows/0/window/usedPercent")
+        .ok_or("expected Grok Bot usage window")? = serde_json::json!(42.0);
+    fs::write(&cursor_usage_file, serde_json::to_string(&cursor_usage)?)?;
 
     write_executable(
         &bin_dir.join("herdr"),
@@ -1476,7 +1483,8 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, String), Box<dyn
     write_executable(
         &bin_dir.join("codexbar"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then\n  cat '{}'\n  exit 0\nfi\nif [ \"$1\" = \"guard\" ]; then\n  cat '{}'\n  exit 0\nfi\nexit 1\n",
+            "#!/bin/sh\nif [ \"$1\" = \"usage\" ] && [ \"$3\" = \"cursor\" ]; then\n  cat '{}'\n  exit 0\nfi\nif [ \"$1\" = \"usage\" ]; then\n  cat '{}'\n  exit 0\nfi\nif [ \"$1\" = \"guard\" ]; then\n  cat '{}'\n  exit 0\nfi\nexit 1\n",
+            cursor_usage_file.display(),
             codex_usage_file.display(),
             codex_guard_file.display()
         ),
