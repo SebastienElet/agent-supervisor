@@ -440,6 +440,7 @@ fn evaluate_diff_pass(
 
     let new_events =
         reconcile_into_state(&mut state, inputs.expected_adapter, &inputs.adapter_result)?;
+    reconcile_sent_decisions(&mut state, lock.paths(), &inputs.now)?;
 
     let mut obsoleted_decisions =
         reevaluate_existing_pending(&mut state, inputs.expected_adapter, &degraded, &inputs.now)?;
@@ -565,6 +566,23 @@ fn dispatch_wakeups_if_allowed(
         }
         WakeupGate::Defer(deferral) => Ok((Vec::new(), Some(deferral))),
     }
+}
+
+fn reconcile_sent_decisions(
+    state: &mut MachineState,
+    paths: &crate::store::StatePaths,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    crate::webhook::reconcile_unacknowledged_sent(
+        state,
+        paths,
+        now,
+        crate::webhook::DEFAULT_SENT_ACK_TIMEOUT,
+    )
+    .map(|_| ())
+    .map_err(|err| RunError::WakeupDispatch {
+        message: err.to_string(),
+    })
 }
 
 fn reconcile_into_state(
