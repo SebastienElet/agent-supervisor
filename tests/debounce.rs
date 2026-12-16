@@ -18,10 +18,10 @@ use agent_supervisor::{
     route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
     run::{
         AdapterSource, DEFAULT_POLL_INTERVAL, HerdrSource, KIND_CI_FAILURE, KIND_CI_PASSED,
-        KIND_PR_COMMENT, RunError, RunReport, UtcOffset, WakeupBatch, WakeupBlockReason,
-        WakeupDeferral, WakeupDispatcher, WakeupGate, WakeupOutcome, WakeupPolicy, WindowTimezone,
-        evaluate_state_wakeup_gate, evaluate_wakeup_gate, extract_wakeup_timestamps,
-        is_within_weekday_window, run_pass, run_pass_with_policy,
+        KIND_DECLARED_BLOCKED, KIND_PR_COMMENT, RunError, RunReport, UtcOffset, WakeupBatch,
+        WakeupBlockReason, WakeupDeferral, WakeupDispatcher, WakeupGate, WakeupOutcome,
+        WakeupPolicy, WindowTimezone, evaluate_state_wakeup_gate, evaluate_wakeup_gate,
+        extract_wakeup_timestamps, is_within_weekday_window, run_pass, run_pass_with_policy,
     },
     state::{
         ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
@@ -685,7 +685,7 @@ fn weekday_window_08_to_18_blocks_evenings_and_weekends_while_preserving_and_ree
         vec![c_fri_in.clone(), c_fri_after.clone()],
     )?;
     assert_eq!(pass_sat.counters.wakeups, 0);
-    assert_eq!(pass_sat.pending_decisions.len(), 2);
+    assert_eq!(pass_sat.pending_decisions.len(), 5);
 
     h.clock.set(ts("2026-12-20T15:00:00Z")?)?;
     let ci_sun_ok = ci_run(
@@ -714,7 +714,7 @@ fn weekday_window_08_to_18_blocks_evenings_and_weekends_while_preserving_and_ree
     assert_eq!(t_mon_open, ts("2026-12-21T08:00:00Z")?);
     let pass_mon_open = h.poll_pr(vec![ci_sat_fail, ci_sun_ok], vec![c_fri_in, c_fri_after])?;
     assert_eq!(pass_mon_open.counters.wakeups, 1);
-    assert_eq!(pass_mon_open.sent_decisions.len(), 2);
+    assert_eq!(pass_mon_open.sent_decisions.len(), 6);
 
     let batches = h.dispatcher.batches();
     let monday_kinds: Vec<&str> = batches
@@ -726,6 +726,13 @@ fn weekday_window_08_to_18_blocks_evenings_and_weekends_while_preserving_and_ree
         .collect();
     assert!(monday_kinds.contains(&KIND_PR_COMMENT));
     assert!(monday_kinds.contains(&KIND_CI_PASSED));
+    assert_eq!(
+        monday_kinds
+            .iter()
+            .filter(|kind| **kind == KIND_DECLARED_BLOCKED)
+            .count(),
+        4
+    );
     assert!(!monday_kinds.contains(&KIND_CI_FAILURE));
     Ok(())
 }

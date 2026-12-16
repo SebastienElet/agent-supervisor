@@ -134,6 +134,7 @@ impl DegradedScopes {
                 let ticket = find_ticket(adapters, *tracker, ticket_id);
                 self.covers_ticket(*tracker, ticket_id, ticket)
             }
+            EventId::Herdr { .. } => false,
         }
     }
 }
@@ -256,7 +257,7 @@ fn collect_event_decision(
     thread_comments: &mut BTreeMap<(PullRequestKey, ExternalId), Vec<EventId>>,
 ) -> Result<(), StoreError> {
     let maybe_record = match event {
-        EventId::PullRequestHead { .. } => None,
+        EventId::PullRequestHead { .. } | EventId::Herdr { .. } => None,
         EventId::CiRun {
             pr,
             ci_id,
@@ -674,7 +675,8 @@ fn evaluate_pr_comment(
             EventId::PullRequestHead { .. }
             | EventId::CiRun { .. }
             | EventId::Task { .. }
-            | EventId::Ticket { .. } => {}
+            | EventId::Ticket { .. }
+            | EventId::Herdr { .. } => {}
         }
     }
     let Some(pr_key) = pr_key else {
@@ -709,7 +711,8 @@ fn evaluate_pr_comment(
         EventId::PullRequestHead { .. }
         | EventId::CiRun { .. }
         | EventId::Task { .. }
-        | EventId::Ticket { .. } => false,
+        | EventId::Ticket { .. }
+        | EventId::Herdr { .. } => false,
     });
 
     if still_active {
