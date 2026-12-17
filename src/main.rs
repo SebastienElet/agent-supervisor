@@ -22,6 +22,8 @@ enum SupervisorCommand {
     },
     #[command(about = "Collect normalized GitHub or Bitbucket repository activity")]
     Digest(DigestArgs),
+    #[command(about = "Collect normalized Linear ticket activity through the local CLI")]
+    DigestLinear(agent_supervisor::linear::LinearArgs),
     #[command(about = "Compare state, produce events and decisions")]
     Run(RunArgs),
 }
@@ -30,6 +32,7 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         SupervisorCommand::Route { json } => agent_supervisor::route::run_cli(json),
         SupervisorCommand::Digest(args) => run_digest_cli(&args),
+        SupervisorCommand::DigestLinear(args) => agent_supervisor::linear::run_cli(&args),
         SupervisorCommand::Run(args) => run_supervisor_cli(&args),
     }
 }

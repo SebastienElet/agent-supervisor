@@ -22,6 +22,7 @@ pub const KIND_REVIEW_CHANGES_REQUESTED: &str = "review_changes_requested";
 pub const KIND_PR_APPROVED: &str = "pr_approved";
 pub const KIND_PR_COMMENT: &str = "pr_comment";
 pub const KIND_PR_TASK: &str = "pr_task";
+pub const KIND_TICKET_COMMENT: &str = "ticket_comment";
 pub const KIND_TICKET_UPDATE: &str = "ticket_update";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +128,9 @@ impl DegradedScopes {
             }
             EventId::Ticket {
                 tracker, ticket_id, ..
+            }
+            | EventId::TicketComment {
+                tracker, ticket_id, ..
             } => {
                 if !refreshed_adapter.supports_tracker(*tracker) {
                     return true;
@@ -163,6 +167,7 @@ pub fn evaluate_pending_decision(
         KIND_PR_APPROVED => evaluate_pr_approved(decision.event_ids(), adapters),
         KIND_PR_COMMENT => evaluate_pr_comment(decision.event_ids(), adapters),
         KIND_PR_TASK => evaluate_pr_task(decision.event_ids(), adapters),
+        KIND_TICKET_COMMENT => evaluate_ticket_comment(decision.event_ids(), adapters),
         KIND_TICKET_UPDATE => evaluate_ticket_update(decision.event_ids(), adapters),
         _ => ReevaluationOutcome::Justified,
     }
@@ -307,6 +312,15 @@ fn collect_event_decision(
         EventId::Comment { pr, comment_id } => {
             collect_comment_decision(event, pr, comment_id, ctx, thread_comments)?
         }
+        EventId::TicketComment {
+            tracker,
+            ticket_id,
+            comment_id,
+        } => ctx.build_if_justified(
+            KIND_TICKET_COMMENT,
+            vec![event.clone()],
+            format!("Comment `{comment_id}` on ticket `{tracker}:{ticket_id}`"),
+        )?,
         EventId::Task { pr, task_id, state } => match state {
             TaskState::Open => ctx.build_if_justified(
                 KIND_PR_TASK,
@@ -676,6 +690,7 @@ fn evaluate_pr_comment(
             | EventId::CiRun { .. }
             | EventId::Task { .. }
             | EventId::Ticket { .. }
+            | EventId::TicketComment { .. }
             | EventId::Herdr { .. } => {}
         }
     }
@@ -712,6 +727,7 @@ fn evaluate_pr_comment(
         | EventId::CiRun { .. }
         | EventId::Task { .. }
         | EventId::Ticket { .. }
+        | EventId::TicketComment { .. }
         | EventId::Herdr { .. } => false,
     });
 
@@ -861,4 +877,33 @@ fn find_ticket<'a>(
             .iter()
             .find(|ticket| ticket.tracker() == tracker && ticket.id() == ticket_id)
     })
+}
+
+fn evaluate_ticket_comment(
+    events: &[EventId],
+    adapters: &BTreeMap<AdapterId, AdapterResult>,
+) -> ReevaluationOutcome {
+    if events.iter().any(|event| {
+        let EventId::TicketComment {
+            tracker,
+            ticket_id,
+            comment_id,
+        } = event
+        else {
+            return false;
+        };
+        find_ticket(adapters, *tracker, ticket_id).is_some_and(|ticket| {
+            !is_terminal_ticket_state(ticket.state())
+                && ticket
+                    .comments()
+                    .iter()
+                    .any(|comment| comment.id() == comment_id)
+        })
+    }) {
+        ReevaluationOutcome::Justified
+    } else {
+        ReevaluationOutcome::Obsolete {
+            reason: "ticket comment is absent or ticket is terminal".to_owned(),
+        }
+    }
 }
