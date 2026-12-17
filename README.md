@@ -11,14 +11,14 @@ implementation is tracked in the [roadmap](#roadmap).
 
 ## Planned workflow
 
-The personal Mac hosts the personal harness; the work Mac hosts the Work
-integration. Each uses local CLI tools to read its own state. The supervisor
+The personal Mac hosts the personal harness; the work Mac hosts the work harness.
+Each uses local CLI tools to read its own state. The supervisor
 normalizes those observations, compares them with the previous snapshot, and
 keeps decisions pending until a wake-up is both useful and within the limits.
 
 ```mermaid
 flowchart TD
-    subgraph mac["On each Mac: personal harness or Work"]
+    subgraph mac["On each Mac: personal or work harness"]
         timer["launchd: every 120 seconds"] --> run["agent-supervisor run"]
         run --> inputs["Local reads<br/>herdr api snapshot · codexbar<br/>gh / bkt / Linear CLI"]
         inputs --> normalized["Normalized state"]
@@ -34,15 +34,15 @@ flowchart TD
         post -- "2xx: accepted" --> sent["sent"]
         post -- "Network or HTTP failure" --> pending
     end
-    post --> bot["Grok Bot webhook routine<br/>Personal bot / Work bot"]
+    post --> bot["Grok Bot webhook routine<br/>Personal bot / work bot"]
     bot --> lease["claimed<br/>Exclusive 20 min lease per decision"]
     lease --> action["Bot acts<br/>Use route to relaunch an agent<br/>Handle a PR or ask Sébastien"]
     action --> handled["handled<br/>Record completion and release the lease"]
     handled --> previous
 ```
 
-The bot names **Dev perso** and **Work · Développeur** identify the personal and
-work routines, respectively. The personal pilot comes first; professional rollout
+The **Dev perso** bot runs the personal routine; the work developer bot runs the
+work routine. The personal pilot comes first; professional rollout
 is blocked on the isolation decision in [#25](../../issues/25).
 
 The planned recovery rules distinguish delivery from completion:

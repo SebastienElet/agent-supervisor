@@ -344,7 +344,7 @@ fn event_ids_format_and_round_trip_exact_issue_patterns() -> Result<(), Box<dyn 
     );
     let bitbucket_pr = PullRequestKey::new(
         Forge::Bitbucket,
-        RepositoryId::parse("work/service")?,
+        RepositoryId::parse("acme-corp/service")?,
         PullRequestNumber::new(17)?,
     );
     let attempt = NonZeroU32::new(2).ok_or("attempt must be non-zero")?;
@@ -387,7 +387,7 @@ fn event_ids_format_and_round_trip_exact_issue_patterns() -> Result<(), Box<dyn 
                 task_id: ExternalId::parse("9876543210")?,
                 state: TaskState::Open,
             },
-            "bitbucket:work/service#17:task=9876543210:open".to_owned(),
+            "bitbucket:acme-corp/service#17:task=9876543210:open".to_owned(),
         ),
         (
             EventId::Ticket {
