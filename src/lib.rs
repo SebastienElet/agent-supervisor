@@ -1,3 +1,4 @@
+pub mod bitbucket;
 pub mod budget;
 pub mod claims;
 pub mod digest;
