@@ -2,7 +2,6 @@ use std::{
     collections::HashMap,
     error::Error,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -16,6 +15,8 @@ use agent_supervisor::route::{
     Agent, CandidateEvaluation, CandidateStatus, CodexbarRunner, CommandOutput, GuardStatus,
     GuardWindow, Provider, RouteDecision, RunnerError, SystemCodexbarRunner, route_with_runner,
 };
+
+mod support;
 use serde_json::{Value, json};
 
 const CODEX_USAGE_OK: &str = include_str!("fixtures/codexbar/codex_usage_ok.json");
@@ -269,10 +270,7 @@ impl Drop for TempDirGuard {
 
 fn write_executable(dir: &Path, name: &str, script: &str) -> Result<PathBuf, Box<dyn Error>> {
     let path = dir.join(name);
-    fs::write(&path, script)?;
-    let mut perms = fs::metadata(&path)?.permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&path, perms)?;
+    support::write_executable(&path, script)?;
     Ok(path)
 }
 

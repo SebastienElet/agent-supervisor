@@ -2,7 +2,6 @@ use std::{
     cell::RefCell,
     error::Error,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -753,12 +752,11 @@ fn clock_formats_unix_timestamps_accurately_including_leap_years() -> Result<(),
     Ok(())
 }
 
+mod support;
+
 fn write_fake_gh(dir: &Path, script_body: &str) -> Result<PathBuf, Box<dyn Error>> {
     let gh_path = dir.join("gh");
-    fs::write(&gh_path, format!("#!/bin/sh\n{script_body}\n"))?;
-    let mut perms = fs::metadata(&gh_path)?.permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&gh_path, perms)?;
+    support::write_executable(&gh_path, &format!("#!/bin/sh\n{script_body}\n"))?;
     Ok(gh_path)
 }
 

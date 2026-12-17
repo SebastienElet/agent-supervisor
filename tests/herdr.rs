@@ -2,7 +2,6 @@ use std::{
     error::Error,
     fs,
     num::NonZeroU32,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
@@ -17,6 +16,8 @@ use agent_supervisor::{
     state::{NonEmptyText, SCHEMA_VERSION, ValidationError},
 };
 use serde_json::{Map, Value, json};
+
+mod support;
 
 const MIXED_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_mixed_statuses.json");
 const NO_AGENTS_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_no_agents.json");
@@ -49,10 +50,7 @@ impl Drop for TempDir {
 
 fn write_executable(dir: &Path, name: &str, body: &str) -> Result<PathBuf, Box<dyn Error>> {
     let path = dir.join(name);
-    fs::write(&path, body)?;
-    let mut perms = fs::metadata(&path)?.permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&path, perms)?;
+    support::write_executable(&path, body)?;
     Ok(path)
 }
 
@@ -591,6 +589,40 @@ fn normalized_herdr_snapshot_rejects_duplicate_terminal_and_pane_ids() -> Result
         Err(ValidationError::DuplicateIdentifier { kind: "pane", .. })
     ));
 
+    Ok(())
+}
+
+#[test]
+fn replacing_stub_does_not_execute_an_inode_still_open_for_writing() -> Result<(), Box<dyn Error>> {
+    let dir = TempDir::new("replace-stub")?;
+    let stub = write_executable(dir.path(), "stub", "#!/bin/sh\nexit 1\n")?;
+    let writer = fs::OpenOptions::new().write(true).open(&stub)?;
+
+    write_executable(dir.path(), "stub", "#!/bin/sh\nprintf 'ready'\n")?;
+    let output = std::process::Command::new(&stub).output();
+    assert!(
+        output.as_ref().is_ok_and(|output| {
+            output.status.success() && output.stdout == b"ready" && output.stderr.is_empty()
+        }),
+        "stub must execute while the previous inode has a writer: {output:?}"
+    );
+    drop(writer);
+    Ok(())
+}
+
+#[test]
+fn failed_stub_publication_preserves_destination_and_removes_staging() -> Result<(), Box<dyn Error>>
+{
+    let dir = TempDir::new("failed-stub")?;
+    let destination = dir.path().join("existing-directory");
+    fs::create_dir(&destination)?;
+    let existing = destination.join("keep");
+    fs::write(&existing, "unchanged")?;
+
+    assert!(support::write_executable(&destination, "#!/bin/sh\nexit 0\n").is_err());
+    assert_eq!(fs::read_to_string(existing)?, "unchanged");
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    assert_eq!(fs::read_dir(destination)?.count(), 1);
     Ok(())
 }
 

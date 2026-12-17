@@ -2,7 +2,6 @@ use std::{
     cell::RefCell,
     error::Error,
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -688,6 +687,8 @@ fn inconsistent_pipeline_states_and_execution_times_are_partial() -> Result<(), 
     Ok(())
 }
 
+mod support;
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -703,8 +704,7 @@ impl TempDir {
 
     fn script(&self, body: &str) -> Result<PathBuf, Box<dyn Error>> {
         let path = self.0.join("bkt");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        support::write_executable(&path, &format!("#!/bin/sh\n{body}\n"))?;
         Ok(path)
     }
 }

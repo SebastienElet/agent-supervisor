@@ -444,12 +444,13 @@ fn missing_complexity_is_unknown_and_invalid_headers_are_errors() -> Result<(), 
 use agent_supervisor::linear::LinearCliTransport;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
+
+mod support;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 struct TempDir(PathBuf);
@@ -466,8 +467,7 @@ impl TempDir {
 
     fn script(&self, name: &str, body: &str) -> Result<PathBuf, Box<dyn Error>> {
         let path = self.0.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        support::write_executable(&path, &format!("#!/bin/sh\n{body}\n"))?;
         Ok(path)
     }
 }

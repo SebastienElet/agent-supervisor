@@ -465,14 +465,9 @@ fn run_with_result(
     )?)
 }
 
-fn write_executable(path: &Path, contents: &str) -> Result<(), Box<dyn Error>> {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::write(path, contents)?;
-    let mut perms = fs::metadata(path)?.permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(path, perms)?;
-    Ok(())
-}
+mod support;
+
+use support::write_executable;
 
 fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf, String), Box<dyn Error>> {
     let bin_dir = root.join("bin");
