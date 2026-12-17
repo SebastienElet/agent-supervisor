@@ -946,6 +946,17 @@ impl Ticket {
     }
 
     #[must_use]
+    pub fn event_ids(&self) -> Vec<EventId> {
+        let mut events = vec![self.event_id()];
+        events.extend(self.comments.iter().map(|comment| EventId::TicketComment {
+            tracker: self.tracker,
+            ticket_id: self.id.clone(),
+            comment_id: comment.id().clone(),
+        }));
+        events
+    }
+
+    #[must_use]
     pub fn event_id(&self) -> EventId {
         EventId::Ticket {
             tracker: self.tracker,

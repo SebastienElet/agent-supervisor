@@ -796,6 +796,7 @@ fn adapter_result_round_trips_json_and_derives_exact_event_ids() -> Result<(), B
             "github:SebastienElet/agent-supervisor#3:comment=PRRC_11".to_owned(),
             "github:SebastienElet/agent-supervisor#3:task=task-1:open".to_owned(),
             "github_issues:I_kwDO3:state=open:updated=2026-12-15T14:00:00Z".to_owned(),
+            "github_issues:I_kwDO3:comment=IC_99".to_owned(),
         ]
     );
 

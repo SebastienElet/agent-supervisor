@@ -1,0 +1,220 @@
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::state::{
+    ActorId, AdapterResult, Comment, CoordinatorId, ErrorCode, ExternalId, NonEmptyText,
+    PartialError, PartialErrorScope, Ticket, TicketInput, TicketKey, TicketState, Timestamp,
+    Tracker,
+};
+
+use super::LinearError;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Connection<T> {
+    nodes: Vec<T>,
+    page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Issue {
+    id: ExternalId,
+    identifier: TicketKey,
+    title: NonEmptyText,
+    state: WorkflowState,
+    updated_at: Timestamp,
+    labels: Connection<Label>,
+    comments: Connection<RawComment>,
+}
+
+#[derive(Deserialize)]
+struct WorkflowState {
+    r#type: String,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawComment {
+    id: ExternalId,
+    user: User,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+}
+
+#[derive(Deserialize)]
+struct User {
+    id: ActorId,
+}
+
+pub(super) fn partial(
+    scope: PartialErrorScope,
+    code: &str,
+    message: &str,
+) -> Result<PartialError, LinearError> {
+    Ok(PartialError::new(
+        scope,
+        Some(ErrorCode::parse(code)?),
+        NonEmptyText::parse(message)?,
+    ))
+}
+
+/// Normalizes a recorded Linear GraphQL body, excluding tickets assigned to DOT.
+///
+/// # Errors
+/// Returns [`LinearError`] for malformed JSON or invalid normalized state.
+pub fn parse_response(body: &str, now: Timestamp) -> Result<AdapterResult, LinearError> {
+    let raw: Value = serde_json::from_str(body)?;
+    if let Some(errors) = raw.get("errors") {
+        let errors = errors
+            .as_array()
+            .ok_or_else(|| LinearError("errors is not a list".to_owned()))?;
+        if !errors.is_empty() {
+            let rate_limited = errors.iter().any(|error| {
+                error.pointer("/extensions/code").and_then(Value::as_str) == Some("RATELIMITED")
+            });
+            return super::result(
+                now,
+                Vec::new(),
+                vec![partial(
+                    PartialErrorScope::Adapter,
+                    if rate_limited {
+                        "rate_limit_low"
+                    } else {
+                        "graphql_partial"
+                    },
+                    "Linear returned GraphQL errors; previous tickets must be retained",
+                )?],
+            );
+        }
+    }
+    let issues: Connection<Value> = serde_json::from_value(
+        raw.pointer("/data/issues")
+            .cloned()
+            .ok_or_else(|| LinearError("Linear response omitted data.issues".to_owned()))?,
+    )?;
+    if issues.page_info.has_next_page {
+        return super::result(
+            now,
+            Vec::new(),
+            vec![partial(
+                PartialErrorScope::Adapter,
+                "graphql_truncated",
+                "Linear issues are truncated; narrow the configured filter",
+            )?],
+        );
+    }
+    let mut tickets = Vec::new();
+    let mut errors = Vec::new();
+    for node in issues.nodes {
+        let id = node
+            .get("id")
+            .cloned()
+            .map(serde_json::from_value::<ExternalId>)
+            .transpose()?;
+        match parse_issue(node) {
+            Ok(Some(ticket)) => tickets.push(ticket),
+            Ok(None) => {}
+            Err(error) => {
+                let Some(id) = id else {
+                    return super::result(
+                        now,
+                        Vec::new(),
+                        vec![partial(
+                            PartialErrorScope::Adapter,
+                            "graphql_partial",
+                            &error.to_string(),
+                        )?],
+                    );
+                };
+                errors.push(partial(
+                    PartialErrorScope::Ticket {
+                        tracker: Tracker::Linear,
+                        id,
+                    },
+                    "graphql_partial",
+                    &error.to_string(),
+                )?);
+            }
+        }
+    }
+    super::result(now, tickets, errors)
+}
+
+fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
+    let raw: Issue = serde_json::from_value(node)?;
+    if raw.labels.page_info.has_next_page || raw.comments.page_info.has_next_page {
+        return Err(LinearError(
+            "Linear labels or comments are truncated".to_owned(),
+        ));
+    }
+    let mut coordinator = None;
+    for label in raw.labels.nodes {
+        if let Some(value) = label.name.strip_prefix("coord:") {
+            let value = CoordinatorId::parse(value)?;
+            if coordinator
+                .as_ref()
+                .is_some_and(|existing| existing != &value)
+            {
+                return Err(LinearError(
+                    "conflicting Linear coordinator labels".to_owned(),
+                ));
+            }
+            coordinator = Some(value);
+        }
+    }
+    if coordinator
+        .as_ref()
+        .is_some_and(|value| value.as_str().eq_ignore_ascii_case("DOT"))
+    {
+        return Ok(None);
+    }
+    let state = match raw.state.r#type.as_str() {
+        "triage" => "triage",
+        "backlog" => "backlog",
+        "unstarted" => "todo",
+        "started" => "in_progress",
+        "completed" => "done",
+        "canceled" | "duplicate" => "canceled",
+        _ => {
+            return Err(LinearError(format!(
+                "unknown Linear workflow state type: {}",
+                raw.state.r#type
+            )));
+        }
+    };
+    let comments = raw
+        .comments
+        .nodes
+        .into_iter()
+        .map(|comment| {
+            Comment::new(
+                comment.id,
+                comment.user.id,
+                comment.created_at,
+                comment.updated_at,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(Ticket::new(TicketInput {
+        tracker: Tracker::Linear,
+        id: raw.id,
+        key: raw.identifier,
+        title: raw.title,
+        state: TicketState::parse(state)?,
+        updated_at: raw.updated_at,
+        coordinator,
+        comments,
+    })?))
+}

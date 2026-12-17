@@ -43,8 +43,8 @@ pub use debounce::{
 pub use decision_id::derive_decision_id;
 pub use evaluate::{
     DegradedScopes, KIND_CI_FAILURE, KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT,
-    KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_UPDATE, ReevaluationOutcome,
-    evaluate_pending_decision,
+    KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE,
+    ReevaluationOutcome, evaluate_pending_decision,
 };
 pub use ports::{
     AdapterSource, DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, WakeupBatch,
@@ -58,6 +58,7 @@ pub enum RunError {
     },
     Herdr(HerdrError),
     Digest(DigestError),
+    Linear(crate::linear::LinearError),
     Store(StoreError),
     Validation(ValidationError),
     AdapterMismatch {
@@ -82,6 +83,7 @@ impl fmt::Display for RunError {
         match self {
             Self::InvalidConfig { reason } => write!(f, "invalid run configuration: {reason}"),
             Self::Herdr(err) => write!(f, "herdr snapshot failed: {err}"),
+            Self::Linear(err) => write!(f, "Linear adapter failed: {err}"),
             Self::Digest(err) => write!(f, "adapter digest failed: {err}"),
             Self::Store(err) => write!(f, "state store failed: {err}"),
             Self::Validation(err) => write!(f, "state validation failed: {err}"),
@@ -107,6 +109,7 @@ impl Error for RunError {
         match self {
             Self::Herdr(err) => Some(err),
             Self::Digest(err) => Some(err),
+            Self::Linear(err) => Some(err),
             Self::Store(err) => Some(err),
             Self::Validation(err) => Some(err),
             Self::Budget(err) => Some(err),
@@ -346,11 +349,10 @@ fn execute_run_pass(
 
     let herdr_snapshot = herdr.read_snapshot().map_err(RunError::Herdr)?;
     let expected_adapter = adapter.adapter_id();
-    let previous_consumption = previous_state
+    let previous_adapter = previous_state
         .as_ref()
-        .and_then(|s| s.adapter(expected_adapter))
-        .map(AdapterResult::api_consumption);
-    let adapter_result = adapter.collect(previous_consumption, now.clone())?;
+        .and_then(|s| s.adapter(expected_adapter));
+    let adapter_result = adapter.collect_with_previous(previous_adapter, now.clone())?;
     if adapter_result.adapter() != expected_adapter {
         return Err(RunError::AdapterMismatch {
             expected: expected_adapter,
