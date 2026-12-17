@@ -830,6 +830,61 @@ fn non_progress_changes_and_reordered_lists_do_not_reset_timer() -> Result<(), B
 }
 
 #[test]
+fn dry_run_simulated_blocked_decisions_become_obsolete_without_replay() -> Result<(), Box<dyn Error>>
+{
+    let tmp = TempDir::new("simulated-blocked-obsolete")?;
+    let store = StateStore::new(tmp.path(), RunMode::DryRun);
+    let herdr = StubHerdr::new(herdr_snapshot(Vec::new())?);
+    let codexbar = StubCodexbar::codex_eligible();
+    let dispatcher = RecordingDispatcher::accepting();
+    let pr_a = PrBuilder::open(55, 'a', "2026-12-16T08:00:00Z").build()?;
+    let pr_b = PrBuilder::open(55, 'b', "2026-12-16T11:02:00Z").build()?;
+    let pr_closed = PrBuilder::open(55, 'b', "2026-12-16T14:04:00Z")
+        .state(PullRequestState::Merged)
+        .build()?;
+    let short = BlockedConfig::from_secs(3600)?;
+    let normal = BlockedConfig::default();
+
+    for (at, pr, config, expected) in [
+        ("2026-12-16T08:00:00Z", pr_a.clone(), short, (0, 0)),
+        ("2026-12-16T09:00:00Z", pr_a.clone(), short, (1, 0)),
+        ("2026-12-16T09:30:00Z", pr_a.clone(), short, (0, 0)),
+        ("2026-12-16T09:32:00Z", pr_a.clone(), normal, (0, 1)),
+        ("2026-12-16T11:00:00Z", pr_a, normal, (1, 0)),
+        ("2026-12-16T11:02:00Z", pr_b.clone(), normal, (0, 1)),
+        ("2026-12-16T14:02:00Z", pr_b, normal, (1, 0)),
+        ("2026-12-16T14:04:00Z", pr_closed, normal, (0, 1)),
+    ] {
+        let report = run_pass_with_blocked_config(
+            &store,
+            ts(at)?,
+            &herdr,
+            &StubAdapter::new(adapter_result(ts(at)?, vec![pr], Vec::new())?),
+            &codexbar,
+            &dispatcher,
+            config,
+        )?;
+        assert_eq!(
+            (report.counters.wakeups, report.counters.decisions_obsoleted),
+            expected,
+            "unexpected wakeups/obsoletions at {at}"
+        );
+        assert!(report.pending_decisions.is_empty());
+    }
+    let persisted = store.load_state()?.ok_or("expected state")?;
+    assert!(persisted.decisions().is_empty());
+    assert_eq!(persisted.history().len(), 3);
+    assert!(
+        persisted
+            .history()
+            .iter()
+            .all(|decision| decision.status() == DecisionStatus::Obsolete)
+    );
+    assert!(dispatcher.batches().is_empty());
+    Ok(())
+}
+
+#[test]
 fn progress_after_blocked_obsoletes_pending_decision_and_allows_fresh_stall_episode()
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("progress-then-restall")?;

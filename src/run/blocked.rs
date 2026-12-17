@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-use super::{DegradedScopes, RunError, decision_id::sha256};
+use super::{DegradedScopes, RunError, decision_id::sha256, should_reevaluate_decision};
 
 pub const DEFAULT_BLOCKED_THRESHOLD_SECS: u64 = 3 * 60 * 60;
 pub const DEFAULT_BLOCKED_THRESHOLD: Duration = Duration::from_secs(DEFAULT_BLOCKED_THRESHOLD_SECS);
@@ -524,7 +524,8 @@ impl BlockedTrackerState {
                         new_decisions.push(decision);
                     }
                 } else if let Some(old_id) = &entry.declared_decision_id
-                    && existing_decision_status(old_id) == Some(DecisionStatus::Pending)
+                    && existing_decision_status(old_id)
+                        .is_some_and(|status| should_reevaluate_decision(status, self.mode))
                 {
                     obsolete_decisions.push((
                         old_id.clone(),
@@ -684,7 +685,7 @@ pub(super) fn evaluate_pass_and_apply_obsoletions(
     for (id, reason_raw) in eval.obsolete_decisions {
         if state
             .active_decision(&id)
-            .is_some_and(|decision| decision.status() == DecisionStatus::Pending)
+            .is_some_and(|decision| should_reevaluate_decision(decision.status(), state.mode()))
         {
             let reason = NonEmptyText::parse(reason_raw).map_err(RunError::Validation)?;
             state

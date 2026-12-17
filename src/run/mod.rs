@@ -492,10 +492,16 @@ fn evaluate_diff_pass(
 
     let new_events =
         reconcile_into_state(&mut state, inputs.expected_adapter, &inputs.adapter_result)?;
-    reconcile_sent_decisions(&mut state, lock.paths(), &inputs.now)?;
+    if inputs.mode == RunMode::Live {
+        reconcile_sent_decisions(&mut state, lock.paths(), &inputs.now)?;
+    }
 
-    let mut obsoleted_decisions =
-        reevaluate_existing_pending(&mut state, inputs.expected_adapter, &degraded, &inputs.now)?;
+    let mut obsoleted_decisions = obsolete_unjustified_decisions(
+        &mut state,
+        inputs.expected_adapter,
+        &degraded,
+        &inputs.now,
+    )?;
 
     let blocked_decisions = blocked::evaluate_pass_and_apply_obsoletions(
         &mut blocked_state,
@@ -714,7 +720,11 @@ fn build_reconciled_adapter(
     .map_err(RunError::Validation)
 }
 
-fn reevaluate_existing_pending(
+fn should_reevaluate_decision(status: DecisionStatus, mode: RunMode) -> bool {
+    status == DecisionStatus::Pending || (mode == RunMode::DryRun && status == DecisionStatus::Sent)
+}
+
+fn obsolete_unjustified_decisions(
     state: &mut MachineState,
     refreshed_adapter: AdapterId,
     degraded: &DegradedScopes,
@@ -723,7 +733,7 @@ fn reevaluate_existing_pending(
     let to_obsolete: Vec<(DecisionId, String)> = state
         .decisions()
         .iter()
-        .filter(|d| d.status() == DecisionStatus::Pending)
+        .filter(|d| should_reevaluate_decision(d.status(), state.mode()))
         .filter_map(|decision| {
             match evaluate_pending_decision(decision, refreshed_adapter, degraded, state.adapters())
             {
