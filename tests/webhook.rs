@@ -1220,13 +1220,15 @@ fn webhook_payload_contains_only_minimal_metadata_and_no_code_pro_data_or_secret
 
     let t0 = ts("2026-12-15T14:00:00Z")?;
     let pro_event: agent_supervisor::state::EventId =
-        "bitbucket:work-pro/confidential-payroll#99:comment=comment-secret-999".parse()?;
+        "bitbucket:acme-corp/confidential-payroll#99:comment=comment-secret-999".parse()?;
     let decision_id = DecisionId::parse("pr_comment-abcdef0123456789abcdef0123456789")?;
     let record = DecisionRecord::new_pending(
         decision_id.clone(),
         DecisionKind::parse(KIND_PR_COMMENT)?,
         vec![pro_event],
-        NonEmptyText::parse("Fix Work confidential payroll formula in src/payroll.rs line 42")?,
+        NonEmptyText::parse(
+            "Fix Acme Corp confidential payroll formula in src/payroll.rs line 42",
+        )?,
         t0.clone(),
     )?;
 
@@ -1264,8 +1266,8 @@ fn webhook_payload_contains_only_minimal_metadata_and_no_code_pro_data_or_secret
 
     for forbidden in [
         secret_raw.as_str(),
-        "work",
-        "Work",
+        "acme-corp",
+        "Acme Corp",
         "confidential",
         "payroll",
         "src/payroll.rs",
