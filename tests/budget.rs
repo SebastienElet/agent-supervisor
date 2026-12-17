@@ -235,14 +235,9 @@ fn ok_output(stdout: impl Into<String>) -> CommandOutput {
     }
 }
 
-fn write_executable(path: &Path, content: &str) -> Result<(), Box<dyn Error>> {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::write(path, content)?;
-    let mut perms = fs::metadata(path)?.permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(path, perms)?;
-    Ok(())
-}
+mod support;
+
+use support::write_executable;
 
 fn assert_approx(actual: f64, expected: f64) {
     assert!(

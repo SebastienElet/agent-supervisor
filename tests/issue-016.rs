@@ -3,8 +3,7 @@ use std::{
     env,
     error::Error,
     fs,
-    os::unix::fs::PermissionsExt as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -21,6 +20,10 @@ use agent_supervisor::{
     store::{DecisionStatus, RunMode, StateStore},
 };
 use serde_json::{Value, json};
+
+mod support;
+
+use support::write_executable;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -148,12 +151,6 @@ impl Drop for Scenario {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
-}
-
-fn write_executable(path: &Path, script: &str) -> Result<(), Box<dyn Error>> {
-    fs::write(path, script)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
-    Ok(())
 }
 
 fn timestamp(minute: u8) -> Result<Timestamp, agent_supervisor::state::ValidationError> {

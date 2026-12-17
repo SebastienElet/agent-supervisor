@@ -1,7 +1,6 @@
 use std::{
     error::Error,
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
@@ -9,6 +8,8 @@ use std::{
 
 use agent_supervisor::route::{Agent, CandidateStatus, RouteDecision};
 use serde_json::{Value, json};
+
+mod support;
 
 const USAGE_FIXTURES: [(&str, &str); 3] = [
     (
@@ -88,8 +89,7 @@ impl QuotaFixture {
     }
 
     fn executable(&self, name: &str, script: &str) -> Result<(), Box<dyn Error>> {
-        self.write(name, script)?;
-        fs::set_permissions(self.path.join(name), fs::Permissions::from_mode(0o755))?;
+        support::write_executable(&self.path.join(name), script)?;
         Ok(())
     }
 
