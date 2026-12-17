@@ -23,8 +23,8 @@ pub use recovery::{
     reconcile_unacknowledged_sent,
 };
 pub use sign::{
-    HEADER_DELIVERY_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP, SIGNATURE_PREFIX, derive_delivery_id,
-    hmac_sha256, sign_payload, verify_signature,
+    HEADER_SIGNATURE, SIGNATURE_PREFIX, derive_delivery_id, hmac_sha256, sign_payload,
+    verify_signature,
 };
 pub use transport::{
     CurlWebhookTransport, SignedWebhookRequest, WebhookHttpResponse, WebhookTransport,
@@ -69,11 +69,9 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
     pub fn send_batch(&self, batch: &WakeupBatch) -> Result<WebhookDelivery, WebhookError> {
         let payload = WebhookPayload::from_batch(batch)?;
         let body = payload.to_json_bytes()?;
-        let signature = sign_payload(self.config.secret(), &payload.evaluated_at, &body);
+        let signature = sign_payload(self.config.secret(), &body);
         let request = SignedWebhookRequest {
             url: self.config.url().clone(),
-            delivery_id: payload.delivery_id.clone(),
-            timestamp: payload.evaluated_at,
             signature,
             body,
         };
