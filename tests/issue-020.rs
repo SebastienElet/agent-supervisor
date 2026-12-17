@@ -23,7 +23,7 @@ use agent_supervisor::{
     },
     store::{DecisionId, DecisionRecord, DecisionStatus, RunMode, StateStore},
     webhook::{
-        SignedWebhookRequest, WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload,
+        WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookRequest,
         WebhookSecret, WebhookTransport, WebhookUrl, WebhookWakeupDispatcher,
     },
 };
@@ -32,11 +32,11 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct AcceptingTransport {
     status_code: u16,
-    requests: RefCell<Vec<SignedWebhookRequest>>,
+    requests: RefCell<Vec<WebhookRequest>>,
 }
 
 impl WebhookTransport for AcceptingTransport {
-    fn send(&self, request: &SignedWebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
+    fn send(&self, request: &WebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
         self.requests.borrow_mut().push(request.clone());
         Ok(WebhookHttpResponse {
             status_code: self.status_code,

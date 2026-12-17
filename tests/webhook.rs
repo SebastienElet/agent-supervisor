@@ -35,11 +35,10 @@ use agent_supervisor::{
         RunLockAcquisition, RunMode, StateStore,
     },
     webhook::{
-        CurlWebhookTransport, DEFAULT_SENT_ACK_TIMEOUT, EnvWebhookDispatcher, HEADER_SIGNATURE,
-        SignedWebhookRequest, WEBHOOK_SCHEMA_VERSION, WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV,
-        WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookSecret,
-        WebhookTransport, WebhookUrl, WebhookWakeupDispatcher, hmac_sha256, parse_http_status_code,
-        reconcile_unacknowledged_sent, sign_payload, verify_signature,
+        CurlWebhookTransport, DEFAULT_SENT_ACK_TIMEOUT, EnvWebhookDispatcher,
+        WEBHOOK_SCHEMA_VERSION, WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV, WebhookConfig, WebhookError,
+        WebhookHttpResponse, WebhookPayload, WebhookRequest, WebhookSecret, WebhookTransport,
+        WebhookUrl, WebhookWakeupDispatcher, parse_http_status_code, reconcile_unacknowledged_sent,
     },
 };
 
@@ -381,7 +380,7 @@ fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
 }
 
 fn ephemeral_test_key(label: &str) -> String {
-    format!("unit-test-hmac-key-{label}-{}", std::process::id())
+    format!("unit-test-key-{label}-{}", std::process::id())
 }
 
 fn ci_run(
@@ -460,20 +459,58 @@ fn dispatcher_for_server(
 }
 
 #[test]
-fn curl_sends_github_signature_over_exact_json_bytes() -> Result<(), Box<dyn Error>> {
+fn curl_sends_bearer_authorization_over_exact_json_bytes() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("curl-bearer")?;
+    let binary = tmp.path().join("curl-probe");
+    write_executable(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+printf '%s\n' "$@" > "$0.args"
+previous=
+for arg in "$@"; do
+    if [ "$previous" = --config ]; then
+        printf '%s' "$arg" > "$0.config-path"
+        cp -p "$arg" "$0.config"
+        break
+    fi
+    previous=$arg
+done
+exec curl "$@"
+"#,
+    )?;
     let server = LocalWebhookServer::start(vec![PlannedHttpResponse::status(200, "OK", "{}")])?;
-    let secret = WebhookSecret::parse("It's a Secret to Everybody")?;
+    let secret = WebhookSecret::parse("unit-test-\"quoted\"-key\\with\\backslashes")?;
     let body = "{\n  \"message\": \"Héllo, webhook!\"\n}\n"
         .as_bytes()
         .to_vec();
-    let request = SignedWebhookRequest {
+    let request = WebhookRequest {
         url: WebhookUrl::parse(server.url("/hook"))?,
-        signature: sign_payload(&secret, &body),
+        secret,
         body: body.clone(),
     };
 
-    let response = CurlWebhookTransport::new(Duration::from_secs(5))?.send(&request)?;
+    assert!(!format!("{request:?}").contains("unit-test-\"quoted\"-key\\with\\backslashes"));
+    let response =
+        CurlWebhookTransport::with_binary(&binary, Duration::from_secs(5))?.send(&request)?;
     assert!(response.is_accepted());
+    let args = fs::read_to_string(binary.with_extension("args"))?;
+    assert!(!args.contains("unit-test-\"quoted\"-key\\with\\backslashes"));
+    assert!(!args.contains("Authorization"));
+    assert!(!args.contains("X-Hub-Signature-256"));
+    let config_path = fs::read_to_string(binary.with_extension("config-path"))?;
+    assert!(!Path::new(&config_path).exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            fs::metadata(binary.with_extension("config"))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
     let received = requests.first().ok_or("expected one HTTP request")?;
@@ -485,16 +522,14 @@ fn curl_sends_github_signature_over_exact_json_bytes() -> Result<(), Box<dyn Err
         Some("application/json")
     );
     assert_eq!(
-        received
-            .headers
-            .get("x-hub-signature-256")
-            .map(String::as_str),
-        Some("sha256=71c6d4cf02e5d0b691223b999ef328f9d957ac225979d555030bc01135916f53")
+        received.headers.get("authorization").map(String::as_str),
+        Some("Bearer unit-test-\"quoted\"-key\\with\\backslashes")
     );
+    assert!(!received.headers.contains_key("x-hub-signature-256"));
     assert!(!received.headers.contains_key("x-supervisor-signature"));
     assert!(!received.headers.contains_key("x-supervisor-timestamp"));
     assert!(!received.headers.contains_key("x-supervisor-delivery-id"));
-    for header in ["x-hub-signature-256", "content-type"] {
+    for header in ["authorization", "content-type"] {
         assert_eq!(
             received
                 .raw_headers
@@ -510,13 +545,43 @@ fn curl_sends_github_signature_over_exact_json_bytes() -> Result<(), Box<dyn Err
     Ok(())
 }
 
-fn hex_digest(bytes: [u8; 32]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(64);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+#[test]
+fn curl_failure_redacts_bearer_secret_and_removes_private_config() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("curl-bearer-error")?;
+    let binary = tmp.path().join("curl-error");
+    write_executable(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --config ]; then
+        shift
+        printf '%s' "$1" > "$0.config-path"
+        cat "$1" >&2
+        break
+    fi
+    shift
+done
+cat > /dev/null
+exit 7
+"#,
+    )?;
+    let secret_raw = "unit-test-transport-secret";
+    let request = WebhookRequest {
+        url: WebhookUrl::parse("http://127.0.0.1/hook")?,
+        secret: WebhookSecret::parse(secret_raw)?,
+        body: b"{}".to_vec(),
+    };
+    let transport = CurlWebhookTransport::with_binary(&binary, Duration::from_secs(5))?;
+    let Err(WebhookError::Transport { exit_code, detail }) = transport.send(&request) else {
+        return Err("expected curl transport error".into());
+    };
+    assert_eq!(exit_code, Some(7));
+    assert!(!detail.contains(secret_raw));
+    assert!(detail.contains("Bearer [REDACTED]"));
+    let config_path = fs::read_to_string(binary.with_extension("config-path"))?;
+    assert!(!Path::new(&config_path).exists());
+    Ok(())
 }
 
 fn run_pr_pass(
@@ -546,7 +611,7 @@ fn run_pr_pass(
     )
 }
 
-fn assert_valid_signed_request(
+fn assert_valid_authenticated_request(
     req: &RecordedHttpRequest,
     expected_path: &str,
     expected_ts: &Timestamp,
@@ -559,23 +624,11 @@ fn assert_valid_signed_request(
         Some("application/json")
     );
 
-    let header_sig = req
-        .headers
-        .get(&HEADER_SIGNATURE.to_ascii_lowercase())
-        .ok_or("missing signature header")?;
-    let expected_sig = format!(
-        "sha256={}",
-        hex_digest(hmac_sha256(secret_raw.as_bytes(), &req.body))
+    assert_eq!(
+        req.headers.get("authorization"),
+        Some(&format!("Bearer {secret_raw}"))
     );
-    assert_eq!(header_sig, &expected_sig);
-
-    let secret = WebhookSecret::parse(secret_raw.to_owned())?;
-    assert!(verify_signature(&secret, &req.body, header_sig));
-    let wrong_secret = WebhookSecret::parse(ephemeral_test_key("wrong"))?;
-    assert!(!verify_signature(&wrong_secret, &req.body, header_sig));
-    let mut tampered = req.body.clone();
-    tampered.push(b' ');
-    assert!(!verify_signature(&secret, &tampered, header_sig));
+    assert!(!req.headers.contains_key("x-hub-signature-256"));
 
     let payload: WebhookPayload = serde_json::from_slice(&req.body)?;
     assert_eq!(payload.schema_version, WEBHOOK_SCHEMA_VERSION);
@@ -584,9 +637,9 @@ fn assert_valid_signed_request(
 }
 
 #[test]
-fn local_server_receives_signed_post_and_transitions_pending_to_sent_on_2xx_only()
+fn local_server_receives_authenticated_post_and_transitions_pending_to_sent_on_2xx_only()
 -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new("signed-post-2xx")?;
+    let tmp = TempDir::new("authenticated-post-2xx")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
     let secret_raw = ephemeral_test_key("local-2xx");
 
@@ -615,7 +668,7 @@ fn local_server_receives_signed_post_and_transitions_pending_to_sent_on_2xx_only
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
     let req = requests.first().ok_or("expected one HTTP request")?;
-    let payload = assert_valid_signed_request(req, "/routines/personal", &t1, &secret_raw)?;
+    let payload = assert_valid_authenticated_request(req, "/routines/personal", &t1, &secret_raw)?;
     assert_eq!(payload.evaluated_at, t1);
     assert_eq!(payload.recommended_agent, Agent::Codex);
     assert_eq!(payload.decision_count, 1);
@@ -1263,9 +1316,13 @@ fn webhook_payload_contains_only_minimal_metadata_and_no_code_pro_data_or_secret
         .cloned()
         .ok_or("expected request")?;
     let body_text = String::from_utf8(req.body.clone())?;
+    assert!(!body_text.contains(&secret_raw));
+    assert_eq!(
+        req.headers.get("authorization"),
+        Some(&format!("Bearer {secret_raw}"))
+    );
 
     for forbidden in [
-        secret_raw.as_str(),
         "acme-corp",
         "Acme Corp",
         "confidential",
@@ -1293,7 +1350,7 @@ struct LeakingTransport {
 }
 
 impl WebhookTransport for LeakingTransport {
-    fn send(&self, _request: &SignedWebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
+    fn send(&self, _request: &WebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
         Err(WebhookError::Transport {
             exit_code: Some(7),
             detail: self.error_text.clone(),
@@ -1707,12 +1764,11 @@ fn cli_run_reads_webhook_secret_from_env_and_never_sends_in_dry_run() -> Result<
         .get(1)
         .cloned()
         .ok_or("expected accepted request")?;
-    let header_sig = accepted_req
-        .headers
-        .get(&HEADER_SIGNATURE.to_ascii_lowercase())
-        .ok_or("missing signature header")?;
-    let secret = WebhookSecret::parse(secret_raw)?;
-    assert!(verify_signature(&secret, &accepted_req.body, header_sig));
+    assert_eq!(
+        accepted_req.headers.get("authorization"),
+        Some(&format!("Bearer {secret_raw}"))
+    );
+    assert!(!accepted_req.headers.contains_key("x-hub-signature-256"));
     Ok(())
 }
 

@@ -197,7 +197,7 @@ fn is_loopback_host(host: &str) -> bool {
 pub struct WebhookSecret(Vec<u8>);
 
 impl WebhookSecret {
-    /// Parses a non-empty webhook signing secret.
+    /// Parses a non-empty webhook authentication secret.
     ///
     /// # Errors
     /// Returns [`WebhookError::InvalidConfig`] if the secret is empty, whitespace-only, contains
