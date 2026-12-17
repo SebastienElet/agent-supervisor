@@ -1,6 +1,6 @@
 [package]
 name = "agent-supervisor"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "Local deterministic supervisor for coding agents."
 repository = "https://github.com/SebastienElet/agent-supervisor"
