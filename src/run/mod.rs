@@ -602,10 +602,7 @@ fn dispatch_wakeups_if_allowed(
         wakeup_deferral: None,
         budget_deferral: None,
     };
-    if inputs.mode != RunMode::Live
-        || justified_pending.is_empty()
-        || inputs.route_decision.agent == Agent::None
-    {
+    if justified_pending.is_empty() || inputs.route_decision.agent == Agent::None {
         return Ok(result);
     }
 
@@ -634,7 +631,11 @@ fn dispatch_wakeups_if_allowed(
         route: inputs.route_decision.clone(),
         decisions: justified_pending.to_vec(),
     };
-    match dispatcher.dispatch(&batch)? {
+    let outcome = match inputs.mode {
+        RunMode::Live => dispatcher.dispatch(&batch)?,
+        RunMode::DryRun => WakeupOutcome::Sent,
+    };
+    match outcome {
         WakeupOutcome::Sent => {
             for decision in justified_pending {
                 state
