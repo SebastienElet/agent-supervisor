@@ -20,7 +20,7 @@ enum SupervisorCommand {
         #[arg(long, help = "Emit the routing decision as JSON")]
         json: bool,
     },
-    #[command(about = "Collect normalized GitHub pull request and issue activity")]
+    #[command(about = "Collect normalized GitHub or Bitbucket repository activity")]
     Digest(DigestArgs),
     #[command(about = "Compare state, produce events and decisions")]
     Run(RunArgs),
