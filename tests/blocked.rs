@@ -409,7 +409,10 @@ fn run_pr_pass(
     config: BlockedConfig,
     dispatcher: &dyn WakeupDispatcher,
 ) -> Result<RunReport, Box<dyn Error>> {
-    let codexbar = StubCodexbar::codex_eligible();
+    let codexbar = StubCodexbar {
+        usage: HashMap::new(),
+        guard: HashMap::new(),
+    };
     Ok(run_pass_with_blocked_config(
         store,
         at.clone(),

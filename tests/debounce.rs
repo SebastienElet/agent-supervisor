@@ -289,7 +289,7 @@ fn pr_snapshot(
     })?)
 }
 
-struct LiveHarness {
+struct RunHarness {
     _tmp: TempDir,
     store: StateStore,
     herdr: StaticHerdr,
@@ -298,10 +298,14 @@ struct LiveHarness {
     clock: ManualClock,
 }
 
-impl LiveHarness {
+impl RunHarness {
     fn new(label: &str, start_at: &str) -> Result<Self, Box<dyn Error>> {
+        Self::with_mode(label, start_at, RunMode::Live)
+    }
+
+    fn with_mode(label: &str, start_at: &str, mode: RunMode) -> Result<Self, Box<dyn Error>> {
         let tmp = TempDir::new(label)?;
-        let store = StateStore::new(tmp.path(), RunMode::Live);
+        let store = StateStore::new(tmp.path(), mode);
         Ok(Self {
             _tmp: tmp,
             store,
@@ -396,7 +400,17 @@ fn assert_deferral_unlocks_at_next_allowed(
 #[test]
 fn debounce_delays_only_dispatch_while_2min_polling_detects_reevaluates_and_groups_pending()
 -> Result<(), Box<dyn Error>> {
-    let h = LiveHarness::new("debounce-1400-1410", "2026-12-15T13:58:00Z")?;
+    assert_debounce_groups_reevaluated_pending(RunMode::Live)
+}
+
+#[test]
+fn dry_run_debounce_uses_persisted_simulations_and_groups_reevaluated_pending()
+-> Result<(), Box<dyn Error>> {
+    assert_debounce_groups_reevaluated_pending(RunMode::DryRun)
+}
+
+fn assert_debounce_groups_reevaluated_pending(mode: RunMode) -> Result<(), Box<dyn Error>> {
+    let h = RunHarness::with_mode("debounce-1400-1410", "2026-12-15T13:58:00Z", mode)?;
     let t_base = h.clock.now()?;
     let _ = h.poll_pr(
         vec![ci_run(
@@ -481,20 +495,21 @@ fn debounce_delays_only_dispatch_while_2min_polling_detects_reevaluates_and_grou
     assert_eq!(pass_1410.sent_decisions.len(), 2);
     assert!(pass_1410.pending_decisions.is_empty());
 
-    let batches = h.dispatcher.batches();
-    assert_eq!(batches.len(), 2);
-    let second_kinds: Vec<&str> = batches
-        .get(1)
-        .ok_or("expected second batch")?
-        .decisions
+    assert_eq!(
+        h.dispatcher.batches().len(),
+        if mode == RunMode::Live { 2 } else { 0 }
+    );
+    let state = h.store.load_state()?.ok_or("expected persisted state")?;
+    let second_kinds: Vec<&str> = state
+        .decisions()
         .iter()
+        .filter(|d| pass_1410.sent_decisions.contains(d.id()))
         .map(|d| d.kind().as_str())
         .collect();
     assert!(second_kinds.contains(&KIND_PR_COMMENT));
     assert!(second_kinds.contains(&KIND_CI_PASSED));
     assert!(!second_kinds.contains(&KIND_CI_FAILURE));
 
-    let state = h.store.load_state()?.ok_or("expected persisted state")?;
     assert_eq!(extract_wakeup_timestamps(&state)?, vec![t_1400, t_1410]);
     assert!(
         state
@@ -508,7 +523,7 @@ fn debounce_delays_only_dispatch_while_2min_polling_detects_reevaluates_and_grou
 #[test]
 fn issue_22_sequence_detects_four_events_sends_two_batches_and_never_relays_stale_ci()
 -> Result<(), Box<dyn Error>> {
-    let h = LiveHarness::new("issue-22", "2026-12-15T13:58:00Z")?;
+    let h = RunHarness::new("issue-22", "2026-12-15T13:58:00Z")?;
     let baseline_at = h.clock.now()?;
     let baseline = h.poll_pr(
         vec![ci_run(
@@ -602,7 +617,7 @@ fn issue_22_sequence_detects_four_events_sends_two_batches_and_never_relays_stal
     assert_issue_22_deliveries(&h)
 }
 
-fn assert_issue_22_deliveries(h: &LiveHarness) -> Result<(), Box<dyn Error>> {
+fn assert_issue_22_deliveries(h: &RunHarness) -> Result<(), Box<dyn Error>> {
     let batches = h.dispatcher.batches();
     assert_eq!(batches.len(), 2);
     for (batch, at, expected_events) in [
@@ -706,7 +721,16 @@ fn debounce_enforces_exact_10_minute_boundary_and_deduplicates_instant_formats()
 #[test]
 fn hourly_cap_of_4_blocks_fifth_wakeup_and_releases_grouped_pending_after_rolling_hour()
 -> Result<(), Box<dyn Error>> {
-    let h = LiveHarness::new("hourly-cap-4", "2026-12-15T09:58:00Z")?;
+    assert_hourly_cap(RunMode::Live)
+}
+
+#[test]
+fn dry_run_hourly_cap_counts_persisted_simulations() -> Result<(), Box<dyn Error>> {
+    assert_hourly_cap(RunMode::DryRun)
+}
+
+fn assert_hourly_cap(mode: RunMode) -> Result<(), Box<dyn Error>> {
+    let h = RunHarness::with_mode("hourly-cap-4", "2026-12-15T09:58:00Z", mode)?;
     let mut comments = Vec::new();
     let _ = h.poll_pr(Vec::new(), comments.clone())?;
 
@@ -757,7 +781,10 @@ fn hourly_cap_of_4_blocks_fifth_wakeup_and_releases_grouped_pending_after_rollin
     assert_eq!(pass_1100.counters.wakeups, 1);
     assert_eq!(pass_1100.sent_decisions.len(), 2);
     assert!(pass_1100.pending_decisions.is_empty());
-    assert_eq!(h.dispatcher.batches().len(), 5);
+    assert_eq!(
+        h.dispatcher.batches().len(),
+        if mode == RunMode::Live { 5 } else { 0 }
+    );
     Ok(())
 }
 
@@ -807,7 +834,16 @@ fn hourly_cap_is_independent_of_debounce_and_prevents_clock_hour_boundary_burst(
 #[test]
 fn weekday_window_08_to_18_blocks_evenings_and_weekends_while_preserving_and_reevaluating_pending()
 -> Result<(), Box<dyn Error>> {
-    let h = LiveHarness::new("weekday-window", "2026-12-18T17:58:00Z")?;
+    assert_weekday_window(RunMode::Live)
+}
+
+#[test]
+fn dry_run_weekday_window_preserves_and_reevaluates_pending() -> Result<(), Box<dyn Error>> {
+    assert_weekday_window(RunMode::DryRun)
+}
+
+fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
+    let h = RunHarness::with_mode("weekday-window", "2026-12-18T17:58:00Z", mode)?;
     let t_base = h.clock.now()?;
     let _ = h.poll_pr(
         vec![ci_run(
@@ -888,12 +924,15 @@ fn weekday_window_08_to_18_blocks_evenings_and_weekends_while_preserving_and_ree
     assert_eq!(pass_mon_open.counters.wakeups, 1);
     assert_eq!(pass_mon_open.sent_decisions.len(), 6);
 
-    let batches = h.dispatcher.batches();
-    let monday_kinds: Vec<&str> = batches
-        .get(1)
-        .ok_or("expected Monday batch")?
-        .decisions
+    assert_eq!(
+        h.dispatcher.batches().len(),
+        if mode == RunMode::Live { 2 } else { 0 }
+    );
+    let state = h.store.load_state()?.ok_or("expected persisted state")?;
+    let monday_kinds: Vec<&str> = state
+        .decisions()
         .iter()
+        .filter(|d| pass_mon_open.sent_decisions.contains(d.id()))
         .map(|d| d.kind().as_str())
         .collect();
     assert!(monday_kinds.contains(&KIND_PR_COMMENT));
@@ -1070,7 +1109,7 @@ fn combined_guards_and_window_rollover_compute_exact_next_allowed_at() -> Result
 #[test]
 fn unrouted_skipped_and_failed_dispatches_do_not_consume_debounce_or_cap()
 -> Result<(), Box<dyn Error>> {
-    let h = LiveHarness::new("non-consuming-passes", "2026-12-15T10:00:00Z")?;
+    let h = RunHarness::new("non-consuming-passes", "2026-12-15T10:00:00Z")?;
     let policy = WakeupPolicy::default();
     let _ = h.poll_pr(Vec::new(), Vec::new())?;
 
@@ -1116,7 +1155,7 @@ fn unrouted_skipped_and_failed_dispatches_do_not_consume_debounce_or_cap()
 #[test]
 fn wakeup_history_persists_across_handled_requeue_and_suppresses_obsolete_wakeups()
 -> Result<(), Box<dyn Error>> {
-    let h = LiveHarness::new("history-lifecycle", "2026-12-15T10:00:00Z")?;
+    let h = RunHarness::new("history-lifecycle", "2026-12-15T10:00:00Z")?;
     let policy = WakeupPolicy::default();
     let _ = h.poll_pr(Vec::new(), Vec::new())?;
 

@@ -330,9 +330,9 @@ struct BudgetRunHarness {
 }
 
 impl BudgetRunHarness {
-    fn new(label: &str, start_at: &str) -> Result<Self, Box<dyn Error>> {
+    fn new(label: &str, start_at: &str, mode: RunMode) -> Result<Self, Box<dyn Error>> {
         let tmp = TempDir::new(label)?;
-        let store = StateStore::new(tmp.path(), RunMode::Live);
+        let store = StateStore::new(tmp.path(), mode);
         let policies = RunPolicies {
             wakeup: WakeupPolicy::default(),
             budget: BudgetPolicy::default()
@@ -962,7 +962,17 @@ fn malformed_missing_or_duplicate_grok_bot_payloads_yield_unknown_usage_and_bloc
 #[test]
 fn run_pass_with_budget_blocks_unknown_or_high_usage_and_groups_pending_on_recovery()
 -> Result<(), Box<dyn Error>> {
-    let mut h = BudgetRunHarness::new("run-usage-guard", "2026-12-14T08:00:00Z")?;
+    assert_usage_guard_and_recovery(RunMode::Live)
+}
+
+#[test]
+fn dry_run_blocks_unknown_or_high_usage_and_simulates_grouped_pending_on_recovery()
+-> Result<(), Box<dyn Error>> {
+    assert_usage_guard_and_recovery(RunMode::DryRun)
+}
+
+fn assert_usage_guard_and_recovery(mode: RunMode) -> Result<(), Box<dyn Error>> {
+    let mut h = BudgetRunHarness::new("run-usage-guard", "2026-12-14T08:00:00Z", mode)?;
     let high_usage = StubCodexbar::codex_eligible_with_cursor_usage(Ok(ok_output(CURSOR_USAGE_OK)));
     let unknown_usage = StubCodexbar::codex_eligible_with_cursor_usage(Err(
         RunnerError::SpawnFailed("cursor usage missing".to_owned()),
@@ -994,18 +1004,20 @@ fn run_pass_with_budget_blocks_unknown_or_high_usage_and_groups_pending_on_recov
         Some(BudgetBlockReason::GrokBotUsageExceeded)
     );
 
-    let _ = h.clock.advance(Duration::from_mins(2))?;
-    let failing = RecordingDispatcher::failing("HTTP 503");
-    assert!(matches!(
-        h.poll_with(&h.low_usage_codexbar, &failing),
-        Err(RunError::WakeupDispatch { .. })
-    ));
+    if mode == RunMode::Live {
+        let _ = h.clock.advance(Duration::from_mins(2))?;
+        let failing = RecordingDispatcher::failing("HTTP 503");
+        assert!(matches!(
+            h.poll_with(&h.low_usage_codexbar, &failing),
+            Err(RunError::WakeupDispatch { .. })
+        ));
 
-    let _ = h.clock.advance(Duration::from_mins(2))?;
-    let skipping = RecordingDispatcher::skipping();
-    let p4 = h.poll_with(&h.low_usage_codexbar, &skipping)?;
-    assert_eq!(p4.counters.wakeups, 0);
-    assert_eq!(p4.pending_decisions.len(), 2);
+        let _ = h.clock.advance(Duration::from_mins(2))?;
+        let skipping = RecordingDispatcher::skipping();
+        let p4 = h.poll_with(&h.low_usage_codexbar, &skipping)?;
+        assert_eq!(p4.counters.wakeups, 0);
+        assert_eq!(p4.pending_decisions.len(), 2);
+    }
 
     let _ = h.clock.advance(Duration::from_mins(2))?;
     let p5 = h.poll_low()?;
@@ -1013,7 +1025,10 @@ fn run_pass_with_budget_blocks_unknown_or_high_usage_and_groups_pending_on_recov
     assert_eq!(p5.sent_decisions.len(), 2);
     assert!(p5.budget_deferral.is_none());
     assert!(!serde_json::to_string(&p5)?.contains("budget_deferral"));
-    assert_eq!(h.dispatcher.batches().len(), 1);
+    assert_eq!(
+        h.dispatcher.batches().len(),
+        usize::from(mode == RunMode::Live)
+    );
     let persisted = h.store.load_state()?.ok_or("expected state after Monday")?;
     assert_eq!(extract_wakeup_timestamps(&persisted)?.len(), 1);
     Ok(())
@@ -1022,7 +1037,16 @@ fn run_pass_with_budget_blocks_unknown_or_high_usage_and_groups_pending_on_recov
 #[test]
 fn run_pass_with_budget_enforces_daily_and_weekly_caps_across_days_and_weeks()
 -> Result<(), Box<dyn Error>> {
-    let mut h = BudgetRunHarness::new("run-daily-weekly-caps", "2026-12-14T08:00:00Z")?;
+    assert_daily_and_weekly_caps(RunMode::Live)
+}
+
+#[test]
+fn dry_run_daily_and_weekly_caps_count_persisted_simulations() -> Result<(), Box<dyn Error>> {
+    assert_daily_and_weekly_caps(RunMode::DryRun)
+}
+
+fn assert_daily_and_weekly_caps(mode: RunMode) -> Result<(), Box<dyn Error>> {
+    let mut h = BudgetRunHarness::new("run-daily-weekly-caps", "2026-12-14T08:00:00Z", mode)?;
     let caps = h.policies.budget.compute_caps();
     assert_eq!(caps.weekly_cap, 2);
     assert_eq!(caps.daily_cap, 1);
@@ -1058,12 +1082,11 @@ fn run_pass_with_budget_enforces_daily_and_weekly_caps_across_days_and_weeks()
     assert_eq!(tue_sent.sent_decisions.len(), 5);
     assert!(tue_sent.budget_deferral.is_none());
     h.record_handled(&tue_sent.sent_decisions, &h.clock.now()?)?;
-    let tue_batches = h.dispatcher.batches();
-    let tue_kinds: Vec<&str> = tue_batches
-        .get(1)
-        .ok_or("expected Tuesday wakeup batch")?
-        .decisions
+    let state = h.store.load_state()?.ok_or("expected Tuesday state")?;
+    let tue_kinds: Vec<&str> = state
+        .decisions()
         .iter()
+        .filter(|d| tue_sent.sent_decisions.contains(d.id()))
         .map(|d| d.kind().as_str())
         .collect();
     assert_eq!(
@@ -1115,7 +1138,10 @@ fn run_pass_with_budget_enforces_daily_and_weekly_caps_across_days_and_weeks()
     assert_eq!(next_mon.counters.wakeups, 1);
     assert_eq!(next_mon.sent_decisions.len(), 1);
     assert!(next_mon.budget_deferral.is_none());
-    assert_eq!(h.dispatcher.batches().len(), 3);
+    assert_eq!(
+        h.dispatcher.batches().len(),
+        if mode == RunMode::Live { 3 } else { 0 }
+    );
     Ok(())
 }
 

@@ -583,7 +583,9 @@ fn dry_run_distinguishes_events_decisions_and_wakeups_and_writes_only_dry_run_st
     assert_eq!(pass2.counters.events_detected, 5);
     assert_eq!(pass2.counters.decisions_created, 2);
     assert_eq!(pass2.counters.decisions_needed, 2);
-    assert_eq!(pass2.counters.wakeups, 0);
+    assert_eq!(pass2.counters.wakeups, 1);
+    assert_eq!(pass2.sent_decisions.len(), 2);
+    assert!(pass2.pending_decisions.is_empty());
     assert!(dispatcher.batches().is_empty());
     assert!(!live_store.paths().state_file().exists());
     assert!(!live_store.paths().lock_file().exists());
@@ -602,6 +604,16 @@ fn dry_run_distinguishes_events_decisions_and_wakeups_and_writes_only_dry_run_st
     assert_eq!(kinds.len(), 2);
     assert!(kinds.contains(&KIND_CI_FAILURE));
     assert!(kinds.contains(&KIND_PR_COMMENT));
+    for decision in persisted.decisions() {
+        assert!(pass2.sent_decisions.contains(decision.id()));
+        assert_eq!(decision.status(), DecisionStatus::Sent);
+        let transition = decision
+            .transitions()
+            .last()
+            .ok_or("expected sent transition")?;
+        assert_eq!(transition.to(), DecisionStatus::Sent);
+        assert_eq!(transition.at(), &ts("2026-12-15T14:02:00Z")?);
+    }
     Ok(())
 }
 
@@ -871,7 +883,7 @@ fn obsoletes_pending_decisions_on_pr_draft_ticket_close_and_preserves_unknown_ki
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("obsolete-edge-cases")?;
     let store = StateStore::new(tmp.path(), RunMode::DryRun);
-    let codexbar = StubCodexbar::codex_eligible();
+    let codexbar = StubCodexbar::all_unavailable();
     let dispatcher = DisabledWakeupDispatcher;
     let [s0, s1, s2] = draft_and_ticket_snapshots()?;
 
@@ -1034,7 +1046,7 @@ fn dry_run_then_switch_to_live_starts_from_current_snapshot_with_zero_simulated_
         ts("2026-12-15T14:02:00Z")?,
         &herdr,
         &StubAdapter::ok(s1),
-        &codexbar,
+        &StubCodexbar::all_unavailable(),
         &dry_dispatcher,
     )?;
     assert_eq!(dry_pass2.counters.decisions_created, 2);
@@ -1048,6 +1060,8 @@ fn dry_run_then_switch_to_live_starts_from_current_snapshot_with_zero_simulated_
     )?;
     assert_eq!(dry_pass3.counters.decisions_obsoleted, 1);
     assert_eq!(dry_pass3.counters.decisions_needed, 2);
+    assert_eq!(dry_pass3.counters.wakeups, 1);
+    assert_eq!(dry_pass3.sent_decisions.len(), 2);
     assert!(dry_dispatcher.batches().is_empty());
     assert!(!live_store.paths().state_file().exists());
     let dry_before_switch = dry_store.load_state()?.ok_or("expected dry-run state")?;

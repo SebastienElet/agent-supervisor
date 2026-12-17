@@ -1574,6 +1574,51 @@ fn append_gh_comment(gh_fixture_file: &Path, comment_id: &str) -> Result<(), Box
 }
 
 #[test]
+fn dry_run_simulates_without_calling_dispatcher_with_webhook_env_set() -> Result<(), Box<dyn Error>>
+{
+    if env::var_os("AGENT_SUPERVISOR_TEST_DRY_RUN_WEBHOOK").is_none() {
+        let server = LocalWebhookServer::start(vec![PlannedHttpResponse::status(200, "OK", "{}")])?;
+        let output = Command::new(env::current_exe()?)
+            .args([
+                "--exact",
+                "dry_run_simulates_without_calling_dispatcher_with_webhook_env_set",
+            ])
+            .env("AGENT_SUPERVISOR_TEST_DRY_RUN_WEBHOOK", "1")
+            .env(WEBHOOK_URL_ENV, server.url("/hook"))
+            .env(WEBHOOK_SECRET_ENV, ephemeral_test_key("dry-run"))
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(server.requests().is_empty());
+        return Ok(());
+    }
+
+    let tmp = TempDir::new("dry-run-configured-webhook")?;
+    let store = StateStore::new(tmp.path(), RunMode::DryRun);
+    let dispatcher =
+        EnvWebhookDispatcher::from_env_for_mode(RunMode::Live, Duration::from_secs(5))?;
+    assert!(dispatcher.is_configured());
+    let t0 = ts("2026-12-15T14:00:00Z")?;
+    let _ = run_pr_pass(&store, &t0, Vec::new(), Vec::new(), &dispatcher)?;
+    let t1 = ts("2026-12-15T14:02:00Z")?;
+    let report = run_pr_pass(
+        &store,
+        &t1,
+        Vec::new(),
+        vec![comment("dry-comment", "reviewer", &t1)?],
+        &dispatcher,
+    )?;
+    assert_eq!(report.counters.wakeups, 1);
+    assert_eq!(report.sent_decisions.len(), 1);
+    assert_single_decision_status(&store, DecisionStatus::Sent)?;
+    Ok(())
+}
+
+#[test]
 fn cli_run_reads_webhook_secret_from_env_and_never_sends_in_dry_run() -> Result<(), Box<dyn Error>>
 {
     let tmp = TempDir::new("cli-webhook-e2e")?;
