@@ -4,10 +4,7 @@ use std::{
     num::NonZeroU32,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -24,8 +21,6 @@ use serde_json::{Map, Value, json};
 const MIXED_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_mixed_statuses.json");
 const NO_AGENTS_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_no_agents.json");
 const ERROR_FIXTURE: &str = include_str!("fixtures/herdr/error_response.json");
-
-static SCRIPT_EXECUTION_LOCK: Mutex<()> = Mutex::new(());
 
 struct TempDir {
     path: PathBuf,
@@ -601,7 +596,6 @@ fn normalized_herdr_snapshot_rejects_duplicate_terminal_and_pane_ids() -> Result
 
 #[test]
 fn reader_invokes_only_api_snapshot_and_reads_recorded_output() -> Result<(), Box<dyn Error>> {
-    let _script_execution = SCRIPT_EXECUTION_LOCK.lock()?;
     assert_eq!(READ_ONLY_ARGS, ["api", "snapshot"]);
 
     let dir = TempDir::new("readonly-ok")?;
@@ -634,7 +628,6 @@ fn reader_invokes_only_api_snapshot_and_reads_recorded_output() -> Result<(), Bo
 #[test]
 fn reader_reports_explicit_errors_for_empty_truncated_error_and_nonzero_exit()
 -> Result<(), Box<dyn Error>> {
-    let _script_execution = SCRIPT_EXECUTION_LOCK.lock()?;
     let dir = TempDir::new("failures")?;
 
     let empty_stub = write_executable(dir.path(), "empty", "#!/bin/sh\nexit 0\n")?;
@@ -699,7 +692,6 @@ fn reader_reports_explicit_errors_for_empty_truncated_error_and_nonzero_exit()
 
 #[test]
 fn reader_enforces_timeout_output_limit_and_config_validation() -> Result<(), Box<dyn Error>> {
-    let _script_execution = SCRIPT_EXECUTION_LOCK.lock()?;
     let dir = TempDir::new("bounds")?;
 
     assert!(matches!(
