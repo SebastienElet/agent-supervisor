@@ -4,9 +4,7 @@ use crate::{state::Timestamp, store::DecisionId};
 
 use super::WebhookSecret;
 
-pub const HEADER_SIGNATURE: &str = "X-Supervisor-Signature";
-pub const HEADER_TIMESTAMP: &str = "X-Supervisor-Timestamp";
-pub const HEADER_DELIVERY_ID: &str = "X-Supervisor-Delivery-Id";
+pub const HEADER_SIGNATURE: &str = "X-Hub-Signature-256";
 pub const SIGNATURE_PREFIX: &str = "sha256=";
 
 const SHA256_BLOCK_BYTES: usize = 64;
@@ -90,15 +88,10 @@ const INITIAL_HASH: [u32; 8] = [
     0x5be0_cd19,
 ];
 
-/// Computes the `X-Supervisor-Signature` header value (`sha256=<hex>`) over
-/// `<timestamp>.<body>` using HMAC-SHA256.
+/// Computes GitHub's `X-Hub-Signature-256` header (`sha256=<hex>`) over the raw body.
 #[must_use]
-pub fn sign_payload(secret: &WebhookSecret, timestamp: &Timestamp, body: &[u8]) -> String {
-    let mut signed_input = Vec::with_capacity(timestamp.as_str().len() + 1 + body.len());
-    signed_input.extend_from_slice(timestamp.as_str().as_bytes());
-    signed_input.push(b'.');
-    signed_input.extend_from_slice(body);
-    let mac = hmac_sha256(secret.as_bytes(), &signed_input);
+pub fn sign_payload(secret: &WebhookSecret, body: &[u8]) -> String {
+    let mac = hmac_sha256(secret.as_bytes(), body);
     let mut out = String::with_capacity(SIGNATURE_PREFIX.len() + 64);
     out.push_str(SIGNATURE_PREFIX);
     for byte in mac {
@@ -107,25 +100,16 @@ pub fn sign_payload(secret: &WebhookSecret, timestamp: &Timestamp, body: &[u8]) 
     out
 }
 
-/// Verifies an `X-Supervisor-Signature` header value in constant time.
+/// Verifies GitHub's `X-Hub-Signature-256` header against the raw body.
 #[must_use]
-pub fn verify_signature(
-    secret: &WebhookSecret,
-    timestamp: &Timestamp,
-    body: &[u8],
-    signature_header: &str,
-) -> bool {
+pub fn verify_signature(secret: &WebhookSecret, body: &[u8], signature_header: &str) -> bool {
     let Some(hex_tag) = signature_header.strip_prefix(SIGNATURE_PREFIX) else {
         return false;
     };
     let Some(provided) = decode_hex_32(hex_tag) else {
         return false;
     };
-    let mut signed_input = Vec::with_capacity(timestamp.as_str().len() + 1 + body.len());
-    signed_input.extend_from_slice(timestamp.as_str().as_bytes());
-    signed_input.push(b'.');
-    signed_input.extend_from_slice(body);
-    let expected = hmac_sha256(secret.as_bytes(), &signed_input);
+    let expected = hmac_sha256(secret.as_bytes(), body);
     constant_time_eq(&expected, &provided)
 }
 
@@ -291,9 +275,20 @@ fn sha256(input: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
     use std::fmt::Write as _;
 
-    use super::hmac_sha256;
+    use super::{WebhookSecret, hmac_sha256, sign_payload};
+
+    #[test]
+    fn sign_payload_matches_github_hmac_sha256_test_vector() -> Result<(), Box<dyn Error>> {
+        let secret = WebhookSecret::parse("It's a Secret to Everybody")?;
+        assert_eq!(
+            sign_payload(&secret, b"Hello, World!"),
+            "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+        );
+        Ok(())
+    }
 
     fn hex(bytes: [u8; 32]) -> String {
         let mut out = String::with_capacity(64);

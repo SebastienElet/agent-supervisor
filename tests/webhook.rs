@@ -35,11 +35,11 @@ use agent_supervisor::{
         RunLockAcquisition, RunMode, StateStore,
     },
     webhook::{
-        CurlWebhookTransport, DEFAULT_SENT_ACK_TIMEOUT, EnvWebhookDispatcher, HEADER_DELIVERY_ID,
-        HEADER_SIGNATURE, HEADER_TIMESTAMP, SignedWebhookRequest, WEBHOOK_SCHEMA_VERSION,
-        WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV, WebhookConfig, WebhookError, WebhookHttpResponse,
-        WebhookPayload, WebhookSecret, WebhookTransport, WebhookUrl, WebhookWakeupDispatcher,
-        hmac_sha256, parse_http_status_code, reconcile_unacknowledged_sent, verify_signature,
+        CurlWebhookTransport, DEFAULT_SENT_ACK_TIMEOUT, EnvWebhookDispatcher, HEADER_SIGNATURE,
+        SignedWebhookRequest, WEBHOOK_SCHEMA_VERSION, WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV,
+        WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookSecret,
+        WebhookTransport, WebhookUrl, WebhookWakeupDispatcher, hmac_sha256, parse_http_status_code,
+        reconcile_unacknowledged_sent, sign_payload, verify_signature,
     },
 };
 
@@ -459,6 +459,57 @@ fn dispatcher_for_server(
     Ok(WebhookWakeupDispatcher::with_curl(config)?)
 }
 
+#[test]
+fn curl_sends_github_signature_over_exact_json_bytes() -> Result<(), Box<dyn Error>> {
+    let server = LocalWebhookServer::start(vec![PlannedHttpResponse::status(200, "OK", "{}")])?;
+    let secret = WebhookSecret::parse("It's a Secret to Everybody")?;
+    let body = "{\n  \"message\": \"Héllo, webhook!\"\n}\n"
+        .as_bytes()
+        .to_vec();
+    let request = SignedWebhookRequest {
+        url: WebhookUrl::parse(server.url("/hook"))?,
+        signature: sign_payload(&secret, &body),
+        body: body.clone(),
+    };
+
+    let response = CurlWebhookTransport::new(Duration::from_secs(5))?.send(&request)?;
+    assert!(response.is_accepted());
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let received = requests.first().ok_or("expected one HTTP request")?;
+    assert_eq!(received.method, "POST");
+    assert_eq!(received.target, "/hook");
+    assert_eq!(received.body, body);
+    assert_eq!(
+        received.headers.get("content-type").map(String::as_str),
+        Some("application/json")
+    );
+    assert_eq!(
+        received
+            .headers
+            .get("x-hub-signature-256")
+            .map(String::as_str),
+        Some("sha256=71c6d4cf02e5d0b691223b999ef328f9d957ac225979d555030bc01135916f53")
+    );
+    assert!(!received.headers.contains_key("x-supervisor-signature"));
+    assert!(!received.headers.contains_key("x-supervisor-timestamp"));
+    assert!(!received.headers.contains_key("x-supervisor-delivery-id"));
+    for header in ["x-hub-signature-256", "content-type"] {
+        assert_eq!(
+            received
+                .raw_headers
+                .lines()
+                .filter(|line| {
+                    line.split_once(':')
+                        .is_some_and(|(name, _)| name.eq_ignore_ascii_case(header))
+                })
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
 fn hex_digest(bytes: [u8; 32]) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(64);
@@ -508,54 +559,27 @@ fn assert_valid_signed_request(
         Some("application/json")
     );
 
-    let header_ts = req
-        .headers
-        .get(&HEADER_TIMESTAMP.to_ascii_lowercase())
-        .ok_or("missing timestamp header")?;
     let header_sig = req
         .headers
         .get(&HEADER_SIGNATURE.to_ascii_lowercase())
         .ok_or("missing signature header")?;
-    let header_delivery = req
-        .headers
-        .get(&HEADER_DELIVERY_ID.to_ascii_lowercase())
-        .ok_or("missing delivery id header")?;
-    assert_eq!(header_ts, expected_ts.as_str());
-
-    let mut expected_signed_input = format!("{header_ts}.").into_bytes();
-    expected_signed_input.extend_from_slice(&req.body);
     let expected_sig = format!(
         "sha256={}",
-        hex_digest(hmac_sha256(secret_raw.as_bytes(), &expected_signed_input))
+        hex_digest(hmac_sha256(secret_raw.as_bytes(), &req.body))
     );
     assert_eq!(header_sig, &expected_sig);
 
     let secret = WebhookSecret::parse(secret_raw.to_owned())?;
-    assert!(verify_signature(
-        &secret,
-        expected_ts,
-        &req.body,
-        header_sig
-    ));
+    assert!(verify_signature(&secret, &req.body, header_sig));
     let wrong_secret = WebhookSecret::parse(ephemeral_test_key("wrong"))?;
-    assert!(!verify_signature(
-        &wrong_secret,
-        expected_ts,
-        &req.body,
-        header_sig
-    ));
+    assert!(!verify_signature(&wrong_secret, &req.body, header_sig));
     let mut tampered = req.body.clone();
     tampered.push(b' ');
-    assert!(!verify_signature(
-        &secret,
-        expected_ts,
-        &tampered,
-        header_sig
-    ));
+    assert!(!verify_signature(&secret, &tampered, header_sig));
 
     let payload: WebhookPayload = serde_json::from_slice(&req.body)?;
     assert_eq!(payload.schema_version, WEBHOOK_SCHEMA_VERSION);
-    assert_eq!(&payload.delivery_id, header_delivery);
+    assert_eq!(&payload.evaluated_at, expected_ts);
     Ok(payload)
 }
 
@@ -1641,21 +1665,12 @@ fn cli_run_reads_webhook_secret_from_env_and_never_sends_in_dry_run() -> Result<
         .get(1)
         .cloned()
         .ok_or("expected accepted request")?;
-    let header_ts = accepted_req
-        .headers
-        .get(&HEADER_TIMESTAMP.to_ascii_lowercase())
-        .ok_or("missing timestamp header")?;
     let header_sig = accepted_req
         .headers
         .get(&HEADER_SIGNATURE.to_ascii_lowercase())
         .ok_or("missing signature header")?;
     let secret = WebhookSecret::parse(secret_raw)?;
-    assert!(verify_signature(
-        &secret,
-        &Timestamp::parse(header_ts)?,
-        &accepted_req.body,
-        header_sig,
-    ));
+    assert!(verify_signature(&secret, &accepted_req.body, header_sig));
     Ok(())
 }
 

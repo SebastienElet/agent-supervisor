@@ -12,12 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::state::Timestamp;
-
-use super::{
-    HEADER_DELIVERY_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP, WebhookError, WebhookUrl,
-    config::sanitize_diagnostic,
-};
+use super::{HEADER_SIGNATURE, WebhookError, WebhookUrl, config::sanitize_diagnostic};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -31,8 +26,6 @@ static TEMP_CONFIG_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedWebhookRequest {
     pub url: WebhookUrl,
-    pub delivery_id: String,
-    pub timestamp: Timestamp,
     pub signature: String,
     pub body: Vec<u8>,
 }
@@ -110,9 +103,7 @@ impl CurlWebhookTransport {
         config_path: &Path,
         timeout_arg: &str,
     ) -> Result<Child, WebhookError> {
-        let timestamp_header = format!("{HEADER_TIMESTAMP}: {}", request.timestamp);
         let signature_header = format!("{HEADER_SIGNATURE}: {}", request.signature);
-        let delivery_header = format!("{HEADER_DELIVERY_ID}: {}", request.delivery_id);
 
         // `-q` must be the first argument to disable ~/.curlrc overrides such as `--location`.
         Command::new(&self.binary)
@@ -133,11 +124,7 @@ impl CurlWebhookTransport {
                 "--header",
                 "Content-Type: application/json",
                 "--header",
-                &timestamp_header,
-                "--header",
                 &signature_header,
-                "--header",
-                &delivery_header,
                 "--include",
                 "--config",
             ])
