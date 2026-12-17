@@ -27,7 +27,7 @@ pub use sign::{
     verify_signature,
 };
 pub use transport::{
-    CurlWebhookTransport, SignedWebhookRequest, WebhookHttpResponse, WebhookTransport,
+    CurlWebhookTransport, WebhookHttpResponse, WebhookRequest, WebhookTransport,
     parse_http_status_code,
 };
 
@@ -59,7 +59,7 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
         &self.transport
     }
 
-    /// Builds, signs, and sends a minimal metadata-only webhook POST for `batch`.
+    /// Builds, authenticates, and sends a minimal metadata-only webhook POST for `batch`.
     ///
     /// Returns `Ok` only when the remote endpoint responds with an HTTP `2xx` status code.
     ///
@@ -69,10 +69,9 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
     pub fn send_batch(&self, batch: &WakeupBatch) -> Result<WebhookDelivery, WebhookError> {
         let payload = WebhookPayload::from_batch(batch)?;
         let body = payload.to_json_bytes()?;
-        let signature = sign_payload(self.config.secret(), &body);
-        let request = SignedWebhookRequest {
+        let request = WebhookRequest {
             url: self.config.url().clone(),
-            signature,
+            secret: self.config.secret().clone(),
             body,
         };
 
@@ -120,7 +119,7 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
 }
 
 impl WebhookWakeupDispatcher<CurlWebhookTransport> {
-    /// Constructs a signed webhook dispatcher backed by [`CurlWebhookTransport`].
+    /// Constructs an authenticated webhook dispatcher backed by [`CurlWebhookTransport`].
     ///
     /// # Errors
     /// Returns [`WebhookError`] if the configured timeout is invalid.
@@ -129,7 +128,7 @@ impl WebhookWakeupDispatcher<CurlWebhookTransport> {
         Ok(Self::new(config, transport))
     }
 
-    /// Constructs a signed webhook dispatcher from process environment variables.
+    /// Constructs an authenticated webhook dispatcher from process environment variables.
     ///
     /// # Errors
     /// Returns [`WebhookError`] if required environment variables are missing or invalid.

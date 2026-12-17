@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{HEADER_SIGNATURE, WebhookError, WebhookUrl, config::sanitize_diagnostic};
+use super::{WebhookError, WebhookSecret, WebhookUrl};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -24,9 +24,9 @@ const TEMP_CONFIG_PREFIX: &str = ".agent-supervisor-webhook-cfg.";
 static TEMP_CONFIG_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedWebhookRequest {
+pub struct WebhookRequest {
     pub url: WebhookUrl,
-    pub signature: String,
+    pub secret: WebhookSecret,
     pub body: Vec<u8>,
 }
 
@@ -43,11 +43,11 @@ impl WebhookHttpResponse {
 }
 
 pub trait WebhookTransport {
-    /// Delivers a signed webhook HTTP POST request and returns the observed HTTP status code.
+    /// Delivers an authenticated webhook HTTP POST request and returns the observed HTTP status code.
     ///
     /// # Errors
     /// Returns [`WebhookError`] on transport, timeout, process, or HTTP framing failure.
-    fn send(&self, request: &SignedWebhookRequest) -> Result<WebhookHttpResponse, WebhookError>;
+    fn send(&self, request: &WebhookRequest) -> Result<WebhookHttpResponse, WebhookError>;
 }
 
 #[derive(Debug, Clone)]
@@ -97,14 +97,7 @@ impl CurlWebhookTransport {
 }
 
 impl CurlWebhookTransport {
-    fn spawn_curl(
-        &self,
-        request: &SignedWebhookRequest,
-        config_path: &Path,
-        timeout_arg: &str,
-    ) -> Result<Child, WebhookError> {
-        let signature_header = format!("{HEADER_SIGNATURE}: {}", request.signature);
-
+    fn spawn_curl(&self, config_path: &Path, timeout_arg: &str) -> Result<Child, WebhookError> {
         // `-q` must be the first argument to disable ~/.curlrc overrides such as `--location`.
         Command::new(&self.binary)
             .arg("-q")
@@ -123,8 +116,6 @@ impl CurlWebhookTransport {
                 "Expect:",
                 "--header",
                 "Content-Type: application/json",
-                "--header",
-                &signature_header,
                 "--include",
                 "--config",
             ])
@@ -141,12 +132,12 @@ impl CurlWebhookTransport {
 }
 
 impl WebhookTransport for CurlWebhookTransport {
-    fn send(&self, request: &SignedWebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
-        let config_file = TempConfigFile::create(&request.url)?;
+    fn send(&self, request: &WebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
+        let config_file = TempConfigFile::create(request)?;
         let timeout_arg = ceiling_timeout_secs(self.timeout).to_string();
         let timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
 
-        let mut child = self.spawn_curl(request, config_file.path(), &timeout_arg)?;
+        let mut child = self.spawn_curl(config_file.path(), &timeout_arg)?;
 
         let Some(stdout_pipe) = child.stdout.take() else {
             kill_and_reap(&mut child);
@@ -203,7 +194,9 @@ impl WebhookTransport for CurlWebhookTransport {
 
         let stdout_bytes = recv_reader(&stdout_rx, deadline, timeout_ms)?;
         let stderr_bytes = recv_reader(&stderr_rx, deadline, timeout_ms)?;
-        let stderr = sanitize_diagnostic(&String::from_utf8_lossy(&stderr_bytes));
+        let stderr = request
+            .secret
+            .redact_text(&String::from_utf8_lossy(&stderr_bytes));
 
         if !status.success() {
             if status.code() == Some(28) {
@@ -362,10 +355,16 @@ struct TempConfigFile {
 }
 
 impl TempConfigFile {
-    fn create(url: &WebhookUrl) -> Result<Self, WebhookError> {
+    fn create(request: &WebhookRequest) -> Result<Self, WebhookError> {
         let dir = env::temp_dir();
         let pid = std::process::id();
-        let content = format!("url = \"{}\"\n", url.as_str());
+        let secret = String::from_utf8_lossy(request.secret.as_bytes())
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let content = format!(
+            "url = \"{}\"\nheader = \"Authorization: Bearer {secret}\"\n",
+            request.url.as_str()
+        );
 
         for _ in 0..MAX_TEMP_CONFIG_ATTEMPTS {
             let seq = TEMP_CONFIG_COUNTER.fetch_add(1, Ordering::Relaxed);
