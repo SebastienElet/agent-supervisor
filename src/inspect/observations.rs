@@ -17,6 +17,8 @@ pub(super) struct Observations {
     pub state_updated_at: Option<Timestamp>,
     pub queue: Vec<QueueRow>,
     pub sources: BTreeMap<String, Vec<Source>>,
+    #[serde(default)]
+    pub active_issue_sessions: Vec<crate::state::TicketKey>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -27,6 +29,8 @@ pub(super) struct PassObservation {
     pub failed_wakeup: bool,
     pub counters: Option<RunCounters>,
     pub deferred_by: Option<String>,
+    #[serde(default)]
+    pub events: Vec<crate::state::EventId>,
 }
 
 impl Observations {
@@ -57,6 +61,7 @@ pub fn record_pass(
                 .collect(),
             failed_wakeup: false,
             counters: Some(report.counters),
+            events: report.new_events.clone(),
             deferred_by: report
                 .wakeup_deferral
                 .as_ref()
@@ -75,9 +80,15 @@ pub fn record_pass(
             failed_wakeup: matches!(error, RunError::WakeupDispatch { .. }),
             counters: None,
             deferred_by: None,
+            events: Vec::new(),
         },
     };
     observations.passes.push(pass);
+    if let Ok(report) = result {
+        observations
+            .active_issue_sessions
+            .clone_from(&report.active_issue_sessions);
+    }
     if observations.passes.len() > 20 {
         observations.passes.remove(0);
     }

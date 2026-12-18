@@ -13,6 +13,7 @@ pub(super) fn enqueue_open_issues(
     paths: &StatePaths,
     degraded: &BTreeMap<AdapterId, DegradedScopes>,
     now: &Timestamp,
+    sessions: &[crate::state::TicketKey],
 ) -> Result<Vec<DecisionId>, RunError> {
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
     let claims = ClaimStore::new(paths.clone());
@@ -29,6 +30,9 @@ pub(super) fn enqueue_open_issues(
         .cloned()
         .collect();
     for ticket in tickets {
+        if sessions.contains(ticket.key()) {
+            continue;
+        }
         let event = ticket.event_id();
         let key = crate::control::work_key(&event);
         if ignored.contains(&key)
@@ -90,7 +94,7 @@ pub(super) fn enqueue_open_issues(
 }
 
 pub(super) fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> bool {
-    let personal = decision.event_ids().iter().any(|event| match event {
+    let personal = decision.event_ids().iter().all(|event| match event {
         EventId::PullRequestHead { pr, .. }
         | EventId::CiRun { pr, .. }
         | EventId::Review { pr, .. }
@@ -115,4 +119,33 @@ pub(super) fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> b
                         })
                     })
             }))
+}
+
+pub(super) fn has_active_session(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    sessions: &[crate::state::TicketKey],
+) -> bool {
+    decision.event_ids().iter().any(|event| match event {
+        EventId::Ticket {
+            tracker, ticket_id, ..
+        }
+        | EventId::TicketComment {
+            tracker, ticket_id, ..
+        } => state
+            .adapters()
+            .values()
+            .flat_map(crate::state::AdapterResult::tickets)
+            .any(|ticket| {
+                ticket.tracker() == *tracker
+                    && ticket.id() == ticket_id
+                    && sessions.contains(ticket.key())
+            }),
+        EventId::PullRequestHead { .. }
+        | EventId::CiRun { .. }
+        | EventId::Review { .. }
+        | EventId::Comment { .. }
+        | EventId::Task { .. }
+        | EventId::Herdr { .. } => false,
+    })
 }

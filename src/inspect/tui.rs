@@ -56,7 +56,7 @@ pub fn run_top(args: &TopArgs) -> ExitCode {
                 let mut terminal =
                     Terminal::new(TestBackend::new(160, 48)).map_err(io::Error::other)?;
                 terminal
-                    .draw(|frame| render(frame, &snapshot, 0, "Read-only snapshot"))
+                    .draw(|frame| render(frame, &snapshot, 0, 0, "Read-only snapshot"))
                     .map_err(io::Error::other)?;
                 let buffer = terminal.backend().buffer();
                 let mut output = String::new();
@@ -92,6 +92,7 @@ fn interact(
     args: &TopArgs,
 ) -> io::Result<()> {
     let mut selected = 0;
+    let mut queue_scroll = 0_u16;
     let mut message = String::new();
     let mut child: Option<Child> = None;
     loop {
@@ -105,7 +106,7 @@ fn interact(
         match &snapshot {
             Ok(snapshot) => {
                 selected = selected.min(snapshot.decisions.len().saturating_sub(1));
-                terminal.draw(|frame| render(frame, snapshot, selected, &message))?;
+                terminal.draw(|frame| render(frame, snapshot, selected, queue_scroll, &message))?;
             }
             Err(error) => {
                 terminal.draw(|frame| {
@@ -135,6 +136,12 @@ fn interact(
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Char('k')) {
             selected = selected.saturating_sub(1);
+        }
+        if key.code == KeyCode::PageDown {
+            queue_scroll = queue_scroll.saturating_add(5);
+        }
+        if key.code == KeyCode::PageUp {
+            queue_scroll = queue_scroll.saturating_sub(5);
         }
         if key.code == KeyCode::Char('f') && child.is_none() {
             child = Some(force_pass(store, args)?);
@@ -200,7 +207,13 @@ fn control_action(action: char, store: &StateStore, id: Option<&str>) -> String 
     .to_owned()
 }
 
-fn render(frame: &mut Frame<'_>, snapshot: &Snapshot, selected: usize, message: &str) {
+fn render(
+    frame: &mut Frame<'_>,
+    snapshot: &Snapshot,
+    selected: usize,
+    queue_scroll: u16,
+    message: &str,
+) {
     let [header, events, decisions, queue, footer] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Percentage(20),
@@ -282,8 +295,9 @@ fn render(frame: &mut Frame<'_>, snapshot: &Snapshot, selected: usize, message: 
         .join("\n");
     frame.render_widget(
         Paragraph::new(queue_text)
+            .scroll((queue_scroll, 0))
             .wrap(Wrap { trim: false })
-            .block(Block::bordered().title("Queue by priority")),
+            .block(Block::bordered().title("Queue by priority | PgUp/PgDn scroll")),
         queue,
     );
     frame.render_widget(Paragraph::new("p pause/resume | r relaunch selected | i ignore selected | f force pass | q quit\nControls are mode-scoped. Force respects pause, leases, debounce, quotas and budget."), footer);

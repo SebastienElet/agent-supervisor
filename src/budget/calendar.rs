@@ -72,20 +72,6 @@ pub fn next_working_day_midnight_utc(
     local_midnight_to_timestamp(target_days, timezone)
 }
 
-pub fn next_week_monday_midnight_utc(
-    day: LocalDayInfo,
-    timezone: WindowTimezone,
-) -> Result<Timestamp, BudgetError> {
-    let delta_days = 7 - day.weekday;
-    let target_days = day
-        .local_days
-        .checked_add(delta_days)
-        .ok_or(BudgetError::InvalidConfig {
-            reason: "next week monday overflow",
-        })?;
-    local_midnight_to_timestamp(target_days, timezone)
-}
-
 fn local_midnight_to_timestamp(
     local_days: i64,
     timezone: WindowTimezone,

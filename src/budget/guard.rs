@@ -11,8 +11,7 @@ use crate::{
 use super::{
     BudgetError, BudgetPolicy, GrokBotUsageProbe,
     calendar::{
-        InstantKey, LocalDayInfo, local_day_info, next_week_monday_midnight_utc,
-        next_working_day_midnight_utc, parse_instant,
+        InstantKey, LocalDayInfo, local_day_info, next_working_day_midnight_utc, parse_instant,
     },
     usage::read_grok_bot_usage,
 };
@@ -79,8 +78,8 @@ pub enum BudgetGate {
     Block(BudgetDeferral),
 }
 
-/// Evaluates whether an autonomous wake-up is allowed under the personal weekly/daily budget and
-/// the global 85% Grok Bot usage guard.
+/// Evaluates whether an autonomous wake-up is allowed on a working day under the
+/// global 85% Grok Bot usage guard.
 ///
 /// # Errors
 /// Returns [`BudgetError::ClockRegression`] if any wake-up timestamp in `wakeup_history` is later
@@ -126,46 +125,10 @@ pub fn evaluate_budget_gate(
     }
 
     if !now_day.is_working_day() {
-        let next_reset = (counters.weekly_cap > 0)
-            .then(|| next_working_day_midnight_utc(now_day, timezone))
-            .transpose()?;
+        let next_reset = next_working_day_midnight_utc(now_day, timezone)?;
         return Ok(block_gate(
             BudgetBlockReason::NonWorkingDay,
             "autonomous wake-ups are restricted to working days (Monday-Friday)".to_owned(),
-            counters,
-            Some(grok_bot_used_percent),
-            grok_bot_limit_percent,
-            next_reset,
-        ));
-    }
-
-    if counters.wakeups_this_week >= counters.weekly_cap {
-        let next_reset = (counters.weekly_cap > 0)
-            .then(|| next_week_monday_midnight_utc(now_day, timezone))
-            .transpose()?;
-        return Ok(block_gate(
-            BudgetBlockReason::WeeklyBudgetExhausted,
-            format!(
-                "weekly wake-up budget exhausted ({}/{} wake-ups, strict limit < {}%)",
-                counters.wakeups_this_week,
-                counters.weekly_cap,
-                policy.weekly_budget_limit().as_f64()
-            ),
-            counters,
-            Some(grok_bot_used_percent),
-            grok_bot_limit_percent,
-            next_reset,
-        ));
-    }
-
-    if counters.wakeups_today >= counters.daily_cap {
-        let next_reset = next_working_day_midnight_utc(now_day, timezone)?;
-        return Ok(block_gate(
-            BudgetBlockReason::DailyBudgetExhausted,
-            format!(
-                "daily working-day wake-up budget exhausted ({}/{} wake-ups today)",
-                counters.wakeups_today, counters.daily_cap
-            ),
             counters,
             Some(grok_bot_used_percent),
             grok_bot_limit_percent,

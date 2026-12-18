@@ -235,7 +235,9 @@ impl HerdrSnapshotReader {
             });
         }
 
-        parse_snapshot_with_limit(&stdout_read.bytes, self.max_output_bytes)
+        let mut snapshot = parse_snapshot_with_limit(&stdout_read.bytes, self.max_output_bytes)?;
+        snapshot.set_active_issue_sessions(super::sessions::read(&stdout_read.bytes)?);
+        Ok(snapshot)
     }
 }
 
