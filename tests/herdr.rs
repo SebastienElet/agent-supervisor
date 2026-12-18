@@ -842,6 +842,31 @@ fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_path
     );
     let serialized = serde_json::to_string(&snapshot)?;
     assert!(!serialized.contains(checkout.to_str().ok_or("path")?));
+    for (branch, remote) in [
+        ("issue/11-status", "git@github.com:acme-corp/service.git"),
+        (
+            "issues/11-status",
+            "ssh://git@github.com/acme-corp/service.git",
+        ),
+    ] {
+        for args in [
+            vec!["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
+            vec!["remote", "set-url", "origin", remote],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&checkout)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        assert_eq!(
+            reader.read_snapshot()?.active_issue_sessions(),
+            snapshot.active_issue_sessions()
+        );
+    }
     assert!(
         std::process::Command::new("git")
             .arg("-C")

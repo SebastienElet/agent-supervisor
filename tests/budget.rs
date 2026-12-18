@@ -287,13 +287,13 @@ fn comment(id: &str, author: &str, at: &Timestamp) -> Result<Comment, Box<dyn Er
 fn pr_snapshot(at: &Timestamp, comments: Vec<Comment>) -> Result<AdapterResult, Box<dyn Error>> {
     let pr = PullRequest::new(PullRequestInput {
         forge: Forge::Github,
-        repository: RepositoryId::parse("acme/service")?,
+        repository: RepositoryId::parse("acme-corp/service")?,
         number: PullRequestNumber::new(42)?,
         title: NonEmptyText::parse("PR #42")?,
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse(std::iter::repeat_n('a', 40).collect::<String>())?,
-        author: ActorId::parse("seb")?,
+        author: ActorId::parse("alice")?,
         updated_at: at.clone(),
         ci_runs: Vec::new(),
         reviews: Vec::new(),
@@ -542,8 +542,7 @@ fn weekly_cap_formula_stays_strictly_under_two_percent_across_plan_assumptions_a
 }
 
 #[test]
-fn daily_working_day_distribution_enforces_daily_and_weekly_caps_with_calendar_resets()
--> Result<(), Box<dyn Error>> {
+fn daily_and_weekly_counts_are_reporting_only_with_calendar_resets() -> Result<(), Box<dyn Error>> {
     let policy = BudgetPolicy::default();
     let probe_ok = available_probe(40.0);
 
@@ -553,30 +552,23 @@ fn daily_working_day_distribution_enforces_daily_and_weekly_caps_with_calendar_r
         ts("2026-12-14T10:00:00Z")?,
         ts("2026-12-14T11:00:00Z")?,
     ];
-    let blocked_mon = evaluate_budget_gate(
+    let allowed_mon = evaluate_budget_gate(
         &ts("2026-12-14T12:00:00Z")?,
         &monday_four,
         &probe_ok,
         &policy,
     )?;
-    let BudgetGate::Block(def_mon) = blocked_mon else {
-        return Err(format!("expected daily cap block, got {blocked_mon:?}").into());
+    let BudgetGate::Allow { counters, .. } = allowed_mon else {
+        return Err(format!("expected allowance at former daily cap, got {allowed_mon:?}").into());
     };
-    assert_eq!(def_mon.reason, BudgetBlockReason::DailyBudgetExhausted);
-    assert_eq!(def_mon.counters.wakeups_today, 4);
-    assert_eq!(def_mon.counters.daily_cap, 4);
-    assert_eq!(def_mon.counters.wakeups_this_week, 4);
-    assert_eq!(def_mon.counters.weekly_cap, 17);
-    assert_eq!(def_mon.counters.remaining_today, 0);
-    assert_eq!(def_mon.counters.remaining_this_week, 13);
-    assert_eq!(
-        def_mon.next_budget_reset_at,
-        Some(ts("2026-12-15T00:00:00Z")?)
-    );
+    assert_eq!(counters.wakeups_today, 4);
+    assert_eq!(counters.daily_cap, 4);
+    assert_eq!(counters.wakeups_this_week, 4);
+    assert_eq!(counters.weekly_cap, 17);
+    assert_eq!(counters.remaining_today, 0);
+    assert_eq!(counters.remaining_this_week, 13);
 
-    let tuesday_reset = def_mon
-        .next_budget_reset_at
-        .ok_or("expected next_budget_reset_at")?;
+    let tuesday_reset = ts("2026-12-15T00:00:00Z")?;
     let allowed_tue = evaluate_budget_gate(&tuesday_reset, &monday_four, &probe_ok, &policy)?;
     assert!(matches!(
         allowed_tue,
@@ -610,21 +602,20 @@ fn daily_working_day_distribution_enforces_daily_and_weekly_caps_with_calendar_r
     seventeen.push(ts("2026-12-18T08:00:00Z")?);
     let fri_second =
         evaluate_budget_gate(&ts("2026-12-18T09:00:00Z")?, &seventeen, &probe_ok, &policy)?;
-    let BudgetGate::Block(def_week) = fri_second else {
-        return Err(format!("expected weekly budget block, got {fri_second:?}").into());
+    let BudgetGate::Allow { counters, .. } = fri_second else {
+        return Err(format!("expected allowance at former weekly cap, got {fri_second:?}").into());
     };
-    assert_eq!(def_week.reason, BudgetBlockReason::WeeklyBudgetExhausted);
-    assert_eq!(def_week.counters.wakeups_this_week, 17);
-    assert_eq!(def_week.counters.remaining_this_week, 0);
-    assert_eq!(def_week.counters.remaining_today, 0);
-    assert_eq!(
-        def_week.next_budget_reset_at,
-        Some(ts("2026-12-21T00:00:00Z")?)
-    );
+    assert_eq!(counters.wakeups_this_week, 17);
+    assert_eq!(counters.remaining_this_week, 0);
+    assert_eq!(counters.remaining_today, 0);
 
-    let next_monday = def_week
-        .next_budget_reset_at
-        .ok_or("expected weekly reset")?;
+    seventeen.push(ts("2026-12-18T09:00:00Z")?);
+    assert!(matches!(
+        evaluate_budget_gate(&ts("2026-12-18T10:00:00Z")?, &seventeen, &probe_ok, &policy)?,
+        BudgetGate::Allow { counters, .. } if counters.wakeups_this_week == 18
+    ));
+
+    let next_monday = ts("2026-12-21T00:00:00Z")?;
     let allowed_next_week = evaluate_budget_gate(&next_monday, &seventeen, &probe_ok, &policy)?;
     assert!(matches!(
         allowed_next_week,
@@ -644,11 +635,12 @@ fn daily_working_day_distribution_enforces_daily_and_weekly_caps_with_calendar_r
     let zero_policy = BudgetPolicy::default().with_weekly_morning_reports_cost_percent(2.0)?;
     let zero_gate =
         evaluate_budget_gate(&ts("2026-12-14T10:00:00Z")?, &[], &probe_ok, &zero_policy)?;
-    let BudgetGate::Block(def_zero) = zero_gate else {
-        return Err(format!("expected zero cap block, got {zero_gate:?}").into());
-    };
-    assert_eq!(def_zero.reason, BudgetBlockReason::WeeklyBudgetExhausted);
-    assert_eq!(def_zero.next_budget_reset_at, None);
+    assert!(matches!(zero_gate, BudgetGate::Allow { .. }));
+    let weekend = evaluate_budget_gate(&ts("2026-12-19T12:00:00Z")?, &[], &probe_ok, &zero_policy)?;
+    assert!(matches!(weekend, BudgetGate::Block(def)
+        if def.reason == BudgetBlockReason::NonWorkingDay
+            && def.next_budget_reset_at == Some(ts("2026-12-21T00:00:00Z")?)
+    ));
     Ok(())
 }
 
@@ -667,15 +659,10 @@ fn timezone_dst_deduplication_and_clock_regression_are_enforced() -> Result<(), 
         &probe_ok,
         &paris,
     )?;
-    let BudgetGate::Block(def_mon) = still_monday else {
-        return Err(format!("expected Monday daily cap in CET, got {still_monday:?}").into());
+    let BudgetGate::Allow { counters, .. } = still_monday else {
+        return Err(format!("expected Monday allowance in CET, got {still_monday:?}").into());
     };
-    assert_eq!(def_mon.reason, BudgetBlockReason::DailyBudgetExhausted);
-    assert_eq!(def_mon.counters.wakeups_today, 1);
-    assert_eq!(
-        def_mon.next_budget_reset_at,
-        Some(ts("2026-12-14T23:00:00Z")?)
-    );
+    assert_eq!(counters.wakeups_today, 1);
 
     let tuesday_cet = evaluate_budget_gate(
         &ts("2026-12-14T23:00:00Z")?,
@@ -691,13 +678,13 @@ fn timezone_dst_deduplication_and_clock_regression_are_enforced() -> Result<(), 
 
     let fri_before_spring_dst = vec![ts("2026-03-27T10:00:00Z")?];
     let blocked_spring = evaluate_budget_gate(
-        &ts("2026-03-27T11:00:00Z")?,
+        &ts("2026-03-28T11:00:00Z")?,
         &fri_before_spring_dst,
         &probe_ok,
         &paris,
     )?;
     let BudgetGate::Block(def_spring) = blocked_spring else {
-        return Err(format!("expected Friday block before DST, got {blocked_spring:?}").into());
+        return Err(format!("expected weekend block before DST, got {blocked_spring:?}").into());
     };
     assert_eq!(
         def_spring.next_budget_reset_at,
@@ -717,14 +704,14 @@ fn timezone_dst_deduplication_and_clock_regression_are_enforced() -> Result<(), 
 
     let fri_before_autumn_dst = vec![ts("2026-10-23T10:00:00Z")?];
     let blocked_autumn = evaluate_budget_gate(
-        &ts("2026-10-23T11:00:00Z")?,
+        &ts("2026-10-24T11:00:00Z")?,
         &fri_before_autumn_dst,
         &probe_ok,
         &paris,
     )?;
     let BudgetGate::Block(def_autumn) = blocked_autumn else {
         return Err(
-            format!("expected Friday block before autumn DST, got {blocked_autumn:?}").into(),
+            format!("expected weekend block before autumn DST, got {blocked_autumn:?}").into(),
         );
     };
     assert_eq!(
@@ -1035,18 +1022,92 @@ fn assert_usage_guard_and_recovery(mode: RunMode) -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
-fn run_pass_with_budget_enforces_daily_and_weekly_caps_across_days_and_weeks()
+fn live_dispatch_exceeds_former_count_caps_but_keeps_usage_guard_and_debounce()
 -> Result<(), Box<dyn Error>> {
-    assert_daily_and_weekly_caps(RunMode::Live)
+    assert_dispatch_exceeds_former_count_caps(RunMode::Live)
 }
 
 #[test]
-fn dry_run_daily_and_weekly_caps_count_persisted_simulations() -> Result<(), Box<dyn Error>> {
-    assert_daily_and_weekly_caps(RunMode::DryRun)
+fn dry_run_exceeds_former_count_caps_but_keeps_usage_guard_and_debounce()
+-> Result<(), Box<dyn Error>> {
+    assert_dispatch_exceeds_former_count_caps(RunMode::DryRun)
 }
 
-fn assert_daily_and_weekly_caps(mode: RunMode) -> Result<(), Box<dyn Error>> {
-    let mut h = BudgetRunHarness::new("run-daily-weekly-caps", "2026-12-14T08:00:00Z", mode)?;
+fn assert_dispatch_exceeds_former_count_caps(mode: RunMode) -> Result<(), Box<dyn Error>> {
+    let mut h = BudgetRunHarness::new("reporting-counts", "2026-12-14T08:00:00Z", mode)?;
+    let _ = h.poll_low()?;
+    for index in 0..4 {
+        let at = h.clock.advance(Duration::from_mins(20))?;
+        h.comments
+            .push(comment(&format!("count-{index}"), "alice", &at)?);
+        let sent = h.poll_low()?;
+        assert_eq!(sent.counters.wakeups, 1, "wake-up {index}: {sent:?}");
+        assert!(sent.budget_deferral.is_none());
+        h.record_handled(&sent.sent_decisions, &at)?;
+    }
+    let persisted = h.store.load_state()?.ok_or("persisted state")?;
+    let BudgetGate::Allow { counters, .. } = evaluate_state_budget_gate(
+        &persisted,
+        &h.clock.now()?,
+        &h.low_usage_codexbar,
+        &h.policies.budget,
+    )?
+    else {
+        return Err("counts must not block dispatch".into());
+    };
+    assert_eq!(counters.wakeups_today, 4);
+    assert_eq!(counters.wakeups_this_week, 4);
+    assert!(counters.wakeups_today > counters.daily_cap);
+    assert!(counters.wakeups_this_week > counters.weekly_cap);
+
+    let at = h.clock.advance(Duration::from_mins(20))?;
+    h.comments.push(comment("usage-guard", "bob", &at)?);
+    let high_usage = StubCodexbar::codex_eligible_with_cursor_usage(Ok(ok_output(
+        cursor_fixture_with_grok_bot(&json!(85.0))?,
+    )));
+    let blocked = h.poll_with(&high_usage, &h.dispatcher)?;
+    assert_eq!(blocked.counters.wakeups, 0);
+    assert_eq!(
+        blocked
+            .budget_deferral
+            .as_ref()
+            .map(|deferral| deferral.reason),
+        Some(BudgetBlockReason::GrokBotUsageExceeded)
+    );
+    let sent = h.poll_low()?;
+    assert_eq!(sent.counters.wakeups, 1);
+    h.record_handled(&sent.sent_decisions, &at)?;
+
+    let at = h.clock.advance(Duration::from_mins(2))?;
+    h.comments.push(comment("debounced", "carol", &at)?);
+    let debounced = h.poll_low()?;
+    assert_eq!(debounced.counters.wakeups, 0);
+    assert_eq!(
+        debounced
+            .wakeup_deferral
+            .as_ref()
+            .map(|deferral| deferral.reason),
+        Some(agent_supervisor::run::WakeupBlockReason::Debounce)
+    );
+    assert_eq!(
+        h.dispatcher.batches().len(),
+        if mode == RunMode::Live { 5 } else { 0 }
+    );
+    Ok(())
+}
+
+#[test]
+fn live_dispatch_exceeds_former_weekly_cap_across_days_and_weeks() -> Result<(), Box<dyn Error>> {
+    assert_weekly_counts_do_not_block_dispatch(RunMode::Live)
+}
+
+#[test]
+fn dry_run_exceeds_former_weekly_cap_across_days_and_weeks() -> Result<(), Box<dyn Error>> {
+    assert_weekly_counts_do_not_block_dispatch(RunMode::DryRun)
+}
+
+fn assert_weekly_counts_do_not_block_dispatch(mode: RunMode) -> Result<(), Box<dyn Error>> {
+    let mut h = BudgetRunHarness::new("weekly-counts", "2026-12-14T08:00:00Z", mode)?;
     let caps = h.policies.budget.compute_caps();
     assert_eq!(caps.weekly_cap, 2);
     assert_eq!(caps.daily_cap, 1);
@@ -1059,24 +1120,9 @@ fn assert_daily_and_weekly_caps(mode: RunMode) -> Result<(), Box<dyn Error>> {
     assert_eq!(mon_sent.counters.wakeups, 1);
     h.record_handled(&mon_sent.sent_decisions, &t_mon_1)?;
 
-    let t_mon_2 = h.clock.advance(Duration::from_mins(20))?;
-    h.comments.push(comment("c-mon-2", "carol", &t_mon_2)?);
-    let mon_blocked = h.poll_low()?;
-    assert_eq!(mon_blocked.counters.wakeups, 0);
-    assert_eq!(mon_blocked.pending_decisions.len(), 1);
-    assert_eq!(
-        mon_blocked.budget_deferral.as_ref().map(|d| d.reason),
-        Some(BudgetBlockReason::DailyBudgetExhausted)
-    );
-    assert_eq!(
-        mon_blocked
-            .budget_deferral
-            .as_ref()
-            .and_then(|d| d.next_budget_reset_at.clone()),
-        Some(ts("2026-12-15T00:00:00Z")?)
-    );
-
     h.clock.set(ts("2026-12-15T08:00:00Z")?)?;
+    h.comments
+        .push(comment("c-tue-1", "carol", &h.clock.now()?)?);
     let tue_sent = h.poll_low()?;
     assert_eq!(tue_sent.counters.wakeups, 1);
     assert_eq!(tue_sent.sent_decisions.len(), 5);
@@ -1107,19 +1153,10 @@ fn assert_daily_and_weekly_caps(mode: RunMode) -> Result<(), Box<dyn Error>> {
     h.clock.set(ts("2026-12-16T08:00:00Z")?)?;
     let t_wed = h.clock.now()?;
     h.comments.push(comment("c-wed-1", "dave", &t_wed)?);
-    let wed_blocked = h.poll_low()?;
-    assert_eq!(wed_blocked.counters.wakeups, 0);
-    assert_eq!(
-        wed_blocked.budget_deferral.as_ref().map(|d| d.reason),
-        Some(BudgetBlockReason::WeeklyBudgetExhausted)
-    );
-    assert_eq!(
-        wed_blocked
-            .budget_deferral
-            .as_ref()
-            .and_then(|d| d.next_budget_reset_at.clone()),
-        Some(ts("2026-12-21T00:00:00Z")?)
-    );
+    let wed_sent = h.poll_low()?;
+    assert_eq!(wed_sent.counters.wakeups, 1);
+    assert!(wed_sent.budget_deferral.is_none());
+    h.record_handled(&wed_sent.sent_decisions, &t_wed)?;
 
     let persisted = h.store.load_state()?.ok_or("expected persisted state")?;
     let direct = evaluate_state_budget_gate(
@@ -1130,17 +1167,19 @@ fn assert_daily_and_weekly_caps(mode: RunMode) -> Result<(), Box<dyn Error>> {
     )?;
     assert!(matches!(
         direct,
-        BudgetGate::Block(ref d) if d.reason == BudgetBlockReason::WeeklyBudgetExhausted
+        BudgetGate::Allow { counters, .. } if counters.wakeups_this_week == 3
     ));
 
     h.clock.set(ts("2026-12-21T08:00:00Z")?)?;
+    h.comments
+        .push(comment("c-next-mon", "alice", &h.clock.now()?)?);
     let next_mon = h.poll_low()?;
     assert_eq!(next_mon.counters.wakeups, 1);
     assert_eq!(next_mon.sent_decisions.len(), 1);
     assert!(next_mon.budget_deferral.is_none());
     assert_eq!(
         h.dispatcher.batches().len(),
-        if mode == RunMode::Live { 3 } else { 0 }
+        if mode == RunMode::Live { 4 } else { 0 }
     );
     Ok(())
 }

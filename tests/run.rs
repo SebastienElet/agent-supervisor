@@ -1951,7 +1951,34 @@ fn operator_requests_keep_active_and_expired_leases_intact() -> Result<(), Box<d
     )?;
     let lease = fs::read(store.paths().claim_path(id))?;
     agent_supervisor::control::ignore(&store, id)?;
+    agent_supervisor::control::ignore(&store, id)?;
+    fs::write(tmp.path().join("ignored/.request-partial"), b"[")?;
+    let ignored = run_with_result(
+        &store,
+        "2026-12-15T14:04:00Z",
+        snapshot.clone(),
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(ignored.counters.wakeups, 0);
+    assert_eq!(fs::read(store.paths().claim_path(id))?, lease);
+    assert_eq!(
+        store
+            .load_state()?
+            .ok_or("state")?
+            .find_decision(id)
+            .ok_or("decision")?
+            .status(),
+        DecisionStatus::Sent
+    );
     agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:04:00Z")?)?;
+    agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:04:00Z")?)?;
+    assert!(agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:04:01Z")?).is_err());
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("relaunch").join(id.as_str()))?,
+        "2026-12-15T14:04:00Z"
+    );
+    fs::write(tmp.path().join("relaunch/.request-partial"), b"2026-")?;
     for at in ["2026-12-15T14:05:00Z", "2026-12-15T14:35:00Z"] {
         let report = run_with_result(
             &store,
