@@ -208,6 +208,7 @@ fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(Ticket::new(TicketInput {
+        has_open_pull_request: false,
         tracker: Tracker::Linear,
         id: raw.id,
         key: raw.identifier,

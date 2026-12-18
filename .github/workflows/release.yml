@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate release version
+        id: version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test "$TAG" = "v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "class=AgentSupervisorAT${version//./}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: SebastienElet/homebrew-tap
+          path: tap
+          token: ${{ secrets.TAP_TOKEN }}
+      - name: Build macOS arm64
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup target add --toolchain 1.98.1 aarch64-apple-darwin
+          cargo +1.98.1 build --release --locked --target aarch64-apple-darwin
+      - name: Package executable
+        id: archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/agent-supervisor-macos-arm64.zip"
+          cd target/aarch64-apple-darwin/release
+          zip -X "$archive" agent-supervisor
+          test "$(unzip -Z -1 "$archive")" = agent-supervisor
+          echo "sha256=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Prepare versioned formula
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          FORMULA_CLASS: ${{ steps.version.outputs.class }}
+          SHA256: ${{ steps.archive.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          formula="tap/Formula/agent-supervisor@$VERSION.rb"
+          cat > "$formula" <<FORMULA
+          class $FORMULA_CLASS < Formula
+            desc "Local deterministic supervisor for coding agents"
+            homepage "https://github.com/SebastienElet/agent-supervisor"
+            url "https://github.com/SebastienElet/agent-supervisor/releases/download/v$VERSION/agent-supervisor-macos-arm64.zip"
+            sha256 "$SHA256"
+
+            depends_on arch: :arm64
+            depends_on :macos
+
+            def install
+              bin.install "agent-supervisor"
+            end
+
+            test do
+              system bin/"agent-supervisor", "--version"
+            end
+          end
+          FORMULA
+          ruby -c "$formula"
+      - name: Publish release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/agent-supervisor-macos-arm64.zip"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern agent-supervisor-macos-arm64.zip --dir "$RUNNER_TEMP/published"
+            cmp "$archive" "$RUNNER_TEMP/published/agent-supervisor-macos-arm64.zip"
+          else
+            gh release create "$TAG" "$archive" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi
+      - name: Update tap
+        working-directory: tap
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- "Formula/agent-supervisor@$VERSION.rb"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: add agent-supervisor $VERSION"
+            git push origin HEAD
+          fi

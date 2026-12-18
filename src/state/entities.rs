@@ -862,6 +862,8 @@ pub struct TicketInput {
     pub state: TicketState,
     pub updated_at: Timestamp,
     pub coordinator: Option<CoordinatorId>,
+    #[serde(default)]
+    pub has_open_pull_request: bool,
     pub comments: Vec<Comment>,
 }
 
@@ -875,6 +877,7 @@ pub struct Ticket {
     state: TicketState,
     updated_at: Timestamp,
     coordinator: Option<CoordinatorId>,
+    has_open_pull_request: bool,
     comments: Vec<Comment>,
 }
 
@@ -901,6 +904,7 @@ impl Ticket {
             state: input.state,
             updated_at: input.updated_at,
             coordinator: input.coordinator,
+            has_open_pull_request: input.has_open_pull_request,
             comments: input.comments,
         })
     }
@@ -908,6 +912,11 @@ impl Ticket {
     #[must_use]
     pub const fn tracker(&self) -> Tracker {
         self.tracker
+    }
+
+    #[must_use]
+    pub const fn has_open_pull_request(&self) -> bool {
+        self.has_open_pull_request
     }
 
     #[must_use]

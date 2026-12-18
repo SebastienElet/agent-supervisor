@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 use agent_supervisor::{
     digest::{DigestArgs, run_cli as run_digest_cli},
+    inspect::{StatusArgs, TopArgs, run_status, run_top},
     run::{RunArgs, run_cli as run_supervisor_cli},
 };
 use clap::{Parser, Subcommand};
@@ -26,6 +27,10 @@ enum SupervisorCommand {
     DigestLinear(agent_supervisor::linear::LinearArgs),
     #[command(about = "Compare state, produce events and decisions")]
     Run(RunArgs),
+    #[command(about = "Read health and counters from local state")]
+    Status(StatusArgs),
+    #[command(about = "Inspect and control the supervisor in a live terminal UI")]
+    Top(TopArgs),
 }
 
 fn main() -> ExitCode {
@@ -34,5 +39,7 @@ fn main() -> ExitCode {
         SupervisorCommand::Digest(args) => run_digest_cli(&args),
         SupervisorCommand::DigestLinear(args) => agent_supervisor::linear::run_cli(&args),
         SupervisorCommand::Run(args) => run_supervisor_cli(&args),
+        SupervisorCommand::Status(args) => run_status(&args),
+        SupervisorCommand::Top(args) => run_top(&args),
     }
 }

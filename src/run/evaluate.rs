@@ -24,6 +24,7 @@ pub const KIND_PR_COMMENT: &str = "pr_comment";
 pub const KIND_PR_TASK: &str = "pr_task";
 pub const KIND_TICKET_COMMENT: &str = "ticket_comment";
 pub const KIND_TICKET_UPDATE: &str = "ticket_update";
+pub const KIND_ISSUE_START: &str = "issue_start";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReevaluationOutcome {
@@ -168,7 +169,9 @@ pub fn evaluate_pending_decision(
         KIND_PR_COMMENT => evaluate_pr_comment(decision.event_ids(), adapters),
         KIND_PR_TASK => evaluate_pr_task(decision.event_ids(), adapters),
         KIND_TICKET_COMMENT => evaluate_ticket_comment(decision.event_ids(), adapters),
-        KIND_TICKET_UPDATE => evaluate_ticket_update(decision.event_ids(), adapters),
+        KIND_TICKET_UPDATE | KIND_ISSUE_START => {
+            evaluate_ticket_update(decision.event_ids(), adapters)
+        }
         _ => ReevaluationOutcome::Justified,
     }
 }
@@ -803,6 +806,11 @@ fn evaluate_ticket_update(
                     "ticket `{tracker}:{ticket_id}` is now in terminal state `{}`",
                     ticket.state()
                 ),
+            };
+        }
+        if ticket.has_open_pull_request() {
+            return ReevaluationOutcome::Obsolete {
+                reason: "Issue already has an open pull request".to_owned(),
             };
         }
         if ticket.state() != state || ticket.updated_at() != updated_at {

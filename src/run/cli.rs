@@ -62,6 +62,9 @@ pub struct RunArgs {
     )]
     pub dry_run: bool,
 
+    #[command(flatten)]
+    pub delivery: RunDeliveryArgs,
+
     #[arg(long, help = "Emit the run report as JSON")]
     pub json: bool,
 
@@ -100,6 +103,15 @@ pub struct RunArgs {
         help = "Weekly Grok Bot cost reserved for the 08:00 weekday health reports in percent"
     )]
     pub morning_reports_cost_percent: f64,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RunDeliveryArgs {
+    #[arg(
+        long,
+        help = "Collect and persist observations without sending wake-ups"
+    )]
+    pub observation_only: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -181,13 +193,23 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
     let now = now_utc_timestamp().map_err(RunError::Digest)?;
     let herdr = HerdrSnapshotReader::new();
     let codexbar = SystemCodexbarRunner::new();
-    let dispatcher = crate::webhook::EnvWebhookDispatcher::from_env_for_mode(
-        mode,
-        Duration::from_secs(args.timeout_secs),
-    )
-    .map_err(|err| RunError::WakeupDispatch {
-        message: err.to_string(),
-    })?;
+    let dispatcher: Box<dyn super::WakeupDispatcher> = if args.delivery.observation_only
+        || !adapters
+            .iter()
+            .any(|adapter| adapter.adapter_id() == crate::state::AdapterId::Github)
+    {
+        Box::new(super::DisabledWakeupDispatcher)
+    } else {
+        Box::new(
+            crate::webhook::EnvWebhookDispatcher::from_env_for_mode(
+                mode,
+                Duration::from_secs(args.timeout_secs),
+            )
+            .map_err(|err| RunError::WakeupDispatch {
+                message: err.to_string(),
+            })?,
+        )
+    };
 
     let policies = RunPolicies {
         wakeup: WakeupPolicy::default(),
@@ -201,7 +223,7 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         &herdr,
         &adapter_refs,
         &codexbar,
-        &dispatcher,
+        dispatcher.as_ref(),
         &policies,
     )?;
 

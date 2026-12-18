@@ -1537,7 +1537,18 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, String), Box<dyn
     let herdr_fixture_file = root.join("herdr_snapshot.json");
 
     fs::write(&herdr_fixture_file, HERDR_MIXED_FIXTURE)?;
-    fs::write(&gh_fixture_file, GITHUB_COMPLETE_FIXTURE)?;
+    let mut response: serde_json::Value = serde_json::from_str(GITHUB_COMPLETE_FIXTURE)?;
+    for repository in response
+        .get_mut("data")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("data")?
+        .values_mut()
+    {
+        if let Some(repository) = repository.as_object_mut() {
+            repository.remove("issues");
+        }
+    }
+    fs::write(&gh_fixture_file, serde_json::to_vec(&response)?)?;
     fs::write(&codex_usage_file, CODEX_USAGE_OK)?;
     fs::write(&codex_guard_file, CODEX_GUARD_OK)?;
     let mut cursor_usage: serde_json::Value =
@@ -1617,7 +1628,7 @@ fn run_cli_with_webhook(
 }
 
 fn append_gh_comment(gh_fixture_file: &Path, comment_id: &str) -> Result<(), Box<dyn Error>> {
-    let mut modified_gh: serde_json::Value = serde_json::from_str(GITHUB_COMPLETE_FIXTURE)?;
+    let mut modified_gh: serde_json::Value = serde_json::from_slice(&fs::read(gh_fixture_file)?)?;
     let comments = modified_gh
         .pointer_mut("/data/r0/pullRequests/nodes/0/comments/nodes")
         .and_then(serde_json::Value::as_array_mut)

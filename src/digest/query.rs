@@ -114,6 +114,10 @@ pub fn build_graphql_request(
         variable_defs.push(format!("${name_var}: String!"));
         variables.insert(owner_var, Value::String(repo.owner().to_owned()));
         variables.insert(name_var, Value::String(repo.name().to_owned()));
+        if include_issues {
+            variable_defs.push(format!("$issuesCursor{idx}: String"));
+            variables.insert(format!("issuesCursor{idx}"), Value::Null);
+        }
     }
 
     let mut query = String::new();
@@ -138,7 +142,7 @@ fn append_repository_selection(query: &mut String, idx: usize, include_issues: b
     query.push_str("    nameWithOwner\n");
     append_pull_requests_selection(query);
     if include_issues {
-        append_issues_selection(query);
+        append_issues_selection(query, idx);
     }
     query.push_str("  }\n");
 }
@@ -245,18 +249,19 @@ fn append_commits_selection(query: &mut String) {
     query.push_str("        }\n");
 }
 
-fn append_issues_selection(query: &mut String) {
+fn append_issues_selection(query: &mut String, idx: usize) {
     let _ = writeln!(
         query,
-        "    issues(first: {MAX_ISSUES_PER_REPO}, states: [OPEN], orderBy: {{ field: UPDATED_AT, direction: DESC }}) {{"
+        "    issues(first: {MAX_ISSUES_PER_REPO}, after: $issuesCursor{idx}, states: [OPEN], orderBy: {{ field: UPDATED_AT, direction: DESC }}) {{"
     );
-    query.push_str("      pageInfo { hasNextPage }\n");
+    query.push_str("      pageInfo { hasNextPage endCursor }\n");
     query.push_str("      nodes {\n");
     query.push_str("        id\n");
     query.push_str("        number\n");
     query.push_str("        title\n");
     query.push_str("        state\n");
     query.push_str("        updatedAt\n");
+    query.push_str("        closedByPullRequestsReferences(first: 100) { pageInfo { hasNextPage } nodes { state } }\n");
     let _ = writeln!(
         query,
         "        comments(first: {MAX_COMMENTS_PER_ISSUE}) {{"

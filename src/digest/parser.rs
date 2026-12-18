@@ -176,6 +176,7 @@ struct RawIssue {
     state: String,
     updated_at: Option<String>,
     comments: Option<RawConnection>,
+    closed_by_pull_requests_references: Option<RawConnection>,
 }
 
 #[derive(Default)]
@@ -1173,6 +1174,34 @@ fn parse_issue(repository: &RepositoryId, node_val: Value) -> Result<Ticket, Ent
         message: format!("invalid issue updatedAt: {err}"),
     })?;
     let comments = parse_comments(raw.comments, "issue.comments")?;
+    let has_open_pull_request = if let Some(connection) = raw.closed_by_pull_requests_references {
+        if connection.page_info.is_none_or(|page| page.has_next_page) {
+            return Err(EntityFailure {
+                code: GRAPHQL_ISSUES_PARTIAL_CODE,
+                message: "Incomplete linked pull requests".to_owned(),
+            });
+        }
+        let nodes = connection.nodes.ok_or_else(|| EntityFailure {
+            code: GRAPHQL_ISSUES_PARTIAL_CODE,
+            message: "Missing linked pull requests".to_owned(),
+        })?;
+        let mut open = false;
+        for node in nodes {
+            match node.get("state").and_then(Value::as_str) {
+                Some("OPEN") => open = true,
+                Some("CLOSED" | "MERGED") => {}
+                _ => {
+                    return Err(EntityFailure {
+                        code: GRAPHQL_ISSUES_PARTIAL_CODE,
+                        message: "Invalid linked pull request state".to_owned(),
+                    });
+                }
+            }
+        }
+        open
+    } else {
+        false
+    };
 
     Ticket::new(TicketInput {
         tracker: Tracker::GithubIssues,
@@ -1182,6 +1211,7 @@ fn parse_issue(repository: &RepositoryId, node_val: Value) -> Result<Ticket, Ent
         state,
         updated_at,
         coordinator: None,
+        has_open_pull_request,
         comments,
     })
     .map_err(|err| EntityFailure {
