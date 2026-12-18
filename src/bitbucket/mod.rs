@@ -51,7 +51,7 @@ struct Pass<'a, T> {
 }
 
 impl<T: BktTransport> Pass<'_, T> {
-    fn list(&mut self, path: &str) -> Result<Vec<Value>, BitbucketError> {
+    fn get(&mut self, path: &str) -> Result<Value, BitbucketError> {
         if self.consumed >= self.budget {
             return Err(BitbucketError::InvalidResponse(
                 "request budget exhausted".to_owned(),
@@ -59,8 +59,12 @@ impl<T: BktTransport> Pass<'_, T> {
         }
         self.consumed += 1;
         let response = self.transport.get(path)?;
-        let value: Value = serde_json::from_str(&response)
-            .map_err(|error| BitbucketError::InvalidResponse(error.to_string()))?;
+        serde_json::from_str(&response)
+            .map_err(|error| BitbucketError::InvalidResponse(error.to_string()))
+    }
+
+    fn list(&mut self, path: &str) -> Result<Vec<Value>, BitbucketError> {
+        let value = self.get(path)?;
         match self.edition {
             BitbucketEdition::Cloud => {
                 if value.get("next").is_some_and(|next| !next.is_null()) {
@@ -85,6 +89,107 @@ impl<T: BktTransport> Pass<'_, T> {
             .ok_or_else(|| {
                 BitbucketError::InvalidResponse("missing or oversized values array".to_owned())
             })
+    }
+
+    fn discover_repositories(&mut self) -> Result<Vec<RepositoryId>, BitbucketError> {
+        let user = self.get("/user")?;
+        let uuid = parser::string(&user, "uuid")?;
+        let mut repositories = std::collections::BTreeSet::new();
+        let mut seen_workspaces = std::collections::BTreeSet::new();
+        for access in self.list("/user/workspaces?pagelen=100")? {
+            let workspace =
+                parser::string(access.get("workspace").unwrap_or(&Value::Null), "slug")?;
+            if !seen_workspaces.insert(workspace.to_owned()) {
+                continue;
+            }
+            let path = format!(
+                "/workspaces/{}/pullrequests/{}?state=OPEN&pagelen=100",
+                parser::encode(workspace),
+                parser::encode(uuid)
+            );
+            for pr in self.list(&path)? {
+                if parser::string(&pr, "state")? != "OPEN"
+                    || parser::string(pr.get("author").unwrap_or(&Value::Null), "uuid")? != uuid
+                {
+                    continue;
+                }
+                let name = parser::string(
+                    pr.pointer("/destination/repository")
+                        .unwrap_or(&Value::Null),
+                    "full_name",
+                )?;
+                let repository = RepositoryId::parse(name.to_ascii_lowercase())?;
+                if repository.as_str().split('/').count() != 2 {
+                    return Err(BitbucketError::InvalidResponse(
+                        "invalid discovered repository".to_owned(),
+                    ));
+                }
+                repositories.insert(repository);
+            }
+        }
+        Ok(repositories.into_iter().collect())
+    }
+
+    fn collect_repository(
+        &mut self,
+        repository: &RepositoryId,
+        pull_requests: &mut Vec<PullRequest>,
+        errors: &mut Vec<PartialError>,
+    ) -> Result<(), BitbucketError> {
+        let root = self.edition.repo_path(repository);
+        let path = match self.edition {
+            BitbucketEdition::Cloud => format!("{root}/pullrequests?state=OPEN&pagelen=100"),
+            BitbucketEdition::DataCenter => format!("{root}/pull-requests?state=OPEN&limit=100"),
+        };
+        let scope = PartialErrorScope::Repository {
+            forge: Forge::Bitbucket,
+            repository: repository.clone(),
+        };
+        let raw_prs = match self.list(&path) {
+            Ok(prs) => prs,
+            Err(error) => {
+                errors.push(partial_error(
+                    scope,
+                    "bitbucket_partial",
+                    &error.to_string(),
+                )?);
+                return Ok(());
+            }
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let numbers = raw_prs
+            .iter()
+            .map(|pr| {
+                parser::integer(pr, "id")
+                    .and_then(|id| PullRequestNumber::new(id).map_err(Into::into))
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let numbers = match numbers {
+            Ok(numbers) if numbers.iter().all(|number| seen.insert(*number)) => numbers,
+            _ => {
+                errors.push(partial_error(
+                    scope,
+                    "bitbucket_partial",
+                    "invalid or duplicate pull request identifiers",
+                )?);
+                return Ok(());
+            }
+        };
+        for (raw, number) in raw_prs.iter().zip(numbers) {
+            match self.collect_pr(repository, raw) {
+                Ok(pr) => pull_requests.push(pr),
+                Err(error) => errors.push(partial_error(
+                    PartialErrorScope::PullRequest {
+                        forge: Forge::Bitbucket,
+                        repository: repository.clone(),
+                        number,
+                    },
+                    "bitbucket_partial",
+                    &error.to_string(),
+                )?),
+            }
+        }
+        Ok(())
     }
 
     fn collect_pr(
@@ -192,60 +297,28 @@ pub fn digest_bitbucket(
     };
     let mut pull_requests = Vec::new();
     let mut errors = Vec::new();
-    for repository in config.repositories() {
-        let root = config.edition().repo_path(repository);
-        let path = match config.edition() {
-            BitbucketEdition::Cloud => format!("{root}/pullrequests?state=OPEN&pagelen=100"),
-            BitbucketEdition::DataCenter => format!("{root}/pull-requests?state=OPEN&limit=100"),
-        };
-        let scope = PartialErrorScope::Repository {
-            forge: Forge::Bitbucket,
-            repository: repository.clone(),
-        };
-        let raw_prs = match pass.list(&path) {
-            Ok(prs) => prs,
+    let mut repositories: std::collections::BTreeSet<_> =
+        config.repositories().iter().cloned().collect();
+    if config.discover() {
+        match pass.discover_repositories() {
+            Ok(discovered) => repositories.extend(discovered),
             Err(error) => {
-                errors.push(partial_error(
-                    scope,
-                    "bitbucket_partial",
-                    &error.to_string(),
-                )?);
-                continue;
-            }
-        };
-        let mut seen = std::collections::BTreeSet::new();
-        let numbers = raw_prs
-            .iter()
-            .map(|pr| {
-                parser::integer(pr, "id")
-                    .and_then(|id| PullRequestNumber::new(id).map_err(Into::into))
-            })
-            .collect::<Result<Vec<_>, _>>();
-        let numbers = match numbers {
-            Ok(numbers) if numbers.iter().all(|number| seen.insert(*number)) => numbers,
-            _ => {
-                errors.push(partial_error(
-                    scope,
-                    "bitbucket_partial",
-                    "invalid or duplicate pull request identifiers",
-                )?);
-                continue;
-            }
-        };
-        for (raw, number) in raw_prs.iter().zip(numbers) {
-            match pass.collect_pr(repository, raw) {
-                Ok(pr) => pull_requests.push(pr),
-                Err(error) => errors.push(partial_error(
-                    PartialErrorScope::PullRequest {
-                        forge: Forge::Bitbucket,
-                        repository: repository.clone(),
-                        number,
-                    },
-                    "bitbucket_partial",
-                    &error.to_string(),
-                )?),
+                return result(
+                    config,
+                    collected_at,
+                    pass.consumed,
+                    Vec::new(),
+                    vec![partial_error(
+                        PartialErrorScope::Adapter,
+                        "bitbucket_discovery_partial",
+                        &error.to_string(),
+                    )?],
+                );
             }
         }
+    }
+    for repository in &repositories {
+        pass.collect_repository(repository, &mut pull_requests, &mut errors)?;
     }
     result(config, collected_at, pass.consumed, pull_requests, errors)
 }

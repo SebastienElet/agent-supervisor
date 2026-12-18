@@ -1165,6 +1165,8 @@ fn cli_run_validates_configurable_budget_cost_flags() -> Result<(), Box<dyn Erro
                 "--state-dir",
             ])
             .arg(&state_dir)
+            .env_clear()
+            .env("HOME", tmp.path())
             .env("PATH", &path_env)
             .output()?;
         assert!(

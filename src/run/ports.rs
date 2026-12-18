@@ -83,6 +83,41 @@ impl<T: GraphqlTransport> AdapterSource for GithubAdapterSource<T> {
     }
 }
 
+pub struct BitbucketAdapterSource<T> {
+    config: crate::bitbucket::BitbucketConfig,
+    transport: T,
+}
+
+impl<T: crate::bitbucket::BktTransport> BitbucketAdapterSource<T> {
+    #[must_use]
+    pub const fn new(config: crate::bitbucket::BitbucketConfig, transport: T) -> Self {
+        Self { config, transport }
+    }
+}
+
+impl<T: crate::bitbucket::BktTransport> AdapterSource for BitbucketAdapterSource<T> {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Bitbucket
+    }
+
+    fn collect_with_previous(
+        &self,
+        previous: Option<&AdapterResult>,
+        collected_at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        crate::bitbucket::digest_bitbucket(&self.config, previous, collected_at, &self.transport)
+            .map_err(RunError::Bitbucket)
+    }
+
+    fn collect(
+        &self,
+        _previous_consumption: Option<&ApiConsumption>,
+        collected_at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        self.collect_with_previous(None, collected_at)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WakeupBatch {
     pub evaluated_at: Timestamp,

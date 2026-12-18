@@ -4,8 +4,13 @@ mod debounce;
 mod decision_id;
 mod evaluate;
 mod ports;
+mod sources;
 
-use std::{error::Error, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,8 +52,8 @@ pub use evaluate::{
     ReevaluationOutcome, evaluate_pending_decision,
 };
 pub use ports::{
-    AdapterSource, DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, WakeupBatch,
-    WakeupDispatcher, WakeupOutcome,
+    AdapterSource, BitbucketAdapterSource, DisabledWakeupDispatcher, GithubAdapterSource,
+    HerdrSource, WakeupBatch, WakeupDispatcher, WakeupOutcome,
 };
 
 #[derive(Debug)]
@@ -59,6 +64,10 @@ pub enum RunError {
     Herdr(HerdrError),
     Digest(DigestError),
     Linear(crate::linear::LinearError),
+    Bitbucket(crate::bitbucket::BitbucketError),
+    SourceConfig {
+        message: String,
+    },
     Store(StoreError),
     Validation(ValidationError),
     AdapterMismatch {
@@ -84,6 +93,10 @@ impl fmt::Display for RunError {
             Self::InvalidConfig { reason } => write!(f, "invalid run configuration: {reason}"),
             Self::Herdr(err) => write!(f, "herdr snapshot failed: {err}"),
             Self::Linear(err) => write!(f, "Linear adapter failed: {err}"),
+            Self::Bitbucket(err) => write!(f, "Bitbucket adapter failed: {err}"),
+            Self::SourceConfig { message } => {
+                write!(f, "invalid run source configuration: {message}")
+            }
             Self::Digest(err) => write!(f, "adapter digest failed: {err}"),
             Self::Store(err) => write!(f, "state store failed: {err}"),
             Self::Validation(err) => write!(f, "state validation failed: {err}"),
@@ -110,6 +123,7 @@ impl Error for RunError {
             Self::Herdr(err) => Some(err),
             Self::Digest(err) => Some(err),
             Self::Linear(err) => Some(err),
+            Self::Bitbucket(err) => Some(err),
             Self::Store(err) => Some(err),
             Self::Validation(err) => Some(err),
             Self::Budget(err) => Some(err),
@@ -117,7 +131,8 @@ impl Error for RunError {
             | Self::AdapterMismatch { .. }
             | Self::ClockRegression { .. }
             | Self::WakeupDispatch { .. }
-            | Self::InvalidJson { .. } => None,
+            | Self::InvalidJson { .. }
+            | Self::SourceConfig { .. } => None,
         }
     }
 }
@@ -203,7 +218,7 @@ pub fn run_pass(
         store,
         now,
         herdr,
-        adapter,
+        &[adapter],
         codexbar,
         dispatcher,
         RunPassOptions {
@@ -235,7 +250,7 @@ pub fn run_pass_with_policy(
         store,
         now,
         herdr,
-        adapter,
+        &[adapter],
         codexbar,
         dispatcher,
         RunPassOptions {
@@ -265,7 +280,7 @@ pub fn run_pass_with_blocked_config(
         store,
         now,
         herdr,
-        adapter,
+        &[adapter],
         codexbar,
         dispatcher,
         RunPassOptions {
@@ -302,7 +317,35 @@ pub fn run_pass_with_budget(
         store,
         now,
         herdr,
-        adapter,
+        &[adapter],
+        codexbar,
+        dispatcher,
+        RunPassOptions {
+            policy: &policies.wakeup,
+            blocked_config: policies.blocked,
+            budget_policy: Some(&policies.budget),
+        },
+    )
+}
+
+/// Executes one pass over distinct adapters, sharing the lock, state and grouped wake-up.
+///
+/// # Errors
+/// Returns [`RunError`] for duplicate adapters or any collection, state or delivery failure.
+pub fn run_pass_with_sources(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    policies: &RunPolicies,
+) -> Result<RunReport, RunError> {
+    execute_run_pass(
+        store,
+        now,
+        herdr,
+        adapters,
         codexbar,
         dispatcher,
         RunPassOptions {
@@ -324,7 +367,7 @@ fn execute_run_pass(
     store: &StateStore,
     now: Timestamp,
     herdr: &dyn HerdrSource,
-    adapter: &dyn AdapterSource,
+    adapters: &[&dyn AdapterSource],
     codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
@@ -347,18 +390,41 @@ fn execute_run_pass(
         });
     }
 
-    let herdr_snapshot = herdr.read_snapshot().map_err(RunError::Herdr)?;
-    let expected_adapter = adapter.adapter_id();
-    let previous_adapter = previous_state
-        .as_ref()
-        .and_then(|s| s.adapter(expected_adapter));
-    let adapter_result = adapter.collect_with_previous(previous_adapter, now.clone())?;
-    if adapter_result.adapter() != expected_adapter {
-        return Err(RunError::AdapterMismatch {
-            expected: expected_adapter,
-            found: adapter_result.adapter(),
+    let mut seen = BTreeSet::new();
+    if adapters.is_empty()
+        || adapters
+            .iter()
+            .any(|adapter| !seen.insert(adapter.adapter_id()))
+    {
+        return Err(RunError::InvalidConfig {
+            reason: "sources must contain distinct adapters",
         });
     }
+    let herdr_snapshot = herdr.read_snapshot().map_err(RunError::Herdr)?;
+    let mut adapter_results = Vec::new();
+    for adapter in adapters {
+        let expected = adapter.adapter_id();
+        let previous = previous_state
+            .as_ref()
+            .and_then(|state| state.adapter(expected));
+        let result = adapter.collect_with_previous(previous, now.clone())?;
+        if result.adapter() != expected {
+            return Err(RunError::AdapterMismatch {
+                expected,
+                found: result.adapter(),
+            });
+        }
+        adapter_results.push(result);
+    }
+    let degraded = adapter_results
+        .iter()
+        .map(|result| {
+            (
+                result.adapter(),
+                DegradedScopes::from_adapter_result(result),
+            )
+        })
+        .collect();
     let route_decision = route_with_runner(codexbar);
 
     let pass_inputs = PassInputs {
@@ -366,8 +432,8 @@ fn execute_run_pass(
         now,
         state_path,
         herdr_snapshot,
-        expected_adapter,
-        adapter_result,
+        adapter_results,
+        degraded,
         route_decision,
         blocked_config: options.blocked_config,
     };
@@ -383,24 +449,56 @@ struct PassInputs {
     now: Timestamp,
     state_path: String,
     herdr_snapshot: HerdrSnapshot,
-    expected_adapter: AdapterId,
-    adapter_result: AdapterResult,
+    adapter_results: Vec<AdapterResult>,
+    degraded: BTreeMap<AdapterId, DegradedScopes>,
     route_decision: RouteDecision,
     blocked_config: BlockedConfig,
 }
 
 impl PassInputs {
-    const fn blocked_context<'a>(
-        &'a self,
-        degraded: &'a DegradedScopes,
-    ) -> blocked::BlockedPassContext<'a> {
+    const fn blocked_context(&self) -> blocked::BlockedPassContext<'_> {
         blocked::BlockedPassContext {
             herdr: &self.herdr_snapshot,
-            refreshed_adapter: self.expected_adapter,
-            degraded,
+            refreshed: &self.degraded,
             now: &self.now,
             config: self.blocked_config,
         }
+    }
+
+    fn derive_decisions(
+        &self,
+        state: &mut MachineState,
+        new_events: &[EventId],
+        obsoleted_decisions: &mut Vec<DecisionId>,
+    ) -> Result<Vec<DecisionRecord>, RunError> {
+        let mut candidates = Vec::new();
+        for (adapter, degraded) in &self.degraded {
+            obsoleted_decisions.extend(obsolete_unjustified_decisions(
+                state, *adapter, degraded, &self.now,
+            )?);
+            candidates.extend(
+                evaluate::derive_new_decisions(
+                    new_events,
+                    state.adapters(),
+                    *adapter,
+                    degraded,
+                    &self.now,
+                )
+                .map_err(RunError::Store)?,
+            );
+        }
+        Ok(candidates)
+    }
+
+    fn partial_errors(&self) -> Vec<PartialError> {
+        self.adapter_results
+            .iter()
+            .flat_map(|result| result.partial_errors().iter().cloned())
+            .collect()
+    }
+
+    fn rate_limit_skipped(&self) -> bool {
+        self.adapter_results.iter().any(is_rate_limit_skipped)
     }
 }
 
@@ -436,18 +534,18 @@ fn initialize_baseline_pass(
     lock: crate::store::RunLock,
     inputs: PassInputs,
 ) -> Result<RunReport, RunError> {
-    let rate_limit_skipped = is_rate_limit_skipped(&inputs.adapter_result);
-    let partial_errors = inputs.adapter_result.partial_errors().to_vec();
-    let degraded = DegradedScopes::from_adapter_result(&inputs.adapter_result);
+    let rate_limit_skipped = inputs.rate_limit_skipped();
+    let partial_errors = inputs.partial_errors();
     let herdr_counters = inputs.herdr_snapshot.counters();
     let mut baseline = MachineState::empty(inputs.mode, inputs.now.clone());
-    let stored_adapter = build_reconciled_adapter(
-        &inputs.adapter_result,
-        inputs.adapter_result.pull_requests().to_vec(),
-        inputs.adapter_result.tickets().to_vec(),
-    )?;
-    baseline.upsert_adapter(stored_adapter);
-    let blocked_ctx = inputs.blocked_context(&degraded);
+    for result in &inputs.adapter_results {
+        baseline.upsert_adapter(build_reconciled_adapter(
+            result,
+            result.pull_requests().to_vec(),
+            result.tickets().to_vec(),
+        )?);
+    }
+    let blocked_ctx = inputs.blocked_context();
     lock.save_state(&baseline).map_err(RunError::Store)?;
     blocked::seed_and_save_baseline(lock.paths(), inputs.mode, baseline.adapters(), &blocked_ctx)?;
     lock.release().map_err(RunError::Store)?;
@@ -479,8 +577,8 @@ fn evaluate_diff_pass(
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
-    let rate_limit_skipped = is_rate_limit_skipped(&inputs.adapter_result);
-    let partial_errors = inputs.adapter_result.partial_errors().to_vec();
+    let rate_limit_skipped = inputs.rate_limit_skipped();
+    let partial_errors = inputs.partial_errors();
     let herdr_counters = inputs.herdr_snapshot.counters();
     let mut blocked_state = blocked::load_blocked_state(lock.paths())?
         .unwrap_or_else(|| BlockedTrackerState::empty(inputs.mode, inputs.now.clone()));
@@ -488,36 +586,25 @@ fn evaluate_diff_pass(
     state
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
-    let degraded = DegradedScopes::from_adapter_result(&inputs.adapter_result);
 
-    let new_events =
-        reconcile_into_state(&mut state, inputs.expected_adapter, &inputs.adapter_result)?;
+    let mut new_events = Vec::new();
+    for result in &inputs.adapter_results {
+        new_events.extend(reconcile_into_state(&mut state, result.adapter(), result)?);
+    }
+    let mut seen = BTreeSet::new();
+    new_events.retain(|event| seen.insert(event.clone()));
     if inputs.mode == RunMode::Live {
         reconcile_sent_decisions(&mut state, lock.paths(), &inputs.now)?;
     }
-
-    let mut obsoleted_decisions = obsolete_unjustified_decisions(
-        &mut state,
-        inputs.expected_adapter,
-        &degraded,
-        &inputs.now,
-    )?;
-
+    let mut obsoleted_decisions = Vec::new();
+    let mut candidates =
+        inputs.derive_decisions(&mut state, &new_events, &mut obsoleted_decisions)?;
     let blocked_decisions = blocked::evaluate_pass_and_apply_obsoletions(
         &mut blocked_state,
         &mut state,
-        &inputs.blocked_context(&degraded),
+        &inputs.blocked_context(),
         &mut obsoleted_decisions,
     )?;
-
-    let mut candidates = evaluate::derive_new_decisions(
-        &new_events,
-        state.adapters(),
-        inputs.expected_adapter,
-        &degraded,
-        &inputs.now,
-    )
-    .map_err(RunError::Store)?;
     candidates.extend(blocked_decisions);
 
     let mut created_decisions = Vec::new();
@@ -531,8 +618,7 @@ fn evaluate_diff_pass(
         }
     }
 
-    let (justified_pending, deferred_count) =
-        classify_pending_decisions(&state, inputs.expected_adapter, &degraded);
+    let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
 
     let mut counters = RunCounters {
         events_detected: new_events.len(),
@@ -756,8 +842,7 @@ fn obsolete_unjustified_decisions(
 
 fn classify_pending_decisions(
     state: &MachineState,
-    refreshed_adapter: AdapterId,
-    degraded: &DegradedScopes,
+    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
 ) -> (Vec<DecisionRecord>, usize) {
     let mut justified = Vec::new();
     let mut deferred: usize = 0;
@@ -767,7 +852,14 @@ fn classify_pending_decisions(
         .iter()
         .filter(|d| d.status() == DecisionStatus::Pending)
     {
-        match evaluate_pending_decision(decision, refreshed_adapter, degraded, state.adapters()) {
+        match refreshed
+            .iter()
+            .map(|(adapter, degraded)| {
+                evaluate_pending_decision(decision, *adapter, degraded, state.adapters())
+            })
+            .find(|outcome| *outcome != ReevaluationOutcome::DeferredDegraded)
+            .unwrap_or(ReevaluationOutcome::DeferredDegraded)
+        {
             ReevaluationOutcome::Justified => justified.push(decision.clone()),
             ReevaluationOutcome::DeferredDegraded => deferred = deferred.saturating_add(1),
             ReevaluationOutcome::Obsolete { .. } => {}

@@ -1435,6 +1435,8 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
             "--state-dir",
         ])
         .arg(&state_root)
+        .env_clear()
+        .env("HOME", tmp.path())
         .env("PATH", &path_env)
         .output()?;
     assert!(pass1_out.status.success());
@@ -1470,6 +1472,8 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
             "--state-dir",
         ])
         .arg(&state_root)
+        .env_clear()
+        .env("HOME", tmp.path())
         .env("PATH", &path_env)
         .output()?;
     assert!(pass2_out.status.success());
@@ -1490,6 +1494,8 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
             "--state-dir",
         ])
         .arg(&state_root)
+        .env_clear()
+        .env("HOME", tmp.path())
         .env("PATH", &path_env)
         .output()?;
     assert!(live_out.status.success());
@@ -1520,4 +1526,119 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
     assert!(bad_timeout.stdout.is_empty());
     assert!(!bad_timeout.stderr.is_empty());
     Ok(())
+}
+
+#[test]
+fn multiple_sources_dispatch_one_batch_and_keep_unread_decisions_deferred()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor::run::{RunPolicies, run_pass_with_sources};
+    let tmp = TempDir::new("combined-dispatch")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let herdr = StaticHerdr::ok()?;
+    let mut codexbar = StubCodexbar::codex_eligible();
+    codexbar.usage.insert(Provider::Cursor, Ok(CommandOutput {
+        exit_code: Some(0),
+        stdout: r#"[{"provider":"cursor","usage":{"extraRateWindows":[{"id":"cursor-grok-bot","window":{"usedPercent":10}}]}}]"#.to_owned(),
+        stderr: String::new(),
+    }));
+    let dispatcher = RecordingDispatcher::accepting();
+    let policies = RunPolicies::default();
+    let at = "2026-12-15T14:00:00Z";
+    let github = StubAdapter::ok(adapter_result(at, Vec::new(), Vec::new(), Vec::new())?);
+    let linear = StubAdapter::ok(linear_run_result(at, Vec::new())?);
+    let _ = run_pass_with_sources(
+        &store,
+        ts(at)?,
+        &herdr,
+        &[&github, &linear],
+        &codexbar,
+        &dispatcher,
+        &policies,
+    )?;
+    let at = "2026-12-15T14:02:00Z";
+    let github = StubAdapter::ok(adapter_result(
+        at,
+        Vec::new(),
+        vec![ticket("99", "open", at)?],
+        Vec::new(),
+    )?);
+    let linear = StubAdapter::ok(linear_run_result(at, vec![linear_run_ticket(at)?])?);
+    let report = run_pass_with_sources(
+        &store,
+        ts(at)?,
+        &herdr,
+        &[&github, &linear],
+        &codexbar,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(report.counters.events_detected, 2);
+    assert_eq!(report.counters.wakeups, 1);
+    let batches = dispatcher.batches();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches.first().ok_or("batch")?.decisions.len(), 2);
+    let at = "2026-12-15T14:04:00Z";
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("lock".into());
+    };
+    let mut state = lock.load_state()?.ok_or("state")?;
+    let linear_decision = state
+        .decisions()
+        .iter()
+        .find(|decision| {
+            decision
+                .event_ids()
+                .iter()
+                .any(|event| event.to_string().starts_with("linear:"))
+        })
+        .ok_or("Linear decision")?
+        .id()
+        .clone();
+    state.requeue_decision_pending(
+        &linear_decision,
+        ts(at)?,
+        NonEmptyText::parse("Retry work")?,
+    )?;
+    lock.save_state(&state)?;
+    lock.release()?;
+    let report = run_pass_with_sources(
+        &store,
+        ts(at)?,
+        &herdr,
+        &[&github],
+        &codexbar,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(report.counters.decisions_deferred, 1);
+    assert!(report.obsoleted_decisions.is_empty());
+    assert_eq!(report.counters.events_detected, 0);
+    assert_eq!(report.counters.wakeups, 0);
+    assert_eq!(dispatcher.batches().len(), 1);
+    Ok(())
+}
+
+fn linear_run_ticket(at: &str) -> Result<Ticket, Box<dyn Error>> {
+    Ok(Ticket::new(TicketInput {
+        tracker: Tracker::Linear,
+        id: ExternalId::parse("linear-42")?,
+        key: TicketKey::parse("ENG-42")?,
+        title: NonEmptyText::parse("Handle work")?,
+        state: TicketState::parse("started")?,
+        updated_at: ts(at)?,
+        coordinator: None,
+        comments: Vec::new(),
+    })?)
+}
+
+fn linear_run_result(at: &str, tickets: Vec<Ticket>) -> Result<AdapterResult, Box<dyn Error>> {
+    Ok(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Linear,
+        collected_at: ts(at)?,
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Requests, 1, None, None, None)?,
+        pull_requests: Vec::new(),
+        tickets,
+        partial_errors: Vec::new(),
+    })?)
 }

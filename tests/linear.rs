@@ -592,6 +592,7 @@ fn standalone_command_and_run_flags_are_usable() -> Result<(), Box<dyn Error>> {
     )?;
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args(["digest-linear", "--team", "ENG", "--json"])
+        .env("HOME", &dir.0)
         .env("PATH", format!("{}:/usr/bin:/bin", dir.0.display()))
         .output()?;
     assert!(
@@ -619,6 +620,7 @@ fn standalone_command_and_run_flags_are_usable() -> Result<(), Box<dyn Error>> {
             "--state-dir",
         ])
         .arg(&dir.0)
+        .env("HOME", &dir.0)
         .env("PATH", format!("{}:/usr/bin:/bin", dir.0.display()))
         .output()?;
     assert!(

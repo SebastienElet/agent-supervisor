@@ -8,6 +8,7 @@ use std::{
 use clap::Args;
 
 use crate::{
+    bitbucket::{BitbucketConfig, BktCliTransport},
     budget::{
         BudgetPolicy, DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT, PLAN_WAKEUP_COST_HIGH_PERCENT,
     },
@@ -17,31 +18,42 @@ use crate::{
     },
     herdr::HerdrSnapshotReader,
     route::SystemCodexbarRunner,
+    state::RepositoryId,
     store::{RunMode, StateStore},
 };
 
 use super::{
     BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, GithubAdapterSource, RunError, RunPolicies,
-    RunReport, RunStatus, WakeupPolicy, run_pass_with_budget,
+    RunReport, RunStatus, WakeupPolicy, ports::BitbucketAdapterSource, run_pass_with_sources,
+    sources::RunSources,
 };
 
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     #[arg(
         long = "repo",
-        required_unless_present = "linear_team",
         conflicts_with = "linear_team",
         value_name = "OWNER/NAME"
     )]
     pub repos: Vec<String>,
 
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Source JSON file (default: ~/.config/agent-supervisor/sources.json)"
+    )]
+    pub config: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub bitbucket: RunBitbucketArgs,
+
     #[arg(long, value_name = "KEY")]
     pub linear_team: Option<String>,
 
-    #[arg(long, requires = "linear_team", value_name = "SLUG")]
+    #[arg(long, value_name = "SLUG")]
     pub linear_workspace: Option<String>,
 
-    #[arg(long, requires = "linear_team", value_name = "ID")]
+    #[arg(long, value_name = "ID")]
     pub linear_assignee_id: Option<String>,
 
     #[arg(
@@ -90,6 +102,40 @@ pub struct RunArgs {
     pub morning_reports_cost_percent: f64,
 }
 
+#[derive(Debug, Clone, Args)]
+pub struct RunBitbucketArgs {
+    #[arg(long = "bitbucket-repo", value_name = "WORKSPACE/REPO")]
+    pub bitbucket_repos: Vec<String>,
+
+    #[arg(
+        long,
+        help = "Discover Bitbucket Cloud repositories with open PRs authored by the authenticated user"
+    )]
+    pub bitbucket_discover: bool,
+
+    #[arg(long, value_name = "NAME")]
+    pub bkt_context: Option<String>,
+
+    #[arg(
+        long,
+        default_value_t = 600,
+        value_name = "SECONDS",
+        help = "Minimum interval between combined Bitbucket reads"
+    )]
+    pub poll_interval_secs: u64,
+
+    #[arg(long, default_value_t = 1000, value_name = "REQUESTS")]
+    pub requests_per_hour: u64,
+
+    #[arg(
+        long,
+        default_value_t = 100,
+        value_name = "REQUESTS",
+        help = "Combined Bitbucket request budget, including discovery"
+    )]
+    pub max_requests_per_pass: u64,
+}
+
 #[must_use]
 pub fn run_cli(args: &RunArgs) -> ExitCode {
     match execute_cli(args) {
@@ -120,40 +166,7 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         .with_weekly_morning_reports_cost_percent(args.morning_reports_cost_percent)
         .map_err(RunError::Budget)?;
 
-    let adapter: Box<dyn super::AdapterSource> = if let Some(team) = &args.linear_team {
-        let mut config =
-            crate::linear::LinearConfig::new(team.clone()).map_err(RunError::Linear)?;
-        if let Some(workspace) = &args.linear_workspace {
-            config = config
-                .with_workspace(workspace.clone())
-                .map_err(RunError::Linear)?;
-        }
-        if let Some(assignee) = &args.linear_assignee_id {
-            config = config
-                .with_assignee_id(assignee.clone())
-                .map_err(RunError::Linear)?;
-        }
-        Box::new(crate::linear::LinearAdapterSource::new(
-            config,
-            crate::linear::LinearCliTransport::new(Duration::from_secs(args.timeout_secs)),
-        ))
-    } else {
-        let repos = args
-            .repos
-            .iter()
-            .map(|raw| GithubRepo::parse(raw))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(RunError::Digest)?;
-        let config = DigestConfig::new(repos)
-            .map_err(RunError::Digest)?
-            .with_include_issues(!args.no_issues)
-            .with_min_remaining_percent(args.min_remaining_percent)
-            .map_err(RunError::Digest)?;
-        Box::new(GithubAdapterSource::new(
-            config,
-            GhCliTransport::new(Duration::from_secs(args.timeout_secs)),
-        ))
-    };
+    let adapters = build_adapters(args)?;
 
     let mode = if args.dry_run {
         RunMode::DryRun
@@ -181,11 +194,12 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         budget: budget_policy,
         blocked: blocked_config,
     };
-    let report = run_pass_with_budget(
+    let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
+    let report = run_pass_with_sources(
         &store,
         now,
         &herdr,
-        adapter.as_ref(),
+        &adapter_refs,
         &codexbar,
         &dispatcher,
         &policies,
@@ -198,6 +212,72 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
     } else {
         Ok(format_human_summary(&report))
     }
+}
+
+fn build_adapters(args: &RunArgs) -> Result<Vec<Box<dyn super::AdapterSource>>, RunError> {
+    let sources = RunSources::load(args)?;
+    let mut adapters: Vec<Box<dyn super::AdapterSource>> = Vec::new();
+    if let Some(team) = &sources.linear_team {
+        let mut config =
+            crate::linear::LinearConfig::new(team.clone()).map_err(RunError::Linear)?;
+        if let Some(workspace) = &sources.linear_workspace {
+            config = config
+                .with_workspace(workspace.clone())
+                .map_err(RunError::Linear)?;
+        }
+        if let Some(assignee) = &sources.linear_assignee_id {
+            config = config
+                .with_assignee_id(assignee.clone())
+                .map_err(RunError::Linear)?;
+        }
+        adapters.push(Box::new(crate::linear::LinearAdapterSource::new(
+            config,
+            crate::linear::LinearCliTransport::new(Duration::from_secs(args.timeout_secs)),
+        )));
+    }
+    if !sources.github_repos.is_empty() {
+        let repos = sources
+            .github_repos
+            .iter()
+            .map(|raw| GithubRepo::parse(raw))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(RunError::Digest)?;
+        let config = DigestConfig::new(repos)
+            .map_err(RunError::Digest)?
+            .with_include_issues(!args.no_issues)
+            .with_min_remaining_percent(args.min_remaining_percent)
+            .map_err(RunError::Digest)?;
+        adapters.push(Box::new(GithubAdapterSource::new(
+            config,
+            GhCliTransport::new(Duration::from_secs(args.timeout_secs)),
+        )));
+    }
+    if !sources.bitbucket_repos.is_empty() || sources.bitbucket_discover {
+        let repositories = sources
+            .bitbucket_repos
+            .iter()
+            .map(|name| RepositoryId::parse(name.clone()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(RunError::Validation)?;
+        let config = BitbucketConfig::cloud_sources(repositories, sources.bitbucket_discover)
+            .and_then(|config| {
+                config.with_polling(
+                    args.bitbucket.poll_interval_secs,
+                    args.bitbucket.requests_per_hour,
+                    args.bitbucket.max_requests_per_pass,
+                )
+            })
+            .map_err(RunError::Bitbucket)?;
+        adapters.push(Box::new(BitbucketAdapterSource::new(
+            config,
+            BktCliTransport::new(
+                Duration::from_secs(args.timeout_secs),
+                args.bitbucket.bkt_context.clone(),
+            ),
+        )));
+    }
+
+    Ok(adapters)
 }
 
 fn format_human_summary(report: &RunReport) -> String {
