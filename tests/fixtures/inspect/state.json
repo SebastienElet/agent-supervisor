@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-01T10:12:00Z",
+  "adapters": {},
+  "history": [],
+  "decisions": [
+    {
+      "id": "demo-blocked",
+      "kind": "declared_blocked",
+      "event_ids": [
+        "herdr:status=blocked:seq=5:terminal=term_demo1"
+      ],
+      "summary": "Agent has made no progress since 2026-12-01T07:00:00Z (threshold 10800s)",
+      "status": "sent",
+      "created_at": "2026-12-01T10:10:00Z",
+      "updated_at": "2026-12-01T10:10:00Z",
+      "last_claim_number": null,
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "sent",
+          "at": "2026-12-01T10:10:00Z",
+          "claim_number": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "id": "demo-ci",
+      "kind": "ci_failure",
+      "event_ids": [
+        "github:demo-org/agent-supervisor#47:ci=check-47:attempt=1:failure"
+      ],
+      "summary": "CI checks failed on demo-org/agent-supervisor PR #47",
+      "status": "pending",
+      "created_at": "2026-12-01T10:10:00Z",
+      "updated_at": "2026-12-01T10:10:00Z",
+      "last_claim_number": null,
+      "transitions": []
+    }
+  ]
+}

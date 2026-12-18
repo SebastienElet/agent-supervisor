@@ -1,4 +1,5 @@
 mod observations;
+mod pipeline;
 mod projection;
 mod tui;
 
@@ -84,6 +85,7 @@ struct Snapshot {
     decisions: Vec<DecisionRow>,
     queue: Vec<QueueRow>,
     events: Vec<String>,
+    pipeline: Vec<pipeline::PipelineRow>,
 }
 
 impl Snapshot {
@@ -179,11 +181,13 @@ impl Snapshot {
                 "tickets": state.iter().flat_map(|state| state.adapters().values()).map(|adapter| adapter.tickets().len()).sum::<usize>()},
             "coverage": "Recent attempts are bounded to 20; older installations have no pass-failure telemetry."
         });
+        let pipeline = pipeline::rows(state.as_ref(), store, &observations, &decisions);
         Ok(Self {
             status,
             decisions,
             queue,
             events,
+            pipeline,
         })
     }
 }

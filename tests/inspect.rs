@@ -58,12 +58,7 @@ fn status_and_top_do_not_take_the_run_lock_or_change_existing_state() -> Result<
         assert!(output.status.success());
         if view == "top" {
             let text = String::from_utf8(output.stdout)?;
-            for panel in [
-                "Live event stream",
-                "Decision history",
-                "Queue by priority",
-                "p pause/resume",
-            ] {
+            for panel in ["Pipeline", "Observations", "Queue", "p pause/resume"] {
                 assert!(text.contains(panel), "missing {panel}: {text}");
             }
         }
@@ -75,6 +70,113 @@ fn status_and_top_do_not_take_the_run_lock_or_change_existing_state() -> Result<
     }
     assert!(!root.join("observations.json").exists());
     lock.release()?;
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn pipeline_correlates_blocked_agents_decisions_observations_and_deliveries()
+-> Result<(), Box<dyn Error>> {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inspect");
+    for (view, expected, excluded) in [
+        (
+            "attention",
+            vec![
+                "No progress · declared blocked",
+                "Grok Bot · HTTP 202",
+                "Agent · blocked (38m)",
+                "3h 12m",
+                "WATCHING",
+                "demo-org/dotfiles#23",
+                "https://github.com/demo-org/agent-supervisor/issues/42",
+                "PR #47 · CI failure",
+                "Deferred · debounce",
+            ],
+            vec!["PR #43 · CI cancelled"],
+        ),
+        (
+            "observations",
+            vec![
+                "PR #43 · CI cancelled",
+                "No linked decision",
+                "Agent · working",
+            ],
+            vec!["No progress · declared blocked", "PR #47 · CI failure"],
+        ),
+        (
+            "webhooks",
+            vec![
+                "Grouped wake-up",
+                "Grok Bot · HTTP 202",
+                "demo-delivery",
+                "demo-blocked",
+                "codex",
+            ],
+            vec!["PR #43 · CI cancelled"],
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args(["top", "--snapshot", "--view", view, "--state-dir"])
+            .arg(&fixture)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout)?;
+        for value in expected {
+            assert!(text.contains(value), "missing {value}: {text}");
+        }
+        for value in excluded {
+            assert!(!text.contains(value), "unexpected {value}: {text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unreadable_blocked_tracking_is_visible_and_read_only() -> Result<(), Box<dyn Error>> {
+    let root = temporary_root("bad-blocked")?;
+    let file = root.join("blocked.json");
+    fs::write(&file, b"invalid")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["top", "--snapshot", "--state-dir"])
+        .arg(&root)
+        .output()?;
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout)?.contains("Blocked tracking unavailable"));
+    assert_eq!(fs::read(&file)?, b"invalid");
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn work_source_decisions_are_observations_in_the_pipeline() -> Result<(), Box<dyn Error>> {
+    let root = temporary_root("work-observation")?;
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inspect/state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(fixture)?)?;
+    let decisions = state
+        .get_mut("decisions")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("decisions")?;
+    let mut decision = decisions.get(1).ok_or("pending decision")?.clone();
+    *decision.get_mut("id").ok_or("decision id")? = serde_json::json!("work-ci");
+    *decision.get_mut("event_ids").ok_or("decision events")? =
+        serde_json::json!(["bitbucket:demo-team/backend#18:ci=check-18:attempt=1:failure"]);
+    decisions.push(decision);
+    fs::write(root.join("state.json"), serde_json::to_vec(&state)?)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["top", "--snapshot", "--view", "observations", "--state-dir"])
+        .arg(&root)
+        .output()?;
+    assert!(output.status.success());
+    let frame = String::from_utf8(output.stdout)?;
+    assert!(frame.contains("bitbucket:demo-team/backend#18"));
+    assert!(frame.contains("Work source · no wake-up"));
+    assert!(frame.contains("https://bitbucket.org/demo-team/backend/pull-requests/18"));
+    assert!(!frame.contains("PR #47 · CI failure"));
     fs::remove_dir_all(root)?;
     Ok(())
 }

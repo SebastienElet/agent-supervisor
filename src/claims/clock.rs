@@ -125,6 +125,15 @@ pub fn add_duration(timestamp: &Timestamp, delta: Duration) -> Result<Timestamp,
     timestamp_from_unix(final_secs, final_nanos)
 }
 
+pub fn elapsed_seconds(start: &Timestamp, end: &Timestamp) -> Option<u64> {
+    let (start_secs, start_nanos) = timestamp_to_unix(start).ok()?;
+    let (end_secs, end_nanos) = timestamp_to_unix(end).ok()?;
+    let seconds = end_secs
+        .checked_sub(start_secs)?
+        .checked_sub(i64::from(end_nanos < start_nanos))?;
+    u64::try_from(seconds).ok()
+}
+
 fn timestamp_to_unix(timestamp: &Timestamp) -> Result<(i64, u32), ClaimError> {
     let raw = timestamp.as_str();
     let without_z = raw.strip_suffix('Z').ok_or(ClaimError::Clock {

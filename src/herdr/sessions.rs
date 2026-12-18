@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     io::{self, Read},
     path::Path,
     process::{Command, Stdio},
@@ -7,13 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::HerdrError;
+use super::{HerdrError, HerdrId};
 use crate::state::{RepositoryId, TicketKey};
 use serde_json::Value;
 
-pub(super) fn read(raw: &[u8]) -> Result<Vec<TicketKey>, HerdrError> {
+pub(super) fn read(raw: &[u8]) -> Result<BTreeMap<HerdrId, TicketKey>, HerdrError> {
     let value: Value = serde_json::from_slice(raw).map_err(HerdrError::InvalidJson)?;
-    let mut issues = BTreeSet::new();
+    let mut issues = BTreeMap::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     for workspace in value
         .pointer("/result/snapshot/workspaces")
@@ -62,9 +62,14 @@ pub(super) fn read(raw: &[u8]) -> Result<Vec<TicketKey>, HerdrError> {
         if RepositoryId::parse(repo).is_err() || repo.split('/').count() != 2 {
             continue;
         }
-        issues.insert(TicketKey::parse(format!("{repo}#{number}"))?);
+        if let Some(id) = workspace.get("workspace_id").and_then(Value::as_str) {
+            issues.insert(
+                HerdrId::parse(id)?,
+                TicketKey::parse(format!("{repo}#{number}"))?,
+            );
+        }
     }
-    Ok(issues.into_iter().collect())
+    Ok(issues)
 }
 
 fn issue_number(branch: &str) -> Option<u64> {

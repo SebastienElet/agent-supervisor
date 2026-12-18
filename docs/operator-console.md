@@ -1,15 +1,32 @@
 # Operator console
 
-`agent-supervisor top` refreshes local state every second. It shows recent pass and
-wake-up events, decision reasons and source URLs, and upcoming work in inspection
-priority order. Wake-ups still group eligible decisions; the displayed order is
-an explanation for the operator, not a promise of serial execution.
+`agent-supervisor top` refreshes saved local state every second. The pipeline
+shows agent stalls, source events, supervisor decisions, and bot delivery state
+with a detail panel for the selected item. Herdr stall durations are measured at
+the last tracking pass. The configured threshold defaults to three hours of
+unchanged progress signals.
 
-Use `j`/`k` or the arrow keys to select a decision. `p` pauses or resumes `run`;
-`i` requests that its work item be ignored; `r` requests a new evaluation and
-wake-up for the selected item. Requests apply on the next pass. An existing lease,
-including an expired lease awaiting trace checking, blocks relaunch. Ignoring an
-item cannot recall a wake-up already sent.
+| Key | View |
+| --- | --- |
+| `1` | Attention: watched agents, decisions, cleanup, pass errors and deferrals |
+| `2` | Observations: tracked agents, work-source decisions and events without a retained decision |
+| `3` | All: complete pipeline including grouped wake-ups |
+| `4` | Queue: upcoming work in inspection priority order |
+| `5` | Log: recent pass, wake-up and cleanup events |
+| `6` | Webhooks: grouped sends and delivery/recovery failures |
+
+Use `j`/`k` or the arrow keys to select a row and `PgUp`/`PgDn` to scroll the
+detail, queue or log. The detail includes source URLs where available. Herdr
+issue links are correlated from the workspace's local GitHub issue branch and
+origin, with the terminal ID as fallback. Workspace labels and raw Git remote
+URLs are excluded from normalized snapshots.
+
+`p` pauses or resumes `run`. On a decision row, `i` requests that its work item
+be ignored and `r` requests a new evaluation and wake-up. Requests apply on
+the next pass. An existing lease, including an expired lease awaiting trace
+checking, blocks relaunch. Ignoring an item cannot recall a wake-up already
+sent. Wake-ups group eligible decisions; queue order describes inspection
+priority.
 
 `f` starts one immediate `run` using the same state root and mode. Supply `top
 --config PATH` or repeatable `--repo OWNER/NAME` when the forced pass should use a
@@ -22,7 +39,7 @@ time window and Monday-Friday restriction. Grok Bot usage at or above 85%, or
 unavailable usage, blocks delivery. Daily and weekly wake-up counts, cost estimates
 and their former caps remain reporting values; they never block delivery.
 
-`top --snapshot` renders the same panels once through Ratatui's test backend and
+`top --snapshot --view observations` renders a selected view once through Ratatui's test backend and
 prints the frame, without terminal setup or control writes. `status --json` emits
 health and counters for scripts. Both support `--state-dir PATH` and `--dry-run`,
 and never acquire the run lock, collect sources or read configuration/secrets.
@@ -30,9 +47,17 @@ and never acquire the run lock, collect sources or read configuration/secrets.
 `run` writes bounded pass observations and queue priorities to `observations.json`
 next to `state.json`. Observation-write failures are reported without changing
 pass results or delivery. Health retains the last 20 attempts; earlier failures
-are unknown when upgrading an existing installation. Decision summaries and
-transitions retain their existing reasons. Raw adapter and webhook diagnostics
-are not copied into the observation file. Existing state files remain readable.
+are unknown when upgrading an existing installation. Decision summaries and transitions retain their reasons. Each successful grouped
+wake-up records its decision IDs, recommended agent and, for the HTTP transport,
+the response status and delivery ID. HTTP rejections record the status. Generic
+delivery or recovery failures retain a diagnostic code, and delivery can remain
+uncertain after a timeout or interrupted pass. Dry-run sends are marked simulated.
+Raw adapter diagnostics, webhook bodies, headers, URLs and secrets are excluded.
+The evaluator records reasons for observations that do not result in a decision,
+including non-actionable event types, incomplete data, resolved review threads
+and operator ignores. Events without a retained decision have unknown reasons
+when an earlier pass did not record one. Older observations may lack agent and
+delivery metadata. Existing state files remain readable.
 
 ## Personal and work sources
 

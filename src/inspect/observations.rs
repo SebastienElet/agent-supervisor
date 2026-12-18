@@ -19,6 +19,10 @@ pub(super) struct Observations {
     pub sources: BTreeMap<String, Vec<Source>>,
     #[serde(default)]
     pub active_issue_sessions: Vec<crate::state::TicketKey>,
+    #[serde(default)]
+    pub agents: Vec<crate::herdr::AgentSnapshot>,
+    #[serde(default)]
+    pub blocked_threshold_secs: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -31,6 +35,20 @@ pub(super) struct PassObservation {
     pub deferred_by: Option<String>,
     #[serde(default)]
     pub events: Vec<crate::state::EventId>,
+    #[serde(default)]
+    pub sent_decisions: Vec<crate::store::DecisionId>,
+    #[serde(default)]
+    pub recommended_agent: Option<crate::route::Agent>,
+    #[serde(default)]
+    pub webhook_delivery: Option<crate::webhook::WebhookDelivery>,
+    #[serde(default)]
+    pub webhook_rejected_status: Option<u16>,
+    #[serde(default)]
+    pub eligible_decisions: Vec<crate::store::DecisionId>,
+    #[serde(default)]
+    pub delivery_skipped: bool,
+    #[serde(default)]
+    pub event_reasons: BTreeMap<crate::state::EventId, String>,
 }
 
 impl Observations {
@@ -62,6 +80,13 @@ pub fn record_pass(
             failed_wakeup: false,
             counters: Some(report.counters),
             events: report.new_events.clone(),
+            sent_decisions: report.sent_decisions.clone(),
+            recommended_agent: report.route.as_ref().map(|route| route.agent),
+            webhook_delivery: report.webhook_delivery.clone(),
+            webhook_rejected_status: None,
+            eligible_decisions: report.eligible_decisions.clone(),
+            delivery_skipped: report.delivery_skipped,
+            event_reasons: report.event_reasons.clone(),
             deferred_by: report
                 .wakeup_deferral
                 .as_ref()
@@ -77,14 +102,32 @@ pub fn record_pass(
             at: now.clone(),
             outcome: "failed".to_owned(),
             errors: vec![error_code(error)],
-            failed_wakeup: matches!(error, RunError::WakeupDispatch { .. }),
+            failed_wakeup: matches!(
+                error,
+                RunError::WakeupDispatch { .. } | RunError::WebhookRejected { .. }
+            ),
             counters: None,
             deferred_by: None,
             events: Vec::new(),
+            sent_decisions: Vec::new(),
+            recommended_agent: None,
+            webhook_delivery: None,
+            eligible_decisions: Vec::new(),
+            delivery_skipped: false,
+            event_reasons: BTreeMap::new(),
+            webhook_rejected_status: if let RunError::WebhookRejected { status_code } = error {
+                Some(*status_code)
+            } else {
+                None
+            },
         },
     };
     observations.passes.push(pass);
     if let Ok(report) = result {
+        if report.blocked_threshold_secs.is_some() {
+            observations.agents.clone_from(&report.observed_agents);
+            observations.blocked_threshold_secs = report.blocked_threshold_secs;
+        }
         observations
             .active_issue_sessions
             .clone_from(&report.active_issue_sessions);
@@ -125,6 +168,7 @@ fn error_code(error: &RunError) -> String {
         RunError::Bitbucket(_) => "bitbucket_adapter_failed".to_owned(),
         RunError::Herdr(_) => "session_snapshot_failed".to_owned(),
         RunError::WakeupDispatch { .. } => "wakeup_delivery_failed".to_owned(),
+        RunError::WebhookRejected { status_code } => format!("webhook_http_{status_code}"),
         RunError::Store(_) => "state_store_failed".to_owned(),
         RunError::Budget(_) => "budget_check_failed".to_owned(),
         RunError::ClockRegression { .. } => "clock_regression".to_owned(),

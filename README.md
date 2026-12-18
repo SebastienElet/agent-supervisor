@@ -82,6 +82,14 @@ cargo run --locked -- --help
 The `--json` and `--dry-run` interfaces described in the issues belong to later
 implementation steps.
 
+## Operator console
+
+Run `agent-supervisor top` to follow agent stalls, supervisor decisions, and
+Grok Bot webhook deliveries. The [operator console guide](docs/operator-console.md)
+describes the views and keyboard controls.
+
+![Operator console pipeline showing a blocked agent and an accepted webhook using synthetic data](docs/operator-console.png)
+
 ## Development
 
 Rust **1.98.1**, edition **2024**, with rustfmt and Clippy is pinned in

@@ -7,6 +7,8 @@ mod transport;
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome},
     store::RunMode,
@@ -31,7 +33,7 @@ pub use transport::{
     parse_http_status_code,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookDelivery {
     pub status_code: u16,
     pub delivery_id: String,
@@ -139,10 +141,24 @@ impl WebhookWakeupDispatcher<CurlWebhookTransport> {
 
 impl<T: WebhookTransport> WakeupDispatcher for WebhookWakeupDispatcher<T> {
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+        self.dispatch_with_receipt(batch)
+            .map(|(outcome, _)| outcome)
+    }
+
+    fn dispatch_with_receipt(
+        &self,
+        batch: &WakeupBatch,
+    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
         self.send_batch(batch)
-            .map(|_| WakeupOutcome::Sent)
-            .map_err(|err| RunError::WakeupDispatch {
-                message: self.config.redact_diagnostic(&err.to_string()),
+            .map(|receipt| (WakeupOutcome::Sent, Some(receipt)))
+            .map_err(|err| {
+                if let WebhookError::HttpStatus { status_code } = err {
+                    RunError::WebhookRejected { status_code }
+                } else {
+                    RunError::WakeupDispatch {
+                        message: self.config.redact_diagnostic(&err.to_string()),
+                    }
+                }
             })
     }
 }
@@ -213,9 +229,17 @@ impl EnvWebhookDispatcher {
 
 impl WakeupDispatcher for EnvWebhookDispatcher {
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+        self.dispatch_with_receipt(batch)
+            .map(|(outcome, _)| outcome)
+    }
+
+    fn dispatch_with_receipt(
+        &self,
+        batch: &WakeupBatch,
+    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
         match self {
-            Self::Disabled => Ok(WakeupOutcome::Skipped),
-            Self::Configured(dispatcher) => dispatcher.dispatch(batch),
+            Self::Disabled => Ok((WakeupOutcome::Skipped, None)),
+            Self::Configured(dispatcher) => dispatcher.dispatch_with_receipt(batch),
         }
     }
 }
