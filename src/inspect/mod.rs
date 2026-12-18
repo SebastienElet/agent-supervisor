@@ -102,6 +102,15 @@ impl Snapshot {
         let mut queue = state
             .as_ref()
             .map_or_else(Vec::new, |state| queue_rows(state, &decisions));
+        for row in &mut queue {
+            if observations
+                .active_issue_sessions
+                .iter()
+                .any(|key| row.source.reference == format!("github_issues:{key}"))
+            {
+                "session already launched".clone_into(&mut row.waiting_for);
+            }
+        }
         if state.as_ref().map(MachineState::updated_at) == observations.state_updated_at.as_ref() {
             for row in &mut queue {
                 if let Some(saved) = observations
@@ -148,6 +157,11 @@ impl Snapshot {
                     .map(|row| format!("{} {} {}", row.at, row.event, row.decision_id)),
             );
         }
+        events.extend(observations.passes.iter().flat_map(|pass| {
+            pass.events
+                .iter()
+                .map(move |event| format!("{} detected {event}", pass.at))
+        }));
         events.sort_by(|a, b| b.cmp(a));
         events.truncate(100);
         let paused =
@@ -156,6 +170,7 @@ impl Snapshot {
             "mode": store.mode(), "paused": paused, "initialized": state.is_some(),
             "last_pass": state.as_ref().map(MachineState::updated_at), "last_attempt": observations.passes.last(),
             "observations_available": !observations.passes.is_empty(),
+            "active_issue_sessions": observations.active_issue_sessions,
             "failed_wakeups": (!observations.passes.is_empty()).then(|| observations.passes.iter().filter(|pass| pass.failed_wakeup).count()),
             "recent_errors": errors, "counters": {"decisions": counts,
                 "pull_requests": state.iter().flat_map(|state| state.adapters().values()).map(|adapter| adapter.pull_requests().len()).sum::<usize>(),

@@ -1803,3 +1803,167 @@ fn pause_ignore_relaunch_and_observation_write_failure_preserve_delivery_guards(
     assert_eq!(dispatcher.batches().len(), 1);
     Ok(())
 }
+
+#[test]
+fn an_existing_personal_issue_session_defers_launch_until_the_session_ends()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("existing-session")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let dispatcher = RecordingDispatcher::accepting();
+    let mut raw = serde_json::to_value(StaticHerdr::ok()?.read_snapshot()?)?;
+    raw.as_object_mut().ok_or("snapshot")?.insert(
+        "active_issue_sessions".into(),
+        serde_json::json!(["acme-corp/service#11"]),
+    );
+    let herdr = StaticHerdr {
+        snapshot: Ok(serde_json::from_value(raw)?),
+    };
+    let snapshot = adapter_result(
+        "2026-12-15T14:00:00Z",
+        Vec::new(),
+        vec![Ticket::new(TicketInput {
+            tracker: Tracker::GithubIssues,
+            id: ExternalId::parse("11")?,
+            key: TicketKey::parse("acme-corp/service#11")?,
+            title: NonEmptyText::parse("Open issue")?,
+            state: TicketState::parse("open")?,
+            updated_at: ts("2026-12-15T14:00:00Z")?,
+            coordinator: None,
+            has_open_pull_request: false,
+            comments: Vec::new(),
+        })?],
+        Vec::new(),
+    )?;
+    for minute in [0, 2] {
+        let report = run_pass(
+            &store,
+            ts(&format!("2026-12-15T14:{minute:02}:00Z"))?,
+            &herdr,
+            &StubAdapter::ok(snapshot.clone()),
+            &StubCodexbar::codex_eligible(),
+            &dispatcher,
+        )?;
+        assert!(report.created_decisions.is_empty());
+        assert_eq!(report.counters.wakeups, 0);
+    }
+    assert!(dispatcher.batches().is_empty());
+    let ended = run_pass(
+        &store,
+        ts("2026-12-15T14:04:00Z")?,
+        &StaticHerdr::ok()?,
+        &StubAdapter::ok(snapshot),
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(ended.created_decisions.len(), 1);
+    assert_eq!(ended.counters.wakeups, 1);
+    Ok(())
+}
+
+#[test]
+fn health_keeps_http_status_but_never_copies_raw_error_bodies() -> Result<(), Box<dyn Error>> {
+    struct Unauthorized;
+    impl AdapterSource for Unauthorized {
+        fn adapter_id(&self) -> AdapterId {
+            AdapterId::Github
+        }
+        fn collect(
+            &self,
+            _: Option<&ApiConsumption>,
+            _: Timestamp,
+        ) -> Result<AdapterResult, RunError> {
+            Err(RunError::Digest(DigestError::HttpStatus {
+                status: 401,
+                body: "synthetic-private-diagnostic".to_owned(),
+            }))
+        }
+    }
+    let tmp = TempDir::new("health-errors")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    assert!(
+        run_pass(
+            &store,
+            ts("2026-12-15T14:00:00Z")?,
+            &StaticHerdr::ok()?,
+            &Unauthorized,
+            &StubCodexbar::all_unavailable(),
+            &RecordingDispatcher::accepting()
+        )
+        .is_err()
+    );
+    let observed = fs::read_to_string(tmp.path().join("observations.json"))?;
+    assert!(observed.contains("http_401"));
+    assert!(!observed.contains("synthetic-private-diagnostic"));
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["status", "--json", "--state-dir"])
+        .arg(tmp.path())
+        .env_clear()
+        .output()?;
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout)?.contains("http_401"));
+    Ok(())
+}
+
+#[test]
+fn operator_requests_keep_active_and_expired_leases_intact() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor::claims::{ClaimStore, ExecutionId, ManualClock};
+    let tmp = TempDir::new("operator-lease")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let dispatcher = RecordingDispatcher::accepting();
+    let initial = adapter_result(
+        "2026-12-15T14:00:00Z",
+        vec![PrBuilder::open(42, 'a', "2026-12-15T14:00:00Z").build()?],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    let _ = run_with_result(
+        &store,
+        "2026-12-15T14:00:00Z",
+        initial,
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    let snapshot = adapter_result(
+        "2026-12-15T14:02:00Z",
+        vec![
+            PrBuilder::open(42, 'a', "2026-12-15T14:02:00Z")
+                .comment(comment("new", "alice", "2026-12-15T14:02:00Z")?)
+                .build()?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    let sent = run_with_result(
+        &store,
+        "2026-12-15T14:02:00Z",
+        snapshot.clone(),
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    let id = sent.sent_decisions.first().ok_or("sent")?;
+    let state = store.load_state()?.ok_or("state")?;
+    let decision = state.find_decision(id).ok_or("decision")?;
+    let claims = ClaimStore::from_store(&store);
+    let _ = claims.try_acquire_for_decision(
+        decision,
+        &ExecutionId::parse("neutral-session")?,
+        &ManualClock::new(ts("2026-12-15T14:03:00Z")?),
+    )?;
+    let lease = fs::read(store.paths().claim_path(id))?;
+    agent_supervisor::control::ignore(&store, id)?;
+    agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:04:00Z")?)?;
+    for at in ["2026-12-15T14:05:00Z", "2026-12-15T14:35:00Z"] {
+        let report = run_with_result(
+            &store,
+            at,
+            snapshot.clone(),
+            &StubCodexbar::codex_eligible(),
+            &dispatcher,
+        )?;
+        assert_eq!(report.counters.wakeups, 0);
+        assert_eq!(fs::read(store.paths().claim_path(id))?, lease);
+        assert!(tmp.path().join("relaunch").join(id.as_str()).exists());
+    }
+    assert_eq!(dispatcher.batches().len(), 1);
+    Ok(())
+}

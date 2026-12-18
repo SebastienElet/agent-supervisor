@@ -34,7 +34,12 @@ are not copied into the observation file. Existing state files remain readable.
 Every open issue in the monitored personal GitHub repositories is eligible,
 including issues present on the initial baseline. No label or automatic exclusion
 list is used. A linked open pull request or an in-progress supervisor decision or
-lease prevents a second issue launch. Handled or obsolete decisions alone do not
+lease prevents a second issue launch. Live Herdr worktrees on `issue-N-*`,
+`issue/N-*` or `issues/N-*` branches are also correlated through their local GitHub
+origin. These reads use local Git only, without optional locks, network access or
+credential lookup. Detached or differently named sessions need their supervisor
+decision/lease to retain issue identity. Only issue keys are normalized; paths and
+raw remote URLs are discarded. Handled or obsolete decisions alone do not
 exclude an issue that is still open. Explicit operator ignores suppress future
 wake-ups for that work item.
 

@@ -461,6 +461,7 @@ fn normalized_herdr_snapshot_rejects_bad_schema_counters_and_unknown_fields()
     let protocol = NonZeroU32::new(22).ok_or("protocol must be non-zero")?;
 
     let wrong_schema = HerdrSnapshot::new(HerdrSnapshotInput {
+        active_issue_sessions: Vec::new(),
         schema_version: 2,
         herdr_version: NonEmptyText::parse("0.9.5")?,
         protocol,
@@ -486,6 +487,7 @@ fn normalized_herdr_snapshot_rejects_bad_schema_counters_and_unknown_fields()
     ));
 
     let bad_counters = HerdrSnapshot::new(HerdrSnapshotInput {
+        active_issue_sessions: Vec::new(),
         schema_version: SCHEMA_VERSION,
         herdr_version: NonEmptyText::parse("0.9.5")?,
         protocol,
@@ -508,6 +510,7 @@ fn normalized_herdr_snapshot_rejects_bad_schema_counters_and_unknown_fields()
     ));
 
     let small_topology = HerdrSnapshot::new(HerdrSnapshotInput {
+        active_issue_sessions: Vec::new(),
         schema_version: SCHEMA_VERSION,
         herdr_version: NonEmptyText::parse("0.9.5")?,
         protocol,
@@ -557,6 +560,7 @@ fn normalized_herdr_snapshot_rejects_duplicate_terminal_and_pane_ids() -> Result
     };
 
     let dup_terminal = HerdrSnapshot::new(HerdrSnapshotInput {
+        active_issue_sessions: Vec::new(),
         schema_version: SCHEMA_VERSION,
         herdr_version: NonEmptyText::parse("0.9.5")?,
         protocol,
@@ -575,6 +579,7 @@ fn normalized_herdr_snapshot_rejects_duplicate_terminal_and_pane_ids() -> Result
     ));
 
     let dup_pane = HerdrSnapshot::new(HerdrSnapshotInput {
+        active_issue_sessions: Vec::new(),
         schema_version: SCHEMA_VERSION,
         herdr_version: NonEmptyText::parse("0.9.5")?,
         protocol,
@@ -788,5 +793,63 @@ fn reader_enforces_timeout_output_limit_and_config_validation() -> Result<(), Bo
         "timed-out child wait took too long: {elapsed:?}"
     );
 
+    Ok(())
+}
+
+#[test]
+fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_paths()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("issue-sessions")?;
+    let checkout = tmp.path().join("checkout");
+    fs::create_dir(&checkout)?;
+    for args in [
+        vec!["init", "--quiet", "--initial-branch", "issue-11-status"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme-corp/service.git",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&checkout)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let mut raw: Value = serde_json::from_str(MIXED_FIXTURE)?;
+    *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/checkout_path")
+        .ok_or("checkout path")? = json!(checkout);
+    let fixture = tmp.path().join("snapshot.json");
+    fs::write(&fixture, serde_json::to_vec(&raw)?)?;
+    let program = tmp.path().join("herdr");
+    support::write_executable(
+        &program,
+        &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
+    )?;
+    let reader = HerdrSnapshotReader::with_program(program);
+    let snapshot = reader.read_snapshot()?;
+    assert_eq!(
+        snapshot
+            .active_issue_sessions()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["acme-corp/service#11"]
+    );
+    let serialized = serde_json::to_string(&snapshot)?;
+    assert!(!serialized.contains(checkout.to_str().ok_or("path")?));
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&checkout)
+            .args(["symbolic-ref", "HEAD", "refs/heads/main"])
+            .status()?
+            .success()
+    );
+    assert!(reader.read_snapshot()?.active_issue_sessions().is_empty());
     Ok(())
 }

@@ -300,6 +300,8 @@ pub struct HerdrSnapshotInput {
     pub protocol: NonZeroU32,
     pub counters: SnapshotCounters,
     pub agents: Vec<AgentSnapshot>,
+    #[serde(default)]
+    pub active_issue_sessions: Vec<crate::state::TicketKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +312,7 @@ pub struct HerdrSnapshot {
     protocol: NonZeroU32,
     counters: SnapshotCounters,
     agents: Vec<AgentSnapshot>,
+    active_issue_sessions: Vec<crate::state::TicketKey>,
 }
 
 impl HerdrSnapshot {
@@ -403,12 +406,22 @@ impl HerdrSnapshot {
             protocol: input.protocol,
             counters,
             agents: input.agents,
+            active_issue_sessions: input.active_issue_sessions,
         })
     }
 
     #[must_use]
     pub const fn schema_version(&self) -> u32 {
         self.schema_version
+    }
+
+    #[must_use]
+    pub fn active_issue_sessions(&self) -> &[crate::state::TicketKey] {
+        &self.active_issue_sessions
+    }
+
+    pub(crate) fn set_active_issue_sessions(&mut self, issues: Vec<crate::state::TicketKey>) {
+        self.active_issue_sessions = issues;
     }
 
     #[must_use]

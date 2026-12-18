@@ -243,6 +243,7 @@ fn herdr_snapshot(agents: Vec<AgentSnapshot>) -> Result<HerdrSnapshot, Box<dyn E
     let count = u64::try_from(agents.len())?;
     let protocol = NonZeroU32::new(22).ok_or("non-zero protocol")?;
     Ok(HerdrSnapshot::new(HerdrSnapshotInput {
+        active_issue_sessions: Vec::new(),
         schema_version: SCHEMA_VERSION,
         herdr_version: NonEmptyText::parse("0.9.5")?,
         protocol,

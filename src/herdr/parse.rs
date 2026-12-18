@@ -562,6 +562,7 @@ fn validate_raw_snapshot(raw: RawSessionSnapshot) -> Result<HerdrSnapshot, Herdr
     };
 
     Ok(HerdrSnapshot::new(HerdrSnapshotInput {
+        active_issue_sessions: Vec::new(),
         schema_version: SCHEMA_VERSION,
         herdr_version,
         protocol,

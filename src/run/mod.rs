@@ -193,6 +193,8 @@ pub struct RunReport {
     pub obsoleted_decisions: Vec<DecisionId>,
     pub pending_decisions: Vec<DecisionId>,
     pub sent_decisions: Vec<DecisionId>,
+    #[serde(default)]
+    pub active_issue_sessions: Vec<crate::state::TicketKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wakeup_deferral: Option<WakeupDeferral>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,6 +571,7 @@ const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -
         obsoleted_decisions: Vec::new(),
         pending_decisions: Vec::new(),
         sent_decisions: Vec::new(),
+        active_issue_sessions: Vec::new(),
         wakeup_deferral: None,
         budget_deferral: None,
     }
@@ -590,8 +593,13 @@ fn initialize_baseline_pass(
         )?);
     }
     let blocked_ctx = inputs.blocked_context();
-    let created_decisions =
-        personal::enqueue_open_issues(&mut baseline, lock.paths(), &inputs.degraded, &inputs.now)?;
+    let created_decisions = personal::enqueue_open_issues(
+        &mut baseline,
+        lock.paths(),
+        &inputs.degraded,
+        &inputs.now,
+        inputs.herdr_snapshot.active_issue_sessions(),
+    )?;
     lock.save_state(&baseline).map_err(RunError::Store)?;
     blocked::seed_and_save_baseline(lock.paths(), inputs.mode, baseline.adapters(), &blocked_ctx)?;
     Ok(RunReport {
@@ -613,6 +621,7 @@ fn initialize_baseline_pass(
         obsoleted_decisions: Vec::new(),
         pending_decisions: created_decisions,
         sent_decisions: Vec::new(),
+        active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
         wakeup_deferral: None,
         budget_deferral: None,
     })
@@ -665,8 +674,13 @@ fn evaluate_diff_pass(
         lock.paths(),
         &inputs.degraded,
         &inputs.now,
+        inputs.herdr_snapshot.active_issue_sessions(),
     )?);
-    let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
+    let (justified_pending, deferred_count) = classify_pending_decisions(
+        &state,
+        &inputs.degraded,
+        inputs.herdr_snapshot.active_issue_sessions(),
+    );
 
     let mut counters = RunCounters {
         events_detected: new_events.len(),
@@ -716,6 +730,7 @@ fn evaluate_diff_pass(
         obsoleted_decisions,
         pending_decisions,
         sent_decisions: dispatch.sent_decisions,
+        active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
     })
@@ -920,6 +935,7 @@ fn obsolete_unjustified_decisions(
 fn classify_pending_decisions(
     state: &MachineState,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
+    sessions: &[crate::state::TicketKey],
 ) -> (Vec<DecisionRecord>, usize) {
     let mut justified = Vec::new();
     let mut deferred: usize = 0;
@@ -938,7 +954,9 @@ fn classify_pending_decisions(
             .unwrap_or(ReevaluationOutcome::DeferredDegraded)
         {
             ReevaluationOutcome::Justified => {
-                if personal::may_dispatch(decision, state) {
+                if personal::may_dispatch(decision, state)
+                    && !personal::has_active_session(decision, state, sessions)
+                {
                     justified.push(decision.clone());
                 }
             }

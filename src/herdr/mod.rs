@@ -2,6 +2,7 @@ mod error;
 mod model;
 mod parse;
 mod reader;
+mod sessions;
 
 pub use error::HerdrError;
 pub use model::{

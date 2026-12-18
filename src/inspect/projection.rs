@@ -258,6 +258,11 @@ pub(super) fn queue_rows(state: &MachineState, decisions: &[DecisionRow]) -> Vec
     });
     for (index, row) in rows.iter_mut().enumerate() {
         row.order = index + 1;
+        if !row.source.reference.starts_with("github:")
+            && !row.source.reference.starts_with("github_issues:")
+        {
+            "work observation only; no wake-up".clone_into(&mut row.waiting_for);
+        }
         row.priority_reason
             .push_str(" (inspection order; wake-ups are grouped)");
     }
