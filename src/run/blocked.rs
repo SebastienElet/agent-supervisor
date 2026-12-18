@@ -644,8 +644,7 @@ impl BlockedTracker {
 
 pub(super) struct BlockedPassContext<'a> {
     pub herdr: &'a HerdrSnapshot,
-    pub refreshed_adapter: AdapterId,
-    pub degraded: &'a DegradedScopes,
+    pub refreshed: &'a BTreeMap<AdapterId, DegradedScopes>,
     pub now: &'a Timestamp,
     pub config: BlockedConfig,
 }
@@ -657,8 +656,7 @@ pub(super) fn seed_and_save_baseline(
     ctx: &BlockedPassContext<'_>,
 ) -> Result<(), RunError> {
     let mut blocked_state = BlockedTrackerState::empty(mode, ctx.now.clone());
-    let observations =
-        collect_pass_observations(ctx.herdr, adapters, ctx.refreshed_adapter, ctx.degraded);
+    let observations = collect_pass_observations(ctx.herdr, adapters, ctx.refreshed);
     blocked_state.seed_baseline(ctx.now.clone(), observations)?;
     save_blocked_state(paths, &blocked_state)
 }
@@ -669,17 +667,12 @@ pub(super) fn evaluate_pass_and_apply_obsoletions(
     ctx: &BlockedPassContext<'_>,
     obsoleted_decisions: &mut Vec<DecisionId>,
 ) -> Result<Vec<DecisionRecord>, RunError> {
-    let observations = collect_pass_observations(
-        ctx.herdr,
-        state.adapters(),
-        ctx.refreshed_adapter,
-        ctx.degraded,
-    );
+    let observations = collect_pass_observations(ctx.herdr, state.adapters(), ctx.refreshed);
     let eval = blocked_state.evaluate_observations(
         ctx.now.clone(),
         ctx.config,
         observations,
-        |key| is_work_deferred(key, ctx.refreshed_adapter, ctx.degraded),
+        |key| is_work_deferred(key, ctx.refreshed),
         |id| state.find_decision(id).map(DecisionRecord::status),
     )?;
     for (id, reason_raw) in eval.obsolete_decisions {
@@ -700,15 +693,14 @@ pub(super) fn evaluate_pass_and_apply_obsoletions(
 pub(super) fn collect_pass_observations(
     herdr: &HerdrSnapshot,
     adapters: &BTreeMap<AdapterId, AdapterResult>,
-    refreshed_adapter: AdapterId,
-    degraded: &DegradedScopes,
+    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
 ) -> Vec<WorkObservation> {
     let mut observations = Vec::new();
 
     for adapter in adapters.values() {
         for pr in adapter.pull_requests() {
             let key = pr.key();
-            if !refreshed_adapter.supports_forge(key.forge()) || degraded.covers_pr(&key) {
+            if is_work_deferred(&WorkKey::PullRequest(key.clone()), refreshed) {
                 continue;
             }
             if pr.state() == PullRequestState::Open {
@@ -728,13 +720,13 @@ pub(super) fn collect_pass_observations(
 
 pub(super) fn is_work_deferred(
     key: &WorkKey,
-    refreshed_adapter: AdapterId,
-    degraded: &DegradedScopes,
+    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
 ) -> bool {
     match key {
-        WorkKey::PullRequest(pr_key) => {
-            !refreshed_adapter.supports_forge(pr_key.forge()) || degraded.covers_pr(pr_key)
-        }
+        WorkKey::PullRequest(pr_key) => refreshed
+            .iter()
+            .find(|(adapter, _)| adapter.supports_forge(pr_key.forge()))
+            .is_none_or(|(_, degraded)| degraded.covers_pr(pr_key)),
         WorkKey::HerdrAgent(_) => false,
     }
 }

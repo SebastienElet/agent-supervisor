@@ -1594,6 +1594,8 @@ fn run_cli_with_webhook(
             "--state-dir",
         ])
         .arg(state_root)
+        .env_clear()
+        .env("HOME", state_root)
         .env("PATH", path_env);
     match webhook_url {
         Some(url) => {
