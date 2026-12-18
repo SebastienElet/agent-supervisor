@@ -105,62 +105,68 @@ impl SystemCodexbarRunner {
     }
 
     fn execute(&self, args: &[&str]) -> Result<CommandOutput, RunnerError> {
-        let mut child = Command::new(&self.program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| RunnerError::SpawnFailed(err.to_string()))?;
+        execute_command(Command::new(&self.program).args(args), self.timeout)
+    }
+}
 
-        let stdout_pipe = child
-            .stdout
-            .take()
-            .ok_or_else(|| RunnerError::Io("child stdout pipe unavailable".to_owned()))?;
-        let stderr_pipe = child
-            .stderr
-            .take()
-            .ok_or_else(|| RunnerError::Io("child stderr pipe unavailable".to_owned()))?;
+pub fn execute_command(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<CommandOutput, RunnerError> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| RunnerError::SpawnFailed(err.to_string()))?;
 
-        let stdout_rx = spawn_bounded_reader(stdout_pipe, MAX_OUTPUT_BYTES);
-        let stderr_rx = spawn_bounded_reader(stderr_pipe, MAX_OUTPUT_BYTES);
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| RunnerError::Io("child stdout pipe unavailable".to_owned()))?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| RunnerError::Io("child stderr pipe unavailable".to_owned()))?;
 
-        let deadline = Instant::now() + self.timeout;
-        let timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
+    let stdout_rx = spawn_bounded_reader(stdout_pipe, MAX_OUTPUT_BYTES);
+    let stderr_rx = spawn_bounded_reader(stderr_pipe, MAX_OUTPUT_BYTES);
 
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(RunnerError::TimedOut { timeout_ms });
-                    }
-                    let remaining = deadline.saturating_duration_since(now);
-                    thread::sleep(remaining.min(POLL_INTERVAL));
-                }
-                Err(err) => {
+    let deadline = Instant::now() + timeout;
+    let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(RunnerError::Io(err.to_string()));
+                    return Err(RunnerError::TimedOut { timeout_ms });
                 }
+                let remaining = deadline.saturating_duration_since(now);
+                thread::sleep(remaining.min(POLL_INTERVAL));
             }
-        };
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(RunnerError::Io(err.to_string()));
+            }
+        }
+    };
 
-        let stdout_bytes = receive_bounded(&stdout_rx, deadline, timeout_ms)?;
-        let stderr_bytes = receive_bounded(&stderr_rx, deadline, timeout_ms)?;
+    let stdout_bytes = receive_bounded(&stdout_rx, deadline, timeout_ms)?;
+    let stderr_bytes = receive_bounded(&stderr_rx, deadline, timeout_ms)?;
 
-        let stdout = String::from_utf8(stdout_bytes).map_err(|_| RunnerError::InvalidUtf8)?;
-        let stderr = String::from_utf8(stderr_bytes).map_err(|_| RunnerError::InvalidUtf8)?;
+    let stdout = String::from_utf8(stdout_bytes).map_err(|_| RunnerError::InvalidUtf8)?;
+    let stderr = String::from_utf8(stderr_bytes).map_err(|_| RunnerError::InvalidUtf8)?;
 
-        Ok(CommandOutput {
-            exit_code: status.code(),
-            stdout,
-            stderr,
-        })
-    }
+    Ok(CommandOutput {
+        exit_code: status.code(),
+        stdout,
+        stderr,
+    })
 }
 
 impl CodexbarRunner for SystemCodexbarRunner {

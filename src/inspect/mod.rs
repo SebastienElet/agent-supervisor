@@ -162,11 +162,13 @@ impl Snapshot {
                 .iter()
                 .map(move |event| format!("{} detected {event}", pass.at))
         }));
+        let cleanup_events = cleanup_events(state.as_ref(), &mut events);
         events.sort_by(|a, b| b.cmp(a));
         events.truncate(100);
         let paused =
             crate::control::is_paused(store.paths()).map_err(|_| "cannot read pause marker")?;
         let status = json!({
+            "cleanup_events": cleanup_events,
             "mode": store.mode(), "paused": paused, "initialized": state.is_some(),
             "last_pass": state.as_ref().map(MachineState::updated_at), "last_attempt": observations.passes.last(),
             "observations_available": !observations.passes.is_empty(),
@@ -196,4 +198,18 @@ fn terminal_text(text: &str) -> String {
             }
         })
         .collect()
+}
+
+fn cleanup_events(state: Option<&MachineState>, events: &mut Vec<String>) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for record in state.into_iter().flat_map(MachineState::cleanups) {
+        for event in &record.events {
+            events.push(format!(
+                "{} cleanup {}#{} {}",
+                event.at, record.repository, record.number, event.outcome
+            ));
+            rows.push(json!({"at": event.at, "repository": record.repository, "number": record.number, "outcome": event.outcome}));
+        }
+    }
+    rows
 }

@@ -24,8 +24,7 @@ use crate::{
 
 use super::{
     BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, GithubAdapterSource, RunError, RunPolicies,
-    RunReport, RunStatus, WakeupPolicy, ports::BitbucketAdapterSource, run_pass_with_sources,
-    sources::RunSources,
+    RunReport, RunStatus, WakeupPolicy, ports::BitbucketAdapterSource, sources::RunSources,
 };
 
 #[derive(Debug, Clone, Args)]
@@ -178,7 +177,8 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         .with_weekly_morning_reports_cost_percent(args.morning_reports_cost_percent)
         .map_err(RunError::Budget)?;
 
-    let adapters = build_adapters(args)?;
+    let sources = RunSources::load(args)?;
+    let adapters = build_adapters(args, &sources)?;
 
     let mode = if args.dry_run {
         RunMode::DryRun
@@ -217,14 +217,23 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         blocked: blocked_config,
     };
     let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
-    let report = run_pass_with_sources(
+    let cleanup = crate::cleanup::CleanupConfig {
+        repositories: sources.cleanup_repos,
+        timeout: Duration::from_secs(args.timeout_secs),
+    };
+    let report = super::execute_run_pass(
         &store,
         now,
         &herdr,
         &adapter_refs,
         &codexbar,
         dispatcher.as_ref(),
-        &policies,
+        super::RunPassOptions {
+            policy: &policies.wakeup,
+            blocked_config: policies.blocked,
+            budget_policy: Some(&policies.budget),
+            cleanup: Some(&cleanup),
+        },
     )?;
 
     if args.json {
@@ -236,8 +245,10 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
     }
 }
 
-fn build_adapters(args: &RunArgs) -> Result<Vec<Box<dyn super::AdapterSource>>, RunError> {
-    let sources = RunSources::load(args)?;
+fn build_adapters(
+    args: &RunArgs,
+    sources: &RunSources,
+) -> Result<Vec<Box<dyn super::AdapterSource>>, RunError> {
     let mut adapters: Vec<Box<dyn super::AdapterSource>> = Vec::new();
     if let Some(team) = &sources.linear_team {
         let mut config =
