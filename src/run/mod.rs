@@ -31,6 +31,7 @@ use crate::{
     },
 };
 
+pub(crate) use blocked::read_blocked_state;
 pub use blocked::{
     BLOCKED_STATE_FILE_NAME, BLOCKED_STATE_SCHEMA_VERSION, BlockedConfig, BlockedEvaluation,
     BlockedTracker, BlockedTrackerState, BlockedTrackerStateInput, CiProgress,
@@ -54,6 +55,7 @@ pub use evaluate::{
     KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE,
     ReevaluationOutcome, evaluate_pending_decision,
 };
+pub(crate) use personal::{has_active_session, is_personal, may_dispatch};
 pub use ports::{
     AdapterSource, BitbucketAdapterSource, DisabledWakeupDispatcher, GithubAdapterSource,
     HerdrSource, WakeupBatch, WakeupDispatcher, WakeupOutcome,
@@ -83,6 +85,9 @@ pub enum RunError {
     },
     WakeupDispatch {
         message: String,
+    },
+    WebhookRejected {
+        status_code: u16,
     },
     Budget(BudgetError),
     InvalidJson {
@@ -114,6 +119,10 @@ impl fmt::Display for RunError {
                 "run timestamp `{current}` precedes previous state timestamp `{previous}`"
             ),
             Self::WakeupDispatch { message } => write!(f, "wakeup dispatch failed: {message}"),
+            Self::WebhookRejected { status_code } => write!(
+                f,
+                "wakeup dispatch failed: webhook rejected request with HTTP {status_code}"
+            ),
             Self::Budget(err) => write!(f, "budget evaluation failed: {err}"),
             Self::InvalidJson { message } => write!(f, "JSON serialization failed: {message}"),
         }
@@ -134,6 +143,7 @@ impl Error for RunError {
             | Self::AdapterMismatch { .. }
             | Self::ClockRegression { .. }
             | Self::WakeupDispatch { .. }
+            | Self::WebhookRejected { .. }
             | Self::InvalidJson { .. }
             | Self::SourceConfig { .. } => None,
         }
@@ -195,6 +205,18 @@ pub struct RunReport {
     pub sent_decisions: Vec<DecisionId>,
     #[serde(default)]
     pub active_issue_sessions: Vec<crate::state::TicketKey>,
+    #[serde(skip)]
+    pub(crate) observed_agents: Vec<crate::herdr::AgentSnapshot>,
+    #[serde(skip)]
+    pub(crate) blocked_threshold_secs: Option<u64>,
+    #[serde(skip)]
+    pub(crate) webhook_delivery: Option<crate::webhook::WebhookDelivery>,
+    #[serde(skip)]
+    pub(crate) eligible_decisions: Vec<DecisionId>,
+    #[serde(skip)]
+    pub(crate) delivery_skipped: bool,
+    #[serde(skip)]
+    pub(crate) event_reasons: BTreeMap<EventId, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wakeup_deferral: Option<WakeupDeferral>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -522,24 +544,28 @@ impl PassInputs {
         state: &mut MachineState,
         new_events: &[EventId],
         obsoleted_decisions: &mut Vec<DecisionId>,
-    ) -> Result<Vec<DecisionRecord>, RunError> {
+    ) -> Result<evaluate::DecisionDerivation, RunError> {
         let mut candidates = Vec::new();
+        let mut reasons = BTreeMap::new();
         for (adapter, degraded) in &self.degraded {
             obsoleted_decisions.extend(obsolete_unjustified_decisions(
                 state, *adapter, degraded, &self.now,
             )?);
-            candidates.extend(
-                evaluate::derive_new_decisions(
-                    new_events,
-                    state.adapters(),
-                    *adapter,
-                    degraded,
-                    &self.now,
-                )
-                .map_err(RunError::Store)?,
-            );
+            let derivation = evaluate::derive_new_decisions(
+                new_events,
+                state.adapters(),
+                *adapter,
+                degraded,
+                &self.now,
+            )
+            .map_err(RunError::Store)?;
+            candidates.extend(derivation.decisions);
+            reasons.extend(derivation.reasons);
         }
-        Ok(candidates)
+        Ok(evaluate::DecisionDerivation {
+            decisions: candidates,
+            reasons,
+        })
     }
 
     fn partial_errors(&self) -> Vec<PartialError> {
@@ -578,6 +604,12 @@ const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -
         pending_decisions: Vec::new(),
         sent_decisions: Vec::new(),
         active_issue_sessions: Vec::new(),
+        observed_agents: Vec::new(),
+        blocked_threshold_secs: None,
+        webhook_delivery: None,
+        eligible_decisions: Vec::new(),
+        delivery_skipped: false,
+        event_reasons: BTreeMap::new(),
         wakeup_deferral: None,
         budget_deferral: None,
     }
@@ -628,6 +660,12 @@ fn initialize_baseline_pass(
         pending_decisions: created_decisions,
         sent_decisions: Vec::new(),
         active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
+        observed_agents: inputs.herdr_snapshot.agents().to_vec(),
+        blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
+        webhook_delivery: None,
+        eligible_decisions: Vec::new(),
+        delivery_skipped: false,
+        event_reasons: BTreeMap::new(),
         wakeup_deferral: None,
         budget_deferral: None,
     })
@@ -654,18 +692,15 @@ fn evaluate_diff_pass(
     if let Some(cleanup) = options.cleanup {
         crate::cleanup::track(&mut state, cleanup);
     }
-    let mut new_events = Vec::new();
-    for result in &inputs.adapter_results {
-        new_events.extend(reconcile_into_state(&mut state, result.adapter(), result)?);
-    }
-    let mut seen = BTreeSet::new();
-    new_events.retain(|event| seen.insert(event.clone()));
+    let new_events = collect_new_events(&mut state, &inputs.adapter_results)?;
     if inputs.mode == RunMode::Live {
         reconcile_sent_decisions(&mut state, lock.paths(), &inputs.now)?;
     }
     let mut obsoleted_decisions = Vec::new();
-    let mut candidates =
-        inputs.derive_decisions(&mut state, &new_events, &mut obsoleted_decisions)?;
+    let evaluate::DecisionDerivation {
+        decisions: mut candidates,
+        reasons: mut event_reasons,
+    } = inputs.derive_decisions(&mut state, &new_events, &mut obsoleted_decisions)?;
     let blocked_decisions = blocked::evaluate_pass_and_apply_obsoletions(
         &mut blocked_state,
         &mut state,
@@ -674,7 +709,8 @@ fn evaluate_diff_pass(
     )?;
     candidates.extend(blocked_decisions);
 
-    let mut created_decisions = queue_new_decisions(&mut state, candidates, lock.paths())?;
+    let mut created_decisions =
+        queue_new_decisions(&mut state, candidates, lock.paths(), &mut event_reasons)?;
 
     let applied_controls =
         crate::control::apply(&mut state, lock.paths(), &inputs.now).map_err(RunError::Store)?;
@@ -720,12 +756,7 @@ fn evaluate_diff_pass(
         counters.wakeups = 1;
     }
 
-    let pending_decisions = state
-        .decisions()
-        .iter()
-        .filter(|d| d.status() == DecisionStatus::Pending)
-        .map(|d| d.id().clone())
-        .collect();
+    let pending_decisions = pending_decision_ids(&state);
 
     Ok(RunReport {
         mode: inputs.mode,
@@ -743,15 +774,47 @@ fn evaluate_diff_pass(
         pending_decisions,
         sent_decisions: dispatch.sent_decisions,
         active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
+        observed_agents: inputs.herdr_snapshot.agents().to_vec(),
+        blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
+        webhook_delivery: dispatch.webhook_delivery,
+        eligible_decisions: justified_pending
+            .iter()
+            .map(|record| record.id().clone())
+            .collect(),
+        delivery_skipped: dispatch.skipped,
+        event_reasons,
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
     })
+}
+
+fn collect_new_events(
+    state: &mut MachineState,
+    results: &[AdapterResult],
+) -> Result<Vec<EventId>, RunError> {
+    let mut new_events = Vec::new();
+    for result in results {
+        new_events.extend(reconcile_into_state(state, result.adapter(), result)?);
+    }
+    let mut seen = BTreeSet::new();
+    new_events.retain(|event| seen.insert(event.clone()));
+    Ok(new_events)
+}
+
+fn pending_decision_ids(state: &MachineState) -> Vec<DecisionId> {
+    state
+        .decisions()
+        .iter()
+        .filter(|decision| decision.status() == DecisionStatus::Pending)
+        .map(|decision| decision.id().clone())
+        .collect()
 }
 
 fn queue_new_decisions(
     state: &mut MachineState,
     candidates: Vec<DecisionRecord>,
     paths: &crate::store::StatePaths,
+    event_reasons: &mut BTreeMap<EventId, String>,
 ) -> Result<Vec<DecisionId>, RunError> {
     let mut created_decisions = Vec::new();
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
@@ -761,6 +824,9 @@ fn queue_new_decisions(
             .iter()
             .any(|event| ignored.contains(&crate::control::work_key(event)))
         {
+            for event in candidate.event_ids() {
+                event_reasons.insert(event.clone(), "Work item ignored by operator".to_owned());
+            }
             continue;
         }
         if state.find_decision(candidate.id()).is_none() {
@@ -776,6 +842,8 @@ fn queue_new_decisions(
 }
 
 struct DispatchResult {
+    skipped: bool,
+    webhook_delivery: Option<crate::webhook::WebhookDelivery>,
     sent_decisions: Vec<DecisionId>,
     wakeup_deferral: Option<WakeupDeferral>,
     budget_deferral: Option<BudgetDeferral>,
@@ -791,6 +859,8 @@ fn dispatch_wakeups_if_allowed(
     options: RunPassOptions<'_>,
 ) -> Result<DispatchResult, RunError> {
     let mut result = DispatchResult {
+        skipped: false,
+        webhook_delivery: None,
         sent_decisions: Vec::new(),
         wakeup_deferral: None,
         budget_deferral: None,
@@ -827,10 +897,11 @@ fn dispatch_wakeups_if_allowed(
         route: inputs.route_decision.clone(),
         decisions: justified_pending.to_vec(),
     };
-    let outcome = match inputs.mode {
-        RunMode::Live => dispatcher.dispatch(&batch)?,
-        RunMode::DryRun => WakeupOutcome::Sent,
+    let (outcome, receipt) = match inputs.mode {
+        RunMode::Live => dispatcher.dispatch_with_receipt(&batch)?,
+        RunMode::DryRun => (WakeupOutcome::Sent, None),
     };
+    result.webhook_delivery = receipt;
     match outcome {
         WakeupOutcome::Sent => {
             for decision in justified_pending {
@@ -841,7 +912,7 @@ fn dispatch_wakeups_if_allowed(
             }
             lock.save_state(state).map_err(RunError::Store)?;
         }
-        WakeupOutcome::Skipped => {}
+        WakeupOutcome::Skipped => result.skipped = true,
     }
     Ok(result)
 }

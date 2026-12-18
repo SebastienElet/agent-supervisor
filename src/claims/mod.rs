@@ -5,6 +5,7 @@ mod model;
 mod reconcile;
 mod store;
 
+pub(crate) use clock::elapsed_seconds;
 pub use clock::{
     Clock, DEFAULT_LEASE_DURATION, DEFAULT_LEASE_DURATION_SECS, ManualClock, SystemClock,
     add_duration,

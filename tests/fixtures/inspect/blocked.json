@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-01T10:12:00Z",
+  "works": {
+    "herdr:term_demo1": {
+      "progress": {
+        "herdr": {
+          "status": "blocked",
+          "state_change_seq": 5,
+          "completion_seq": null
+        },
+        "pr": null
+      },
+      "last_progress_at": "2026-12-01T07:00:00Z",
+      "declared_decision_id": "demo-blocked"
+    },
+    "herdr:term_demo2": {
+      "progress": {
+        "herdr": {
+          "status": "blocked",
+          "state_change_seq": 2,
+          "completion_seq": null
+        },
+        "pr": null
+      },
+      "last_progress_at": "2026-12-01T09:34:00Z",
+      "declared_decision_id": null
+    },
+    "herdr:term_demo3": {
+      "progress": {
+        "herdr": {
+          "status": "working",
+          "state_change_seq": 7,
+          "completion_seq": null
+        },
+        "pr": null
+      },
+      "last_progress_at": "2026-12-01T10:05:00Z",
+      "declared_decision_id": null
+    }
+  }
+}

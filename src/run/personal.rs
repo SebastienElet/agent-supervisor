@@ -93,8 +93,8 @@ pub(super) fn enqueue_open_issues(
     Ok(created)
 }
 
-pub(super) fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> bool {
-    let personal = decision.event_ids().iter().all(|event| match event {
+pub fn is_personal(decision: &DecisionRecord, state: &MachineState) -> bool {
+    decision.event_ids().iter().all(|event| match event {
         EventId::PullRequestHead { pr, .. }
         | EventId::CiRun { pr, .. }
         | EventId::Review { pr, .. }
@@ -104,8 +104,11 @@ pub(super) fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> b
             *tracker == Tracker::GithubIssues
         }
         EventId::Herdr { .. } => state.adapters().contains_key(&AdapterId::Github),
-    });
-    personal
+    })
+}
+
+pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> bool {
+    is_personal(decision, state)
         && (decision.kind().as_str() != KIND_ISSUE_START
             || !state.decisions().iter().any(|other| {
                 other.id() != decision.id()
@@ -121,7 +124,7 @@ pub(super) fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> b
             }))
 }
 
-pub(super) fn has_active_session(
+pub fn has_active_session(
     decision: &DecisionRecord,
     state: &MachineState,
     sessions: &[crate::state::TicketKey],

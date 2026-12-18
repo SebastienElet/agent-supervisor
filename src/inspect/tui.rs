@@ -5,21 +5,48 @@ use std::{
     time::Duration,
 };
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
     Frame, Terminal,
     backend::TestBackend,
     layout::{Constraint, Layout},
-    style::{Color, Style},
-    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap},
 };
 
-use super::{Snapshot, StateArgs, terminal_text};
+use super::{Snapshot, StateArgs, pipeline::PipelineRow, terminal_text};
 use crate::{
     digest::now_utc_timestamp,
     store::{DecisionId, StateStore},
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum View {
+    Attention,
+    Observations,
+    All,
+    Queue,
+    Log,
+    Webhooks,
+}
+
+impl View {
+    fn rows(self, snapshot: &Snapshot) -> Vec<&PipelineRow> {
+        snapshot
+            .pipeline
+            .iter()
+            .filter(|row| match self {
+                Self::Attention => !row.observation && (!row.webhook || row.status == "ERROR"),
+                Self::Observations => row.observation,
+                Self::Webhooks => row.webhook,
+                Self::All => true,
+                Self::Queue | Self::Log => false,
+            })
+            .collect()
+    }
+}
 
 #[derive(Debug, Clone, Args)]
 pub struct TopArgs {
@@ -30,6 +57,8 @@ pub struct TopArgs {
         help = "Render one frame as text without terminal setup or controls"
     )]
     pub snapshot: bool,
+    #[arg(long, value_enum, default_value_t = View::Attention)]
+    view: View,
     #[arg(
         long,
         value_name = "PATH",
@@ -54,15 +83,15 @@ pub fn run_top(args: &TopArgs) -> ExitCode {
             if args.snapshot {
                 let snapshot = Snapshot::read(&store).map_err(io::Error::other)?;
                 let mut terminal =
-                    Terminal::new(TestBackend::new(160, 48)).map_err(io::Error::other)?;
+                    Terminal::new(TestBackend::new(132, 38)).map_err(io::Error::other)?;
                 terminal
-                    .draw(|frame| render(frame, &snapshot, 0, 0, "Read-only snapshot"))
+                    .draw(|frame| render(frame, &snapshot, args.view, 0, 0, "Read-only snapshot"))
                     .map_err(io::Error::other)?;
                 let buffer = terminal.backend().buffer();
                 let mut output = String::new();
-                for y in 0..48 {
+                for y in 0..38 {
                     let mut line = String::new();
-                    for x in 0..160 {
+                    for x in 0..132 {
                         if let Some(cell) = buffer.cell((x, y)) {
                             line.push_str(cell.symbol());
                         }
@@ -92,6 +121,7 @@ fn interact(
     args: &TopArgs,
 ) -> io::Result<()> {
     let mut selected = 0;
+    let mut view = args.view;
     let mut queue_scroll = 0_u16;
     let mut message = String::new();
     let mut child: Option<Child> = None;
@@ -105,8 +135,10 @@ fn interact(
         let snapshot = Snapshot::read(store);
         match &snapshot {
             Ok(snapshot) => {
-                selected = selected.min(snapshot.decisions.len().saturating_sub(1));
-                terminal.draw(|frame| render(frame, snapshot, selected, queue_scroll, &message))?;
+                selected = selected.min(view.rows(snapshot).len().saturating_sub(1));
+                terminal.draw(|frame| {
+                    render(frame, snapshot, view, selected, queue_scroll, &message);
+                })?;
             }
             Err(error) => {
                 terminal.draw(|frame| {
@@ -131,10 +163,31 @@ fn interact(
         if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) && child.is_none() {
             return Ok(());
         }
+        let next_view = if let KeyCode::Char(character) = key.code {
+            match character {
+                '1' => Some(View::Attention),
+                '2' => Some(View::Observations),
+                '3' => Some(View::All),
+                '4' => Some(View::Queue),
+                '5' => Some(View::Log),
+                '6' => Some(View::Webhooks),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(next) = next_view {
+            view = next;
+            selected = 0;
+            queue_scroll = 0;
+            continue;
+        }
         if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) {
+            queue_scroll = 0;
             selected = selected.saturating_add(1);
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Char('k')) {
+            queue_scroll = 0;
             selected = selected.saturating_sub(1);
         }
         if key.code == KeyCode::PageDown {
@@ -150,8 +203,8 @@ fn interact(
             let id = snapshot
                 .as_ref()
                 .ok()
-                .and_then(|snapshot| snapshot.decisions.get(selected))
-                .map(|row| row.id.as_str());
+                .and_then(|snapshot| view.rows(snapshot).get(selected).copied())
+                .and_then(|row| row.decision_id.as_deref());
             if matches!(action, 'p' | 'i' | 'r') {
                 message = control_action(action, store, id);
             }
@@ -210,73 +263,227 @@ fn control_action(action: char, store: &StateStore, id: Option<&str>) -> String 
 fn render(
     frame: &mut Frame<'_>,
     snapshot: &Snapshot,
+    view: View,
     selected: usize,
-    queue_scroll: u16,
+    scroll: u16,
     message: &str,
 ) {
-    let [header, events, decisions, queue, footer] = Layout::vertical([
+    let area = ratatui::layout::Rect {
+        width: frame.area().width.min(132),
+        ..frame.area()
+    };
+    let [header, tabs, content, footer] = Layout::vertical([
+        Constraint::Length(3),
         Constraint::Length(2),
-        Constraint::Percentage(20),
-        Constraint::Percentage(40),
-        Constraint::Percentage(40),
+        Constraint::Min(0),
         Constraint::Length(2),
     ])
-    .areas(frame.area());
+    .areas(area);
+    let count = |status: &str| {
+        snapshot
+            .decisions
+            .iter()
+            .filter(|decision| decision.status == status)
+            .count()
+    };
+    let watching = snapshot
+        .pipeline
+        .iter()
+        .filter(|row| row.status == "WATCHING")
+        .count();
+    let cyan = Style::default().fg(Color::Cyan);
     frame.render_widget(
-        Paragraph::new(format!(
-            "agent-supervisor | mode={} paused={} last pass={}\n{}",
-            snapshot
-                .status
-                .get("mode")
-                .unwrap_or(&serde_json::Value::Null),
-            snapshot
-                .status
-                .get("paused")
-                .unwrap_or(&serde_json::Value::Null),
-            snapshot
-                .status
-                .get("last_pass")
-                .unwrap_or(&serde_json::Value::Null),
-            terminal_text(message)
-        )),
+        Paragraph::new(vec![
+            Line::from(vec![
+                Span::styled(
+                    " AGENT SUPERVISOR  /  Pipeline",
+                    cyan.add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(format!(
+                    "   {}   paused={}   last pass={}",
+                    snapshot
+                        .status
+                        .get("mode")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown"),
+                    snapshot
+                        .status
+                        .get("paused")
+                        .unwrap_or(&serde_json::Value::Null),
+                    snapshot
+                        .status
+                        .get("last_pass")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown")
+                )),
+            ]),
+            Line::from(format!(
+                " Watching {watching}    Pending {}    Sent {}    Claimed {}    Expired {}    Handled {}",
+                count("pending"),
+                count("sent"),
+                count("claimed"),
+                count("expired"),
+                count("handled")
+            )),
+            Line::from(format!(" {}", terminal_text(message))),
+        ]),
         header,
     );
-    frame.render_widget(
-        List::new(
-            snapshot
-                .events
-                .iter()
-                .take(100)
-                .map(|event| ListItem::new(terminal_text(event))),
-        )
-        .block(Block::bordered().title("Live event stream (newest first)")),
-        events,
-    );
-    let items = snapshot.decisions.iter().map(|row| {
-        let links = row
-            .sources
-            .iter()
-            .map(|source| source.url.as_deref().unwrap_or(&source.reference))
-            .collect::<Vec<_>>()
-            .join(" ");
-        ListItem::new(format!(
-            "{} [{}] {}\n  {}\n  {}",
-            terminal_text(&row.id),
-            row.status,
-            terminal_text(&row.kind),
-            terminal_text(&row.reason),
-            terminal_text(&links)
-        ))
+    render_tabs(frame, tabs, snapshot, view);
+    match view {
+        View::Queue => render_queue(frame, content, snapshot, scroll),
+        View::Log => frame.render_widget(
+            Paragraph::new(
+                snapshot
+                    .events
+                    .iter()
+                    .map(|event| terminal_text(event))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .scroll((scroll, 0))
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered().title("Live event stream")),
+            content,
+        ),
+        View::Attention | View::Observations | View::All | View::Webhooks => {
+            render_pipeline(frame, content, &view.rows(snapshot), selected, scroll);
+        }
+    }
+    frame.render_widget(Paragraph::new("j/k select | PgUp/PgDn scroll | p pause/resume | r relaunch selected | i ignore selected | f force pass | q quit\nControls are mode-scoped. Force respects pause, leases, debounce, quotas and budget."), footer);
+}
+
+fn render_tabs(
+    frame: &mut Frame<'_>,
+    tabs: ratatui::layout::Rect,
+    snapshot: &Snapshot,
+    view: View,
+) {
+    let attention = View::Attention.rows(snapshot).len();
+    let observed = View::Observations.rows(snapshot).len();
+    let cyan = Style::default().fg(Color::Cyan);
+    let mut tab_spans = Vec::new();
+    for (tab, label) in [
+        (View::Attention, format!("1 Attention ({attention})")),
+        (View::Observations, format!("2 Observations ({observed})")),
+        (View::All, "3 All".to_owned()),
+        (View::Queue, "4 Queue".to_owned()),
+        (View::Log, "5 Log".to_owned()),
+        (View::Webhooks, "6 Webhooks".to_owned()),
+    ] {
+        tab_spans.push(Span::raw("  "));
+        tab_spans.push(Span::styled(
+            label,
+            if view == tab {
+                cyan.add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+            },
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(tab_spans)), tabs);
+}
+
+fn render_pipeline(
+    frame: &mut Frame<'_>,
+    area: ratatui::layout::Rect,
+    rows: &[&PipelineRow],
+    selected: usize,
+    scroll: u16,
+) {
+    let table_height = u16::try_from(rows.len().saturating_mul(3).saturating_add(4))
+        .unwrap_or(u16::MAX)
+        .min(area.height.saturating_sub(13))
+        .max(4);
+    let [table_area, detail_area] =
+        Layout::vertical([Constraint::Length(table_height), Constraint::Min(0)]).areas(area);
+    let cyan = Style::default().fg(Color::Cyan);
+    let items = rows.iter().map(|row| {
+        let status_color = match row.status.as_str() {
+            "EXPIRED" | "ERROR" => Color::Red,
+            "WATCHING" | "PENDING" | "DEFERRED" => Color::Yellow,
+            "SENT" | "CLAIMED" | "HANDLED" => Color::Green,
+            _ => Color::Gray,
+        };
+        Row::new([
+            Cell::from(vec![
+                Line::styled(
+                    terminal_text(&row.title),
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+                Line::styled(terminal_text(&row.origin), Style::default().fg(Color::Gray)),
+            ]),
+            Cell::from(Line::styled(
+                terminal_text(&row.status),
+                Style::default().fg(status_color),
+            )),
+            Cell::from(terminal_text(&row.delivery)),
+        ])
+        .height(2)
+        .bottom_margin(1)
     });
-    let mut selection = ListState::default().with_selected(Some(selected));
-    frame.render_stateful_widget(
-        List::new(items)
-            .highlight_style(Style::default().fg(Color::Cyan))
-            .highlight_symbol("> ")
-            .block(Block::bordered().title("Decision history | j/k select | reasons and links")),
-        decisions,
-        &mut selection,
+    let table = Table::new(
+        items,
+        [
+            Constraint::Percentage(48),
+            Constraint::Percentage(22),
+            Constraint::Percentage(30),
+        ],
+    )
+    .header(
+        Row::new(["SOURCE / WORK ITEM", "→ SUPERVISOR", "→ BOT / DESTINATION"])
+            .style(cyan.add_modifier(Modifier::BOLD))
+            .bottom_margin(1),
+    )
+    .block(Block::bordered().title(" Pipeline "))
+    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+    .highlight_symbol("› ");
+    let mut selection = TableState::default().with_selected((!rows.is_empty()).then_some(selected));
+    frame.render_stateful_widget(table, table_area, &mut selection);
+    let detail = rows.get(selected).map_or_else(
+        || "No matching events or decisions recorded.".to_owned(),
+        |row| {
+            let links = if row.links.is_empty() {
+                "Unavailable".to_owned()
+            } else {
+                row.links
+                    .iter()
+                    .map(|link| terminal_text(link))
+                    .collect::<Vec<_>>()
+                    .join("\n              ")
+            };
+            format!(
+                "Source        {}\nLink          {}\n\n{}\nDelivery      {}",
+                terminal_text(&row.origin),
+                links,
+                row.detail
+                    .lines()
+                    .map(terminal_text)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                terminal_text(&row.delivery)
+            )
+        },
     );
+    let title = rows.get(selected).map_or_else(
+        || " Detail ".to_owned(),
+        |row| format!(" Detail / {} ", terminal_text(&row.title)),
+    );
+    frame.render_widget(
+        Paragraph::new(detail)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0))
+            .block(Block::bordered().title(title)),
+        detail_area,
+    );
+}
+
+fn render_queue(
+    frame: &mut Frame<'_>,
+    area: ratatui::layout::Rect,
+    snapshot: &Snapshot,
+    scroll: u16,
+) {
     let queue_text = snapshot
         .queue
         .iter()
@@ -295,10 +502,9 @@ fn render(
         .join("\n");
     frame.render_widget(
         Paragraph::new(queue_text)
-            .scroll((queue_scroll, 0))
+            .scroll((scroll, 0))
             .wrap(Wrap { trim: false })
-            .block(Block::bordered().title("Queue by priority | PgUp/PgDn scroll")),
-        queue,
+            .block(Block::bordered().title("Queue by priority")),
+        area,
     );
-    frame.render_widget(Paragraph::new("p pause/resume | r relaunch selected | i ignore selected | f force pass | q quit\nControls are mode-scoped. Force respects pause, leases, debounce, quotas and budget."), footer);
 }

@@ -681,6 +681,21 @@ fn local_server_receives_authenticated_post_and_transitions_pending_to_sent_on_2
     let decision = persisted.decisions().first().ok_or("expected decision")?;
     assert_eq!(decision.status(), DecisionStatus::Sent);
     assert_eq!(decision.id(), &meta.id);
+    let observations: serde_json::Value = serde_json::from_slice(&fs::read(
+        store.paths().state_dir().join("observations.json"),
+    )?)?;
+    assert_eq!(
+        observations
+            .pointer("/passes/1/webhook_delivery/status_code")
+            .and_then(serde_json::Value::as_u64),
+        Some(200)
+    );
+    assert_eq!(
+        observations
+            .pointer("/passes/1/webhook_delivery/delivery_id")
+            .and_then(serde_json::Value::as_str),
+        Some(payload.delivery_id.as_str())
+    );
 
     let t2 = ts("2026-12-15T14:12:00Z")?;
     let c2 = comment("c-2", "bob", &t2)?;
@@ -753,6 +768,19 @@ fn non_2xx_redirect_network_error_and_timeout_keep_decision_pending() -> Result<
         );
         assert!(!msg.contains(&secret_raw));
         assert_single_decision_status(&store, DecisionStatus::Pending)?;
+        let observations: serde_json::Value = serde_json::from_slice(&fs::read(
+            store.paths().state_dir().join("observations.json"),
+        )?)?;
+        let last = observations
+            .get("passes")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|passes| passes.last())
+            .ok_or("last pass")?;
+        assert_eq!(
+            last.get("webhook_rejected_status")
+                .and_then(serde_json::Value::as_u64),
+            Some(expected_http.parse()?)
+        );
     }
     assert!(
         redirect_target.requests().is_empty(),

@@ -740,6 +740,10 @@ pub(super) fn load_blocked_state(
     paths: &StatePaths,
 ) -> Result<Option<BlockedTrackerState>, RunError> {
     cleanup_temp_files_in_dir(paths.state_dir(), BLOCKED_TEMP_PREFIX).map_err(RunError::Store)?;
+    read_blocked_state(paths)
+}
+
+pub fn read_blocked_state(paths: &StatePaths) -> Result<Option<BlockedTrackerState>, RunError> {
     let path = blocked_state_path(paths);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,

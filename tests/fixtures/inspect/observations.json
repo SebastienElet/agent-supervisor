@@ -1,0 +1,102 @@
+{
+  "passes": [
+    {
+      "at": "2026-12-01T10:10:00Z",
+      "outcome": "evaluated",
+      "errors": [],
+      "failed_wakeup": false,
+      "counters": {
+        "events_detected": 0,
+        "decisions_needed": 1,
+        "decisions_created": 1,
+        "decisions_obsoleted": 0,
+        "decisions_deferred": 0,
+        "wakeups": 1
+      },
+      "deferred_by": null,
+      "events": [],
+      "sent_decisions": [
+        "demo-blocked"
+      ],
+      "recommended_agent": "codex",
+      "webhook_delivery": {
+        "status_code": 202,
+        "delivery_id": "demo-delivery"
+      }
+    },
+    {
+      "at": "2026-12-01T10:12:00Z",
+      "outcome": "evaluated",
+      "errors": [],
+      "failed_wakeup": false,
+      "counters": {
+        "events_detected": 2,
+        "decisions_needed": 1,
+        "decisions_created": 1,
+        "decisions_obsoleted": 0,
+        "decisions_deferred": 0,
+        "wakeups": 0
+      },
+      "deferred_by": "debounce",
+      "events": [
+        "github:demo-org/agent-supervisor#47:ci=check-47:attempt=1:failure",
+        "github:demo-org/dotfiles#43:ci=check-43:attempt=1:cancelled"
+      ],
+      "eligible_decisions": [
+        "demo-ci"
+      ],
+      "event_reasons": {
+        "github:demo-org/dotfiles#43:ci=check-43:attempt=1:cancelled": "CI conclusion does not require a decision"
+      }
+    }
+  ],
+  "state_updated_at": "2026-12-01T10:12:00Z",
+  "queue": [],
+  "sources": {},
+  "active_issue_sessions": [
+    "demo-org/agent-supervisor#42",
+    "demo-org/dotfiles#23"
+  ],
+  "agents": [
+    {
+      "terminal_id": "term_demo1",
+      "workspace_id": "w1",
+      "tab_id": "w1:t1",
+      "pane_id": "w1:p1",
+      "agent": "codex",
+      "status": "blocked",
+      "focused": false,
+      "revision": 1,
+      "state_change_seq": 5,
+      "completion_seq": null,
+      "issue_key": "demo-org/agent-supervisor#42"
+    },
+    {
+      "terminal_id": "term_demo2",
+      "workspace_id": "w2",
+      "tab_id": "w2:t1",
+      "pane_id": "w2:p1",
+      "agent": "claude",
+      "status": "blocked",
+      "focused": false,
+      "revision": 1,
+      "state_change_seq": 2,
+      "completion_seq": null,
+      "issue_key": "demo-org/dotfiles#23"
+    },
+    {
+      "terminal_id": "term_demo3",
+      "workspace_id": "w3",
+      "tab_id": "w3:t1",
+      "pane_id": "w3:p1",
+      "agent": "codex",
+      "status": "working",
+      "focused": false,
+      "revision": 1,
+      "state_change_seq": 7,
+      "completion_seq": null,
+      "issue_key": null
+    }
+  ],
+  "blocked_threshold_secs": 10800
+}

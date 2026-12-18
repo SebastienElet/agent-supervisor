@@ -20,7 +20,7 @@ pub(super) struct Source {
     pub url: Option<String>,
 }
 
-fn pr_source(key: &PullRequestKey) -> Source {
+pub(super) fn pr_source(key: &PullRequestKey) -> Source {
     let repository = key.repository().to_string();
     let number = key.number();
     let url = match key.forge() {
@@ -77,40 +77,44 @@ fn ticket_source(ticket: &Ticket) -> Source {
     }
 }
 
+pub(super) fn event_source(event: &EventId, state: &MachineState) -> Source {
+    match event {
+        EventId::PullRequestHead { pr, .. }
+        | EventId::CiRun { pr, .. }
+        | EventId::Review { pr, .. }
+        | EventId::Comment { pr, .. }
+        | EventId::Task { pr, .. } => pr_source(pr),
+        EventId::Ticket {
+            tracker, ticket_id, ..
+        }
+        | EventId::TicketComment {
+            tracker, ticket_id, ..
+        } => state
+            .adapters()
+            .values()
+            .flat_map(crate::state::AdapterResult::tickets)
+            .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
+            .map_or_else(
+                || Source {
+                    reference: format!("{tracker}:{ticket_id}"),
+                    repository: None,
+                    url: None,
+                },
+                ticket_source,
+            ),
+        EventId::Herdr { .. } => Source {
+            reference: event.to_string(),
+            repository: None,
+            url: None,
+        },
+    }
+}
+
 pub(super) fn sources(decision: &DecisionRecord, state: &MachineState) -> Vec<Source> {
     decision
         .event_ids()
         .iter()
-        .map(|event| match event {
-            EventId::PullRequestHead { pr, .. }
-            | EventId::CiRun { pr, .. }
-            | EventId::Review { pr, .. }
-            | EventId::Comment { pr, .. }
-            | EventId::Task { pr, .. } => pr_source(pr),
-            EventId::Ticket {
-                tracker, ticket_id, ..
-            }
-            | EventId::TicketComment {
-                tracker, ticket_id, ..
-            } => state
-                .adapters()
-                .values()
-                .flat_map(crate::state::AdapterResult::tickets)
-                .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
-                .map_or_else(
-                    || Source {
-                        reference: format!("{tracker}:{ticket_id}"),
-                        repository: None,
-                        url: None,
-                    },
-                    ticket_source,
-                ),
-            EventId::Herdr { .. } => Source {
-                reference: event.to_string(),
-                repository: None,
-                url: None,
-            },
-        })
+        .map(|event| event_source(event, state))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -124,6 +128,12 @@ pub(super) struct DecisionRow {
     pub reason: String,
     pub sources: Vec<Source>,
     pub updated_at: Timestamp,
+    pub event_ids: Vec<EventId>,
+    pub sent_count: usize,
+    pub last_sent: Option<Timestamp>,
+    pub summary: String,
+    pub pending_blocker: Option<&'static str>,
+    pub observation_only: bool,
 }
 
 pub(super) fn decision_rows(
@@ -161,6 +171,24 @@ pub(super) fn decision_rows(
         {
             source.clone_from(saved);
         }
+        let observation_only = !crate::run::is_personal(decision, state);
+        let pending_blocker = if status == "pending" {
+            if observation_only {
+                Some("Work source · no wake-up")
+            } else if crate::run::has_active_session(
+                decision,
+                state,
+                &observations.active_issue_sessions,
+            ) {
+                Some("Active issue session")
+            } else if !crate::run::may_dispatch(decision, state) {
+                Some("Another decision is active")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         rows.push(DecisionRow {
             id: decision.id().to_string(),
             status,
@@ -173,6 +201,21 @@ pub(super) fn decision_rows(
                 .to_string(),
             sources: source,
             updated_at: decision.updated_at().clone(),
+            event_ids: decision.event_ids().to_vec(),
+            sent_count: decision
+                .transitions()
+                .iter()
+                .filter(|transition| transition.to() == DecisionStatus::Sent)
+                .count(),
+            last_sent: decision
+                .transitions()
+                .iter()
+                .rev()
+                .find(|transition| transition.to() == DecisionStatus::Sent)
+                .map(|transition| transition.at().clone()),
+            summary: decision.summary().to_string(),
+            pending_blocker,
+            observation_only,
         });
     }
     rows.sort_by(|a, b| {

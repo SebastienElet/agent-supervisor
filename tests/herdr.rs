@@ -99,6 +99,7 @@ fn sample_agent(
 ) -> Result<AgentSnapshot, Box<dyn Error>> {
     Ok(AgentSnapshot::new(AgentSnapshotInput {
         terminal_id: HerdrId::parse(terminal_id)?,
+        issue_key: None,
         workspace_id: HerdrId::parse("w1")?,
         tab_id: HerdrId::parse("w1:t1")?,
         pane_id: HerdrId::parse(pane_id)?,
@@ -840,6 +841,20 @@ fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_path
             .collect::<Vec<_>>(),
         ["acme-corp/service#11"]
     );
+    let blocked_agent = snapshot
+        .agent_by_terminal(&HerdrId::parse("term_0001")?)
+        .ok_or("blocked agent")?;
+    assert_eq!(
+        blocked_agent
+            .issue_key()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("acme-corp/service#11")
+    );
+    let unrelated_agent = snapshot
+        .agent_by_terminal(&HerdrId::parse("term_0004")?)
+        .ok_or("unrelated agent")?;
+    assert!(unrelated_agent.issue_key().is_none());
     let serialized = serde_json::to_string(&snapshot)?;
     assert!(!serialized.contains(checkout.to_str().ok_or("path")?));
     for (branch, remote) in [
@@ -875,6 +890,13 @@ fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_path
             .status()?
             .success()
     );
-    assert!(reader.read_snapshot()?.active_issue_sessions().is_empty());
+    let unlinked = reader.read_snapshot()?;
+    assert!(unlinked.active_issue_sessions().is_empty());
+    assert!(
+        unlinked
+            .agents()
+            .iter()
+            .all(|agent| agent.issue_key().is_none())
+    );
     Ok(())
 }

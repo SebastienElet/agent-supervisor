@@ -137,6 +137,15 @@ pub trait WakeupDispatcher {
     /// # Errors
     /// Returns [`RunError`] if delivery fails.
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError>;
+
+    /// # Errors
+    /// Returns the dispatch error if delivery fails.
+    fn dispatch_with_receipt(
+        &self,
+        batch: &WakeupBatch,
+    ) -> Result<(WakeupOutcome, Option<crate::webhook::WebhookDelivery>), RunError> {
+        self.dispatch(batch).map(|outcome| (outcome, None))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]

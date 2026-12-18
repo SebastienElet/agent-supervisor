@@ -181,25 +181,64 @@ struct DerivationContext<'a> {
     refreshed_adapter: AdapterId,
     degraded: &'a DegradedScopes,
     created_at: &'a Timestamp,
+    reasons: BTreeMap<EventId, String>,
 }
 
 impl DerivationContext<'_> {
+    fn note(&mut self, event: &EventId, reason: &str) {
+        let supported = match event {
+            EventId::PullRequestHead { pr, .. }
+            | EventId::CiRun { pr, .. }
+            | EventId::Review { pr, .. }
+            | EventId::Comment { pr, .. }
+            | EventId::Task { pr, .. } => self.refreshed_adapter.supports_forge(pr.forge()),
+            EventId::Ticket { tracker, .. } | EventId::TicketComment { tracker, .. } => {
+                self.refreshed_adapter.supports_tracker(*tracker)
+            }
+            EventId::Herdr { .. } => false,
+        };
+        if supported {
+            self.reasons.insert(event.clone(), reason.to_owned());
+        }
+    }
+
     fn build_if_justified(
-        &self,
+        &mut self,
         kind_raw: &str,
-        event_ids: Vec<EventId>,
+        mut event_ids: Vec<EventId>,
         summary_raw: String,
     ) -> Result<Option<DecisionRecord>, StoreError> {
-        build_justified_decision(
-            kind_raw,
-            event_ids,
-            summary_raw,
-            self.created_at,
+        event_ids.sort();
+        event_ids.dedup();
+        let kind = DecisionKind::parse(kind_raw)?;
+        let id = derive_decision_id(&kind, &event_ids)?;
+        let summary = NonEmptyText::parse(summary_raw).map_err(|_| StoreError::InvalidField {
+            field: "summary",
+            reason: "derived summary failed text validation",
+        })?;
+        let record =
+            DecisionRecord::new_pending(id, kind, event_ids, summary, self.created_at.clone())?;
+        let outcome = evaluate_pending_decision(
+            &record,
             self.refreshed_adapter,
             self.degraded,
             self.adapters,
-        )
+        );
+        let reason = match &outcome {
+            ReevaluationOutcome::Justified => return Ok(Some(record)),
+            ReevaluationOutcome::DeferredDegraded => "Source data degraded or incomplete",
+            ReevaluationOutcome::Obsolete { reason } => reason,
+        };
+        for event in record.event_ids() {
+            self.note(event, reason);
+        }
+        Ok(None)
     }
+}
+
+pub struct DecisionDerivation {
+    pub decisions: Vec<DecisionRecord>,
+    pub reasons: BTreeMap<EventId, String>,
 }
 
 /// Derives new justified `pending` decisions from newly detected events against the current
@@ -213,12 +252,13 @@ pub fn derive_new_decisions(
     refreshed_adapter: AdapterId,
     degraded: &DegradedScopes,
     created_at: &Timestamp,
-) -> Result<Vec<DecisionRecord>, StoreError> {
-    let ctx = DerivationContext {
+) -> Result<DecisionDerivation, StoreError> {
+    let mut ctx = DerivationContext {
         adapters,
         refreshed_adapter,
         degraded,
         created_at,
+        reasons: BTreeMap::new(),
     };
     let mut decisions = Vec::new();
     let mut ci_passed_by_pr: BTreeMap<PullRequestKey, Vec<EventId>> = BTreeMap::new();
@@ -227,7 +267,7 @@ pub fn derive_new_decisions(
     for event in new_events {
         collect_event_decision(
             event,
-            &ctx,
+            &mut ctx,
             &mut decisions,
             &mut ci_passed_by_pr,
             &mut thread_comments,
@@ -254,18 +294,24 @@ pub fn derive_new_decisions(
         }
     }
 
-    Ok(decisions)
+    Ok(DecisionDerivation {
+        decisions,
+        reasons: ctx.reasons,
+    })
 }
 
 fn collect_event_decision(
     event: &EventId,
-    ctx: &DerivationContext<'_>,
+    ctx: &mut DerivationContext<'_>,
     decisions: &mut Vec<DecisionRecord>,
     ci_passed_by_pr: &mut BTreeMap<PullRequestKey, Vec<EventId>>,
     thread_comments: &mut BTreeMap<(PullRequestKey, ExternalId), Vec<EventId>>,
 ) -> Result<(), StoreError> {
     let maybe_record = match event {
-        EventId::PullRequestHead { .. } | EventId::Herdr { .. } => None,
+        EventId::PullRequestHead { .. } | EventId::Herdr { .. } => {
+            ctx.note(event, "Progress observation; no direct decision");
+            None
+        }
         EventId::CiRun {
             pr,
             ci_id,
@@ -288,7 +334,10 @@ fn collect_event_decision(
             CiConclusion::Cancelled
             | CiConclusion::Neutral
             | CiConclusion::Skipped
-            | CiConclusion::Stale => None,
+            | CiConclusion::Stale => {
+                ctx.note(event, "CI conclusion does not require a decision");
+                None
+            }
         },
         EventId::Review {
             pr,
@@ -310,7 +359,10 @@ fn collect_event_decision(
                 vec![event.clone()],
                 format!("Review comment `{review_id}` on {pr}"),
             )?,
-            ReviewDecision::Dismissed | ReviewDecision::Pending => None,
+            ReviewDecision::Dismissed | ReviewDecision::Pending => {
+                ctx.note(event, "Review does not require a decision");
+                None
+            }
         },
         EventId::Comment { pr, comment_id } => {
             collect_comment_decision(event, pr, comment_id, ctx, thread_comments)?
@@ -330,24 +382,17 @@ fn collect_event_decision(
                 vec![event.clone()],
                 format!("Open task `{task_id}` on {pr}"),
             )?,
-            TaskState::Resolved => None,
+            TaskState::Resolved => {
+                ctx.note(event, "Task already resolved");
+                None
+            }
         },
         EventId::Ticket {
             tracker,
             ticket_id,
             state,
             ..
-        } => {
-            if is_terminal_ticket_state(state) {
-                None
-            } else {
-                ctx.build_if_justified(
-                    KIND_TICKET_UPDATE,
-                    vec![event.clone()],
-                    format!("Ticket `{tracker}:{ticket_id}` updated (state `{state}`)"),
-                )?
-            }
-        }
+        } => collect_ticket_decision(event, *tracker, ticket_id, state, ctx)?,
     };
 
     if let Some(record) = maybe_record {
@@ -356,14 +401,34 @@ fn collect_event_decision(
     Ok(())
 }
 
+fn collect_ticket_decision(
+    event: &EventId,
+    tracker: Tracker,
+    ticket_id: &ExternalId,
+    state: &crate::state::TicketState,
+    ctx: &mut DerivationContext<'_>,
+) -> Result<Option<DecisionRecord>, StoreError> {
+    if is_terminal_ticket_state(state) {
+        ctx.note(event, "Ticket already in a terminal state");
+        Ok(None)
+    } else {
+        ctx.build_if_justified(
+            KIND_TICKET_UPDATE,
+            vec![event.clone()],
+            format!("Ticket `{tracker}:{ticket_id}` updated (state `{state}`)"),
+        )
+    }
+}
+
 fn collect_comment_decision(
     event: &EventId,
     pr: &PullRequestKey,
     comment_id: &ExternalId,
-    ctx: &DerivationContext<'_>,
+    ctx: &mut DerivationContext<'_>,
     thread_comments: &mut BTreeMap<(PullRequestKey, ExternalId), Vec<EventId>>,
 ) -> Result<Option<DecisionRecord>, StoreError> {
     let Some(pull_request) = find_pr(ctx.adapters, pr) else {
+        ctx.note(event, "Pull request unavailable in reconciled state");
         return Ok(None);
     };
     if let Some(thread) = pull_request
@@ -376,6 +441,8 @@ fn collect_comment_decision(
                 .entry((pr.clone(), thread.id().clone()))
                 .or_default()
                 .push(event.clone());
+        } else {
+            ctx.note(event, "Review thread resolved or outdated");
         }
         return Ok(None);
     }
@@ -384,30 +451,6 @@ fn collect_comment_decision(
         vec![event.clone()],
         format!("Comment `{comment_id}` on {pr}"),
     )
-}
-
-fn build_justified_decision(
-    kind_raw: &str,
-    mut event_ids: Vec<EventId>,
-    summary_raw: String,
-    created_at: &Timestamp,
-    refreshed_adapter: AdapterId,
-    degraded: &DegradedScopes,
-    adapters: &BTreeMap<AdapterId, AdapterResult>,
-) -> Result<Option<DecisionRecord>, StoreError> {
-    event_ids.sort();
-    event_ids.dedup();
-    let kind = DecisionKind::parse(kind_raw)?;
-    let id = derive_decision_id(&kind, &event_ids)?;
-    let summary = NonEmptyText::parse(summary_raw).map_err(|_| StoreError::InvalidField {
-        field: "summary",
-        reason: "derived summary failed text validation",
-    })?;
-    let record = DecisionRecord::new_pending(id, kind, event_ids, summary, created_at.clone())?;
-    match evaluate_pending_decision(&record, refreshed_adapter, degraded, adapters) {
-        ReevaluationOutcome::Justified => Ok(Some(record)),
-        ReevaluationOutcome::DeferredDegraded | ReevaluationOutcome::Obsolete { .. } => Ok(None),
-    }
 }
 
 fn evaluate_ci_failure(

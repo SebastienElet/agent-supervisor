@@ -210,6 +210,7 @@ struct AgentSpec<'a> {
 fn make_agent(spec: &AgentSpec<'_>) -> Result<AgentSnapshot, Box<dyn Error>> {
     Ok(AgentSnapshot::new(AgentSnapshotInput {
         terminal_id: HerdrId::parse(spec.terminal_id)?,
+        issue_key: None,
         workspace_id: HerdrId::parse("w1")?,
         tab_id: HerdrId::parse("w1:t1")?,
         pane_id: HerdrId::parse(spec.pane_id)?,

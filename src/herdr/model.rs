@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, fmt, num::NonZeroU32, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    num::NonZeroU32,
+    str::FromStr,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -199,6 +204,8 @@ pub struct AgentSnapshotInput {
     pub revision: u64,
     pub state_change_seq: u64,
     pub completion_seq: Option<u64>,
+    #[serde(default)]
+    pub issue_key: Option<crate::state::TicketKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +221,7 @@ pub struct AgentSnapshot {
     revision: u64,
     state_change_seq: u64,
     completion_seq: Option<u64>,
+    issue_key: Option<crate::state::TicketKey>,
 }
 
 impl AgentSnapshot {
@@ -230,6 +238,7 @@ impl AgentSnapshot {
             revision: input.revision,
             state_change_seq: input.state_change_seq,
             completion_seq: input.completion_seq,
+            issue_key: input.issue_key,
         }
     }
 
@@ -281,6 +290,11 @@ impl AgentSnapshot {
     #[must_use]
     pub const fn completion_seq(&self) -> Option<u64> {
         self.completion_seq
+    }
+
+    #[must_use]
+    pub const fn issue_key(&self) -> Option<&crate::state::TicketKey> {
+        self.issue_key.as_ref()
     }
 }
 
@@ -420,8 +434,18 @@ impl HerdrSnapshot {
         &self.active_issue_sessions
     }
 
-    pub(crate) fn set_active_issue_sessions(&mut self, issues: Vec<crate::state::TicketKey>) {
-        self.active_issue_sessions = issues;
+    pub(crate) fn set_active_issue_sessions(
+        &mut self,
+        issues: BTreeMap<HerdrId, crate::state::TicketKey>,
+    ) {
+        for agent in &mut self.agents {
+            agent.issue_key = issues.get(&agent.workspace_id).cloned();
+        }
+        self.active_issue_sessions = issues
+            .into_values()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
     }
 
     #[must_use]
