@@ -1,5 +1,6 @@
 mod cli;
 mod clock;
+mod pages;
 mod parser;
 mod query;
 mod reconcile;
@@ -241,6 +242,11 @@ pub fn digest_github(
 
     let request = build_graphql_request(&config.repositories, config.include_issues)?;
     let response = transport.execute(&request)?;
+    let response = if config.include_issues {
+        pages::collect(config, &request, response, &collected_at, transport)?
+    } else {
+        response
+    };
     parse_graphql_response(&config.repositories, &response, collected_at)
 }
 

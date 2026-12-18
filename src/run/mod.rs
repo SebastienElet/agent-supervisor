@@ -3,6 +3,7 @@ mod cli;
 mod debounce;
 mod decision_id;
 mod evaluate;
+mod personal;
 mod ports;
 mod sources;
 
@@ -10,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt,
+    io::Write as _,
 };
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +48,7 @@ pub use debounce::{
     is_within_weekday_window,
 };
 pub use decision_id::derive_decision_id;
+pub(crate) use decision_id::sha256;
 pub use evaluate::{
     DegradedScopes, KIND_CI_FAILURE, KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT,
     KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE,
@@ -143,6 +146,7 @@ pub enum RunStatus {
     BaselineInitialized,
     Evaluated,
     LockedBusy,
+    Paused,
 }
 
 impl RunStatus {
@@ -152,6 +156,7 @@ impl RunStatus {
             Self::BaselineInitialized => "baseline_initialized",
             Self::Evaluated => "evaluated",
             Self::LockedBusy => "locked_busy",
+            Self::Paused => "paused",
         }
     }
 }
@@ -380,6 +385,45 @@ fn execute_run_pass(
         RunLockAcquisition::Busy => return Ok(locked_busy_report(mode, now, state_path)),
     };
 
+    let result = if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
+        let mut report = locked_busy_report(mode, now.clone(), state_path);
+        report.status = RunStatus::Paused;
+        Ok(report)
+    } else {
+        execute_locked_pass(
+            &lock,
+            now.clone(),
+            herdr,
+            adapters,
+            codexbar,
+            dispatcher,
+            options,
+        )
+    };
+    if crate::inspect::record_pass(&lock, store, &now, &result).is_err() {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "run: could not persist inspection observations"
+        );
+    }
+    if result.is_ok() {
+        lock.release().map_err(RunError::Store)?;
+    }
+    result
+}
+
+fn execute_locked_pass(
+    lock: &crate::store::RunLock,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    options: RunPassOptions<'_>,
+) -> Result<RunReport, RunError> {
+    let mode = lock.mode();
+    let state_path = lock.paths().state_file().display().to_string();
+
     let previous_state = lock.load_state().map_err(RunError::Store)?;
     if let Some(prev) = &previous_state
         && now < *prev.updated_at()
@@ -531,7 +575,7 @@ const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -
 }
 
 fn initialize_baseline_pass(
-    lock: crate::store::RunLock,
+    lock: &crate::store::RunLock,
     inputs: PassInputs,
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = inputs.rate_limit_skipped();
@@ -546,23 +590,28 @@ fn initialize_baseline_pass(
         )?);
     }
     let blocked_ctx = inputs.blocked_context();
+    let created_decisions =
+        personal::enqueue_open_issues(&mut baseline, lock.paths(), &inputs.degraded, &inputs.now)?;
     lock.save_state(&baseline).map_err(RunError::Store)?;
     blocked::seed_and_save_baseline(lock.paths(), inputs.mode, baseline.adapters(), &blocked_ctx)?;
-    lock.release().map_err(RunError::Store)?;
     Ok(RunReport {
         mode: inputs.mode,
         status: RunStatus::BaselineInitialized,
         evaluated_at: inputs.now,
         state_path: inputs.state_path,
-        counters: RunCounters::default(),
+        counters: RunCounters {
+            decisions_created: created_decisions.len(),
+            decisions_needed: created_decisions.len(),
+            ..RunCounters::default()
+        },
         herdr: Some(herdr_counters),
         route: Some(inputs.route_decision),
         rate_limit_skipped,
         partial_errors,
         new_events: Vec::new(),
-        created_decisions: Vec::new(),
+        created_decisions: created_decisions.clone(),
         obsoleted_decisions: Vec::new(),
-        pending_decisions: Vec::new(),
+        pending_decisions: created_decisions,
         sent_decisions: Vec::new(),
         wakeup_deferral: None,
         budget_deferral: None,
@@ -570,7 +619,7 @@ fn initialize_baseline_pass(
 }
 
 fn evaluate_diff_pass(
-    lock: crate::store::RunLock,
+    lock: &crate::store::RunLock,
     mut state: MachineState,
     inputs: PassInputs,
     codexbar: &dyn CodexbarRunner,
@@ -607,17 +656,16 @@ fn evaluate_diff_pass(
     )?;
     candidates.extend(blocked_decisions);
 
-    let mut created_decisions = Vec::new();
-    for candidate in candidates {
-        if state.find_decision(candidate.id()).is_none() {
-            let id = candidate.id().clone();
-            state
-                .insert_pending_decision(candidate)
-                .map_err(RunError::Store)?;
-            created_decisions.push(id);
-        }
-    }
+    let mut created_decisions = queue_new_decisions(&mut state, candidates, lock.paths())?;
 
+    let applied_controls =
+        crate::control::apply(&mut state, lock.paths(), &inputs.now).map_err(RunError::Store)?;
+    created_decisions.extend(personal::enqueue_open_issues(
+        &mut state,
+        lock.paths(),
+        &inputs.degraded,
+        &inputs.now,
+    )?);
     let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
 
     let mut counters = RunCounters {
@@ -630,10 +678,11 @@ fn evaluate_diff_pass(
     };
 
     lock.save_state(&state).map_err(RunError::Store)?;
+    crate::control::acknowledge(applied_controls).map_err(RunError::Store)?;
     blocked::save_blocked_state(lock.paths(), &blocked_state)?;
 
     let dispatch = dispatch_wakeups_if_allowed(
-        &lock,
+        lock,
         &mut state,
         &inputs,
         &justified_pending,
@@ -651,8 +700,6 @@ fn evaluate_diff_pass(
         .filter(|d| d.status() == DecisionStatus::Pending)
         .map(|d| d.id().clone())
         .collect();
-
-    lock.release().map_err(RunError::Store)?;
 
     Ok(RunReport {
         mode: inputs.mode,
@@ -672,6 +719,33 @@ fn evaluate_diff_pass(
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
     })
+}
+
+fn queue_new_decisions(
+    state: &mut MachineState,
+    candidates: Vec<DecisionRecord>,
+    paths: &crate::store::StatePaths,
+) -> Result<Vec<DecisionId>, RunError> {
+    let mut created_decisions = Vec::new();
+    let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
+    for candidate in candidates {
+        if candidate
+            .event_ids()
+            .iter()
+            .any(|event| ignored.contains(&crate::control::work_key(event)))
+        {
+            continue;
+        }
+        if state.find_decision(candidate.id()).is_none() {
+            let id = candidate.id().clone();
+            state
+                .insert_pending_decision(candidate)
+                .map_err(RunError::Store)?;
+            created_decisions.push(id);
+        }
+    }
+
+    Ok(created_decisions)
 }
 
 struct DispatchResult {
@@ -695,6 +769,9 @@ fn dispatch_wakeups_if_allowed(
         budget_deferral: None,
     };
     if justified_pending.is_empty() || inputs.route_decision.agent == Agent::None {
+        return Ok(result);
+    }
+    if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
         return Ok(result);
     }
 
@@ -860,7 +937,11 @@ fn classify_pending_decisions(
             .find(|outcome| *outcome != ReevaluationOutcome::DeferredDegraded)
             .unwrap_or(ReevaluationOutcome::DeferredDegraded)
         {
-            ReevaluationOutcome::Justified => justified.push(decision.clone()),
+            ReevaluationOutcome::Justified => {
+                if personal::may_dispatch(decision, state) {
+                    justified.push(decision.clone());
+                }
+            }
             ReevaluationOutcome::DeferredDegraded => deferred = deferred.saturating_add(1),
             ReevaluationOutcome::Obsolete { .. } => {}
         }

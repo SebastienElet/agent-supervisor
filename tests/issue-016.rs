@@ -101,9 +101,21 @@ impl Scenario {
             ))?),
             root,
         };
+        let mut response: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/github_graphql_complete.json"))?;
+        for repository in response
+            .get_mut("data")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("data")?
+            .values_mut()
+        {
+            if let Some(repository) = repository.as_object_mut() {
+                repository.remove("issues");
+            }
+        }
         fs::write(
             scenario.root.join("github.json"),
-            include_str!("fixtures/github_graphql_complete.json"),
+            serde_json::to_vec(&response)?,
         )?;
         fs::write(
             scenario.root.join("usage.json"),

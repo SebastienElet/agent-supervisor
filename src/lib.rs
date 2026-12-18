@@ -1,8 +1,10 @@
 pub mod bitbucket;
 pub mod budget;
 pub mod claims;
+pub mod control;
 pub mod digest;
 pub mod herdr;
+pub mod inspect;
 pub mod linear;
 pub mod route;
 pub mod run;

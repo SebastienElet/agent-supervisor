@@ -349,6 +349,21 @@ impl RunLock {
         self.stage_state(state)?.commit()
     }
 
+    pub(crate) fn save_observations(
+        &self,
+        value: &impl serde::Serialize,
+    ) -> Result<(), StoreError> {
+        let target = self.paths.state_dir().join("observations.json");
+        let payload =
+            serde_json::to_vec_pretty(value).map_err(|source| StoreError::InvalidJson {
+                path: target.display().to_string(),
+                source,
+            })?;
+        let temporary =
+            write_synced_temp_file(self.paths.state_dir(), STATE_TEMP_PREFIX, &payload)?;
+        rename_and_sync_dir(&temporary, &target)
+    }
+
     /// Atomically persists a `handled/<decision-id>` record.
     ///
     /// Replaying an identical record is idempotent; attempting to overwrite an existing record with
