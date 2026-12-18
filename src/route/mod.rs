@@ -9,6 +9,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use runner::execute_command;
+
 pub use runner::{CodexbarRunner, CommandOutput, RunnerError, SystemCodexbarRunner};
 
 pub const MAX_USED_PERCENT_EXCLUSIVE: f64 = 90.0;

@@ -82,3 +82,25 @@ repository or PR preserves its previous facts and emits no events for that scope
 complete scopes and other adapters can still progress. A new adapter's first read
 establishes its baseline without emitting historical events. Wake-ups remain grouped
 across sources under the existing lock and delivery policies.
+
+## Merged GitHub PR cleanup
+
+For repositories in the file's `github_repos`, live passes check previously tracked
+PRs that leave the open-PR snapshot. A confirmed merge must target `main`, and its
+merge commit must be reachable from freshly fetched `origin/main`. Fork PRs and
+ambiguous workspace matches are skipped.
+
+The supervisor matches the PR branch and repository to a linked Herdr checkout.
+Before closing anything, it checks for tracked or untracked changes, worktree
+locks and a `working` agent. It delegates closure and checkout removal to
+`herdr worktree remove --workspace ID`, without `--force`. Local branch deletion
+requires ancestry or identical contents on `main` for every changed path, including
+squash merges. Remote deletion follows local deletion and uses the PR head SHA as
+a lease, preserving a branch that has since changed.
+
+Progress and distinct skip reasons persist in `state.json`; `status --json`
+exposes `cleanup_events`, also shown in `top`. Partial failures are retried and
+completed cleanups emit no duplicate events. Existing state files need no migration.
+CLI-only repositories, Bitbucket and Linear do not enable cleanup. `--dry-run`
+and pause prevent cleanup; `--observation-only` disables wake-ups while retaining
+live cleanup. Herdr and Git subprocesses use the configured command timeout.

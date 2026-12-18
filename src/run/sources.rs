@@ -8,6 +8,8 @@ use super::{RunArgs, RunError};
 #[serde(default, deny_unknown_fields)]
 pub(super) struct RunSources {
     pub github_repos: Vec<String>,
+    #[serde(skip)]
+    pub cleanup_repos: Vec<String>,
     pub bitbucket_repos: Vec<String>,
     pub bitbucket_discover: bool,
     pub linear_team: Option<String>,
@@ -40,6 +42,7 @@ impl RunSources {
                 });
             }
         };
+        sources.cleanup_repos.clone_from(&sources.github_repos);
         sources.github_repos.extend(args.repos.iter().cloned());
         sources
             .bitbucket_repos

@@ -229,6 +229,7 @@ pub fn run_pass(
         codexbar,
         dispatcher,
         RunPassOptions {
+            cleanup: None,
             policy: &policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -261,6 +262,7 @@ pub fn run_pass_with_policy(
         codexbar,
         dispatcher,
         RunPassOptions {
+            cleanup: None,
             policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -291,6 +293,7 @@ pub fn run_pass_with_blocked_config(
         codexbar,
         dispatcher,
         RunPassOptions {
+            cleanup: None,
             policy: &policy,
             blocked_config,
             budget_policy: None,
@@ -328,6 +331,7 @@ pub fn run_pass_with_budget(
         codexbar,
         dispatcher,
         RunPassOptions {
+            cleanup: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -356,6 +360,7 @@ pub fn run_pass_with_sources(
         codexbar,
         dispatcher,
         RunPassOptions {
+            cleanup: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -365,6 +370,7 @@ pub fn run_pass_with_sources(
 
 #[derive(Clone, Copy)]
 struct RunPassOptions<'a> {
+    cleanup: Option<&'a crate::cleanup::CleanupConfig>,
     policy: &'a WakeupPolicy,
     blocked_config: BlockedConfig,
     budget_policy: Option<&'a BudgetPolicy>,
@@ -645,6 +651,9 @@ fn evaluate_diff_pass(
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
 
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::track(&mut state, cleanup);
+    }
     let mut new_events = Vec::new();
     for result in &inputs.adapter_results {
         new_events.extend(reconcile_into_state(&mut state, result.adapter(), result)?);
@@ -694,6 +703,9 @@ fn evaluate_diff_pass(
     lock.save_state(&state).map_err(RunError::Store)?;
     crate::control::acknowledge(applied_controls).map_err(RunError::Store)?;
     blocked::save_blocked_state(lock.paths(), &blocked_state)?;
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::run(lock, &mut state, cleanup)?;
+    }
 
     let dispatch = dispatch_wakeups_if_allowed(
         lock,

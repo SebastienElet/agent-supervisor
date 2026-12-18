@@ -38,6 +38,8 @@ impl fmt::Display for RunMode {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineStateInput {
+    #[serde(default)]
+    pub cleanups: Vec<crate::cleanup::CleanupRecord>,
     pub schema_version: u32,
     pub mode: RunMode,
     pub updated_at: Timestamp,
@@ -49,6 +51,7 @@ pub struct MachineStateInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "MachineStateInput")]
 pub struct MachineState {
+    cleanups: Vec<crate::cleanup::CleanupRecord>,
     schema_version: u32,
     mode: RunMode,
     updated_at: Timestamp,
@@ -62,6 +65,7 @@ impl MachineState {
     #[must_use]
     pub const fn empty(mode: RunMode, updated_at: Timestamp) -> Self {
         Self {
+            cleanups: Vec::new(),
             schema_version: STATE_SCHEMA_VERSION,
             mode,
             updated_at,
@@ -128,6 +132,7 @@ impl MachineState {
         }
 
         Ok(Self {
+            cleanups: input.cleanups,
             schema_version: input.schema_version,
             mode: input.mode,
             updated_at: input.updated_at,
@@ -135,6 +140,15 @@ impl MachineState {
             decisions: input.decisions,
             history: input.history,
         })
+    }
+
+    #[must_use]
+    pub fn cleanups(&self) -> &[crate::cleanup::CleanupRecord] {
+        &self.cleanups
+    }
+
+    pub(crate) const fn cleanups_mut(&mut self) -> &mut Vec<crate::cleanup::CleanupRecord> {
+        &mut self.cleanups
     }
 
     #[must_use]
