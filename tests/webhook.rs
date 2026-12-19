@@ -1,3 +1,10 @@
+#[path = "support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "integration suites use different scheduling entry points"
+)]
+mod scheduling;
+use scheduling::run_pass;
 use std::{
     collections::HashMap,
     env,
@@ -22,7 +29,7 @@ use agent_supervisor::{
     route::{Agent, CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
     run::{
         AdapterSource, HerdrSource, KIND_CI_FAILURE, KIND_PR_COMMENT, RunError, RunReport,
-        RunStatus, WakeupBatch, WakeupDispatcher, run_pass,
+        RunStatus, WakeupBatch, WakeupDispatcher,
     },
     state::{
         ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
@@ -800,6 +807,7 @@ fn non_2xx_redirect_network_error_and_timeout_keep_decision_pending() -> Result<
     assert!(timeout_err.to_string().contains("timed out"));
     assert_single_decision_status(&store, DecisionStatus::Pending)?;
 
+    relaunch_pending(&store, "2026-12-15T14:11:00Z")?;
     let closed_listener = TcpListener::bind("127.0.0.1:0")?;
     let closed_addr = closed_listener.local_addr()?;
     drop(closed_listener);
@@ -821,6 +829,7 @@ fn non_2xx_redirect_network_error_and_timeout_keep_decision_pending() -> Result<
     assert!(!net_err.to_string().contains(&secret_raw));
     assert_single_decision_status(&store, DecisionStatus::Pending)?;
 
+    relaunch_pending(&store, "2026-12-15T14:13:00Z")?;
     let t_recover = ts("2026-12-15T14:14:00Z")?;
     let ok_report = run_pr_pass(&store, &t_recover, Vec::new(), vec![c1], &normal_dispatcher)?;
     assert_eq!(ok_report.counters.wakeups, 1);
@@ -1849,5 +1858,12 @@ fn decision_attempt_and_last_claim_number_are_reflected_in_payload_metadata()
     let meta = payload.decisions.first().ok_or("expected meta")?;
     assert_eq!(meta.attempt, 2);
     assert_eq!(meta.last_claim_number, Some(claim_one));
+    Ok(())
+}
+
+fn relaunch_pending(store: &StateStore, at: &str) -> Result<(), Box<dyn Error>> {
+    let state = store.load_state()?.ok_or("state")?;
+    let pending = state.decisions().first().ok_or("pending")?.id();
+    agent_supervisor::control::relaunch(store, pending, &ts(at)?)?;
     Ok(())
 }

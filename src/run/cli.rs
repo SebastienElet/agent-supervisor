@@ -212,6 +212,7 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
     };
 
     let policies = RunPolicies {
+        planning: sources.planning.clone(),
         wakeup: WakeupPolicy::default(),
         budget: budget_policy,
         blocked: blocked_config,
@@ -229,6 +230,7 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         &codexbar,
         dispatcher.as_ref(),
         super::RunPassOptions {
+            planning: &policies.planning,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),

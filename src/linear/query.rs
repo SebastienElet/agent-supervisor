@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::LinearError;
 
-pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!) {\n  issues(first: 20, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt state { type }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage }\n  }\n}";
+pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!) {\n  issues(first: 20, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage }\n  }\n}";
 
 #[derive(Debug, Clone)]
 pub struct LinearConfig {

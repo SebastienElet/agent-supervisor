@@ -7,6 +7,7 @@ pub mod digest;
 pub mod herdr;
 pub mod inspect;
 pub mod linear;
+pub mod plan;
 pub mod route;
 pub mod run;
 pub mod state;

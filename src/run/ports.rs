@@ -25,6 +25,10 @@ impl HerdrSource for HerdrSnapshotReader {
 }
 
 pub trait AdapterSource {
+    fn github_scope(&self) -> Option<(&[crate::digest::GithubRepo], bool)> {
+        None
+    }
+
     fn adapter_id(&self) -> AdapterId;
 
     /// Collects a pass with the previous observation available for adapter polling guards.
@@ -64,6 +68,10 @@ impl<T: GraphqlTransport> GithubAdapterSource<T> {
 }
 
 impl<T: GraphqlTransport> AdapterSource for GithubAdapterSource<T> {
+    fn github_scope(&self) -> Option<(&[crate::digest::GithubRepo], bool)> {
+        Some((&self.config.repositories, self.config.include_issues))
+    }
+
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Github
     }

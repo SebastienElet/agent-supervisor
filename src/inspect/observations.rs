@@ -13,6 +13,8 @@ use super::projection::{QueueRow, Source, decision_rows, queue_rows, sources};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Observations {
+    #[serde(default)]
+    pub plan: Option<crate::plan::Plan>,
     pub passes: Vec<PassObservation>,
     pub state_updated_at: Option<Timestamp>,
     pub queue: Vec<QueueRow>,
@@ -124,6 +126,7 @@ pub fn record_pass(
     };
     observations.passes.push(pass);
     if let Ok(report) = result {
+        observations.plan.clone_from(&report.plan);
         if report.blocked_threshold_secs.is_some() {
             observations.agents.clone_from(&report.observed_agents);
             observations.blocked_threshold_secs = report.blocked_threshold_secs;
