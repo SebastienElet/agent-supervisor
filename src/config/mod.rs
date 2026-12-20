@@ -1,0 +1,86 @@
+mod cli;
+mod model;
+mod paths;
+mod resolve;
+mod sources;
+#[cfg(test)]
+mod tests;
+mod validation;
+mod workflow;
+
+use std::{fmt, path::Path};
+
+pub use cli::{ValidateArgs, run_validate};
+pub use model::{Action, CapOverrides, Forge, Permission, ResolvedWorkflowConfig, Step, Workflow};
+pub use sources::{SourceContexts, SourceScope};
+
+use model::Document;
+use paths::TrustedDirectory;
+use sources::SourceCatalog;
+
+#[derive(Debug)]
+pub struct ConfigError(String);
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+fn fail<T>(message: impl Into<String>) -> Result<T, ConfigError> {
+    Err(ConfigError(message.into()))
+}
+
+pub struct WorkflowConfig {
+    document: Document,
+    sources: SourceCatalog,
+    directory: TrustedDirectory,
+}
+
+impl WorkflowConfig {
+    /// Loads and validates shared configuration outside analyzed worktrees.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for untrusted paths, unreadable files or invalid configuration.
+    pub fn load(directory: &Path) -> Result<Self, ConfigError> {
+        let mut directory = TrustedDirectory::open(directory)?;
+        let sources: SourceCatalog = serde_json::from_str(&directory.read("sources.json")?)
+            .map_err(|error| ConfigError(format!("sources.json: {error}")))?;
+        sources.validate()?;
+        directory.exclude_worktrees(&sources.contexts)?;
+        let document: Document = toml::from_str(&directory.read("workflows.toml")?)
+            .map_err(|error| ConfigError(format!("workflows.toml: {error}")))?;
+        let config = Self {
+            document,
+            sources,
+            directory,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Validates all definitions and all declared repository/bot resolutions.
+    ///
+    /// # Errors
+    /// Returns the first invalid definition, reference, prompt or resolved workflow.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        validation::validate(self)
+    }
+
+    /// Resolves global, context/forge, owner and repository fields in that order.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for any invalid configuration or undeclared query identity.
+    pub fn resolve(
+        &self,
+        context: &str,
+        forge: Forge,
+        repository: &str,
+        bot: Option<&str>,
+    ) -> Result<ResolvedWorkflowConfig, ConfigError> {
+        self.validate()?;
+        self.resolve_validated(context, forge, repository, bot)
+    }
+}

@@ -16,6 +16,8 @@ pub(super) struct RunSources {
     pub linear_team: Option<String>,
     pub linear_workspace: Option<String>,
     pub linear_assignee_id: Option<String>,
+    #[serde(rename = "contexts")]
+    pub _workflow_contexts: crate::config::SourceContexts,
 }
 
 impl RunSources {

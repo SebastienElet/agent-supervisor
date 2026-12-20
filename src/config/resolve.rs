@@ -1,0 +1,99 @@
+use super::{ConfigError, Forge, ResolvedWorkflowConfig, WorkflowConfig, fail, model::Settings};
+
+impl WorkflowConfig {
+    pub(super) fn resolve_validated(
+        &self,
+        context: &str,
+        forge: Forge,
+        repository: &str,
+        bot: Option<&str>,
+    ) -> Result<ResolvedWorkflowConfig, ConfigError> {
+        let scope = self
+            .sources
+            .contexts
+            .get(context)
+            .and_then(|forges| forges.get(&forge))
+            .ok_or_else(|| ConfigError(format!("unknown context/forge {context:?}/{forge:?}")))?;
+        if !scope.repos.iter().any(|repo| repo == repository) {
+            return fail(format!(
+                "unknown repository {repository:?} in {context}/{forge:?}"
+            ));
+        }
+        if bot.is_some_and(|id| !scope.bots.iter().any(|known| known == id)) {
+            return fail(format!(
+                "unknown bot identity {bot:?} in {context}/{forge:?}"
+            ));
+        }
+        let mut resolved = ResolvedWorkflowConfig {
+            caps: self.document.global.caps,
+            workflows: self.document.workflows.clone(),
+            permissions: Vec::new(),
+        };
+        let mut selected = Vec::new();
+        apply(&mut resolved, &mut selected, &self.document.global.defaults)?;
+        let mut rules: Vec<_> = self
+            .document
+            .rules
+            .iter()
+            .filter(|rule| {
+                rule.context == context
+                    && rule.forge == forge
+                    && matches_repo(&rule.repo, repository)
+                    && rule.bot.as_deref().is_none_or(|id| Some(id) == bot)
+            })
+            .collect();
+        rules.sort_by_key(|rule| rank(&rule.repo));
+        for rule in rules {
+            apply(&mut resolved, &mut selected, &rule.config)?;
+        }
+        resolved.workflows.retain(|name, _| selected.contains(name));
+        super::validation::validate_resolved(self, &resolved)?;
+        Ok(resolved)
+    }
+}
+
+pub(super) fn rank(selector: &str) -> u8 {
+    if selector == "*" {
+        1
+    } else if selector.ends_with("/*") {
+        2
+    } else {
+        3
+    }
+}
+
+pub(super) fn matches_repo(selector: &str, repo: &str) -> bool {
+    selector == "*"
+        || selector == repo
+        || selector.strip_suffix("/*").is_some_and(|owner| {
+            repo.split_once('/')
+                .is_some_and(|(candidate, _)| candidate == owner)
+        })
+}
+
+pub(super) fn apply(
+    resolved: &mut ResolvedWorkflowConfig,
+    selected: &mut Vec<String>,
+    settings: &Settings,
+) -> Result<(), ConfigError> {
+    settings.caps.apply(&mut resolved.caps);
+    if let Some(names) = &settings.workflows {
+        selected.clone_from(names);
+    }
+    if let Some(permissions) = &settings.permissions {
+        resolved.permissions.clone_from(permissions);
+    }
+    for (workflow_name, steps) in &settings.steps {
+        let workflow = resolved
+            .workflows
+            .get_mut(workflow_name)
+            .ok_or_else(|| ConfigError(format!("unknown workflow reference {workflow_name:?}")))?;
+        for (name, patch) in steps {
+            let step = workflow.steps.get_mut(name).ok_or_else(|| {
+                ConfigError(format!("unknown step reference {workflow_name}.{name}"))
+            })?;
+            step.apply(patch);
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,221 @@
+mod workflow_support;
+
+use std::{error::Error, fs};
+
+use workflow_support::{BASE, Harness};
+
+#[test]
+fn rejects_each_workflow_failure_in_cli_and_resolver() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    for (body, diagnostic) in [
+        (
+            BASE.replace("when = [\"assigned\"]", "when = [\"{{unknown}}\"]"),
+            "unknown variable",
+        ),
+        (
+            BASE.replace(
+                "variables = [\"repo\", \"ticket.id\"]",
+                "variables = [\"steps.missing.start.result\"]",
+            ),
+            "unknown variable",
+        ),
+        (
+            BASE.replace("prompt = \"prompts/start.md\"", ""),
+            "missing prompt",
+        ),
+        (
+            BASE.replace("prompts/start.md", "prompts/missing.md"),
+            "prompt",
+        ),
+        (
+            BASE.replace("pr_opened = \"wait_ci\"", "pr_opened = \"\""),
+            "without target",
+        ),
+        (
+            BASE.replace("pr_opened = \"wait_ci\"", "pr_opened = \"missing\""),
+            "unknown target",
+        ),
+        (BASE.replace("max_visits = 3", ""), "unbounded cycle"),
+        (
+            BASE.replace("max_visits = 3", "max_visits = 0"),
+            "max_visits must be positive",
+        ),
+        (
+            BASE.replace("version = 1", "version = 2"),
+            "unsupported workflow version",
+        ),
+        (
+            BASE.replace("skills = [\"implement\"]", "skills = [\"missing\"]"),
+            "unknown skill",
+        ),
+        (
+            BASE.replace(
+                "variables = [\"repo\", \"ticket.id\"]",
+                "variables = [\"unknown\"]",
+            ),
+            "unknown variable",
+        ),
+        (
+            BASE.replace(
+                "required_variables = [\"repo\"]",
+                "required_variables = [\"ticket.title\"]",
+            ),
+            "not declared",
+        ),
+        (
+            BASE.replace("priority = 60", "unknown = 60"),
+            "unknown field",
+        ),
+        (
+            BASE.replace("action = \"agent\"", "action = \"shell\""),
+            "unknown variant",
+        ),
+        (
+            BASE.replace("on = [\"ticket_ready\"]", "on = [\"\"]"),
+            "empty list entry",
+        ),
+        (
+            BASE.replace(
+                "on = [\"ticket_ready\"]",
+                "on = [\"ticket_ready\", \"ticket_ready\"]",
+            ),
+            "duplicate",
+        ),
+        (
+            BASE.replace("active_agents = 3", "active_agents = 0"),
+            "cap active_agents",
+        ),
+    ] {
+        harness.write(&body)?;
+        harness.rejects(diagnostic)?;
+    }
+    harness.write(BASE)?;
+    for (prompt, diagnostic) in [
+        ("{{unknown}}", "unknown variable"),
+        ("{{ticket.title}}", "not declared"),
+        ("{{repo", "unterminated variable"),
+        ("repo}}", "unmatched variable delimiter"),
+        ("", "missing prompt content"),
+    ] {
+        fs::write(harness.0.join("prompts/start.md"), prompt)?;
+        harness.rejects(diagnostic)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_each_invalid_rule_in_cli_and_resolver() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    for (selector, diagnostic) in [
+        ("acme*/*", "invalid repository wildcard"),
+        ("*/api", "invalid repository wildcard"),
+        ("acme-corp/api/*", "invalid repository wildcard"),
+        ("acme-corp/a*", "invalid repository wildcard"),
+        ("acme-corp", "invalid repository wildcard"),
+        ("/api", "invalid repository wildcard"),
+        ("acme-corp/../api", "invalid repository wildcard"),
+        ("missing/*", "unknown repository reference"),
+        ("acme-corp/missing", "unknown repository reference"),
+    ] {
+        harness.write(&format!(
+            "{BASE}\n[[rules]]\ncontext='work'\nforge='github'\nrepo='{selector}'"
+        ))?;
+        harness.rejects(diagnostic)?;
+    }
+    let rule = "\n[[rules]]\ncontext='work'\nforge='github'\nrepo='acme-corp/api'";
+    for (suffix, diagnostic) in [
+        ("\nbot='*'", "unknown bot identity"),
+        ("\nbot='Work Bot'", "unknown bot identity"),
+        (
+            "\n[rules.config]\nworkflows=['missing']",
+            "unknown workflow reference",
+        ),
+        (
+            "\n[rules.config.steps.missing.start]\npriority=5",
+            "unknown workflow reference",
+        ),
+        (
+            "\n[rules.config.steps.ticket.missing]\npriority=5",
+            "unknown step reference",
+        ),
+        (
+            "\n[rules.config.steps.ticket.start]\nprompt='prompts/missing.md'",
+            "prompt",
+        ),
+        (
+            "\n[rules.config.steps.ticket.start]\nnext={done=''}",
+            "without target",
+        ),
+        (
+            "\n[rules.config.steps.ticket.start]\nnext={done='start'}",
+            "unbounded cycle",
+        ),
+        (
+            "\n[rules.config]\npermissions=['approve']",
+            "exact declared bot identity",
+        ),
+        (
+            "\nbot='work-bot'\n[rules.config]\npermissions=['merge']",
+            "prohibited globally",
+        ),
+        ("\n[rules.config.caps]\nopen_tasks=7", "global hard cap"),
+        (
+            "\n[rules.config.caps]\nactive_per_repo=2",
+            "global hard cap",
+        ),
+        (
+            "\n[rules.config.caps]\nnew_starts_per_pass=2",
+            "global hard cap",
+        ),
+        ("\n[rules.config]\nprohibited=[]", "unknown field"),
+    ] {
+        harness.write(&format!("{BASE}{rule}{suffix}"))?;
+        harness.rejects(diagnostic)?;
+    }
+    for selector in ["*", "acme-corp/*", "acme-corp/api"] {
+        let rule = rule.replace("acme-corp/api", selector);
+        harness.write(&format!("{BASE}{rule}{rule}"))?;
+        harness.rejects("competing definitions")?;
+        if selector != "acme-corp/api" {
+            harness.write(&format!(
+                "{BASE}{rule}\nbot='work-bot'\n[rules.config]\npermissions=['publish']"
+            ))?;
+            harness.rejects("sensitive permissions")?;
+        }
+    }
+    harness.write(&format!(
+        "{BASE}{}",
+        rule.replace("context='work'", "context='missing'")
+    ))?;
+    harness.rejects("unknown context/forge")?;
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_definitions_even_when_overridden_or_unused() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    harness.write(&format!(
+        "{}\n[[rules]]\ncontext='work'\nforge='github'\nrepo='*'\n[rules.config]\nworkflows=[]",
+        BASE.replace("max_visits = 3", "")
+    ))?;
+    harness.rejects("unbounded cycle")?;
+    harness.write(&format!(
+        "{BASE}\n[workflows.unused.steps.bad]\non=[]\npriority=0\naction='agent'"
+    ))?;
+    harness.rejects("missing prompt")?;
+    Ok(())
+}
+
+#[test]
+fn unrelated_bounds_do_not_hide_self_or_disconnected_cycles() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    for transition in ["again='human'", "done='start'"] {
+        harness.write(&format!(
+            "{BASE}\n[workflows.ticket.steps.human.next]\n{transition}"
+        ))?;
+        harness.rejects("unbounded cycle")?;
+    }
+    harness.write(&format!("{BASE}\n[workflows.ticket.steps.unreachable]\non=[]\naction='wait'\npriority=0\nnext={{again='unreachable'}}"))?;
+    harness.rejects("unbounded cycle")?;
+    Ok(())
+}

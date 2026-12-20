@@ -269,7 +269,7 @@ fn overlap_emits_each_new_event_once_and_preserves_partial_repository_facts()
 fn config_merges_sources_and_cli_overrides_linear_options() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
     let path = harness.0.join("sources.json");
-    fs::write(&path, json!({"bitbucket_repos":["acme-corp/service"],"bitbucket_discover":true,"linear_team":"OLD","linear_workspace":"work","linear_assignee_id":"user-id"}).to_string())?;
+    fs::write(&path, json!({"bitbucket_repos":["acme-corp/service"],"bitbucket_discover":true,"linear_team":"OLD","linear_workspace":"work","linear_assignee_id":"user-id", "contexts":{"work":{"github":{"repos":["acme-corp/api","acme-corp/web"],"bots":["work-bot"]}}}}).to_string())?;
     let report = harness.report(&[
         "--config",
         path.to_str().ok_or("path")?,
