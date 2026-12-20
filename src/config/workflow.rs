@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{
-    Action, ConfigError, Step, Workflow, WorkflowConfig, fail, sources::identifier,
+    Action, ConfigError, Step, Workflow, WorkflowConfig, fail, sources::identifier, template,
     validation::unique,
 };
 
@@ -72,7 +72,7 @@ fn validate_variables(
         .chain(&step.required_variables)
         .flatten()
     {
-        if !known_variable(config, variable) {
+        if !template::known_variable(config, variable) {
             return fail(format!("{label}: unknown variable {variable:?}"));
         }
     }
@@ -104,7 +104,8 @@ fn validate_variables(
             if prompt.trim().is_empty() {
                 return fail(format!("{label}: missing prompt content"));
             }
-            template_variables(config, label, step, &prompt)?;
+            template::validate(config, step, &prompt)
+                .map_err(|error| ConfigError(format!("{label}: {error}")))?;
         }
         None if step.action == Some(Action::Agent) => {
             return fail(format!("{label}: missing prompt for agent action"));
@@ -112,66 +113,8 @@ fn validate_variables(
         None => {}
     }
     for condition in step.when.iter().flatten() {
-        template_variables(config, label, step, condition)?;
-    }
-    Ok(())
-}
-
-fn known_variable(config: &WorkflowConfig, variable: &str) -> bool {
-    if [
-        "repo",
-        "ticket.id",
-        "ticket.title",
-        "ticket.description",
-        "ticket.acceptance",
-        "ticket.links",
-        "pr.id",
-        "pr.title",
-        "pr.description",
-        "pr.url",
-        "pr.head",
-        "pr.base",
-        "pr.author",
-    ]
-    .contains(&variable)
-    {
-        return true;
-    }
-    let parts: Vec<_> = variable.split('.').collect();
-    matches!(parts.as_slice(), ["steps", workflow, step, "result"]
-        if config.document.workflows.get(*workflow).is_some_and(|value| value.steps.contains_key(*step)))
-}
-
-fn template_variables(
-    config: &WorkflowConfig,
-    label: &str,
-    step: &Step,
-    mut text: &str,
-) -> Result<(), ConfigError> {
-    while let Some((before, after)) = text.split_once("{{") {
-        if before.contains("}}") {
-            return fail(format!("{label}: unmatched variable delimiter"));
-        }
-        let (variable, rest) = after
-            .split_once("}}")
-            .ok_or_else(|| ConfigError(format!("{label}: unterminated variable")))?;
-        let variable = variable.trim();
-        if !known_variable(config, variable) {
-            return fail(format!("{label}: unknown variable {variable:?}"));
-        }
-        if step
-            .variables
-            .as_ref()
-            .is_some_and(|allowed| !allowed.iter().any(|name| name == variable))
-        {
-            return fail(format!(
-                "{label}: variable {variable:?} is not declared in variables"
-            ));
-        }
-        text = rest;
-    }
-    if text.contains("}}") {
-        return fail(format!("{label}: unmatched variable delimiter"));
+        template::validate(config, step, condition)
+            .map_err(|error| ConfigError(format!("{label}: {error}")))?;
     }
     Ok(())
 }

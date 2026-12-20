@@ -171,11 +171,63 @@ Supported names are `repo`, `ticket.id`, `ticket.title`, `ticket.description`,
 `pr.url`, `pr.head`, `pr.base`, `pr.author`, and
 `steps.<workflow>.<step>.result` referencing a declared workflow and step.
 Unknown variables and malformed `{{...}}` delimiters are errors in prompts and
-conditions. If `variables` is supplied, all used names must appear in that list.
-Every `required_variables` entry must be known and included in `variables`.
-Checking actual event values and rendering prompts belong to the prompt renderer;
-prompt text cannot grant permissions.
+conditions. All used names must appear in the step's `variables` list; omitting
+the list allows no variables. Every `required_variables` entry must be known and
+included in `variables`. An omitted required list is empty. Configurations that
+previously relied on implicit variable access must declare those variables.
 
 The Rust API is `WorkflowConfig::load(directory)` followed by
 `resolve(context, forge, repository, bot)`. It validates definitions and all
 declared repository/bot combinations before returning a resolved snapshot.
+
+## Rendering prompts
+
+`config::render_prompt(directory, request, values)` reloads trusted configuration
+and Markdown files on every call, then resolves the context, forge, repository and
+bot overrides before selecting the workflow and step. Updating `workflows.toml`
+or a prompt file takes effect on the next call without recompiling. A malformed
+or unreadable update returns a diagnostic instead of reusing stale content.
+Only selected workflows can render; steps without a prompt return an error.
+The renderer does not execute workflow conditions, agents or forge actions.
+
+```rust
+use std::{collections::BTreeMap, path::Path};
+use agent_supervisor::config::{Forge, PromptRequest, render_prompt};
+
+let request = PromptRequest {
+    context: "work",
+    forge: Forge::Github,
+    repository: "acme-corp/api",
+    bot: Some("work-bot"),
+    workflow: "ticket",
+    step: "start",
+};
+let values = BTreeMap::from([
+    ("ticket.id".to_owned(), "ACME-90".to_owned()),
+]);
+let prompt = render_prompt(Path::new("/trusted/config"), request, &values)?;
+let markdown = prompt.to_markdown();
+```
+
+Values are strings keyed by the declared names above. Supply acceptance criteria
+and links as text, and previous results as `steps.<workflow>.<step>.result`.
+Previous results must reference a declared workflow and step; availability is
+determined by the caller's completed step results. Unknown or undeclared input
+keys are errors. `repo` comes from the resolved request and cannot be supplied in
+`values`. Missing, empty or whitespace-only required values are rejected even
+when the template does not use them. Unavailable optional values become empty
+data fragments. Present values retain their bytes, including whitespace.
+
+Rendering parses only the trusted template, once. Values containing `{{...}}`
+are never interpreted as expressions. `RenderedPrompt::parts()` exposes ordered
+`PromptPart::Markdown` and `PromptPart::Data { variable, value }` fragments,
+preserving the distinction between template instructions and event data.
+`to_markdown()` displays each data value in a literal fenced block whose backtick
+delimiter is longer than every run in the value, including hostile fences.
+Consumers must preserve the data classification when constructing agent input.
+
+Neither template instructions nor ticket, PR or previous-result text grant
+capabilities. Rendering returns prompt content only, never permissions, and
+cannot modify the permission configuration. Forge authorization remains a
+separate check against the resolved exact repository/bot grants and global
+prohibitions. Markdown display fences do not replace that authorization check.

@@ -5,6 +5,18 @@ use std::{error::Error, fs};
 use workflow_support::{BASE, Harness};
 
 #[test]
+fn omitted_variable_declarations_never_allow_template_variables() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    harness.write(
+        &BASE
+            .replace("variables = [\"repo\", \"ticket.id\"]", "")
+            .replace("required_variables = [\"repo\"]", ""),
+    )?;
+    harness.rejects("not declared")?;
+    Ok(())
+}
+
+#[test]
 fn rejects_each_workflow_failure_in_cli_and_resolver() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
     for (body, diagnostic) in [

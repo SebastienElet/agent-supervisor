@@ -1,8 +1,10 @@
 mod cli;
 mod model;
 mod paths;
+mod prompt;
 mod resolve;
 mod sources;
+mod template;
 #[cfg(test)]
 mod tests;
 mod validation;
@@ -12,6 +14,7 @@ use std::{fmt, path::Path};
 
 pub use cli::{ValidateArgs, run_validate};
 pub use model::{Action, CapOverrides, Forge, Permission, ResolvedWorkflowConfig, Step, Workflow};
+pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use sources::{SourceContexts, SourceScope};
 
 use model::Document;
