@@ -49,7 +49,9 @@ and `NEXT MM:SS` until the nominal two-minute polling interval has elapsed.
 Review wait is the elapsed time since each review candidate's durable enqueue
 timestamp. The header shows the longest review wait. Reviewed-then-merged counts
 only PR identities observed with a submitted review while open and subsequently
-observed merged. Repeated reads and restarts do not increment the same PR twice.
+observed merged, either in an adapter snapshot or through an existing confirmed
+cleanup target. This reuses cleanup discovery without extra forge calls. Repeated
+reads and restarts do not increment the same PR twice.
 Historical merges, disappearance from an open-only forge query, and merges without
 an earlier observed review are not inferred. Metric coverage is included in JSON.
 

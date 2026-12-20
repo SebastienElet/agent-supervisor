@@ -193,6 +193,16 @@ fn error_code(error: &RunError) -> String {
 }
 
 fn record_merges(observations: &mut Observations, state: &crate::store::MachineState) {
+    for key in state
+        .cleanups()
+        .iter()
+        .filter_map(crate::cleanup::CleanupRecord::confirmed_merge)
+    {
+        let key = key.to_string();
+        if observations.reviewed_pull_requests.contains(&key) {
+            observations.reviewed_then_merged.insert(key);
+        }
+    }
     for pr in state
         .adapters()
         .values()
