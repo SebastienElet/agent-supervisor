@@ -1,155 +1,19 @@
+mod candidates;
+
+pub(super) use candidates::issue_candidate;
+use candidates::{decision_candidate, pr_work_id};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     herdr::{AgentStatus, HerdrSnapshot},
-    plan::{
-        Candidate, CandidateKind, Plan, PlanPolicy, PlanSnapshot, Priority, Reservation, Workload,
-        plan,
-    },
+    plan::{Candidate, CandidateKind, Plan, PlanPolicy, PlanSnapshot, Reservation, Workload, plan},
     route::RouteDecision,
-    state::{EventId, Forge, RepositoryId, Ticket, Timestamp},
-    store::{DecisionRecord, DecisionStatus, MachineState},
+    state::{RepositoryId, Timestamp},
+    store::{DecisionStatus, MachineState},
 };
 
 use super::{DegradedScopes, RunError};
-
-pub(super) fn issue_candidate(
-    ticket: &Ticket,
-    id: String,
-    sessions: &[crate::state::TicketKey],
-) -> Option<Candidate> {
-    let (repo, _) = ticket.key().as_str().rsplit_once('#')?;
-    let metadata = ticket.scheduling();
-    Some(Candidate {
-        id,
-        work_id: ticket.key().to_string(),
-        repository: RepositoryId::parse(repo).ok()?,
-        kind: CandidateKind::Issue,
-        issue: true,
-        resume_authorized: false,
-        priority: metadata.priority,
-        created_at: metadata
-            .created_at
-            .as_ref()
-            .unwrap_or_else(|| ticket.updated_at())
-            .clone(),
-        author: metadata.author.clone(),
-        assignees: metadata.assignees.clone(),
-        labels: metadata.labels.clone(),
-        open: ticket.state().as_str() == "open",
-        linked_pr: ticket.has_open_pull_request(),
-        active_session: sessions.contains(ticket.key()),
-        structured: metadata.structured,
-        metadata_complete: metadata.complete,
-        dependencies: metadata.dependencies.clone(),
-        available: true,
-    })
-}
-
-fn decision_candidate(
-    decision: &DecisionRecord,
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-) -> Option<Candidate> {
-    let event = decision.event_ids().first()?;
-    let mut candidate = match event {
-        EventId::Ticket {
-            tracker, ticket_id, ..
-        }
-        | EventId::TicketComment {
-            tracker, ticket_id, ..
-        } => {
-            let ticket = state
-                .adapters()
-                .values()
-                .flat_map(crate::state::AdapterResult::tickets)
-                .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)?;
-            issue_candidate(
-                ticket,
-                decision.id().to_string(),
-                herdr.active_issue_sessions(),
-            )?
-        }
-        EventId::PullRequestHead { pr, .. }
-        | EventId::CiRun { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => {
-            if pr.forge() != Forge::Github {
-                return None;
-            }
-            Candidate {
-                id: decision.id().to_string(),
-                work_id: pr_work_id(&pr.to_string(), state),
-                repository: pr.repository().clone(),
-                kind: CandidateKind::Resume,
-                issue: false,
-                resume_authorized: false,
-                priority: Priority::P2,
-                created_at: decision.created_at().clone(),
-                author: None,
-                assignees: Vec::new(),
-                labels: Vec::new(),
-                open: true,
-                linked_pr: true,
-                active_session: false,
-                structured: true,
-                metadata_complete: true,
-                dependencies: Vec::new(),
-                available: true,
-            }
-        }
-        EventId::Herdr { .. } => return None,
-    };
-    if !candidate.issue {
-        if let Some(ticket) = state
-            .adapters()
-            .values()
-            .flat_map(crate::state::AdapterResult::tickets)
-            .find(|ticket| ticket.key().as_str() == candidate.work_id)
-        {
-            let metadata = ticket.scheduling();
-            candidate.priority = metadata.priority;
-            candidate.labels.clone_from(&metadata.labels);
-            candidate.dependencies.clone_from(&metadata.dependencies);
-            candidate.metadata_complete = metadata.complete;
-        }
-        candidate.active_session = herdr
-            .active_issue_sessions()
-            .iter()
-            .any(|key| key.as_str() == candidate.work_id);
-    }
-    if decision.id().as_str().starts_with("relaunch-") {
-        candidate.kind = CandidateKind::Resume;
-        candidate.resume_authorized = true;
-        let sessions: Vec<_> = herdr
-            .agents()
-            .iter()
-            .filter(|agent| {
-                agent
-                    .issue_key()
-                    .is_some_and(|key| key.as_str() == candidate.work_id)
-            })
-            .collect();
-        if !sessions.is_empty()
-            && sessions.iter().all(|agent| {
-                matches!(
-                    agent.status(),
-                    AgentStatus::Blocked | AgentStatus::Idle | AgentStatus::Done
-                )
-            })
-        {
-            candidate.active_session = false;
-        }
-    } else if decision.kind().as_str() == super::KIND_CI_FAILURE {
-        candidate.kind = CandidateKind::CiFix;
-    } else if decision.kind().as_str() != super::evaluate::KIND_ISSUE_START
-        && decision.kind().as_str() != super::KIND_TICKET_UPDATE
-    {
-        candidate.kind = CandidateKind::Resume;
-    }
-    Some(candidate)
-}
 
 fn quota(route: &RouteDecision) -> Option<f64> {
     let evaluation = route
@@ -195,13 +59,13 @@ pub(super) fn snapshot(
         .collect();
     for adapter in state.adapters().values() {
         for ticket in adapter.tickets() {
-            if !represented.contains(ticket.key().as_str())
-                && let Some(mut candidate) = issue_candidate(
+            if !represented.contains(ticket.key().as_str()) {
+                let mut candidate = issue_candidate(
                     ticket,
                     format!("issue:{}", ticket.key()),
                     herdr.active_issue_sessions(),
-                )
-            {
+                    state.updated_at(),
+                );
                 candidate.available = refreshed.get(&adapter.adapter()).is_some_and(|degraded| {
                     !degraded.covers_ticket(ticket.tracker(), ticket.id(), Some(ticket))
                 });
@@ -282,13 +146,16 @@ pub(super) fn reserve(state: &mut MachineState, candidates: &[Candidate], now: &
         .iter()
         .filter(|candidate| candidate.kind != CandidateKind::Cleanup)
     {
+        let Some(repository) = &candidate.repository else {
+            continue;
+        };
         state.planning_mut().reservations.insert(
             candidate.work_id.clone(),
             Reservation {
                 delivery: crate::plan::ReservationDelivery::Starting,
                 candidate_id: candidate.id.clone(),
                 work_id: candidate.work_id.clone(),
-                repository: candidate.repository.clone(),
+                repository: repository.clone(),
                 reserved_at: now.clone(),
                 active: true,
             },
@@ -432,21 +299,6 @@ pub(super) fn discard_ineligible_pending(
         ids.push(id);
     }
     Ok(ids)
-}
-
-fn pr_work_id(key: &str, state: &MachineState) -> String {
-    state
-        .adapters()
-        .values()
-        .flat_map(crate::state::AdapterResult::tickets)
-        .find(|ticket| {
-            ticket
-                .scheduling()
-                .linked_pull_requests
-                .iter()
-                .any(|linked| linked == key)
-        })
-        .map_or_else(|| format!("pr:{key}"), |ticket| ticket.key().to_string())
 }
 
 fn retire_closed_work(

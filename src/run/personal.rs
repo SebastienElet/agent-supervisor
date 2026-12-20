@@ -31,11 +31,12 @@ pub(super) fn enqueue_open_issues(
         .cloned()
         .collect();
     for ticket in tickets {
-        let Some(candidate) =
-            super::planning::issue_candidate(&ticket, format!("issue:{}", ticket.key()), sessions)
-        else {
-            continue;
-        };
+        let candidate = super::planning::issue_candidate(
+            &ticket,
+            format!("issue:{}", ticket.key()),
+            sessions,
+            now,
+        );
         if crate::plan::eligibility(&candidate, policy).is_some() {
             continue;
         }
