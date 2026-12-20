@@ -1110,6 +1110,7 @@ fn dispatch_wakeups_if_allowed(
                 .iter()
                 .any(|decision| decision.id().as_str() == candidate.id)
         })
+        .take(dispatcher.batch_limit())
         .cloned()
         .collect();
     let decisions: Vec<_> = selected

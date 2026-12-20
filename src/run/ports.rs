@@ -140,6 +140,10 @@ pub enum WakeupOutcome {
 }
 
 pub trait WakeupDispatcher {
+    fn batch_limit(&self) -> usize {
+        usize::MAX
+    }
+
     /// Recovers durable launch intents without resubmitting uncertain prompts.
     ///
     /// # Errors

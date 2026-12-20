@@ -351,3 +351,83 @@ fn a_ci_failure_follows_the_documented_pr_opened_wait_transition() -> TestResult
     assert_eq!(result.0, WakeupOutcome::Sent);
     Ok(())
 }
+
+#[test]
+fn several_failed_checks_on_one_pr_launch_exactly_one_step_per_pass() -> TestResult {
+    struct ChangingSource(std::cell::RefCell<AdapterResult>);
+    impl AdapterSource for ChangingSource {
+        fn adapter_id(&self) -> AdapterId {
+            AdapterId::Github
+        }
+        fn collect(
+            &self,
+            _previous: Option<&ApiConsumption>,
+            _now: Timestamp,
+        ) -> Result<AdapterResult, RunError> {
+            Ok(self.0.borrow().clone())
+        }
+    }
+    let h = Harness::new(true)?;
+    let mut red = serde_json::to_value(h.state.adapter(AdapterId::Github).ok_or("adapter")?)?;
+    *red.pointer_mut("/tickets/0/has_open_pull_request")
+        .ok_or("ticket")? = serde_json::json!(true);
+    let checks = red
+        .pointer_mut("/pull_requests/0/ci_runs")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("checks")?;
+    let mut other = checks.first().ok_or("check")?.clone();
+    *other.get_mut("id").ok_or("id")? = serde_json::json!("11");
+    *other.get_mut("name").ok_or("name")? = serde_json::json!("lint");
+    checks.push(other);
+    let mut initial = red.clone();
+    for check in initial
+        .pointer_mut("/pull_requests/0/ci_runs")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("checks")?
+    {
+        *check.get_mut("status").ok_or("status")? = serde_json::json!("in_progress");
+        *check.get_mut("conclusion").ok_or("conclusion")? = serde_json::Value::Null;
+    }
+    let source = ChangingSource(std::cell::RefCell::new(serde_json::from_value(initial)?));
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let policies = RunPolicies {
+        planning: h.policy.clone(),
+        ..RunPolicies::default()
+    };
+    run_pass_with_planning(
+        &h.store,
+        now()?,
+        &Herdr,
+        &[&source],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    *source.0.borrow_mut() = serde_json::from_value(red)?;
+    let result = run_pass_with_planning(
+        &h.store,
+        Timestamp::parse("2026-12-15T14:02:00Z")?,
+        &Herdr,
+        &[&source],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(result.sent_decisions.len(), 1);
+    assert_eq!(result.pending_decisions.len(), 1);
+    assert_eq!(
+        dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, args)| args.get(1).is_some_and(|command| command == "prompt"))
+            .count(),
+        1
+    );
+    Ok(())
+}
