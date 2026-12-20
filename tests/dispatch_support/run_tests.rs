@@ -272,3 +272,82 @@ fn resolved_step_priority_orders_the_common_queue_and_caps_are_tightened() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn a_terminal_step_that_does_not_expect_a_pr_finishes_without_a_missing_pr_alert() -> TestResult {
+    let mut h = Harness::new(false)?;
+    let workflow = fs::read_to_string(h.root.join("workflows.toml"))?
+        .replace("next = {pr_opened = \"wait\"}", "");
+    fs::write(h.root.join("workflows.toml"), workflow)?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let lock = h.lock()?;
+    dispatcher.dispatch_planned(
+        &lock,
+        &mut h.state,
+        &h.batch,
+        &[h.candidate.clone()],
+        &h.policy,
+    )?;
+    dispatcher.commands.completion.set(Some(1));
+    "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    dispatcher.recover(&lock, &mut h.state, &now()?)?;
+    assert!(
+        !h.state
+            .decisions()
+            .iter()
+            .any(|decision| decision.kind().as_str() == "finished_without_pr")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_ci_failure_follows_the_documented_pr_opened_wait_transition() -> TestResult {
+    let mut h = Harness::new(true)?;
+    let workflow = fs::read_to_string(h.root.join("workflows.toml"))?
+        .replace(
+            "on = [\"ticket_ready\", \"ci_failed\", \"resume\"]",
+            "on = [\"ticket_ready\"]",
+        )
+        .replace(
+            "action = \"wait\"",
+            "action = \"wait\"\nnext = {ci_failed = \"start\"}",
+        );
+    let workflow = workflow.replace(
+        "[workflows.ticket.steps.wait]",
+        "[workflows.ticket.steps.wait]\nmax_visits = 3",
+    );
+    fs::write(h.root.join("workflows.toml"), workflow)?;
+    h.state.planning_mut().executions.insert(
+        WORK.to_owned(),
+        agent_supervisor::run::dispatch::Execution {
+            decision_id: "launch-1".to_owned(),
+            workflow: "ticket".to_owned(),
+            step: "start".to_owned(),
+            terminal_id: "term-1".to_owned(),
+            before_seq: 0,
+            before_completion: None,
+            submitted: true,
+            verified: true,
+            expects_pr: true,
+        },
+    );
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let lock = h.lock()?;
+    let result = dispatcher.dispatch_planned(
+        &lock,
+        &mut h.state,
+        &h.batch,
+        &[h.candidate.clone()],
+        &h.policy,
+    )?;
+    assert_eq!(result.0, WakeupOutcome::Sent);
+    Ok(())
+}

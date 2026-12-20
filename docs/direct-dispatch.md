@@ -29,7 +29,8 @@ The direct executor consumes managed GitHub ticket and PR decisions. Its trigger
 are `ticket_ready`, `ci_failed`, `resume`, `review_requested`, `ci_passed` and
 `blocked`. A previous step's `next` transition takes precedence over matching
 `on` entries. Otherwise the highest resolved priority wins, with workflow/step
-identity breaking ties. Resolved priorities feed the common queue and resolved
+identity breaking ties. A known PR also resolves the intervening `pr_opened`
+wait transition before a CI reaction. Resolved priorities feed the common queue and resolved
 caps tighten its limits. A missing matching step refuses execution. Conditions currently supported at the
 execution boundary are `assigned`, `structured` and `open`; unsupported or unmet
 conditions refuse execution. Step visit limits are durable. Repository overrides
@@ -52,7 +53,8 @@ activity or a new completion counter. A disconnected or stalled submission stays
 reserved; recovery observes the existing session and never repeats that prompt.
 An interruption before submission releases the reservation for a new session
 search. Finished work releases compute capacity. A completed ticket step without
-its expected PR creates a `finished_without_pr` decision; incomplete forge data
+its expected PR (declared by a `pr_opened` transition) creates a
+`finished_without_pr` decision; incomplete forge data
 defers that conclusion.
 
 For red CI, both the check's `head_sha` and the live PR head must match the

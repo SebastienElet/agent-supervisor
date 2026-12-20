@@ -132,6 +132,7 @@ fn select(
         resolved,
         state.planning().executions.get(&candidate.work_id),
         event,
+        super::ci::pull_request(batch, state).is_some(),
     )?;
     for condition in step.when.iter().flatten() {
         let allowed = match condition.as_str() {
@@ -285,7 +286,7 @@ pub(super) fn silence_waits(
             .map_err(|failure| error(failure.to_string()))?;
         let work = super::super::planning::pr_work_id(&pr.to_string(), state);
         let previous = state.planning().executions.get(&work);
-        let waits = matching_step(&resolved, previous, "ci_passed")
+        let waits = matching_step(&resolved, previous, "ci_passed", true)
             .is_ok_and(|(_, _, step)| matches!(step.action, Some(Action::Wait | Action::Human)));
         if waits {
             state
@@ -338,14 +339,25 @@ fn matching_step<'a>(
     resolved: &'a crate::config::ResolvedWorkflowConfig,
     previous: Option<&super::Execution>,
     event: &str,
+    has_pr: bool,
 ) -> Result<(&'a String, &'a String, &'a Step), RunError> {
     let transition = previous.and_then(|previous| {
-        resolved
-            .workflows
-            .get(&previous.workflow)
-            .and_then(|workflow| workflow.steps.get(&previous.step))
-            .and_then(|step| step.next.get(event))
-            .map(|target| (&previous.workflow, target))
+        let workflow = resolved.workflows.get(&previous.workflow)?;
+        let step = workflow.steps.get(&previous.step)?;
+        let target = step.next.get(event).or_else(|| {
+            if !has_pr {
+                return None;
+            }
+            let waiting = step
+                .next
+                .get("pr_opened")
+                .and_then(|target| workflow.steps.get(target))?;
+            if waiting.action != Some(Action::Wait) {
+                return None;
+            }
+            waiting.next.get(event)
+        })?;
+        Some((&previous.workflow, target))
     });
     let mut matches: Vec<_> = resolved
         .workflows

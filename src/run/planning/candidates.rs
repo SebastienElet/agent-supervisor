@@ -177,6 +177,8 @@ fn inherit_ticket_metadata(candidate: &mut Candidate, state: &MachineState, herd
         {
             let metadata = ticket.scheduling();
             candidate.priority = metadata.priority;
+            candidate.author.clone_from(&metadata.author);
+            candidate.assignees.clone_from(&metadata.assignees);
             candidate.labels.clone_from(&metadata.labels);
             candidate.dependencies.clone_from(&metadata.dependencies);
             candidate.metadata_complete = metadata.complete;

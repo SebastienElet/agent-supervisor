@@ -90,8 +90,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             before_completion: None,
             submitted: false,
             verified: false,
-            expects_pr: candidate.is_ticket_start()
-                || launch.definition.next.contains_key("pr_opened"),
+            expects_pr: launch.definition.next.contains_key("pr_opened"),
         };
         state
             .planning_mut()

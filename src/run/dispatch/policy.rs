@@ -36,6 +36,16 @@ impl DispatchConfig {
                     *priority = (*priority).max(step.priority.unwrap_or(0));
                 }
             }
+            for workflow in resolved.workflows.values() {
+                for step in workflow.steps.values() {
+                    for (event, target) in &step.next {
+                        if let Some(destination) = workflow.steps.get(target) {
+                            let priority = priorities.entry(event.clone()).or_insert(i64::MIN);
+                            *priority = (*priority).max(destination.priority.unwrap_or(0));
+                        }
+                    }
+                }
+            }
             policy
                 .workflow_priorities
                 .insert(repository.clone(), priorities);
