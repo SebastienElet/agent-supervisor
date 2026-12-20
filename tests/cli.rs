@@ -1,7 +1,7 @@
 use std::{error::Error, process::Command};
 
 #[test]
-fn help_lists_the_three_commands() -> Result<(), Box<dyn Error>> {
+fn help_lists_the_supervisor_commands() -> Result<(), Box<dyn Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .arg("--help")
         .output()?;
@@ -9,7 +9,7 @@ fn help_lists_the_three_commands() -> Result<(), Box<dyn Error>> {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let help = String::from_utf8(output.stdout)?;
-    for command in ["route", "digest", "run"] {
+    for command in ["route", "digest", "run", "validate"] {
         assert!(
             help.lines()
                 .any(|line| line.split_whitespace().next() == Some(command)),

@@ -1,0 +1,147 @@
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+use crate::plan::CapacityCaps;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Forge {
+    Github,
+    Bitbucket,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Publish,
+    Approve,
+    Merge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Agent,
+    Wait,
+    Human,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CapOverrides {
+    pub active_agents: Option<usize>,
+    pub open_tasks: Option<usize>,
+    pub active_per_repo: Option<usize>,
+    pub new_starts_per_pass: Option<usize>,
+}
+
+impl CapOverrides {
+    pub(super) const fn apply(&self, caps: &mut CapacityCaps) {
+        if let Some(value) = self.active_agents {
+            caps.active_agents = value;
+        }
+        if let Some(value) = self.open_tasks {
+            caps.open_tasks = value;
+        }
+        if let Some(value) = self.active_per_repo {
+            caps.active_per_repo = value;
+        }
+        if let Some(value) = self.new_starts_per_pass {
+            caps.new_starts_per_pass = value;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Step {
+    pub on: Option<Vec<String>>,
+    pub when: Option<Vec<String>>,
+    pub priority: Option<i64>,
+    pub action: Option<Action>,
+    pub prompt: Option<String>,
+    pub skills: Option<Vec<String>>,
+    pub next: BTreeMap<String, String>,
+    pub max_visits: Option<u32>,
+    pub variables: Option<Vec<String>>,
+    pub required_variables: Option<Vec<String>>,
+}
+
+impl Step {
+    pub(super) fn apply(&mut self, patch: &Self) {
+        macro_rules! replace {
+            ($($field:ident),+) => { $(
+                if patch.$field.is_some() {
+                    self.$field.clone_from(&patch.$field);
+                }
+            )+ };
+        }
+        replace!(
+            on,
+            when,
+            priority,
+            action,
+            prompt,
+            skills,
+            max_visits,
+            variables,
+            required_variables
+        );
+        self.next.extend(patch.next.clone());
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Workflow {
+    pub steps: BTreeMap<String, Step>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Settings {
+    pub caps: CapOverrides,
+    pub workflows: Option<Vec<String>>,
+    pub permissions: Option<Vec<Permission>>,
+    pub steps: BTreeMap<String, BTreeMap<String, Step>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Global {
+    pub caps: CapacityCaps,
+    pub prohibited: Vec<Permission>,
+    pub defaults: Settings,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rule {
+    pub context: String,
+    pub forge: Forge,
+    pub repo: String,
+    pub bot: Option<String>,
+    #[serde(default)]
+    pub config: Settings,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Document {
+    pub version: u32,
+    #[serde(default)]
+    pub global: Global,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    pub workflows: BTreeMap<String, Workflow>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedWorkflowConfig {
+    pub caps: CapacityCaps,
+    pub workflows: BTreeMap<String, Workflow>,
+    pub permissions: Vec<Permission>,
+}

@@ -31,6 +31,8 @@ enum SupervisorCommand {
     Status(StatusArgs),
     #[command(about = "Inspect and control the supervisor in a live terminal UI")]
     Top(TopArgs),
+    #[command(about = "Validate trusted TOML workflows, prompts and repository rules")]
+    Validate(agent_supervisor::config::ValidateArgs),
 }
 
 fn main() -> ExitCode {
@@ -41,5 +43,6 @@ fn main() -> ExitCode {
         SupervisorCommand::Run(args) => run_supervisor_cli(&args),
         SupervisorCommand::Status(args) => run_status(&args),
         SupervisorCommand::Top(args) => run_top(&args),
+        SupervisorCommand::Validate(args) => agent_supervisor::config::run_validate(&args),
     }
 }
