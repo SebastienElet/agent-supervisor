@@ -33,12 +33,16 @@ fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
     Ok(Candidate {
         id: id.into(),
         work_id: format!("acme-corp/service#{id}"),
-        repository: RepositoryId::parse("acme-corp/service")?,
+        repository: Some(RepositoryId::parse("acme-corp/service")?),
+        human_request: None,
+        trigger: agent_supervisor::plan::StepTrigger::Automatic,
+        readiness: agent_supervisor::plan::Readiness::Ready,
+        step_score: None,
         kind: CandidateKind::Issue,
         issue: true,
         resume_authorized: false,
         priority: Priority::P2,
-        created_at: now()?,
+        queued_at: now()?,
         author: Some("acme-user".into()),
         assignees: vec![],
         labels: vec![],
@@ -108,10 +112,10 @@ fn policies_fail_closed_and_assignment_changes_take_effect() -> Result<(), Box<d
 #[test]
 fn busy_repository_does_not_hide_the_next_candidate() -> Result<(), Box<dyn Error>> {
     let mut snapshot = snapshot(vec![candidate("1")?, candidate("2")?]);
-    snapshot.candidates[1].repository = RepositoryId::parse("acme-corp/web")?;
+    snapshot.candidates[1].repository = Some(RepositoryId::parse("acme-corp/web")?);
     let mut policy = policy()?;
     policy.repositories.insert(
-        snapshot.candidates[1].repository.clone(),
+        snapshot.candidates[1].repository.clone().ok_or("repo")?,
         policy.repositories.values().next().ok_or("rule")?.clone(),
     );
     snapshot.workload.push(Workload {
@@ -296,7 +300,7 @@ fn rank_is_p0_then_ci_then_resume_then_new_priority_and_age() -> Result<(), Box<
     items[3].kind = CandidateKind::Resume;
     items[4].kind = CandidateKind::CiFix;
     items[5].priority = Priority::P0;
-    items[6].created_at = Timestamp::parse("2026-12-14T14:00:00Z")?;
+    items[6].queued_at = Timestamp::parse("2026-12-14T14:00:00Z")?;
     let mut snapshot = snapshot(items);
     let result = plan(&snapshot, &policy, &PlanState::default(), &now()?)?;
     assert_eq!(
@@ -401,9 +405,9 @@ fn capacity_counts_reservations_manual_agents_and_existing_tasks() -> Result<(),
         Reason::Selected
     );
     snapshot.candidates[0].kind = CandidateKind::Cleanup;
-    snapshot.candidates[1].repository = RepositoryId::parse("acme-corp/web")?;
+    snapshot.candidates[1].repository = Some(RepositoryId::parse("acme-corp/web")?);
     policy.repositories.insert(
-        snapshot.candidates[1].repository.clone(),
+        snapshot.candidates[1].repository.clone().ok_or("repo")?,
         RepositoryRule {
             policy: RepositoryPolicy::Trusted,
             user: Some("acme-user".into()),
@@ -475,7 +479,9 @@ fn durable_controls_and_duplicate_inputs_have_explicit_results() -> Result<(), B
     let item = candidate("1")?;
     let snapshot = snapshot(vec![item.clone()]);
     let mut state = PlanState::default();
-    state.paused_repositories.insert(item.repository.clone());
+    state
+        .paused_repositories
+        .insert(item.repository.clone().ok_or("repo")?);
     assert_eq!(
         plan(&snapshot, &policy()?, &state, &now()?)?.items[0].reason,
         Reason::Paused

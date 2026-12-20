@@ -562,3 +562,6 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
     );
     Ok(())
 }
+
+#[path = "plan_run/queue.rs"]
+mod queue;
