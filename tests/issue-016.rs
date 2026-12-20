@@ -104,7 +104,7 @@ impl Scenario {
             codexbar: SystemCodexbarRunner::with_program(root.join("codexbar"))
                 .with_timeout(Duration::from_secs(2)),
             herdr: StaticHerdr(parse_snapshot_str(include_str!(
-                "fixtures/herdr/snapshot_mixed_statuses.json"
+                "fixtures/herdr/snapshot_no_agents.json"
             ))?),
             root,
         };

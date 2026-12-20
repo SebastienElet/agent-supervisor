@@ -57,6 +57,11 @@ pub fn reconcile_unacknowledged_sent(
         .decisions()
         .iter()
         .filter(|decision| decision.status() == DecisionStatus::Sent)
+        .filter(|decision| {
+            !state.planning().executions.values().any(|execution| {
+                execution.submitted && execution.decision_id == decision.id().as_str()
+            })
+        })
         .map(|decision| decision.id().clone())
         .collect();
 

@@ -140,6 +140,34 @@ pub enum WakeupOutcome {
 }
 
 pub trait WakeupDispatcher {
+    /// Recovers durable launch intents without resubmitting uncertain prompts.
+    ///
+    /// # Errors
+    /// Returns observation or persistence failures.
+    fn recover(
+        &self,
+        _lock: &crate::store::RunLock,
+        _state: &mut crate::store::MachineState,
+        _now: &Timestamp,
+    ) -> Result<(), RunError> {
+        Ok(())
+    }
+
+    /// Dispatches a reserved step through the selected delivery boundary.
+    ///
+    /// # Errors
+    /// Returns delivery, start verification or persistence failures.
+    fn dispatch_planned(
+        &self,
+        _lock: &crate::store::RunLock,
+        _state: &mut crate::store::MachineState,
+        batch: &WakeupBatch,
+        _selected: &[crate::plan::Candidate],
+        _policy: &crate::plan::PlanPolicy,
+    ) -> Result<(WakeupOutcome, Option<crate::webhook::WebhookDelivery>), RunError> {
+        self.dispatch_with_receipt(batch)
+    }
+
     /// Dispatches a grouped wake-up carrying all justified `pending` decisions.
     ///
     /// # Errors

@@ -1,0 +1,342 @@
+mod ci;
+mod command;
+mod herdr;
+mod model;
+mod notifications;
+mod policy;
+pub(super) use notifications::{is_notification, notify};
+mod recovery;
+mod workflow;
+
+pub use ci::{FailureClass, classify_failure};
+pub use command::{DispatchCommand, SystemDispatchCommand};
+pub use model::{DispatchConfig, Execution, Session};
+
+use crate::{
+    config::Action,
+    plan::{Candidate, CandidateKind, RepositoryPolicy},
+    run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome},
+    store::{MachineState, RunLock},
+};
+use command::args;
+
+pub struct WorkflowDispatcher<C> {
+    pub config: DispatchConfig,
+    pub commands: C,
+    pub notifications: Box<dyn WakeupDispatcher>,
+}
+
+fn error(message: impl Into<String>) -> RunError {
+    RunError::WakeupDispatch {
+        message: message.into(),
+    }
+}
+
+impl<C: DispatchCommand> WorkflowDispatcher<C> {
+    fn launch(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        batch: &WakeupBatch,
+        candidate: &Candidate,
+    ) -> Result<WakeupOutcome, RunError> {
+        let repo = candidate
+            .repository
+            .as_ref()
+            .ok_or_else(|| error("missing repository"))?;
+        let cwd = self
+            .config
+            .repositories
+            .get(repo)
+            .ok_or_else(|| error("repository has no trusted checkout"))?;
+        if !cwd.is_absolute() {
+            return Err(error("trusted checkout path must be absolute"));
+        }
+        let launch = workflow::resolve(&self.config, &self.commands, batch, candidate, state)?;
+        if launch.definition.action != Some(Action::Agent) {
+            if launch.definition.action == Some(Action::Human) {
+                recovery::alert(
+                    state,
+                    &batch.decisions,
+                    "workflow_human",
+                    "Workflow requires human intervention",
+                    &batch.evaluated_at,
+                )?;
+            }
+            return Ok(WakeupOutcome::Skipped);
+        }
+        let ci = match self.ci_gate(batch, candidate, state)? {
+            ci::CiGate::Skip => return Ok(WakeupOutcome::Skipped),
+            ci::CiGate::Launch(ci) => ci,
+        };
+        if !herdr::repository_matches(&self.commands, &cwd.to_string_lossy(), repo.as_str())? {
+            return Err(error(
+                "trusted checkout origin does not match the candidate repository",
+            ));
+        }
+        let snapshot = herdr::snapshot(&self.commands)?;
+        let existing = herdr::find(&self.commands, &snapshot, candidate, &launch.branch)?;
+        if existing.as_ref().is_some_and(|session| {
+            matches!(session.status.as_str(), "working" | "blocked" | "unknown")
+        }) {
+            return Ok(WakeupOutcome::Skipped);
+        }
+        let execution = Execution {
+            decision_id: candidate.id.clone(),
+            workflow: launch.workflow,
+            step: launch.step,
+            terminal_id: String::new(),
+            before_seq: 0,
+            before_completion: None,
+            submitted: false,
+            verified: false,
+            expects_pr: candidate.is_ticket_start()
+                || launch.definition.next.contains_key("pr_opened"),
+        };
+        state
+            .planning_mut()
+            .executions
+            .insert(candidate.work_id.clone(), execution);
+        lock.save_state(state).map_err(RunError::Store)?;
+        let base = ci::pull_request(batch, state).map(|pr| pr.head_sha().as_str());
+        let session =
+            self.prepare_session(candidate, batch, &launch.branch, existing, cwd, base)?;
+        ci::verify_head(&self.commands, batch, state)?;
+        self.submit(lock, state, candidate, &session, &launch.prompt, ci)
+    }
+
+    fn prepare_session(
+        &self,
+        candidate: &Candidate,
+        batch: &WakeupBatch,
+        branch: &str,
+        existing: Option<Session>,
+        cwd: &std::path::Path,
+        base: Option<&str>,
+    ) -> Result<Session, RunError> {
+        let session = if let Some(session) = existing {
+            session
+        } else {
+            let mut creation = args(&[
+                "worktree",
+                "create",
+                "--cwd",
+                &cwd.to_string_lossy(),
+                "--branch",
+                branch,
+                "--label",
+                &format!("supervisor:{}", candidate.work_id),
+                "--no-focus",
+            ]);
+            if let Some(base) = base {
+                creation.extend(args(&["--base", base]));
+            }
+            self.commands.run("herdr", &creation)?;
+            herdr::find(
+                &self.commands,
+                &herdr::snapshot(&self.commands)?,
+                candidate,
+                branch,
+            )?
+            .ok_or_else(|| error("created worktree has no observable session"))?
+        };
+        let kind = match batch.route.agent {
+            crate::route::Agent::Codex => "codex",
+            crate::route::Agent::Agy => "agy",
+            crate::route::Agent::Grok => "cursor",
+            crate::route::Agent::None => return Err(error("no eligible agent")),
+        };
+        if session.agent.as_deref().is_some_and(|agent| agent != kind) {
+            return Err(error(
+                "existing session uses a different agent; quota must be verified for that agent",
+            ));
+        }
+        if session.agent.is_none() {
+            self.commands.run(
+                "herdr",
+                &args(&[
+                    "agent",
+                    "start",
+                    &format!("work-bot-{}", candidate.id),
+                    "--kind",
+                    kind,
+                    "--pane",
+                    &session.pane_id,
+                    "--timeout",
+                    "10000",
+                ]),
+            )?;
+        }
+        let session = herdr::session(&herdr::snapshot(&self.commands)?, &session.terminal_id)
+            .ok_or_else(|| error("agent start has no observable session"))?;
+        if !matches!(session.status.as_str(), "idle" | "done") {
+            return Err(error("session is not ready for a controlled prompt"));
+        }
+        Ok(session)
+    }
+
+    fn submit(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        candidate: &Candidate,
+        session: &Session,
+        prompt: &str,
+        ci: Option<(String, String)>,
+    ) -> Result<WakeupOutcome, RunError> {
+        let execution = state
+            .planning_mut()
+            .executions
+            .get_mut(&candidate.work_id)
+            .ok_or_else(|| error("missing launch intent"))?;
+        execution.terminal_id.clone_from(&session.terminal_id);
+        execution.before_seq = session.state_change_seq;
+        execution.before_completion = session.completion_seq;
+        execution.submitted = true;
+        if let Some((pr, fingerprint)) = ci {
+            state.planning_mut().ci_failures.insert(fingerprint);
+            let attempts = state.planning_mut().ci_attempts.entry(pr).or_default();
+            *attempts = attempts.saturating_add(1);
+        }
+        let execution = state
+            .planning()
+            .executions
+            .get(&candidate.work_id)
+            .ok_or_else(|| error("missing execution"))?;
+        let visit = format!(
+            "{}:{}:{}",
+            candidate.work_id, execution.workflow, execution.step
+        );
+        let visits = state.planning_mut().step_visits.entry(visit).or_default();
+        *visits = visits.saturating_add(1);
+        lock.save_state(state).map_err(RunError::Store)?;
+        self.commands.run(
+            "herdr",
+            &args(&[
+                "agent",
+                "prompt",
+                &session.terminal_id,
+                prompt,
+                "--wait",
+                "--until",
+                "working",
+                "--until",
+                "blocked",
+                "--timeout",
+                "10000",
+            ]),
+        )?;
+        let execution = state
+            .planning_mut()
+            .executions
+            .get_mut(&candidate.work_id)
+            .ok_or_else(|| error("missing execution"))?;
+        let observed = herdr::session(&herdr::snapshot(&self.commands)?, &session.terminal_id);
+        if !observed.is_some_and(|session| session.started(execution)) {
+            return Err(error(
+                "prompt accepted without an effective agent start; reservation remains starting",
+            ));
+        }
+        execution.verified = true;
+        Ok(WakeupOutcome::Sent)
+    }
+    fn ci_gate(
+        &self,
+        batch: &WakeupBatch,
+        candidate: &Candidate,
+        state: &mut MachineState,
+    ) -> Result<ci::CiGate, RunError> {
+        if candidate.kind == CandidateKind::CiFix {
+            let (pr, fingerprint, class) = ci::inspect(&self.commands, batch, state)?;
+            if state.planning().ci_failures.contains(&fingerprint) {
+                return Ok(ci::CiGate::Skip);
+            }
+            let attempts = state.planning().ci_attempts.get(&pr).copied().unwrap_or(0);
+            let message = match class {
+                FailureClass::Infrastructure => Some(
+                    "External outage or transient infrastructure failure; no code fix launched",
+                ),
+                FailureClass::Unknown => {
+                    Some("CI failure cause is unknown; human diagnosis required")
+                }
+                FailureClass::Code if attempts >= 2 => {
+                    Some("Two CI fix attempts exhausted; human intervention required")
+                }
+                FailureClass::Code => None,
+            };
+            if let Some(message) = message {
+                recovery::alert(
+                    state,
+                    &batch.decisions,
+                    "ci_intervention",
+                    message,
+                    &batch.evaluated_at,
+                )?;
+                state.planning_mut().ci_failures.insert(fingerprint);
+                for decision in &batch.decisions {
+                    if state
+                        .active_decision(decision.id())
+                        .is_some_and(|decision| {
+                            decision.status() == crate::store::DecisionStatus::Pending
+                        })
+                    {
+                        state
+                            .mark_decision_obsolete(
+                                decision.id(),
+                                batch.evaluated_at.clone(),
+                                crate::state::NonEmptyText::parse(message)
+                                    .map_err(RunError::Validation)?,
+                            )
+                            .map_err(RunError::Store)?;
+                    }
+                }
+                return Ok(ci::CiGate::Skip);
+            }
+            Ok(ci::CiGate::Launch(Some((pr, fingerprint))))
+        } else {
+            Ok(ci::CiGate::Launch(None))
+        }
+    }
+}
+
+impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
+    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+        self.notifications.dispatch(batch)
+    }
+
+    fn recover(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        now: &crate::state::Timestamp,
+    ) -> Result<(), RunError> {
+        workflow::silence_waits(&self.config, state, now)?;
+        recovery::recover(&self.commands, lock, state, now)
+    }
+
+    fn dispatch_planned(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        batch: &WakeupBatch,
+        selected: &[Candidate],
+        policy: &crate::plan::PlanPolicy,
+    ) -> Result<(WakeupOutcome, Option<crate::webhook::WebhookDelivery>), RunError> {
+        let [candidate] = selected else {
+            return Err(error("direct dispatch requires one selected step"));
+        };
+        if candidate
+            .repository
+            .as_ref()
+            .and_then(|repo| policy.repositories.get(repo))
+            .is_none_or(|rule| rule.policy == RepositoryPolicy::Observe)
+        {
+            return Ok((WakeupOutcome::Skipped, None));
+        }
+        if super::planning::quota(&batch.route).is_none_or(|usage| !(0.0..85.0).contains(&usage)) {
+            return Ok((WakeupOutcome::Skipped, None));
+        }
+        self.launch(lock, state, batch, candidate)
+            .map(|outcome| (outcome, None))
+    }
+}

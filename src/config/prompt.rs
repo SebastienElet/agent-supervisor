@@ -70,7 +70,7 @@ pub fn render_prompt(
     })
 }
 
-fn render(
+pub(super) fn render(
     config: &WorkflowConfig,
     request: PromptRequest<'_>,
     values: &BTreeMap<String, String>,

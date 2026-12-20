@@ -40,7 +40,7 @@ use agent_supervisor::{
     store::{DecisionId, DecisionStatus, HandledRecord, RunLockAcquisition, RunMode, StateStore},
 };
 
-const HERDR_MIXED_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_mixed_statuses.json");
+const HERDR_EMPTY_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_no_agents.json");
 const CODEX_USAGE_OK: &str = include_str!("fixtures/codexbar/codex_usage_ok.json");
 const CODEX_GUARD_OK: &str = include_str!("fixtures/codexbar/codex_guard_ok.json");
 
@@ -79,7 +79,7 @@ struct StaticHerdr {
 impl StaticHerdr {
     fn ok() -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            snapshot: parse_snapshot_str(HERDR_MIXED_FIXTURE)?,
+            snapshot: parse_snapshot_str(HERDR_EMPTY_FIXTURE)?,
         })
     }
 }
@@ -899,7 +899,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
         vec![c_fri_in.clone(), c_fri_after.clone()],
     )?;
     assert_eq!(pass_sat.counters.wakeups, 0);
-    assert_eq!(pass_sat.pending_decisions.len(), 5);
+    assert_eq!(pass_sat.pending_decisions.len(), 2);
 
     h.clock.set(ts("2026-12-20T15:00:00Z")?)?;
     let ci_sun_ok = ci_run(

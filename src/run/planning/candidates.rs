@@ -52,6 +52,9 @@ pub(super) fn decision_candidate(
     state: &MachineState,
     herdr: &HerdrSnapshot,
 ) -> Option<Candidate> {
+    if crate::run::dispatch::is_notification(decision) {
+        return None;
+    }
     let event = decision.event_ids().first()?;
     let mut candidate = match event {
         EventId::Ticket {
@@ -132,6 +135,15 @@ pub(super) fn decision_candidate(
         }
     } else if decision.kind().as_str() == crate::run::KIND_CI_FAILURE {
         candidate.kind = CandidateKind::CiFix;
+        candidate.active_session = herdr.agents().iter().any(|agent| {
+            agent
+                .issue_key()
+                .is_some_and(|key| key.as_str() == candidate.work_id)
+                && matches!(
+                    agent.status(),
+                    AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown
+                )
+        });
     } else if decision.kind().as_str() != crate::run::evaluate::KIND_ISSUE_START
         && decision.kind().as_str() != crate::run::KIND_TICKET_UPDATE
     {
@@ -140,7 +152,7 @@ pub(super) fn decision_candidate(
     Some(candidate)
 }
 
-pub(super) fn pr_work_id(key: &str, state: &MachineState) -> String {
+pub(in crate::run) fn pr_work_id(key: &str, state: &MachineState) -> String {
     state
         .adapters()
         .values()
