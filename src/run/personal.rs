@@ -14,6 +14,7 @@ pub(super) fn enqueue_open_issues(
     degraded: &BTreeMap<AdapterId, DegradedScopes>,
     now: &Timestamp,
     sessions: &[crate::state::TicketKey],
+    policy: &crate::plan::PlanPolicy,
 ) -> Result<Vec<DecisionId>, RunError> {
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
     let claims = ClaimStore::new(paths.clone());
@@ -30,6 +31,14 @@ pub(super) fn enqueue_open_issues(
         .cloned()
         .collect();
     for ticket in tickets {
+        let Some(candidate) =
+            super::planning::issue_candidate(&ticket, format!("issue:{}", ticket.key()), sessions)
+        else {
+            continue;
+        };
+        if crate::plan::eligibility(&candidate, policy).is_some() {
+            continue;
+        }
         if sessions.contains(ticket.key()) {
             continue;
         }
@@ -78,7 +87,7 @@ pub(super) fn enqueue_open_issues(
         let id =
             DecisionId::parse(format!("{base_id}-{}", related.len())).map_err(RunError::Store)?;
         let reason = NonEmptyText::parse(format!(
-            "Open personal issue {}; no open pull request or active supervisor session",
+            "Eligible issue {}; no open pull request or active supervisor session",
             ticket.key()
         ))
         .map_err(RunError::Validation)?;

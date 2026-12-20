@@ -1,3 +1,10 @@
+#[path = "support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "integration suites use different scheduling entry points"
+)]
+mod scheduling;
+use scheduling::run_pass;
 use std::{
     collections::HashMap,
     env,
@@ -22,7 +29,7 @@ use agent_supervisor::{
         AdapterSource, DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, KIND_CI_FAILURE,
         KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT, KIND_PR_TASK,
         KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_UPDATE, RunError, RunReport, RunStatus,
-        WakeupBatch, WakeupDispatcher, WakeupOutcome, run_pass,
+        WakeupBatch, WakeupDispatcher, WakeupOutcome,
     },
     state::{
         ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
@@ -422,6 +429,12 @@ fn task(id: &str, state: TaskState, at: &str) -> Result<PullRequestTask, Box<dyn
 
 fn ticket(id: &str, state: &str, at: &str) -> Result<Ticket, Box<dyn Error>> {
     Ok(Ticket::new(TicketInput {
+        scheduling: agent_supervisor::plan::SchedulingMetadata {
+            author: Some("acme-user".into()),
+            structured: true,
+            complete: true,
+            ..Default::default()
+        },
         has_open_pull_request: false,
         tracker: Tracker::GithubIssues,
         id: ExternalId::parse(id)?,
@@ -1481,7 +1494,7 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
     let report2: RunReport = serde_json::from_slice(&pass2_out.stdout)?;
     assert_eq!(report2.status, RunStatus::Evaluated);
     assert_eq!(report2.counters.events_detected, 1);
-    assert_eq!(report2.counters.decisions_needed, 4);
+    assert_eq!(report2.counters.decisions_needed, 1);
     assert_eq!(report2.counters.wakeups, 0);
     assert!(!state_root.join("state.json").exists());
 
@@ -1507,7 +1520,7 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
     let live_state = StateStore::new(&state_root, RunMode::Live)
         .load_state()?
         .ok_or("expected live state.json")?;
-    assert_eq!(live_state.decisions().len(), 3);
+    assert!(live_state.decisions().is_empty());
     assert!(live_state.history().is_empty());
     for line in fs::read_to_string(&herdr_log)?.lines() {
         assert_eq!(line.trim(), "api snapshot");
@@ -1543,7 +1556,10 @@ fn multiple_sources_observe_work_and_dispatch_only_personal_decisions() -> Resul
         stderr: String::new(),
     }));
     let dispatcher = RecordingDispatcher::accepting();
-    let policies = RunPolicies::default();
+    let policies = RunPolicies {
+        planning: scheduling::policy(),
+        ..RunPolicies::default()
+    };
     let at = "2026-12-15T14:00:00Z";
     let github = StubAdapter::ok(adapter_result(at, Vec::new(), Vec::new(), Vec::new())?);
     let linear = StubAdapter::ok(linear_run_result(at, Vec::new())?);
@@ -1623,6 +1639,12 @@ fn multiple_sources_observe_work_and_dispatch_only_personal_decisions() -> Resul
 
 fn linear_run_ticket(at: &str) -> Result<Ticket, Box<dyn Error>> {
     Ok(Ticket::new(TicketInput {
+        scheduling: agent_supervisor::plan::SchedulingMetadata {
+            author: Some("acme-user".into()),
+            structured: true,
+            complete: true,
+            ..Default::default()
+        },
         has_open_pull_request: false,
         tracker: Tracker::Linear,
         id: ExternalId::parse("linear-42")?,
@@ -1655,6 +1677,12 @@ fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twic
     let at = "2026-12-15T14:00:00Z";
     let make_ticket = |id: &str, linked: bool| -> Result<Ticket, Box<dyn Error>> {
         Ok(Ticket::new(TicketInput {
+            scheduling: agent_supervisor::plan::SchedulingMetadata {
+                author: Some("acme-user".into()),
+                structured: true,
+                complete: true,
+                ..Default::default()
+            },
             tracker: Tracker::GithubIssues,
             id: ExternalId::parse(id)?,
             key: TicketKey::parse(format!("acme-corp/service#{id}"))?,
@@ -1822,6 +1850,12 @@ fn an_existing_personal_issue_session_defers_launch_until_the_session_ends()
         "2026-12-15T14:00:00Z",
         Vec::new(),
         vec![Ticket::new(TicketInput {
+            scheduling: agent_supervisor::plan::SchedulingMetadata {
+                author: Some("acme-user".into()),
+                structured: true,
+                complete: true,
+                ..Default::default()
+            },
             tracker: Tracker::GithubIssues,
             id: ExternalId::parse("11")?,
             key: TicketKey::parse("acme-corp/service#11")?,

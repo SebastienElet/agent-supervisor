@@ -1,3 +1,11 @@
+#[path = "support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "integration suites use different scheduling entry points"
+)]
+mod scheduling;
+use scheduling::{run_pass, run_pass_with_policy};
+
 use std::{
     collections::HashMap,
     env,
@@ -21,7 +29,7 @@ use agent_supervisor::{
         KIND_DECLARED_BLOCKED, KIND_PR_COMMENT, RunError, RunReport, UtcOffset, WakeupBatch,
         WakeupBlockReason, WakeupDeferral, WakeupDispatcher, WakeupGate, WakeupOutcome,
         WakeupPolicy, WindowTimezone, evaluate_state_wakeup_gate, evaluate_wakeup_gate,
-        extract_wakeup_timestamps, is_within_weekday_window, run_pass, run_pass_with_policy,
+        extract_wakeup_timestamps, is_within_weekday_window,
     },
     state::{
         ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
@@ -202,12 +210,10 @@ impl WakeupDispatcher for RecordingDispatcher {
         if let Ok(mut guard) = self.batches.lock() {
             guard.push(batch.clone());
         }
-        match &self.outcome {
-            Ok(outcome) => Ok(*outcome),
-            Err(message) => Err(RunError::WakeupDispatch {
-                message: message.clone(),
-            }),
-        }
+        self.outcome
+            .as_ref()
+            .map(|outcome| *outcome)
+            .map_err(|_| RunError::WebhookRejected { status_code: 503 })
     }
 }
 
@@ -922,7 +928,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
     assert_eq!(t_mon_open, ts("2026-12-21T08:00:00Z")?);
     let pass_mon_open = h.poll_pr(vec![ci_sat_fail, ci_sun_ok], vec![c_fri_in, c_fri_after])?;
     assert_eq!(pass_mon_open.counters.wakeups, 1);
-    assert_eq!(pass_mon_open.sent_decisions.len(), 6);
+    assert_eq!(pass_mon_open.sent_decisions.len(), 3);
 
     assert_eq!(
         h.dispatcher.batches().len(),
@@ -942,7 +948,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
             .iter()
             .filter(|kind| **kind == KIND_DECLARED_BLOCKED)
             .count(),
-        4
+        1
     );
     assert!(!monday_kinds.contains(&KIND_CI_FAILURE));
     Ok(())

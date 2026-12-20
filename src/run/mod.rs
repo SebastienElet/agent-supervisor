@@ -4,6 +4,7 @@ mod debounce;
 mod decision_id;
 mod evaluate;
 mod personal;
+mod planning;
 mod ports;
 mod sources;
 
@@ -189,6 +190,8 @@ pub struct RunCounters {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunReport {
+    #[serde(default)]
+    pub plan: Option<crate::plan::Plan>,
     pub mode: RunMode,
     pub status: RunStatus,
     pub evaluated_at: Timestamp,
@@ -255,6 +258,7 @@ pub fn run_pass(
             policy: &policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
+            planning: &crate::plan::PlanPolicy::default(),
         },
     )
 }
@@ -288,6 +292,7 @@ pub fn run_pass_with_policy(
             policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
+            planning: &crate::plan::PlanPolicy::default(),
         },
     )
 }
@@ -319,12 +324,14 @@ pub fn run_pass_with_blocked_config(
             policy: &policy,
             blocked_config,
             budget_policy: None,
+            planning: &crate::plan::PlanPolicy::default(),
         },
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RunPolicies {
+    pub planning: crate::plan::PlanPolicy,
     pub wakeup: WakeupPolicy,
     pub budget: BudgetPolicy,
     pub blocked: BlockedConfig,
@@ -357,6 +364,7 @@ pub fn run_pass_with_budget(
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
+            planning: &policies.planning,
         },
     )
 }
@@ -386,12 +394,44 @@ pub fn run_pass_with_sources(
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
+            planning: &policies.planning,
+        },
+    )
+}
+
+/// Runs configured sources through the planner without the optional Grok Bot budget gate.
+///
+/// # Errors
+/// Returns a run error on invalid inputs, collection, planning, persistence or delivery failure.
+pub fn run_pass_with_planning(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    policies: &RunPolicies,
+) -> Result<RunReport, RunError> {
+    execute_run_pass(
+        store,
+        now,
+        herdr,
+        adapters,
+        codexbar,
+        dispatcher,
+        RunPassOptions {
+            cleanup: None,
+            policy: &policies.wakeup,
+            blocked_config: policies.blocked,
+            budget_policy: None,
+            planning: &policies.planning,
         },
     )
 }
 
 #[derive(Clone, Copy)]
 struct RunPassOptions<'a> {
+    planning: &'a crate::plan::PlanPolicy,
     cleanup: Option<&'a crate::cleanup::CleanupConfig>,
     policy: &'a WakeupPolicy,
     blocked_config: BlockedConfig,
@@ -407,6 +447,12 @@ fn execute_run_pass(
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
+    let mut planning_policy = options.planning.clone();
+    planning_policy.wakeup = *options.policy;
+    let options = RunPassOptions {
+        planning: &planning_policy,
+        ..options
+    };
     let mode = store.mode();
     let state_path = store.paths().state_file().display().to_string();
 
@@ -513,8 +559,19 @@ fn execute_locked_pass(
     };
 
     match previous_state {
-        None => initialize_baseline_pass(lock, pass_inputs),
-        Some(state) => evaluate_diff_pass(lock, state, pass_inputs, codexbar, dispatcher, options),
+        None => initialize_baseline_pass(lock, pass_inputs, options),
+        Some(state) => evaluate_diff_pass(
+            lock,
+            state,
+            pass_inputs,
+            DispatchSources {
+                herdr,
+                adapters,
+                codexbar,
+            },
+            dispatcher,
+            options,
+        ),
     }
 }
 
@@ -530,6 +587,22 @@ struct PassInputs {
 }
 
 impl PassInputs {
+    fn enqueue(
+        &self,
+        state: &mut MachineState,
+        paths: &crate::store::StatePaths,
+        policy: &crate::plan::PlanPolicy,
+    ) -> Result<Vec<DecisionId>, RunError> {
+        personal::enqueue_open_issues(
+            state,
+            paths,
+            &self.degraded,
+            &self.now,
+            self.herdr_snapshot.active_issue_sessions(),
+            policy,
+        )
+    }
+
     const fn blocked_context(&self) -> blocked::BlockedPassContext<'_> {
         blocked::BlockedPassContext {
             herdr: &self.herdr_snapshot,
@@ -568,6 +641,21 @@ impl PassInputs {
         })
     }
 
+    fn plan(
+        &self,
+        state: &MachineState,
+        policy: &crate::plan::PlanPolicy,
+    ) -> Result<crate::plan::Plan, RunError> {
+        planning::evaluate(
+            state,
+            &self.herdr_snapshot,
+            &self.route_decision,
+            &self.degraded,
+            policy,
+            &self.now,
+        )
+    }
+
     fn partial_errors(&self) -> Vec<PartialError> {
         self.adapter_results
             .iter()
@@ -582,6 +670,7 @@ impl PassInputs {
 
 const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -> RunReport {
     RunReport {
+        plan: None,
         mode,
         status: RunStatus::LockedBusy,
         evaluated_at: now,
@@ -618,6 +707,7 @@ const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -
 fn initialize_baseline_pass(
     lock: &crate::store::RunLock,
     inputs: PassInputs,
+    options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = inputs.rate_limit_skipped();
     let partial_errors = inputs.partial_errors();
@@ -637,10 +727,21 @@ fn initialize_baseline_pass(
         &inputs.degraded,
         &inputs.now,
         inputs.herdr_snapshot.active_issue_sessions(),
+        options.planning,
+    )?;
+    planning::refresh_ignored(&mut baseline, &inputs.herdr_snapshot, lock.paths())?;
+    let planned = planning::evaluate(
+        &baseline,
+        &inputs.herdr_snapshot,
+        &inputs.route_decision,
+        &inputs.degraded,
+        options.planning,
+        &inputs.now,
     )?;
     lock.save_state(&baseline).map_err(RunError::Store)?;
     blocked::seed_and_save_baseline(lock.paths(), inputs.mode, baseline.adapters(), &blocked_ctx)?;
     Ok(RunReport {
+        plan: Some(planned),
         mode: inputs.mode,
         status: RunStatus::BaselineInitialized,
         evaluated_at: inputs.now,
@@ -675,7 +776,7 @@ fn evaluate_diff_pass(
     lock: &crate::store::RunLock,
     mut state: MachineState,
     inputs: PassInputs,
-    codexbar: &dyn CodexbarRunner,
+    sources: DispatchSources<'_>,
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
@@ -689,13 +790,7 @@ fn evaluate_diff_pass(
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
 
-    if let Some(cleanup) = options.cleanup {
-        crate::cleanup::track(&mut state, cleanup);
-    }
-    let new_events = collect_new_events(&mut state, &inputs.adapter_results)?;
-    if inputs.mode == RunMode::Live {
-        reconcile_sent_decisions(&mut state, lock.paths(), &inputs.now)?;
-    }
+    let new_events = reconcile_pass_state(lock, &mut state, &inputs, options.cleanup)?;
     let mut obsoleted_decisions = Vec::new();
     let evaluate::DecisionDerivation {
         decisions: mut candidates,
@@ -712,20 +807,19 @@ fn evaluate_diff_pass(
     let mut created_decisions =
         queue_new_decisions(&mut state, candidates, lock.paths(), &mut event_reasons)?;
 
+    planning::reconcile_reservations(&mut state, &inputs.herdr_snapshot, sources.adapters);
     let applied_controls =
         crate::control::apply(&mut state, lock.paths(), &inputs.now).map_err(RunError::Store)?;
-    created_decisions.extend(personal::enqueue_open_issues(
+    obsoleted_decisions.extend(planning::discard_ineligible_pending(
         &mut state,
-        lock.paths(),
-        &inputs.degraded,
+        &inputs.herdr_snapshot,
+        options.planning,
         &inputs.now,
-        inputs.herdr_snapshot.active_issue_sessions(),
     )?);
-    let (justified_pending, deferred_count) = classify_pending_decisions(
-        &state,
-        &inputs.degraded,
-        inputs.herdr_snapshot.active_issue_sessions(),
-    );
+    created_decisions.extend(inputs.enqueue(&mut state, lock.paths(), options.planning)?);
+    planning::refresh_ignored(&mut state, &inputs.herdr_snapshot, lock.paths())?;
+    let planned = inputs.plan(&state, options.planning)?;
+    let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
 
     let mut counters = RunCounters {
         events_detected: new_events.len(),
@@ -748,7 +842,7 @@ fn evaluate_diff_pass(
         &mut state,
         &inputs,
         &justified_pending,
-        codexbar,
+        sources,
         dispatcher,
         options,
     )?;
@@ -759,6 +853,7 @@ fn evaluate_diff_pass(
     let pending_decisions = pending_decision_ids(&state);
 
     Ok(RunReport {
+        plan: Some(dispatch.plan.unwrap_or(planned)),
         mode: inputs.mode,
         status: RunStatus::Evaluated,
         evaluated_at: inputs.now,
@@ -841,7 +936,15 @@ fn queue_new_decisions(
     Ok(created_decisions)
 }
 
+#[derive(Clone, Copy)]
+struct DispatchSources<'a> {
+    herdr: &'a dyn HerdrSource,
+    adapters: &'a [&'a dyn AdapterSource],
+    codexbar: &'a dyn CodexbarRunner,
+}
+
 struct DispatchResult {
+    plan: Option<crate::plan::Plan>,
     skipped: bool,
     webhook_delivery: Option<crate::webhook::WebhookDelivery>,
     sent_decisions: Vec<DecisionId>,
@@ -854,11 +957,12 @@ fn dispatch_wakeups_if_allowed(
     state: &mut MachineState,
     inputs: &PassInputs,
     justified_pending: &[DecisionRecord],
-    codexbar: &dyn CodexbarRunner,
+    sources: DispatchSources<'_>,
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<DispatchResult, RunError> {
     let mut result = DispatchResult {
+        plan: None,
         skipped: false,
         webhook_delivery: None,
         sent_decisions: Vec::new(),
@@ -881,7 +985,7 @@ fn dispatch_wakeups_if_allowed(
     }
 
     if let Some(budget_policy) = options.budget_policy {
-        match evaluate_state_budget_gate(state, &inputs.now, codexbar, budget_policy)
+        match evaluate_state_budget_gate(state, &inputs.now, sources.codexbar, budget_policy)
             .map_err(RunError::Budget)?
         {
             BudgetGate::Allow { .. } => {}
@@ -892,28 +996,70 @@ fn dispatch_wakeups_if_allowed(
         }
     }
 
+    let (planned, route) =
+        verify_dispatch(state, sources, options.planning, &inputs.now, lock.paths())?;
+    if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
+        return Ok(result);
+    }
+    result.plan = Some(planned.clone());
+    let selected: Vec<_> = planned
+        .selected()
+        .filter(|candidate| {
+            justified_pending
+                .iter()
+                .any(|decision| decision.id().as_str() == candidate.id)
+        })
+        .cloned()
+        .collect();
+    let decisions: Vec<_> = selected
+        .iter()
+        .filter_map(|candidate| {
+            justified_pending
+                .iter()
+                .find(|decision| decision.id().as_str() == candidate.id)
+                .cloned()
+        })
+        .collect();
+    if decisions.is_empty() {
+        return Ok(result);
+    }
+    let previous_reservations = state.planning().reservations.clone();
+    planning::reserve(state, &selected, &inputs.now);
+    lock.save_state(state).map_err(RunError::Store)?;
     let batch = WakeupBatch {
         evaluated_at: inputs.now.clone(),
-        route: inputs.route_decision.clone(),
-        decisions: justified_pending.to_vec(),
+        route,
+        decisions: decisions.clone(),
     };
     let (outcome, receipt) = match inputs.mode {
-        RunMode::Live => dispatcher.dispatch_with_receipt(&batch)?,
+        RunMode::Live => match dispatcher.dispatch_with_receipt(&batch) {
+            Ok(delivery) => delivery,
+            Err(error) => {
+                if matches!(
+                    error,
+                    RunError::WebhookRejected {
+                        status_code: 300..=599
+                    }
+                ) {
+                    state.planning_mut().reservations = previous_reservations;
+                    lock.save_state(state).map_err(RunError::Store)?;
+                }
+                return Err(error);
+            }
+        },
         RunMode::DryRun => (WakeupOutcome::Sent, None),
     };
     result.webhook_delivery = receipt;
-    match outcome {
-        WakeupOutcome::Sent => {
-            for decision in justified_pending {
-                state
-                    .mark_decision_sent(decision.id(), inputs.now.clone())
-                    .map_err(RunError::Store)?;
-                result.sent_decisions.push(decision.id().clone());
-            }
-            lock.save_state(state).map_err(RunError::Store)?;
-        }
-        WakeupOutcome::Skipped => result.skipped = true,
-    }
+    finalize_delivery(
+        lock,
+        state,
+        &selected,
+        &decisions,
+        &inputs.now,
+        outcome,
+        previous_reservations,
+        &mut result,
+    )?;
     Ok(result)
 }
 
@@ -1018,7 +1164,6 @@ fn obsolete_unjustified_decisions(
 fn classify_pending_decisions(
     state: &MachineState,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
-    sessions: &[crate::state::TicketKey],
 ) -> (Vec<DecisionRecord>, usize) {
     let mut justified = Vec::new();
     let mut deferred: usize = 0;
@@ -1037,9 +1182,7 @@ fn classify_pending_decisions(
             .unwrap_or(ReevaluationOutcome::DeferredDegraded)
         {
             ReevaluationOutcome::Justified => {
-                if personal::may_dispatch(decision, state)
-                    && !personal::has_active_session(decision, state, sessions)
-                {
+                if personal::may_dispatch(decision, state) {
                     justified.push(decision.clone());
                 }
             }
@@ -1049,4 +1192,94 @@ fn classify_pending_decisions(
     }
 
     (justified, deferred)
+}
+
+fn verify_dispatch(
+    state: &MachineState,
+    sources: DispatchSources<'_>,
+    policy: &crate::plan::PlanPolicy,
+    now: &Timestamp,
+    paths: &crate::store::StatePaths,
+) -> Result<(crate::plan::Plan, RouteDecision), RunError> {
+    let fresh_herdr = sources.herdr.read_snapshot().map_err(RunError::Herdr)?;
+    let mut verified = state.clone();
+    let mut refreshed = BTreeMap::new();
+    for source in sources.adapters {
+        let result =
+            source.collect_with_previous(state.adapter(source.adapter_id()), now.clone())?;
+        if result.adapter() != source.adapter_id() {
+            return Err(RunError::AdapterMismatch {
+                expected: source.adapter_id(),
+                found: result.adapter(),
+            });
+        }
+        refreshed.insert(
+            result.adapter(),
+            DegradedScopes::from_adapter_result(&result),
+        );
+        reconcile_into_state(&mut verified, result.adapter(), &result)?;
+    }
+    planning::refresh_ignored(&mut verified, &fresh_herdr, paths)?;
+    let route = route_with_runner(sources.codexbar);
+    let planned = planning::evaluate(&verified, &fresh_herdr, &route, &refreshed, policy, now)?;
+    Ok((planned, route))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "delivery finalization joins the reserved batch and its durable outcome"
+)]
+fn finalize_delivery(
+    lock: &crate::store::RunLock,
+    state: &mut MachineState,
+    selected: &[crate::plan::Candidate],
+    decisions: &[DecisionRecord],
+    now: &Timestamp,
+    outcome: WakeupOutcome,
+    previous_reservations: BTreeMap<String, crate::plan::Reservation>,
+    result: &mut DispatchResult,
+) -> Result<(), RunError> {
+    match outcome {
+        WakeupOutcome::Sent => {
+            for decision in decisions {
+                state
+                    .mark_decision_sent(decision.id(), now.clone())
+                    .map_err(RunError::Store)?;
+                result.sent_decisions.push(decision.id().clone());
+            }
+            for candidate in selected {
+                if let Some(reservation) = state
+                    .planning_mut()
+                    .reservations
+                    .get_mut(&candidate.work_id)
+                {
+                    reservation.delivery = crate::plan::ReservationDelivery::Dispatched;
+                }
+            }
+            state.planning_mut().wakeups = extract_wakeup_timestamps(state)?;
+            lock.save_state(state).map_err(RunError::Store)?;
+        }
+        WakeupOutcome::Skipped => {
+            result.skipped = true;
+            state.planning_mut().reservations = previous_reservations;
+            lock.save_state(state).map_err(RunError::Store)?;
+        }
+    }
+    Ok(())
+}
+
+fn reconcile_pass_state(
+    lock: &crate::store::RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    cleanup: Option<&crate::cleanup::CleanupConfig>,
+) -> Result<Vec<EventId>, RunError> {
+    if let Some(cleanup) = cleanup {
+        crate::cleanup::track(state, cleanup);
+    }
+    let new_events = collect_new_events(state, &inputs.adapter_results)?;
+    if inputs.mode == RunMode::Live {
+        reconcile_sent_decisions(state, lock.paths(), &inputs.now)?;
+    }
+    Ok(new_events)
 }

@@ -1131,6 +1131,7 @@ fn extract_issue_id(val: &Value) -> Option<ExternalId> {
 }
 
 fn parse_issue(repository: &RepositoryId, node_val: Value) -> Result<Ticket, EntityFailure> {
+    let scheduling = crate::plan::github_metadata(&node_val);
     let raw: RawIssue = serde_json::from_value(node_val).map_err(|err| EntityFailure {
         code: GRAPHQL_PARTIAL_CODE,
         message: format!("malformed issue node: {err}"),
@@ -1204,6 +1205,7 @@ fn parse_issue(repository: &RepositoryId, node_val: Value) -> Result<Ticket, Ent
     };
 
     Ticket::new(TicketInput {
+        scheduling,
         tracker: Tracker::GithubIssues,
         id,
         key,

@@ -1,3 +1,11 @@
+#[path = "support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "integration suites use different scheduling entry points"
+)]
+mod scheduling;
+use scheduling::run_pass;
+
 use std::{
     cell::RefCell,
     env,
@@ -15,7 +23,7 @@ use agent_supervisor::{
     },
     herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
     route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
-    run::{AdapterSource, HerdrSource, RunError, RunReport, run_pass},
+    run::{AdapterSource, HerdrSource, RunError, RunReport},
     state::{
         ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, Comment, CommitSha,
         ConsumptionUnit, ExternalId, Forge, NonEmptyText, PullRequest, PullRequestInput,

@@ -7,6 +7,7 @@ use super::{RunArgs, RunError};
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct RunSources {
+    pub planning: crate::plan::PlanPolicy,
     pub github_repos: Vec<String>,
     #[serde(skip)]
     pub cleanup_repos: Vec<String>,
@@ -75,6 +76,30 @@ impl RunSources {
                 reason: "Linear workspace and assignee require a Linear team",
             });
         }
+        let caps = sources.planning.caps;
+        if [
+            caps.active_agents,
+            caps.open_tasks,
+            caps.active_per_repo,
+            caps.new_starts_per_pass,
+        ]
+        .contains(&0)
+            || sources.planning.repositories.values().any(|rule| {
+                rule.active_cap == Some(0)
+                    || rule.policy != crate::plan::RepositoryPolicy::Observe
+                        && rule.user.as_ref().is_none_or(|user| user.trim().is_empty())
+            })
+        {
+            return Err(RunError::SourceConfig {
+                message: "planning caps must be positive and dispatch policies require a user"
+                    .to_owned(),
+            });
+        }
+        sources.cleanup_repos.retain(|repo| {
+            sources.planning.repositories.iter().any(|(id, rule)| {
+                id.as_str() == repo && rule.policy != crate::plan::RepositoryPolicy::Observe
+            })
+        });
         Ok(sources)
     }
 }

@@ -153,6 +153,7 @@ pub fn parse_response(body: &str, now: Timestamp) -> Result<AdapterResult, Linea
 }
 
 fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
+    let scheduling = crate::plan::linear_metadata(&node);
     let raw: Issue = serde_json::from_value(node)?;
     if raw.labels.page_info.has_next_page || raw.comments.page_info.has_next_page {
         return Err(LinearError(
@@ -208,6 +209,7 @@ fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(Ticket::new(TicketInput {
+        scheduling,
         has_open_pull_request: false,
         tracker: Tracker::Linear,
         id: raw.id,

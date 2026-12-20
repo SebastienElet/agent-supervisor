@@ -1,3 +1,11 @@
+#[path = "support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "integration suites use different scheduling entry points"
+)]
+mod scheduling;
+use scheduling::{run_pass, run_pass_with_blocked_config};
+
 use std::{
     collections::HashMap,
     env,
@@ -24,8 +32,7 @@ use agent_supervisor::{
         AdapterSource, BLOCKED_STATE_FILE_NAME, BlockedConfig, BlockedTracker, BlockedTrackerState,
         DEFAULT_BLOCKED_THRESHOLD, DEFAULT_BLOCKED_THRESHOLD_SECS, DisabledWakeupDispatcher,
         HerdrSource, KIND_DECLARED_BLOCKED, RunError, RunReport, RunStatus, WakeupBatch,
-        WakeupDispatcher, WakeupOutcome, WorkKey, WorkObservation, run_pass,
-        run_pass_with_blocked_config,
+        WakeupDispatcher, WakeupOutcome, WorkKey, WorkObservation,
     },
     state::{
         ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
@@ -570,7 +577,8 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
     assert_eq!(p2.counters.decisions_created, 2);
     assert_eq!(p2.counters.decisions_needed, 2);
     assert_eq!(p2.counters.wakeups, 1);
-    assert_eq!(p2.sent_decisions.len(), 2);
+    assert_eq!(p2.sent_decisions.len(), 1);
+    assert_eq!(p2.pending_decisions.len(), 1);
     assert_eq!(dispatcher.batches().len(), 1);
     claim_sent_decisions(&store, &p2.sent_decisions, &clock)?;
 
@@ -584,7 +592,7 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
         &dispatcher,
     )?;
     assert_eq!(p3.counters.decisions_created, 0);
-    assert_eq!(p3.counters.decisions_needed, 0);
+    assert_eq!(p3.counters.decisions_needed, 1);
     assert_eq!(p3.counters.wakeups, 0);
 
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
@@ -608,12 +616,12 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
         &dispatcher,
     )?;
     assert_eq!(p4.counters.decisions_created, 0);
-    assert_eq!(p4.counters.decisions_needed, 0);
+    assert_eq!(p4.counters.decisions_needed, 1);
     assert_eq!(p4.counters.wakeups, 0);
 
     let persisted = store.load_state()?.ok_or("expected state")?;
-    assert!(persisted.decisions().is_empty());
-    assert_eq!(persisted.history().len(), 2);
+    assert_eq!(persisted.decisions().len(), 1);
+    assert_eq!(persisted.history().len(), 1);
     assert!(
         persisted
             .history()

@@ -39,6 +39,8 @@ impl fmt::Display for RunMode {
 #[serde(deny_unknown_fields)]
 pub struct MachineStateInput {
     #[serde(default)]
+    pub planning: crate::plan::PlanState,
+    #[serde(default)]
     pub cleanups: Vec<crate::cleanup::CleanupRecord>,
     pub schema_version: u32,
     pub mode: RunMode,
@@ -51,6 +53,7 @@ pub struct MachineStateInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "MachineStateInput")]
 pub struct MachineState {
+    planning: crate::plan::PlanState,
     cleanups: Vec<crate::cleanup::CleanupRecord>,
     schema_version: u32,
     mode: RunMode,
@@ -61,10 +64,28 @@ pub struct MachineState {
 }
 
 impl MachineState {
+    #[must_use]
+    pub const fn planning(&self) -> &crate::plan::PlanState {
+        &self.planning
+    }
+
+    pub const fn planning_mut(&mut self) -> &mut crate::plan::PlanState {
+        &mut self.planning
+    }
+
     /// Creates an empty validated machine state for the given mode and timestamp.
     #[must_use]
     pub const fn empty(mode: RunMode, updated_at: Timestamp) -> Self {
         Self {
+            planning: crate::plan::PlanState {
+                reservations: BTreeMap::new(),
+                cooldowns: BTreeMap::new(),
+                retry_after: BTreeMap::new(),
+                paused_repositories: BTreeSet::new(),
+                handled_events: BTreeSet::new(),
+                ignored_work: BTreeSet::new(),
+                wakeups: Vec::new(),
+            },
             cleanups: Vec::new(),
             schema_version: STATE_SCHEMA_VERSION,
             mode,
@@ -131,7 +152,9 @@ impl MachineState {
             }
         }
 
+        validate_planning(&input.planning, &input.updated_at)?;
         Ok(Self {
+            planning: input.planning,
             cleanups: input.cleanups,
             schema_version: input.schema_version,
             mode: input.mode,
@@ -363,4 +386,26 @@ impl TryFrom<MachineStateInput> for MachineState {
     fn try_from(input: MachineStateInput) -> Result<Self, Self::Error> {
         Self::new(input)
     }
+}
+
+fn validate_planning(
+    planning: &crate::plan::PlanState,
+    updated_at: &Timestamp,
+) -> Result<(), StoreError> {
+    for (key, reservation) in &planning.reservations {
+        if key != &reservation.work_id
+            || reservation.reserved_at > *updated_at
+            || super::DecisionId::parse(&reservation.candidate_id).is_err()
+        {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid reservation identity or timestamp",
+            });
+        }
+    }
+    if planning.wakeups.iter().any(|at| at > updated_at) {
+        return Err(StoreError::InvalidCombination {
+            reason: "planning wake-up cannot exceed machine state timestamp",
+        });
+    }
+    Ok(())
 }

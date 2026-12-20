@@ -104,3 +104,63 @@ completed cleanups emit no duplicate events. Existing state files need no migrat
 CLI-only repositories, Bitbucket and Linear do not enable cleanup. `--dry-run`
 and pause prevent cleanup; `--observation-only` disables wake-ups while retaining
 live cleanup. Herdr and Git subprocesses use the configured command timeout.
+
+## Planning policies
+
+Repositories default to `observe`: events remain visible, without agent dispatch or
+forge mutation, including cleanup. Opt GitHub repositories into scheduling explicitly:
+
+```json
+{
+  "github_repos": ["acme-corp/service", "acme-corp/web"],
+  "planning": {
+    "repositories": {
+      "acme-corp/service": { "policy": "assigned", "user": "acme-user" },
+      "acme-corp/web": { "policy": "trusted", "user": "acme-user", "active_cap": 2 }
+    },
+    "caps": {
+      "active_agents": 3,
+      "open_tasks": 6,
+      "active_per_repo": 1,
+      "new_starts_per_pass": 1
+    }
+  }
+}
+```
+
+Caps must be positive. `assigned` requires assignment to the configured user;
+`trusted` also accepts that user's unassigned issues. Either excludes issues assigned
+to someone else. Unassignment is evaluated every pass and immediately before dispatch.
+Bitbucket and Linear remain observation sources.
+
+`no-agent` excludes an issue; `needs-design` requests human arbitration. New issues
+must be open without a linked open PR or active session. The conservative structure
+check requires nonempty Markdown sections named `Goal`, `Objective`, or `Expected
+behavior`, and `Acceptance criteria`, `Validation`, or `Test plan`. Missing structure
+or incomplete metadata yields `NEEDS_TRIAGE`, visible in the queue and JSON plan.
+This heuristic establishes structure, not the safety or correctness of issue text.
+
+Priorities come from GitHub's native issue `Priority` or Project v2 field, or Linear's
+native priority, falling back to `P0`–`P3` / `urgent` labels and then `P2`. Conflicting
+or unreadable native fields require triage. GitHub `blockedBy` dependencies wait until
+completed; `not_planned` and uncertain resolutions require human confirmation.
+Running dependency conflicts are surfaced without interrupting agents.
+
+The pure `plan(snapshot, policy, state, now)` orders P0 work, relevant CI fixes,
+resumes, then new P1/P2/P3 issues, oldest first within each rank. Busy repositories
+do not stop the scan. Manual sessions count toward capacity; manual overflow suspends
+dispatch. Starting, working, unknown and blocked work reserve active slots. Waiting
+PRs consume task capacity; cleanup consumes no slots. Idle/done alone does not release
+an existing reservation. A complete read of the same configured scope releases
+completed work; partial reads and removed source selections retain reservations. P0 respects the 85% usage threshold, unknown-quota suspension,
+10-minute debounce, four wake-ups per rolling hour and weekday window.
+
+Each mode holds its existing OS pass lock across collection, verification, reservation
+and delivery. Planning state shares the atomic `state.json` replacement with decisions:
+reservations, cooldowns, retry deadlines, repository pauses, ignored work and handled-event identities.
+A skipped or explicitly rejected delivery restores prior reservations. A disconnect or
+process death after reservation leaves the outcome uncertain and keeps the slot; inspect
+it before using the existing controlled relaunch. The reservation does not expire merely
+because time passed. Delivery IDs and the existing claim protocol provide the downstream
+idempotence boundary. Dry runs use the same planner in their isolated state directory.
+`run --json` and `status --json` expose the plan from the latest pass.

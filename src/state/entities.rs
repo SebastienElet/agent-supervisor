@@ -855,6 +855,8 @@ impl TryFrom<PullRequestInput> for PullRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TicketInput {
+    #[serde(default)]
+    pub scheduling: crate::plan::SchedulingMetadata,
     pub tracker: Tracker,
     pub id: ExternalId,
     pub key: TicketKey,
@@ -870,6 +872,7 @@ pub struct TicketInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "TicketInput")]
 pub struct Ticket {
+    scheduling: crate::plan::SchedulingMetadata,
     tracker: Tracker,
     id: ExternalId,
     key: TicketKey,
@@ -882,6 +885,11 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    #[must_use]
+    pub const fn scheduling(&self) -> &crate::plan::SchedulingMetadata {
+        &self.scheduling
+    }
+
     /// Creates a validated ticket snapshot.
     ///
     /// # Errors
@@ -897,6 +905,7 @@ impl Ticket {
             }
         }
         Ok(Self {
+            scheduling: input.scheduling,
             tracker: input.tracker,
             id: input.id,
             key: input.key,

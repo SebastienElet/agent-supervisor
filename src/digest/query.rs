@@ -261,7 +261,13 @@ fn append_issues_selection(query: &mut String, idx: usize) {
     query.push_str("        title\n");
     query.push_str("        state\n");
     query.push_str("        updatedAt\n");
-    query.push_str("        closedByPullRequestsReferences(first: 100) { pageInfo { hasNextPage } nodes { state } }\n");
+    query.push_str("        body createdAt author { login }\n");
+    query.push_str("        assignees(first: 100) { pageInfo { hasNextPage } nodes { login } }\n");
+    query.push_str("        labels(first: 100) { pageInfo { hasNextPage } nodes { name } }\n");
+    query.push_str("        blockedBy(first: 100) { pageInfo { hasNextPage } nodes { number state stateReason repository { nameWithOwner } } }\n");
+    query.push_str("        projectItems(first: 100) { pageInfo { hasNextPage } nodes { fieldValueByName(name: \"Priority\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }\n");
+    query.push_str("        issueFieldValues(first: 100) { pageInfo { hasNextPage } nodes { ... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } } } }\n");
+    query.push_str("        closedByPullRequestsReferences(first: 100) { pageInfo { hasNextPage } nodes { state number repository { nameWithOwner } } }\n");
     let _ = writeln!(
         query,
         "        comments(first: {MAX_COMMENTS_PER_ISSUE}) {{"

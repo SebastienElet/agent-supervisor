@@ -125,6 +125,7 @@ impl Snapshot {
                 }
             }
         }
+        apply_plan(&mut queue, observations.plan.as_ref());
         let counts = [
             "pending", "sent", "claimed", "handled", "expired", "obsolete",
         ]
@@ -167,11 +168,11 @@ impl Snapshot {
         let cleanup_events = cleanup_events(state.as_ref(), &mut events);
         events.sort_by(|a, b| b.cmp(a));
         events.truncate(100);
-        let paused =
-            crate::control::is_paused(store.paths()).map_err(|_| "cannot read pause marker")?;
+
         let status = json!({
+            "plan": observations.plan,
             "cleanup_events": cleanup_events,
-            "mode": store.mode(), "paused": paused, "initialized": state.is_some(),
+            "mode": store.mode(), "paused": crate::control::is_paused(store.paths()).map_err(|_| "cannot read pause marker")?, "initialized": state.is_some(),
             "last_pass": state.as_ref().map(MachineState::updated_at), "last_attempt": observations.passes.last(),
             "observations_available": !observations.passes.is_empty(),
             "active_issue_sessions": observations.active_issue_sessions,
@@ -216,4 +217,22 @@ fn cleanup_events(state: Option<&MachineState>, events: &mut Vec<String>) -> Vec
         }
     }
     rows
+}
+
+fn apply_plan(queue: &mut [QueueRow], plan: Option<&crate::plan::Plan>) {
+    for row in queue {
+        if let Some(item) = plan.into_iter().flat_map(|plan| &plan.items).find(|item| {
+            row.source.reference == format!("github_issues:{}", item.candidate.work_id)
+                || row.source.reference == item.candidate.work_id.trim_start_matches("pr:")
+        }) {
+            row.priority = match item.candidate.priority {
+                crate::plan::Priority::P0 => 0,
+                crate::plan::Priority::P1 => 1,
+                crate::plan::Priority::P2 => 2,
+                crate::plan::Priority::P3 => 3,
+            };
+            row.priority_reason = format!("{:?}", item.candidate.priority);
+            item.reason.as_str().clone_into(&mut row.waiting_for);
+        }
+    }
 }

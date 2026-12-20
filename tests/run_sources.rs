@@ -326,6 +326,10 @@ fn missing_default_retains_explicit_sources_and_invalid_configs_fail_before_coll
         r#"{"bitbucket_repos":null}"#,
         r#"{"bitbucket_repos":["bad"]}"#,
         r#"{"linear_workspace":"work"}"#,
+        r#"{"github_repos":["acme-corp/service"],"planning":{"caps":{"active_agents":0}}}"#,
+        r#"{"github_repos":["acme-corp/service"],"planning":{"repositories":{"acme-corp/service":{"policy":"trusted"}}}}"#,
+        r#"{"github_repos":["acme-corp/service"],"planning":{"repositories":{"acme-corp/service":{"policy":"assigned","user":"acme-user","active_cap":0}}}}"#,
+        r#"{"github_repos":["acme-corp/service"],"planning":{"repositories":{"acme-corp/service":{"policy":"invalid"}}}}"#,
         "{}",
     ] {
         fs::write(&path, body)?;

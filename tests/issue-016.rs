@@ -1,3 +1,10 @@
+#[path = "support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "integration suites use different scheduling entry points"
+)]
+mod scheduling;
+use scheduling::run_pass;
 use std::{
     cell::RefCell,
     env,
@@ -14,7 +21,7 @@ use agent_supervisor::{
     route::{Agent, CandidateStatus, SystemCodexbarRunner},
     run::{
         DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, RunError, RunReport, RunStatus,
-        WakeupBatch, WakeupDispatcher, WakeupOutcome, blocked_state_path, run_pass,
+        WakeupBatch, WakeupDispatcher, WakeupOutcome, blocked_state_path,
     },
     state::{EventId, Timestamp},
     store::{DecisionStatus, RunMode, StateStore},

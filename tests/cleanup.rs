@@ -145,7 +145,7 @@ impl Fixture {
         )?;
         fs::write(
             self.root.join("sources.json"),
-            r#"{"github_repos":["acme-corp/service"]}"#,
+            r#"{"github_repos":["acme-corp/service"],"planning":{"repositories":{"acme-corp/service":{"policy":"trusted","user":"acme-user"}}}}"#,
         )?;
         let snapshot: Value =
             serde_json::from_str(include_str!("fixtures/herdr/snapshot_no_agents.json"))?;

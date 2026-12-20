@@ -1,3 +1,11 @@
+#[path = "support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "integration suites use different scheduling entry points"
+)]
+mod scheduling;
+use scheduling::run_pass;
+
 use std::{
     collections::BTreeSet,
     env,
@@ -19,7 +27,7 @@ use agent_supervisor::{
     route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
     run::{
         AdapterSource, DisabledWakeupDispatcher, HerdrSource, RunError, RunReport, RunStatus,
-        WakeupBatch, WakeupDispatcher, WakeupOutcome, run_pass,
+        WakeupBatch, WakeupDispatcher, WakeupOutcome,
     },
     state::{
         ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, Comment, CommitSha,
@@ -256,6 +264,15 @@ fn pause() -> io::Result<()> {
     Err(io::Error::other("helper must be killed at the rendezvous"))
 }
 
+struct DisconnectedDispatch;
+impl WakeupDispatcher for DisconnectedDispatch {
+    fn dispatch(&self, _batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+        Err(RunError::WakeupDispatch {
+            message: "connection lost".to_owned(),
+        })
+    }
+}
+
 struct PausedDispatch;
 
 impl WakeupDispatcher for PausedDispatch {
@@ -374,6 +391,7 @@ fn assert_recovery(phase: &str) -> Result<(), Box<dyn Error>> {
     )?;
     assert_eq!(candidate_report.counters.events_detected, 2);
     assert_eq!(candidate_report.counters.decisions_created, 2);
+    reserve_committed_reference(phase, &reference)?;
     let candidate_bytes = fs::read(reference.paths().state_file())?;
     fs::write(
         store.paths().root().join("candidate.json"),
@@ -467,4 +485,28 @@ fn killed_partial_write_is_discarded_without_losing_events() -> Result<(), Box<d
 fn killed_run_after_commit_keeps_pending_decisions_without_duplicates() -> Result<(), Box<dyn Error>>
 {
     assert_recovery("committed")
+}
+
+fn reserve_committed_reference(phase: &str, reference: &StateStore) -> Result<(), Box<dyn Error>> {
+    if phase == "committed" {
+        assert!(
+            pass(
+                reference,
+                INTERRUPTED_AT,
+                INTERRUPTED,
+                &DisconnectedDispatch
+            )
+            .is_err()
+        );
+        assert_eq!(
+            reference
+                .load_state()?
+                .ok_or("state")?
+                .planning()
+                .reservations
+                .len(),
+            1
+        );
+    }
+    Ok(())
 }

@@ -1,3 +1,10 @@
+#[path = "support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "integration suites use different scheduling entry points"
+)]
+mod scheduling;
+use scheduling::run_pass_with_budget;
 use std::{
     collections::HashMap,
     env,
@@ -29,7 +36,7 @@ use agent_supervisor::{
     run::{
         AdapterSource, HerdrSource, KIND_DECLARED_BLOCKED, KIND_PR_COMMENT, RunError, RunPolicies,
         RunReport, UtcOffset, WakeupBatch, WakeupDispatcher, WakeupOutcome, WakeupPolicy,
-        WindowTimezone, extract_wakeup_timestamps, run_pass_with_budget,
+        WindowTimezone, extract_wakeup_timestamps,
     },
     state::{
         ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, Comment, CommitSha,
@@ -214,12 +221,10 @@ impl WakeupDispatcher for RecordingDispatcher {
         if let Ok(mut guard) = self.batches.lock() {
             guard.push(batch.clone());
         }
-        match &self.outcome {
-            Ok(outcome) => Ok(*outcome),
-            Err(message) => Err(RunError::WakeupDispatch {
-                message: message.clone(),
-            }),
-        }
+        self.outcome
+            .as_ref()
+            .map(|outcome| *outcome)
+            .map_err(|_| RunError::WebhookRejected { status_code: 503 })
     }
 }
 
@@ -996,7 +1001,7 @@ fn assert_usage_guard_and_recovery(mode: RunMode) -> Result<(), Box<dyn Error>> 
         let failing = RecordingDispatcher::failing("HTTP 503");
         assert!(matches!(
             h.poll_with(&h.low_usage_codexbar, &failing),
-            Err(RunError::WakeupDispatch { .. })
+            Err(RunError::WebhookRejected { status_code: 503 })
         ));
 
         let _ = h.clock.advance(Duration::from_mins(2))?;
@@ -1125,7 +1130,7 @@ fn assert_weekly_counts_do_not_block_dispatch(mode: RunMode) -> Result<(), Box<d
         .push(comment("c-tue-1", "carol", &h.clock.now()?)?);
     let tue_sent = h.poll_low()?;
     assert_eq!(tue_sent.counters.wakeups, 1);
-    assert_eq!(tue_sent.sent_decisions.len(), 5);
+    assert_eq!(tue_sent.sent_decisions.len(), 2);
     assert!(tue_sent.budget_deferral.is_none());
     h.record_handled(&tue_sent.sent_decisions, &h.clock.now()?)?;
     let state = h.store.load_state()?.ok_or("expected Tuesday state")?;
@@ -1147,7 +1152,7 @@ fn assert_weekly_counts_do_not_block_dispatch(mode: RunMode) -> Result<(), Box<d
             .iter()
             .filter(|kind| **kind == KIND_DECLARED_BLOCKED)
             .count(),
-        4
+        1
     );
 
     h.clock.set(ts("2026-12-16T08:00:00Z")?)?;
