@@ -1,5 +1,6 @@
 mod capacity;
 mod eligibility;
+mod inspection;
 mod metadata;
 mod model;
 mod queue;
@@ -11,6 +12,7 @@ use crate::{
 use capacity::Capacity;
 use eligibility::candidate_reason;
 pub(crate) use eligibility::eligibility;
+pub use inspection::{CapacityCounters, Counter, PlanInput};
 pub use metadata::{
     Dependency, DependencyResolution, SchedulingMetadata, github_metadata, linear_metadata,
 };
@@ -50,6 +52,7 @@ pub fn plan(
     }
     candidates.sort_by(|a, b| queue::compare(a, b, &policy.step_scores));
     let mut capacity = Capacity::read(snapshot, policy, state);
+    let counters = inspection::counters(&capacity, policy, &gate);
     let mut selected_work = BTreeSet::new();
     let mut items = Vec::new();
     for candidate in candidates {
@@ -58,11 +61,36 @@ pub fn plan(
         } else {
             candidate_reason(&candidate, snapshot, policy, state, now, &gate, &capacity)
         };
+        let mut item = PlannedItem {
+            candidate,
+            reason,
+            explanation: String::new(),
+        };
+        item.explanation = inspection::explanation(&item, policy, &capacity);
         if reason == Reason::Selected {
-            capacity.select(&candidate);
-            selected_work.insert(candidate.work_id.clone());
+            capacity.select(&item.candidate);
+            selected_work.insert(item.candidate.work_id.clone());
         }
-        items.push(PlannedItem { candidate, reason });
+        items.push(item);
     }
-    Ok(Plan { items })
+    let mut recorded_snapshot = snapshot.clone();
+    recorded_snapshot.candidates.sort_by(|a, b| a.id.cmp(&b.id));
+    recorded_snapshot.workload.sort_by(|a, b| {
+        (&a.work_id, &a.repository, a.active_slots, a.manual_slots).cmp(&(
+            &b.work_id,
+            &b.repository,
+            b.active_slots,
+            b.manual_slots,
+        ))
+    });
+    Ok(Plan {
+        items,
+        capacity: counters,
+        input: Some(PlanInput {
+            snapshot: recorded_snapshot,
+            policy: policy.clone(),
+            state: state.clone(),
+            evaluated_at: now.clone(),
+        }),
+    })
 }

@@ -11,7 +11,7 @@ unchanged progress signals.
 | `1` | Attention: watched agents, decisions, cleanup, pass errors and deferrals |
 | `2` | Observations: tracked agents, work-source decisions and events without a retained decision |
 | `3` | All: complete pipeline including grouped wake-ups |
-| `4` | Queue: upcoming work in inspection priority order |
+| `4` | Queue: planned work in scheduler order with decision reasons |
 | `5` | Log: recent pass, wake-up and cleanup events |
 | `6` | Webhooks: grouped sends and delivery/recovery failures |
 
@@ -25,8 +25,7 @@ URLs are excluded from normalized snapshots.
 be ignored and `r` requests a new evaluation and wake-up. Requests apply on
 the next pass. An existing lease, including an expired lease awaiting trace
 checking, blocks relaunch. Ignoring an item cannot recall a wake-up already
-sent. Wake-ups group eligible decisions; queue order describes inspection
-priority.
+sent. Wake-ups group eligible decisions; the queue consumes the same planner as `run`.
 
 `f` starts one immediate `run` using the same state root and mode. Supply `top
 --config PATH` or repeatable `--repo OWNER/NAME` when the forced pass should use a
@@ -43,6 +42,8 @@ and their former caps remain reporting values; they never block delivery.
 prints the frame, without terminal setup or control writes. `status --json` emits
 health and counters for scripts. Both support `--state-dir PATH` and `--dry-run`,
 and never acquire the run lock, collect sources or read configuration/secrets.
+The capacity header, review metrics, preview and rule explanations are described
+in [Planning and inspection](planning-inspection.md).
 
 `run` writes bounded pass observations and queue priorities to `observations.json`
 next to `state.json`. Observation-write failures are reported without changing

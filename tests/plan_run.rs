@@ -565,3 +565,15 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
 
 #[path = "plan_run/queue.rs"]
 mod queue;
+
+#[path = "plan_run/inspection.rs"]
+mod inspection;
+
+#[path = "plan_run/resilience.rs"]
+mod resilience;
+
+#[path = "plan_run/metrics.rs"]
+mod metrics;
+
+#[path = "plan_run/inspection_controls.rs"]
+mod inspection_controls;

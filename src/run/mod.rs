@@ -6,7 +6,9 @@ mod evaluate;
 mod personal;
 mod planning;
 mod ports;
+mod preview;
 mod sources;
+pub use preview::preview_pass;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,7 +42,7 @@ pub use blocked::{
     KIND_DECLARED_BLOCKED, PrProgress, ProgressSnapshot, ReviewProgress, TrackedWork, WorkKey,
     WorkObservation, blocked_state_path,
 };
-pub use cli::{RunArgs, run_cli};
+pub use cli::{RunArgs, run_cli, run_tick};
 pub use debounce::{
     DEFAULT_DEBOUNCE_INTERVAL, DEFAULT_DEBOUNCE_INTERVAL_SECS, DEFAULT_HOURLY_WINDOW,
     DEFAULT_HOURLY_WINDOW_SECS, DEFAULT_MAX_WAKEUPS_PER_HOUR, DEFAULT_POLL_INTERVAL,
@@ -190,6 +192,8 @@ pub struct RunCounters {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunReport {
+    #[serde(default)]
+    pub preview: bool,
     #[serde(default)]
     pub plan: Option<crate::plan::Plan>,
     pub mode: RunMode,
@@ -501,6 +505,48 @@ fn execute_locked_pass(
     let state_path = lock.paths().state_file().display().to_string();
 
     let previous_state = lock.load_state().map_err(RunError::Store)?;
+    let pass_inputs = collect_inputs(
+        previous_state.as_ref(),
+        mode,
+        now,
+        state_path,
+        herdr,
+        adapters,
+        codexbar,
+        options.blocked_config,
+    )?;
+
+    match previous_state {
+        None => initialize_baseline_pass(lock, pass_inputs, options),
+        Some(state) => evaluate_diff_pass(
+            lock,
+            state,
+            pass_inputs,
+            DispatchSources {
+                herdr,
+                adapters,
+                codexbar,
+            },
+            dispatcher,
+            options,
+        ),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pass collection joins explicit read-only source boundaries"
+)]
+fn collect_inputs(
+    previous_state: Option<&MachineState>,
+    mode: RunMode,
+    now: Timestamp,
+    state_path: String,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    blocked_config: BlockedConfig,
+) -> Result<PassInputs, RunError> {
     if let Some(prev) = &previous_state
         && now < *prev.updated_at()
     {
@@ -547,7 +593,7 @@ fn execute_locked_pass(
         .collect();
     let route_decision = route_with_runner(codexbar);
 
-    let pass_inputs = PassInputs {
+    Ok(PassInputs {
         mode,
         now,
         state_path,
@@ -555,24 +601,8 @@ fn execute_locked_pass(
         adapter_results,
         degraded,
         route_decision,
-        blocked_config: options.blocked_config,
-    };
-
-    match previous_state {
-        None => initialize_baseline_pass(lock, pass_inputs, options),
-        Some(state) => evaluate_diff_pass(
-            lock,
-            state,
-            pass_inputs,
-            DispatchSources {
-                herdr,
-                adapters,
-                codexbar,
-            },
-            dispatcher,
-            options,
-        ),
-    }
+        blocked_config,
+    })
 }
 
 struct PassInputs {
@@ -670,6 +700,7 @@ impl PassInputs {
 
 const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -> RunReport {
     RunReport {
+        preview: false,
         plan: None,
         mode,
         status: RunStatus::LockedBusy,
@@ -741,6 +772,7 @@ fn initialize_baseline_pass(
     lock.save_state(&baseline).map_err(RunError::Store)?;
     blocked::seed_and_save_baseline(lock.paths(), inputs.mode, baseline.adapters(), &blocked_ctx)?;
     Ok(RunReport {
+        preview: false,
         plan: Some(planned),
         mode: inputs.mode,
         status: RunStatus::BaselineInitialized,
@@ -783,42 +815,24 @@ fn evaluate_diff_pass(
     let rate_limit_skipped = inputs.rate_limit_skipped();
     let partial_errors = inputs.partial_errors();
     let herdr_counters = inputs.herdr_snapshot.counters();
-    let mut blocked_state = blocked::load_blocked_state(lock.paths())?
-        .unwrap_or_else(|| BlockedTrackerState::empty(inputs.mode, inputs.now.clone()));
-
-    state
-        .set_updated_at(inputs.now.clone())
-        .map_err(RunError::Store)?;
-
-    let new_events = reconcile_pass_state(lock, &mut state, &inputs, options.cleanup)?;
-    let mut obsoleted_decisions = Vec::new();
-    let evaluate::DecisionDerivation {
-        decisions: mut candidates,
-        reasons: mut event_reasons,
-    } = inputs.derive_decisions(&mut state, &new_events, &mut obsoleted_decisions)?;
-    let blocked_decisions = blocked::evaluate_pass_and_apply_obsoletions(
-        &mut blocked_state,
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::track(&mut state, cleanup);
+    }
+    let PreparedPass {
+        blocked_state,
+        new_events,
+        obsoleted_decisions,
+        created_decisions,
+        event_reasons,
+        applied_controls,
+        planned,
+    } = prepare_pass(
         &mut state,
-        &inputs.blocked_context(),
-        &mut obsoleted_decisions,
-    )?;
-    candidates.extend(blocked_decisions);
-
-    let mut created_decisions =
-        queue_new_decisions(&mut state, candidates, lock.paths(), &mut event_reasons)?;
-
-    planning::reconcile_reservations(&mut state, &inputs.herdr_snapshot, sources.adapters);
-    let applied_controls =
-        crate::control::apply(&mut state, lock.paths(), &inputs.now).map_err(RunError::Store)?;
-    obsoleted_decisions.extend(planning::discard_ineligible_pending(
-        &mut state,
-        &inputs.herdr_snapshot,
+        &inputs,
+        sources.adapters,
+        lock.paths(),
         options.planning,
-        &inputs.now,
-    )?);
-    created_decisions.extend(inputs.enqueue(&mut state, lock.paths(), options.planning)?);
-    planning::refresh_ignored(&mut state, &inputs.herdr_snapshot, lock.paths())?;
-    let planned = inputs.plan(&state, options.planning)?;
+    )?;
     let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
 
     let mut counters = RunCounters {
@@ -853,6 +867,7 @@ fn evaluate_diff_pass(
     let pending_decisions = pending_decision_ids(&state);
 
     Ok(RunReport {
+        preview: false,
         plan: Some(dispatch.plan.unwrap_or(planned)),
         mode: inputs.mode,
         status: RunStatus::Evaluated,
@@ -880,6 +895,82 @@ fn evaluate_diff_pass(
         event_reasons,
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
+    })
+}
+
+struct PreparedPass {
+    blocked_state: BlockedTrackerState,
+    new_events: Vec<EventId>,
+    obsoleted_decisions: Vec<DecisionId>,
+    created_decisions: Vec<DecisionId>,
+    event_reasons: BTreeMap<EventId, String>,
+    applied_controls: Vec<std::path::PathBuf>,
+    planned: crate::plan::Plan,
+}
+
+fn prepare_pass(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    adapters: &[&dyn AdapterSource],
+    paths: &crate::store::StatePaths,
+    policy: &crate::plan::PlanPolicy,
+) -> Result<PreparedPass, RunError> {
+    let mut blocked_state = blocked::load_blocked_state(paths)?
+        .unwrap_or_else(|| BlockedTrackerState::empty(inputs.mode, inputs.now.clone()));
+
+    state
+        .set_updated_at(inputs.now.clone())
+        .map_err(RunError::Store)?;
+
+    let new_events = collect_new_events(state, &inputs.adapter_results)?;
+    if inputs.mode == RunMode::Live {
+        reconcile_sent_decisions(state, paths, &inputs.now)?;
+    }
+    let mut obsoleted_decisions = Vec::new();
+    let evaluate::DecisionDerivation {
+        decisions: mut candidates,
+        reasons: mut event_reasons,
+    } = inputs.derive_decisions(state, &new_events, &mut obsoleted_decisions)?;
+    let blocked_decisions = blocked::evaluate_pass_and_apply_obsoletions(
+        &mut blocked_state,
+        state,
+        &inputs.blocked_context(),
+        &mut obsoleted_decisions,
+    )?;
+    candidates.extend(blocked_decisions);
+
+    let mut created_decisions = queue_new_decisions(state, candidates, paths, &mut event_reasons)?;
+
+    planning::reconcile_reservations(state, &inputs.herdr_snapshot, adapters);
+    let applied_controls =
+        crate::control::apply(state, paths, &inputs.now).map_err(RunError::Store)?;
+    obsoleted_decisions.extend(planning::discard_ineligible_pending(
+        state,
+        &inputs.herdr_snapshot,
+        policy,
+        &inputs.now,
+    )?);
+    created_decisions.extend(inputs.enqueue(state, paths, policy)?);
+    planning::refresh_ignored(state, &inputs.herdr_snapshot, paths)?;
+    let planned = if crate::control::is_paused(paths).map_err(RunError::Store)? {
+        let mut paused_state = state.clone();
+        paused_state
+            .planning_mut()
+            .paused_repositories
+            .extend(policy.repositories.keys().cloned());
+        inputs.plan(&paused_state, policy)?
+    } else {
+        inputs.plan(state, policy)?
+    };
+
+    Ok(PreparedPass {
+        blocked_state,
+        new_events,
+        obsoleted_decisions,
+        created_decisions,
+        event_reasons,
+        applied_controls,
+        planned,
     })
 }
 
@@ -961,6 +1052,16 @@ fn dispatch_wakeups_if_allowed(
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<DispatchResult, RunError> {
+    if let Some(result) = delivery_gate(
+        state,
+        inputs,
+        !justified_pending.is_empty(),
+        sources.codexbar,
+        lock.paths(),
+        options,
+    )? {
+        return Ok(result);
+    }
     let mut result = DispatchResult {
         plan: None,
         skipped: false,
@@ -969,33 +1070,6 @@ fn dispatch_wakeups_if_allowed(
         wakeup_deferral: None,
         budget_deferral: None,
     };
-    if justified_pending.is_empty() || inputs.route_decision.agent == Agent::None {
-        return Ok(result);
-    }
-    if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
-        return Ok(result);
-    }
-
-    match debounce::evaluate_state_wakeup_gate(state, &inputs.now, options.policy)? {
-        WakeupGate::Allow { .. } => {}
-        WakeupGate::Defer(deferral) => {
-            result.wakeup_deferral = Some(deferral);
-            return Ok(result);
-        }
-    }
-
-    if let Some(budget_policy) = options.budget_policy {
-        match evaluate_state_budget_gate(state, &inputs.now, sources.codexbar, budget_policy)
-            .map_err(RunError::Budget)?
-        {
-            BudgetGate::Allow { .. } => {}
-            BudgetGate::Block(deferral) => {
-                result.budget_deferral = Some(deferral);
-                return Ok(result);
-            }
-        }
-    }
-
     let (planned, route) =
         verify_dispatch(state, sources, options.planning, &inputs.now, lock.paths())?;
     if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
@@ -1061,6 +1135,52 @@ fn dispatch_wakeups_if_allowed(
         &mut result,
     )?;
     Ok(result)
+}
+
+fn delivery_gate(
+    state: &MachineState,
+    inputs: &PassInputs,
+    has_pending: bool,
+    codexbar: &dyn CodexbarRunner,
+    paths: &crate::store::StatePaths,
+    options: RunPassOptions<'_>,
+) -> Result<Option<DispatchResult>, RunError> {
+    let mut result = DispatchResult {
+        plan: None,
+        skipped: false,
+        webhook_delivery: None,
+        sent_decisions: Vec::new(),
+        wakeup_deferral: None,
+        budget_deferral: None,
+    };
+    if !has_pending || inputs.route_decision.agent == Agent::None {
+        return Ok(Some(result));
+    }
+    if crate::control::is_paused(paths).map_err(RunError::Store)? {
+        return Ok(Some(result));
+    }
+
+    match debounce::evaluate_state_wakeup_gate(state, &inputs.now, options.policy)? {
+        WakeupGate::Allow { .. } => {}
+        WakeupGate::Defer(deferral) => {
+            result.wakeup_deferral = Some(deferral);
+            return Ok(Some(result));
+        }
+    }
+
+    if let Some(budget_policy) = options.budget_policy {
+        match evaluate_state_budget_gate(state, &inputs.now, codexbar, budget_policy)
+            .map_err(RunError::Budget)?
+        {
+            BudgetGate::Allow { .. } => {}
+            BudgetGate::Block(deferral) => {
+                result.budget_deferral = Some(deferral);
+                return Ok(Some(result));
+            }
+        }
+    }
+
+    Ok(None)
 }
 
 fn reconcile_sent_decisions(
@@ -1266,20 +1386,4 @@ fn finalize_delivery(
         }
     }
     Ok(())
-}
-
-fn reconcile_pass_state(
-    lock: &crate::store::RunLock,
-    state: &mut MachineState,
-    inputs: &PassInputs,
-    cleanup: Option<&crate::cleanup::CleanupConfig>,
-) -> Result<Vec<EventId>, RunError> {
-    if let Some(cleanup) = cleanup {
-        crate::cleanup::track(state, cleanup);
-    }
-    let new_events = collect_new_events(state, &inputs.adapter_results)?;
-    if inputs.mode == RunMode::Live {
-        reconcile_sent_decisions(state, lock.paths(), &inputs.now)?;
-    }
-    Ok(new_events)
 }

@@ -1,0 +1,102 @@
+use crate::{
+    route::CodexbarRunner,
+    state::Timestamp,
+    store::{MachineState, StateStore},
+};
+
+use super::{AdapterSource, HerdrSource, RunError, RunPolicies, RunReport, RunStatus};
+
+/// Simulates collection, reconciliation and planning without durable writes or dispatch.
+///
+/// # Errors
+/// Returns a run error for invalid state, failed reads, collection or planning.
+pub fn preview_pass(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    policies: &RunPolicies,
+) -> Result<RunReport, RunError> {
+    let previous = store.load_state().map_err(RunError::Store)?;
+    let inputs = super::collect_inputs(
+        previous.as_ref(),
+        store.mode(),
+        now.clone(),
+        store.paths().state_file().display().to_string(),
+        herdr,
+        adapters,
+        codexbar,
+        policies.blocked,
+    )?;
+    let mut state = previous.unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
+    state.set_updated_at(now.clone()).map_err(RunError::Store)?;
+    let mut policy = policies.planning.clone();
+    policy.wakeup = policies.wakeup;
+    let prepared = super::prepare_pass(&mut state, &inputs, adapters, store.paths(), &policy)?;
+    let (justified, deferred) = super::classify_pending_decisions(&state, &inputs.degraded);
+    let gate = super::delivery_gate(
+        &state,
+        &inputs,
+        !justified.is_empty(),
+        codexbar,
+        store.paths(),
+        super::RunPassOptions {
+            planning: &policy,
+            cleanup: None,
+            policy: &policies.wakeup,
+            blocked_config: policies.blocked,
+            budget_policy: Some(&policies.budget),
+        },
+    )?;
+    let planned = if gate.is_none() {
+        super::verify_dispatch(
+            &state,
+            super::DispatchSources {
+                herdr,
+                adapters,
+                codexbar,
+            },
+            &policy,
+            &now,
+            store.paths(),
+        )?
+        .0
+    } else {
+        prepared.planned
+    };
+
+    let mut report = super::locked_busy_report(store.mode(), now, inputs.state_path.clone());
+    report.preview = true;
+    report.status = RunStatus::Evaluated;
+    report.plan = Some(planned);
+    report.new_events = prepared.new_events;
+    report.created_decisions = prepared.created_decisions;
+    report.obsoleted_decisions = prepared.obsoleted_decisions;
+    report.pending_decisions = super::pending_decision_ids(&state);
+    report.counters.events_detected = report.new_events.len();
+    report.counters.decisions_created = report.created_decisions.len();
+    report.counters.decisions_obsoleted = report.obsoleted_decisions.len();
+    report.counters.decisions_needed = justified.len();
+    report.counters.decisions_deferred = deferred;
+    report.eligible_decisions = justified
+        .iter()
+        .map(|decision| decision.id().clone())
+        .collect();
+    if let Some(gate) = gate {
+        report.budget_deferral = gate.budget_deferral;
+        report.wakeup_deferral = gate.wakeup_deferral;
+    }
+    report.herdr = Some(inputs.herdr_snapshot.counters());
+    report.active_issue_sessions = inputs.herdr_snapshot.active_issue_sessions().to_vec();
+    report.observed_agents = inputs.herdr_snapshot.agents().to_vec();
+    report.partial_errors = inputs.partial_errors();
+    report.rate_limit_skipped = inputs.rate_limit_skipped();
+    report.event_reasons = prepared.event_reasons;
+    report.route = Some(inputs.route_decision);
+    report.delivery_skipped = true;
+    if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
+        report.status = RunStatus::Paused;
+    }
+    Ok(report)
+}

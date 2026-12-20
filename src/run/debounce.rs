@@ -1,3 +1,5 @@
+mod policy_input;
+
 use std::{collections::BTreeMap, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
@@ -28,7 +30,8 @@ const NANOS_PER_SECOND: u32 = 1_000_000_000;
 const CET_OFFSET_SECS: i64 = SECONDS_PER_HOUR;
 const CEST_OFFSET_SECS: i64 = 2 * SECONDS_PER_HOUR;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "i16")]
 pub struct UtcOffset(i16);
 
 impl UtcOffset {
@@ -51,7 +54,7 @@ impl UtcOffset {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WindowTimezone {
     #[default]
     Utc,
@@ -96,7 +99,8 @@ impl WindowTimezone {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "policy_input::WakeupPolicyInput")]
 pub struct WakeupPolicy {
     min_interval: Duration,
     hourly_window: Duration,

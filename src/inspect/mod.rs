@@ -1,5 +1,9 @@
+mod explain;
+mod header;
 mod observations;
 mod pipeline;
+mod planning;
+pub use explain::{ExplainArgs, run_explain};
 mod projection;
 mod tui;
 
@@ -19,7 +23,7 @@ use crate::{
 
 use observations::Observations;
 pub(crate) use observations::record_pass;
-use projection::{DecisionRow, QueueRow, decision_rows, history_rows, queue_rows};
+use projection::{DecisionRow, decision_rows, history_rows};
 pub use tui::{TopArgs, run_top};
 
 #[derive(Debug, Clone, Args)]
@@ -28,6 +32,8 @@ pub struct StateArgs {
     pub state_dir: Option<PathBuf>,
     #[arg(long, help = "Use the isolated dry-run state")]
     pub dry_run: bool,
+    #[arg(long, help = "Evaluate inspection at an explicit UTC timestamp")]
+    pub at: Option<String>,
 }
 
 impl StateArgs {
@@ -60,7 +66,7 @@ pub fn run_status(args: &StatusArgs) -> ExitCode {
     let result = args
         .state
         .store()
-        .and_then(|store| Snapshot::read(&store))
+        .and_then(|store| Snapshot::read_at(&store, args.state.at.as_deref()))
         .and_then(|snapshot| {
             serde_json::to_string_pretty(&snapshot.status)
                 .map_err(|_| "cannot serialize status".to_owned())
@@ -83,49 +89,29 @@ pub fn run_status(args: &StatusArgs) -> ExitCode {
 struct Snapshot {
     status: Value,
     decisions: Vec<DecisionRow>,
-    queue: Vec<QueueRow>,
     events: Vec<String>,
     pipeline: Vec<pipeline::PipelineRow>,
+    planned: crate::plan::Plan,
 }
 
 impl Snapshot {
-    fn read(store: &StateStore) -> Result<Self, String> {
+    fn read_at(store: &StateStore, at: Option<&str>) -> Result<Self, String> {
         let state = store
             .load_state()
             .map_err(|_| "cannot read state.json (I/O, schema or mode mismatch)")?;
         let observations =
             Observations::load(store.paths()).map_err(|_| "cannot read observations.json")?;
-        let now = now_utc_timestamp().map_err(|_| "cannot read current time")?;
+        let now = at
+            .map_or_else(now_utc_timestamp, |at| {
+                crate::state::Timestamp::parse(at).map_err(crate::digest::DigestError::Validation)
+            })
+            .map_err(|_| "invalid inspection timestamp")?;
         let decisions = state
             .as_ref()
             .map(|state| decision_rows(state, store, &now, &observations))
             .transpose()?
             .unwrap_or_default();
-        let mut queue = state
-            .as_ref()
-            .map_or_else(Vec::new, |state| queue_rows(state, &decisions));
-        for row in &mut queue {
-            if observations
-                .active_issue_sessions
-                .iter()
-                .any(|key| row.source.reference == format!("github_issues:{key}"))
-            {
-                "session already launched".clone_into(&mut row.waiting_for);
-            }
-        }
-        if state.as_ref().map(MachineState::updated_at) == observations.state_updated_at.as_ref() {
-            for row in &mut queue {
-                if let Some(saved) = observations
-                    .queue
-                    .iter()
-                    .find(|saved| saved.source == row.source)
-                {
-                    row.priority = saved.priority;
-                    row.priority_reason.clone_from(&saved.priority_reason);
-                }
-            }
-        }
-        apply_plan(&mut queue, observations.plan.as_ref());
+        let planned = planning::evaluate(state.as_ref(), &observations, store, &now)?;
         let counts = [
             "pending", "sent", "claimed", "handled", "expired", "obsolete",
         ]
@@ -170,7 +156,14 @@ impl Snapshot {
         events.truncate(100);
 
         let status = json!({
-            "plan": observations.plan,
+            "plan": planned,
+            "planned_queue": planned.items,
+            "capacity": planned.capacity,
+            "reservations": state.as_ref().map(|state| &state.planning().reservations),
+            "source_observed_at": observations.plan.as_ref().and_then(|plan| plan.input.as_ref()).map(|input| &input.evaluated_at),
+            "planning_inputs_available": observations.plan.as_ref().is_some_and(|plan| plan.input.is_some()),
+            "next_pass_in": planning::countdown(observations.passes.last().map(|pass| &pass.at), &now),
+            "metrics": planning::metrics(&planned, &observations, &now),
             "cleanup_events": cleanup_events,
             "mode": store.mode(), "paused": crate::control::is_paused(store.paths()).map_err(|_| "cannot read pause marker")?, "initialized": state.is_some(),
             "last_pass": state.as_ref().map(MachineState::updated_at), "last_attempt": observations.passes.last(),
@@ -182,13 +175,14 @@ impl Snapshot {
                 "tickets": state.iter().flat_map(|state| state.adapters().values()).map(|adapter| adapter.tickets().len()).sum::<usize>()},
             "coverage": "Recent attempts are bounded to 20; older installations have no pass-failure telemetry."
         });
-        let pipeline = pipeline::rows(state.as_ref(), store, &observations, &decisions);
+        let mut pipeline = pipeline::rows(state.as_ref(), store, &observations, &decisions);
+        planning::apply_to_pipeline(&mut pipeline, &planned);
         Ok(Self {
             status,
             decisions,
-            queue,
             events,
             pipeline,
+            planned,
         })
     }
 }
@@ -217,22 +211,4 @@ fn cleanup_events(state: Option<&MachineState>, events: &mut Vec<String>) -> Vec
         }
     }
     rows
-}
-
-fn apply_plan(queue: &mut [QueueRow], plan: Option<&crate::plan::Plan>) {
-    for row in queue {
-        if let Some(item) = plan.into_iter().flat_map(|plan| &plan.items).find(|item| {
-            row.source.reference == format!("github_issues:{}", item.candidate.work_id)
-                || row.source.reference == item.candidate.work_id.trim_start_matches("pr:")
-        }) {
-            row.priority = match item.candidate.priority {
-                crate::plan::Priority::P0 => 0,
-                crate::plan::Priority::P1 => 1,
-                crate::plan::Priority::P2 => 2,
-                crate::plan::Priority::P3 => 3,
-            };
-            row.priority_reason = format!("{:?}", item.candidate.priority);
-            item.reason.as_str().clone_into(&mut row.waiting_for);
-        }
-    }
 }

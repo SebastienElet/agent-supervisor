@@ -1,0 +1,130 @@
+use crate::{
+    plan::{Plan, PlanPolicy, PlanSnapshot, PlanState, plan},
+    run::extract_wakeup_timestamps,
+    state::Timestamp,
+    store::{MachineState, StateStore},
+};
+
+use super::observations::Observations;
+
+pub(super) fn evaluate(
+    state: Option<&MachineState>,
+    observations: &Observations,
+    store: &StateStore,
+    now: &Timestamp,
+) -> Result<Plan, String> {
+    let input = observations
+        .plan
+        .as_ref()
+        .and_then(|plan| plan.input.as_ref());
+    let mut snapshot = input.map_or_else(
+        || PlanSnapshot {
+            candidates: Vec::new(),
+            workload: Vec::new(),
+            quota_used_percent: None,
+        },
+        |input| input.snapshot.clone(),
+    );
+    let policy = input.map_or_else(PlanPolicy::default, |input| input.policy.clone());
+    let mut planning = state.map_or_else(PlanState::default, |state| state.planning().clone());
+    if let Some(state) = state {
+        planning.wakeups = extract_wakeup_timestamps(state).map_err(|error| error.to_string())?;
+    }
+    let paused = crate::control::is_paused(store.paths()).map_err(|error| error.to_string())?;
+    if paused {
+        planning
+            .paused_repositories
+            .extend(policy.repositories.keys().cloned());
+    }
+    if observations
+        .passes
+        .last()
+        .is_some_and(|pass| pass.outcome == "failed")
+        || state.map(MachineState::updated_at) != observations.state_updated_at.as_ref()
+    {
+        for candidate in &mut snapshot.candidates {
+            candidate.available = false;
+        }
+    }
+    let ignored = crate::control::ignored(store.paths()).map_err(|error| error.to_string())?;
+    if let Some(state) = state {
+        for ticket in state
+            .adapters()
+            .values()
+            .flat_map(crate::state::AdapterResult::tickets)
+        {
+            if ignored.contains(&crate::control::work_key(&ticket.event_id())) {
+                planning.ignored_work.insert(ticket.key().to_string());
+            }
+        }
+        for candidate in &snapshot.candidates {
+            if state
+                .decisions()
+                .iter()
+                .chain(state.history())
+                .any(|decision| {
+                    decision.id().as_str() == candidate.id
+                        && decision
+                            .event_ids()
+                            .iter()
+                            .any(|event| ignored.contains(&crate::control::work_key(event)))
+                })
+            {
+                planning.ignored_work.insert(candidate.work_id.clone());
+            }
+        }
+    }
+    plan(&snapshot, &policy, &planning, now).map_err(|error| error.to_string())
+}
+
+pub(super) fn countdown(last: Option<&Timestamp>, now: &Timestamp) -> String {
+    let remaining = last
+        .and_then(|last| crate::claims::elapsed_seconds(last, now))
+        .map_or(crate::run::DEFAULT_POLL_INTERVAL_SECS, |age| {
+            crate::run::DEFAULT_POLL_INTERVAL_SECS.saturating_sub(age)
+        });
+    format!(
+        "{:02}:{:02}",
+        remaining.div_euclid(60),
+        remaining.rem_euclid(60)
+    )
+}
+
+pub(super) fn metrics(
+    plan: &Plan,
+    observations: &Observations,
+    now: &Timestamp,
+) -> serde_json::Value {
+    let waits: Vec<_> = plan.items.iter().filter(|item| item.candidate.kind == crate::plan::CandidateKind::Review)
+        .map(|item| serde_json::json!({"work_id": item.candidate.work_id, "seconds": crate::claims::elapsed_seconds(&item.candidate.queued_at, now)})).collect();
+    serde_json::json!({"review_wait": waits, "reviewed_then_merged": observations.reviewed_then_merged.len(), "coverage": "Pull requests observed with a submitted review before a later merged snapshot; unavailable historical merges are not inferred."})
+}
+
+pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, plan: &Plan) {
+    for item in &plan.items {
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|row| row.decision_id.as_deref() == Some(&item.candidate.id))
+        {
+            row.delivery.clone_from(&item.explanation);
+            row.detail.push_str("\nPlanning      ");
+            row.detail.push_str(&item.explanation);
+        } else {
+            rows.push(super::pipeline::PipelineRow {
+                title: format!("{:?} · {}", item.candidate.kind, item.candidate.work_id),
+                origin: item
+                    .candidate
+                    .repository
+                    .as_ref()
+                    .map_or_else(|| "Unresolved repository".to_owned(), ToString::to_string),
+                status: item.reason.as_str().to_owned(),
+                delivery: item.explanation.clone(),
+                detail: item.explanation.clone(),
+                links: Vec::new(),
+                decision_id: None,
+                observation: item.excluded(),
+                webhook: false,
+            });
+        }
+    }
+}
