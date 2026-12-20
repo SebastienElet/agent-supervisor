@@ -81,7 +81,8 @@ pub fn run_top(args: &TopArgs) -> ExitCode {
         .map_err(io::Error::other)
         .and_then(|store| {
             if args.snapshot {
-                let snapshot = Snapshot::read(&store).map_err(io::Error::other)?;
+                let snapshot = Snapshot::read_at(&store, args.state.at.as_deref())
+                    .map_err(io::Error::other)?;
                 let mut terminal =
                     Terminal::new(TestBackend::new(132, 38)).map_err(io::Error::other)?;
                 terminal
@@ -132,7 +133,7 @@ fn interact(
             message = format!("Forced pass finished: {status}");
             child = None;
         }
-        let snapshot = Snapshot::read(store);
+        let snapshot = Snapshot::read_at(store, args.state.at.as_deref());
         match &snapshot {
             Ok(snapshot) => {
                 selected = selected.min(view.rows(snapshot).len().saturating_sub(1));
@@ -273,62 +274,13 @@ fn render(
         ..frame.area()
     };
     let [header, tabs, content, footer] = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(5),
         Constraint::Length(2),
         Constraint::Min(0),
         Constraint::Length(2),
     ])
     .areas(area);
-    let count = |status: &str| {
-        snapshot
-            .decisions
-            .iter()
-            .filter(|decision| decision.status == status)
-            .count()
-    };
-    let watching = snapshot
-        .pipeline
-        .iter()
-        .filter(|row| row.status == "WATCHING")
-        .count();
-    let cyan = Style::default().fg(Color::Cyan);
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(
-                    " AGENT SUPERVISOR  /  Pipeline",
-                    cyan.add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(format!(
-                    "   {}   paused={}   last pass={}",
-                    snapshot
-                        .status
-                        .get("mode")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("unknown"),
-                    snapshot
-                        .status
-                        .get("paused")
-                        .unwrap_or(&serde_json::Value::Null),
-                    snapshot
-                        .status
-                        .get("last_pass")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("unknown")
-                )),
-            ]),
-            Line::from(format!(
-                " Watching {watching}    Pending {}    Sent {}    Claimed {}    Expired {}    Handled {}",
-                count("pending"),
-                count("sent"),
-                count("claimed"),
-                count("expired"),
-                count("handled")
-            )),
-            Line::from(format!(" {}", terminal_text(message))),
-        ]),
-        header,
-    );
+    super::header::render(frame, header, snapshot, message);
     render_tabs(frame, tabs, snapshot, view);
     match view {
         View::Queue => render_queue(frame, content, snapshot, scroll),
@@ -484,22 +436,32 @@ fn render_queue(
     snapshot: &Snapshot,
     scroll: u16,
 ) {
-    let queue_text = snapshot
-        .queue
-        .iter()
-        .take(100)
-        .map(|row| {
-            format!(
-                "{}. {} — {}\n   {} | {}",
-                row.order,
-                terminal_text(&row.source.reference),
-                terminal_text(&row.title),
-                terminal_text(&row.priority_reason),
-                terminal_text(&row.waiting_for)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let queue_text = if snapshot
+        .status
+        .get("planning_inputs_available")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        snapshot
+            .planned
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                format!(
+                    "{}. {} · {:?} · {:?}\n   {}",
+                    index + 1,
+                    terminal_text(&item.candidate.work_id),
+                    item.candidate.kind,
+                    item.candidate.priority,
+                    terminal_text(&item.explanation)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        "Planning inputs unavailable; run a successful pass to capture them.".to_owned()
+    };
     frame.render_widget(
         Paragraph::new(queue_text)
             .scroll((scroll, 0))

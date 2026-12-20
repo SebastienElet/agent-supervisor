@@ -149,7 +149,7 @@ pub struct RunBitbucketArgs {
 
 #[must_use]
 pub fn run_cli(args: &RunArgs) -> ExitCode {
-    match execute_cli(args) {
+    match execute_cli(args, false) {
         Ok(output) => {
             if let Err(err) = writeln!(io::stdout().lock(), "{output}") {
                 let _ = writeln!(io::stderr().lock(), "run: failed to write output: {err}");
@@ -164,7 +164,23 @@ pub fn run_cli(args: &RunArgs) -> ExitCode {
     }
 }
 
-fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
+#[must_use]
+pub fn run_tick(args: &RunArgs) -> ExitCode {
+    if !args.dry_run {
+        let _ = writeln!(io::stderr().lock(), "tick: --dry-run is required");
+        return ExitCode::FAILURE;
+    }
+    match execute_cli(args, true) {
+        Ok(output) if writeln!(io::stdout().lock(), "{output}").is_ok() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "tick: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     if args.timeout_secs == 0 {
         return Err(RunError::InvalidConfig {
             reason: "timeout_secs must be >= 1",
@@ -180,7 +196,7 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
     let sources = RunSources::load(args)?;
     let adapters = build_adapters(args, &sources)?;
 
-    let mode = if args.dry_run {
+    let mode = if args.dry_run && !preview {
         RunMode::DryRun
     } else {
         RunMode::Live
@@ -193,7 +209,8 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
     let now = now_utc_timestamp().map_err(RunError::Digest)?;
     let herdr = HerdrSnapshotReader::new();
     let codexbar = SystemCodexbarRunner::new();
-    let dispatcher: Box<dyn super::WakeupDispatcher> = if args.delivery.observation_only
+    let dispatcher: Box<dyn super::WakeupDispatcher> = if preview
+        || args.delivery.observation_only
         || !adapters
             .iter()
             .any(|adapter| adapter.adapter_id() == crate::state::AdapterId::Github)
@@ -222,21 +239,25 @@ fn execute_cli(args: &RunArgs) -> Result<String, RunError> {
         repositories: sources.cleanup_repos,
         timeout: Duration::from_secs(args.timeout_secs),
     };
-    let report = super::execute_run_pass(
-        &store,
-        now,
-        &herdr,
-        &adapter_refs,
-        &codexbar,
-        dispatcher.as_ref(),
-        super::RunPassOptions {
-            planning: &policies.planning,
-            policy: &policies.wakeup,
-            blocked_config: policies.blocked,
-            budget_policy: Some(&policies.budget),
-            cleanup: Some(&cleanup),
-        },
-    )?;
+    let report = if preview {
+        super::preview_pass(&store, now, &herdr, &adapter_refs, &codexbar, &policies)?
+    } else {
+        super::execute_run_pass(
+            &store,
+            now,
+            &herdr,
+            &adapter_refs,
+            &codexbar,
+            dispatcher.as_ref(),
+            super::RunPassOptions {
+                planning: &policies.planning,
+                policy: &policies.wakeup,
+                blocked_config: policies.blocked,
+                budget_policy: Some(&policies.budget),
+                cleanup: Some(&cleanup),
+            },
+        )?
+    };
 
     if args.json {
         serde_json::to_string(&report).map_err(|err| RunError::InvalidJson {
@@ -326,9 +347,14 @@ fn format_human_summary(report: &RunReport) -> String {
         .route
         .as_ref()
         .map_or("none", |decision| decision.agent.as_str());
+    let label = if report.preview {
+        "tick --dry-run"
+    } else {
+        "run"
+    };
     let herdr_agents = report.herdr.map_or(0, |counters| counters.agents);
     format!(
-        "run [{} {}]: events_detected={} decisions_needed={} (created={}, obsoleted={}, deferred={}) wakeups={} route={} herdr_agents={herdr_agents}",
+        "{label} [{} {}]: events_detected={} decisions_needed={} (created={}, obsoleted={}, deferred={}) wakeups={} route={} herdr_agents={herdr_agents}",
         report.mode,
         report.status,
         report.counters.events_detected,

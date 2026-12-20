@@ -216,3 +216,91 @@ fn valid_cli_and_default_home_directory() -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+#[test]
+fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<dyn Error>> {
+    use serde_json::{Value, json};
+    use std::process::Command;
+    let harness = Harness::new()?;
+    for rules in [[CONTEXT, OWNER, EXACT], [EXACT, CONTEXT, OWNER]] {
+        harness.write(&format!("{BASE}{}", rules.concat()))?;
+        let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args(["explain", "--json", "--config-dir"])
+            .arg(&harness.0)
+            .args([
+                "--context",
+                "work",
+                "--repo",
+                "acme-corp/api",
+                "--bot",
+                "work-bot",
+                "--state-dir",
+            ])
+            .arg(harness.0.join("state"))
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout)?;
+        for (field, value, winner) in [
+            ("caps.active_agents", json!(2), "work / Github / *"),
+            ("caps.open_tasks", json!(6), "global.caps"),
+            (
+                "steps.ticket.start.priority",
+                json!(100),
+                "work / Github / acme-corp/api / work-bot",
+            ),
+            (
+                "steps.ticket.start.on",
+                json!(["issue_assigned"]),
+                "work / Github / *",
+            ),
+            (
+                "steps.ticket.start.skills",
+                json!([]),
+                "work / Github / acme-corp/api / work-bot",
+            ),
+            (
+                "steps.ticket.start.action",
+                json!("agent"),
+                "global.workflow",
+            ),
+            (
+                "steps.ticket.start.next.pr_opened",
+                json!("human"),
+                "work / Github / acme-corp/api / work-bot",
+            ),
+            (
+                "steps.ticket.start.next.blocked",
+                json!("human"),
+                "global.workflow",
+            ),
+            ("prohibited", json!(["merge"]), "global.prohibited"),
+        ] {
+            let resolved = result
+                .get("resolution")
+                .and_then(|resolution| resolution.get("fields"))
+                .and_then(|fields| fields.get(field))
+                .ok_or("field")?;
+            assert_eq!(resolved.get("value"), Some(&value), "{field}");
+            assert_eq!(resolved.get("winner"), Some(&json!(winner)), "{field}");
+        }
+        let web = harness.load()?.resolve_with_origins(
+            "work",
+            Forge::Github,
+            "acme-corp/web",
+            Some("work-bot"),
+        )?;
+        assert_eq!(
+            web.fields
+                .get("steps.ticket.start.priority")
+                .ok_or("web score")?
+                .winner,
+            "work / Github / acme-corp/*"
+        );
+        assert!(!harness.0.join("state").exists());
+    }
+    Ok(())
+}

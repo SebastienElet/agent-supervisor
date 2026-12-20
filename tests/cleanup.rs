@@ -852,3 +852,38 @@ fn existing_state_without_cleanup_records_can_observe_a_merge() -> Result<(), Bo
     assert!(!fixture.local_branch_exists()?);
     Ok(())
 }
+
+#[test]
+fn reviewed_merge_metric_uses_confirmed_cleanup_after_open_only_collection()
+-> Result<(), Box<dyn Error>> {
+    for reviewed in [false, true] {
+        let fixture = Fixture::new(false)?;
+        if reviewed {
+            fixture.edit("graphql.json", |graphql| {
+                *graphql.pointer_mut("/data/r0/pullRequests/nodes/0/reviews/nodes").ok_or("reviews")? = json!([{
+                    "id":"work-bot-review", "state":"APPROVED", "submittedAt":"2026-12-15T13:55:00Z", "author":{"login":"review-bot"}
+                }]);
+                Ok(())
+            })?;
+        }
+        fixture.run()?;
+        assert_eq!(
+            fixture.status()?.pointer("/metrics/reviewed_then_merged"),
+            Some(&json!(0))
+        );
+        fixture.hide_pr()?;
+        fixture.run()?;
+        assert!(!fixture.checkout.exists());
+        let expected = usize::from(reviewed);
+        assert_eq!(
+            fixture.status()?.pointer("/metrics/reviewed_then_merged"),
+            Some(&json!(expected))
+        );
+        fixture.run()?;
+        assert_eq!(
+            fixture.status()?.pointer("/metrics/reviewed_then_merged"),
+            Some(&json!(expected))
+        );
+    }
+    Ok(())
+}

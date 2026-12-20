@@ -14,6 +14,10 @@ use super::projection::{QueueRow, Source, decision_rows, queue_rows, sources};
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Observations {
     #[serde(default)]
+    pub reviewed_pull_requests: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub reviewed_then_merged: std::collections::BTreeSet<String>,
+    #[serde(default)]
     pub plan: Option<crate::plan::Plan>,
     pub passes: Vec<PassObservation>,
     pub state_updated_at: Option<Timestamp>,
@@ -126,7 +130,9 @@ pub fn record_pass(
     };
     observations.passes.push(pass);
     if let Ok(report) = result {
-        observations.plan.clone_from(&report.plan);
+        if report.plan.is_some() {
+            observations.plan.clone_from(&report.plan);
+        }
         if report.blocked_threshold_secs.is_some() {
             observations.agents.clone_from(&report.observed_agents);
             observations.blocked_threshold_secs = report.blocked_threshold_secs;
@@ -139,6 +145,7 @@ pub fn record_pass(
         observations.passes.remove(0);
     }
     if let Some(state) = store.load_state()? {
+        record_merges(&mut observations, &state);
         for decision in state.decisions().iter().chain(state.history()) {
             let source = sources(decision, &state);
             if source.iter().all(|source| source.url.is_some())
@@ -182,5 +189,37 @@ fn error_code(error: &RunError) -> String {
             "configuration_failed".to_owned()
         }
         RunError::InvalidJson { .. } => "serialization_failed".to_owned(),
+    }
+}
+
+fn record_merges(observations: &mut Observations, state: &crate::store::MachineState) {
+    for key in state
+        .cleanups()
+        .iter()
+        .filter_map(crate::cleanup::CleanupRecord::confirmed_merge)
+    {
+        let key = key.to_string();
+        if observations.reviewed_pull_requests.contains(&key) {
+            observations.reviewed_then_merged.insert(key);
+        }
+    }
+    for pr in state
+        .adapters()
+        .values()
+        .flat_map(crate::state::AdapterResult::pull_requests)
+    {
+        let key = pr.key().to_string();
+        if pr.state() == crate::state::PullRequestState::Merged
+            && observations.reviewed_pull_requests.contains(&key)
+        {
+            observations.reviewed_then_merged.insert(key);
+        } else if pr.state() == crate::state::PullRequestState::Open
+            && pr
+                .reviews()
+                .iter()
+                .any(|review| review.submitted_at().is_some())
+        {
+            observations.reviewed_pull_requests.insert(key);
+        }
     }
 }

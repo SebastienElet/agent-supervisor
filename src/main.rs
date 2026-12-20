@@ -27,6 +27,10 @@ enum SupervisorCommand {
     DigestLinear(agent_supervisor::linear::LinearArgs),
     #[command(about = "Compare state, produce events and decisions")]
     Run(RunArgs),
+    #[command(about = "Simulate one full pass without persisting or dispatching")]
+    Tick(RunArgs),
+    #[command(about = "Explain planning decisions and resolved workflow fields")]
+    Explain(agent_supervisor::inspect::ExplainArgs),
     #[command(about = "Read health and counters from local state")]
     Status(StatusArgs),
     #[command(about = "Inspect and control the supervisor in a live terminal UI")]
@@ -41,6 +45,8 @@ fn main() -> ExitCode {
         SupervisorCommand::Digest(args) => run_digest_cli(&args),
         SupervisorCommand::DigestLinear(args) => agent_supervisor::linear::run_cli(&args),
         SupervisorCommand::Run(args) => run_supervisor_cli(&args),
+        SupervisorCommand::Tick(args) => agent_supervisor::run::run_tick(&args),
+        SupervisorCommand::Explain(args) => agent_supervisor::inspect::run_explain(&args),
         SupervisorCommand::Status(args) => run_status(&args),
         SupervisorCommand::Top(args) => run_top(&args),
         SupervisorCommand::Validate(args) => agent_supervisor::config::run_validate(&args),

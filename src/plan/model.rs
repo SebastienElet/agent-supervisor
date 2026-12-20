@@ -89,7 +89,7 @@ pub struct PlanPolicy {
     pub caps: CapacityCaps,
     pub step_scores: StepScores,
     pub linear_targets: BTreeMap<String, Vec<RepositoryId>>,
-    #[serde(skip)]
+    #[serde(default)]
     pub wakeup: WakeupPolicy,
 }
 
@@ -274,11 +274,17 @@ impl Reason {
 pub struct PlannedItem {
     pub candidate: Candidate,
     pub reason: Reason,
+    #[serde(default)]
+    pub explanation: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     pub items: Vec<PlannedItem>,
+    #[serde(default)]
+    pub capacity: super::CapacityCounters,
+    #[serde(default)]
+    pub input: Option<super::PlanInput>,
 }
 
 impl Plan {

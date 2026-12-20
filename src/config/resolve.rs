@@ -8,6 +8,16 @@ impl WorkflowConfig {
         repository: &str,
         bot: Option<&str>,
     ) -> Result<ResolvedWorkflowConfig, ConfigError> {
+        Ok(self.resolution(context, forge, repository, bot)?.resolved)
+    }
+
+    pub(super) fn resolution(
+        &self,
+        context: &str,
+        forge: Forge,
+        repository: &str,
+        bot: Option<&str>,
+    ) -> Result<super::WorkflowResolution, ConfigError> {
         let scope = self
             .sources
             .contexts
@@ -29,7 +39,13 @@ impl WorkflowConfig {
             workflows: self.document.workflows.clone(),
             permissions: Vec::new(),
         };
+        let mut fields = super::provenance::initial(&resolved, &self.document.global.prohibited)?;
         let mut selected = Vec::new();
+        super::provenance::record(
+            &mut fields,
+            &self.document.global.defaults,
+            "global.defaults",
+        )?;
         apply(&mut resolved, &mut selected, &self.document.global.defaults)?;
         let mut rules: Vec<_> = self
             .document
@@ -44,11 +60,28 @@ impl WorkflowConfig {
             .collect();
         rules.sort_by_key(|rule| rank(&rule.repo));
         for rule in rules {
+            let winner = format!(
+                "{} / {:?} / {}{}",
+                rule.context,
+                rule.forge,
+                rule.repo,
+                rule.bot
+                    .as_ref()
+                    .map_or_else(String::new, |bot| format!(" / {bot}"))
+            );
+            super::provenance::record(&mut fields, &rule.config, &winner)?;
             apply(&mut resolved, &mut selected, &rule.config)?;
         }
         resolved.workflows.retain(|name, _| selected.contains(name));
         super::validation::validate_resolved(self, &resolved)?;
-        Ok(resolved)
+        fields.retain(|field, _| {
+            !field.starts_with("steps.")
+                || resolved
+                    .workflows
+                    .keys()
+                    .any(|name| field.starts_with(&format!("steps.{name}.")))
+        });
+        Ok(super::WorkflowResolution { resolved, fields })
     }
 }
 

@@ -165,6 +165,12 @@ pub fn run(
 }
 
 impl CleanupRecord {
+    pub(crate) fn confirmed_merge(&self) -> Option<crate::state::PullRequestKey> {
+        self.target.as_ref().map(|_| {
+            crate::state::PullRequestKey::new(Forge::Github, self.repository.clone(), self.number)
+        })
+    }
+
     fn event(&mut self, now: &Timestamp, outcome: &str) {
         if !self.events.iter().any(|event| event.outcome == outcome) {
             self.events.push(CleanupEvent {

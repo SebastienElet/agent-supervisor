@@ -1,0 +1,112 @@
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{
+    ConfigError, Forge, Permission, ResolvedWorkflowConfig, WorkflowConfig, model::Settings,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FieldResolution {
+    pub value: Value,
+    pub winner: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkflowResolution {
+    pub resolved: ResolvedWorkflowConfig,
+    pub fields: BTreeMap<String, FieldResolution>,
+}
+
+impl WorkflowConfig {
+    /// Resolves configuration and reports the winning rule for each field.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for invalid configuration or an undeclared identity.
+    pub fn resolve_with_origins(
+        &self,
+        context: &str,
+        forge: Forge,
+        repository: &str,
+        bot: Option<&str>,
+    ) -> Result<WorkflowResolution, ConfigError> {
+        self.validate()?;
+        self.resolution(context, forge, repository, bot)
+    }
+}
+
+pub(super) fn initial(
+    resolved: &ResolvedWorkflowConfig,
+    prohibited: &[Permission],
+) -> Result<BTreeMap<String, FieldResolution>, ConfigError> {
+    let mut fields = BTreeMap::new();
+    flatten(&mut fields, "caps", &value(&resolved.caps)?, "global.caps");
+    flatten(
+        &mut fields,
+        "permissions",
+        &value(&resolved.permissions)?,
+        "global.defaults",
+    );
+    flatten(
+        &mut fields,
+        "prohibited",
+        &value(&prohibited)?,
+        "global.prohibited",
+    );
+    for (name, workflow) in &resolved.workflows {
+        for (step, definition) in &workflow.steps {
+            flatten(
+                &mut fields,
+                &format!("steps.{name}.{step}"),
+                &value(definition)?,
+                "global.workflow",
+            );
+        }
+    }
+    Ok(fields)
+}
+
+pub(super) fn record(
+    fields: &mut BTreeMap<String, FieldResolution>,
+    settings: &Settings,
+    winner: &str,
+) -> Result<(), ConfigError> {
+    flatten(fields, "", &value(settings)?, winner);
+    Ok(())
+}
+
+fn value(value: &impl Serialize) -> Result<Value, ConfigError> {
+    serde_json::to_value(value)
+        .map_err(|error| ConfigError(format!("cannot describe configuration: {error}")))
+}
+
+fn flatten(
+    fields: &mut BTreeMap<String, FieldResolution>,
+    path: &str,
+    value: &Value,
+    winner: &str,
+) {
+    match value {
+        Value::Object(object) => {
+            for (key, value) in object {
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                flatten(fields, &path, value, winner);
+            }
+        }
+        Value::Null => {}
+        value @ (Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_)) => {
+            fields.insert(
+                path.to_owned(),
+                FieldResolution {
+                    value: value.clone(),
+                    winner: winner.to_owned(),
+                },
+            );
+        }
+    }
+}

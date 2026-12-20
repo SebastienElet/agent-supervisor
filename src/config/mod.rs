@@ -2,7 +2,9 @@ mod cli;
 mod model;
 mod paths;
 mod prompt;
+mod provenance;
 mod resolve;
+pub use provenance::{FieldResolution, WorkflowResolution};
 mod sources;
 mod template;
 #[cfg(test)]

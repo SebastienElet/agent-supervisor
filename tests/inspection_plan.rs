@@ -1,0 +1,98 @@
+use std::{error::Error, fs, process::Command};
+
+#[test]
+fn inspection_plans_empty_state_without_creating_files() -> Result<(), Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!("supervisor-plan-view-{}", std::process::id()));
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["status", "--json", "--state-dir"])
+        .arg(&root)
+        .env_clear()
+        .output()?;
+    assert!(output.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(status.pointer("/plan/items"), Some(&serde_json::json!([])));
+    assert_eq!(
+        status.pointer("/capacity/active/used"),
+        Some(&serde_json::json!(0))
+    );
+    assert_eq!(
+        status.pointer("/capacity/active/limit"),
+        Some(&serde_json::json!(3))
+    );
+    assert!(!root.exists());
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--state-dir"])
+        .arg(&root)
+        .env_clear()
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!root.exists());
+    let _ = fs::remove_dir(&root);
+    Ok(())
+}
+
+#[test]
+fn serialized_wakeup_policies_preserve_nondefault_guards_and_reject_invalid_values()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor::run::{UtcOffset, WakeupPolicy, WindowTimezone};
+    use serde_json::json;
+    use std::time::Duration;
+    let policy = WakeupPolicy::new(
+        Duration::from_secs(30),
+        Duration::from_mins(30),
+        2,
+        9,
+        17,
+        WindowTimezone::Fixed(UtcOffset::from_minutes(60)?),
+    )?;
+    let value = serde_json::to_value(policy)?;
+    assert_eq!(
+        serde_json::from_value::<WakeupPolicy>(value.clone())?,
+        policy
+    );
+    for (field, invalid) in [
+        ("max_wakeups_per_hour", json!(0)),
+        ("window_end_hour", json!(25)),
+        ("hourly_window", json!({"secs":0,"nanos":0})),
+        ("timezone", json!({"Fixed":900})),
+    ] {
+        let mut value = value.clone();
+        *value.get_mut(field).ok_or("policy field")? = invalid;
+        assert!(
+            serde_json::from_value::<WakeupPolicy>(value).is_err(),
+            "accepted invalid {field}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wakeup_counter_uses_the_same_distinct_rolling_window_as_the_guard() -> Result<(), Box<dyn Error>>
+{
+    use agent_supervisor::{
+        plan::{PlanPolicy, PlanSnapshot, PlanState, plan},
+        state::Timestamp,
+    };
+    let at = Timestamp::parse("2026-12-15T13:30:00Z")?;
+    let state = PlanState {
+        wakeups: vec![at.clone(), at, Timestamp::parse("2026-12-15T13:00:00Z")?],
+        ..PlanState::default()
+    };
+    let result = plan(
+        &PlanSnapshot {
+            candidates: Vec::new(),
+            workload: Vec::new(),
+            quota_used_percent: Some(20.0),
+        },
+        &PlanPolicy::default(),
+        &state,
+        &Timestamp::parse("2026-12-15T14:00:00Z")?,
+    )?;
+    assert_eq!(result.capacity.wakeups.used, 1);
+    assert_eq!(result.capacity.wakeups.limit, 4);
+    Ok(())
+}
