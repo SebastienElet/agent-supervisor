@@ -348,7 +348,6 @@ impl TryFrom<RawDecisionTransition> for DecisionTransition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HandledRecord {
     decision_id: DecisionId,
     handled_at: Timestamp,

@@ -741,6 +741,50 @@ fn handled_records_are_atomic_idempotent_and_reject_conflicts() -> Result<(), Bo
 }
 
 #[test]
+fn handled_record_readers_accept_extra_fields_and_validate_identity() -> Result<(), Box<dyn Error>>
+{
+    use agent_supervisor::claims::{
+        ClaimAcquisition, ClaimError, ClaimNumber, ClaimStore, ExecutionId, ManualClock,
+    };
+
+    let temp = TempTestDir::new("legacy-handled")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
+    store.ensure_layout()?;
+    let id = DecisionId::parse("legacy")?;
+    let claims = ClaimStore::from_store(&store);
+    let execution = ExecutionId::parse("work-bot")?;
+    let clock = ManualClock::new(ts("2026-12-15T14:00:00Z")?);
+    let acquire = || claims.try_acquire(&id, ClaimNumber::first(), &execution, &clock);
+    let path = store.paths().handled_path(&id);
+    let mut value = json!({
+        "decision_id":"legacy", "handled_at":"2026-12-15T14:00:00Z",
+        "outcome":"done", "reason":"complete", "action":"review", "note":"done", "pr":42,
+    });
+    fs::write(&path, serde_json::to_vec(&value)?)?;
+    let expected = HandledRecord::new(id.clone(), ts("2026-12-15T14:00:00Z")?, None, None);
+    assert_eq!(store.read_handled_record(&id)?, Some(expected.clone()));
+    assert!(matches!(acquire()?, ClaimAcquisition::AlreadyHandled(record) if record == expected));
+    *value.get_mut("decision_id").ok_or("decision_id")? = json!("other");
+    fs::write(&path, serde_json::to_vec(&value)?)?;
+    assert!(matches!(
+        store.read_handled_record(&id),
+        Err(StoreError::InvalidCombination { .. })
+    ));
+    assert!(matches!(
+        acquire(),
+        Err(ClaimError::LeaseIntegrityMismatch { .. })
+    ));
+    value.as_object_mut().ok_or("record")?.remove("handled_at");
+    fs::write(&path, serde_json::to_vec(&value)?)?;
+    assert!(matches!(
+        store.read_handled_record(&id),
+        Err(StoreError::InvalidJson { .. })
+    ));
+    assert!(matches!(acquire(), Err(ClaimError::InvalidJson { .. })));
+    Ok(())
+}
+
+#[test]
 fn staged_write_leaves_previous_state_intact_until_commit_and_cleans_up_on_abort()
 -> Result<(), Box<dyn Error>> {
     let temp = TempTestDir::new("staged-write")?;

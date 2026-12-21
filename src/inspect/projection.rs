@@ -8,7 +8,7 @@ use crate::{
         CiConclusion, CiStatus, EventId, Forge, PullRequestKey, PullRequestState, ReviewDecision,
         Ticket, Timestamp, Tracker,
     },
-    store::{DecisionRecord, DecisionStatus, MachineState, StateStore},
+    store::{DecisionRecord, DecisionStatus, MachineState, StateStore, StoreError},
 };
 
 use super::observations::Observations;
@@ -147,11 +147,13 @@ pub(super) fn decision_rows(
     for decision in state.decisions().iter().chain(state.history()) {
         let mut status = decision.status().as_str().to_owned();
         if decision.status().is_active() {
-            if store
-                .read_handled_record(decision.id())
-                .map_err(|_| "cannot read handled record")?
-                .is_some()
-            {
+            let handled = match store.read_handled_record(decision.id()) {
+                Ok(record) => record.is_some(),
+                Err(StoreError::InvalidJson { .. }) => true,
+                Err(StoreError::InvalidCombination { .. }) => false,
+                Err(error) => return Err(format!("cannot read handled record: {error}")),
+            };
+            if handled {
                 "handled".clone_into(&mut status);
             } else if let Some(lease) = claims
                 .read_lease(decision.id())
@@ -409,16 +411,17 @@ pub(super) fn history_rows(
                 event,
             });
         }
-        if decision.status().is_active()
-            && let Some(handled) = store
-                .read_handled_record(decision.id())
-                .map_err(|_| "cannot read handled record")?
-        {
-            rows.push(HistoryRow {
-                at: handled.handled_at().clone(),
-                decision_id: decision.id().to_string(),
-                event: "acknowledged",
-            });
+        if decision.status().is_active() {
+            match store.read_handled_record(decision.id()) {
+                Ok(Some(handled)) => rows.push(HistoryRow {
+                    at: handled.handled_at().clone(),
+                    decision_id: decision.id().to_string(),
+                    event: "acknowledged",
+                }),
+                Ok(None)
+                | Err(StoreError::InvalidJson { .. } | StoreError::InvalidCombination { .. }) => {}
+                Err(error) => return Err(format!("cannot read handled record: {error}")),
+            }
         }
     }
     rows.sort_by(|a, b| {

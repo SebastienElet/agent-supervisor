@@ -240,14 +240,74 @@ pub fn digest_github(
         return build_skipped_result(&skip, collected_at);
     }
 
-    let request = build_graphql_request(&config.repositories, config.include_issues)?;
-    let response = transport.execute(&request)?;
-    let response = if config.include_issues {
-        pages::collect(config, &request, response, &collected_at, transport)?
-    } else {
-        response
+    let batch_size = query::repositories_per_request(config.include_issues);
+    if config.repositories.is_empty() || batch_size == 0 {
+        return Err(DigestError::InvalidConfig {
+            reason: "GitHub repositories must fit the safe GraphQL node budget",
+        });
+    }
+    let mut combined = AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Github,
+        collected_at: collected_at.clone(),
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Points, 0, None, None, None)
+            .map_err(DigestError::Validation)?,
+        pull_requests: Vec::new(),
+        tickets: Vec::new(),
+        partial_errors: Vec::new(),
     };
-    parse_graphql_response(&config.repositories, &response, collected_at)
+    for repositories in config.repositories.chunks(batch_size) {
+        if let Some(skip) = should_skip_for_rate_limit(
+            &combined.api_consumption,
+            &collected_at,
+            config.min_remaining_percent,
+        ) {
+            combined.partial_errors.extend(
+                build_skipped_result(&skip, collected_at.clone())?
+                    .partial_errors()
+                    .iter()
+                    .cloned(),
+            );
+            break;
+        }
+        let batch = DigestConfig {
+            repositories: repositories.to_vec(),
+            include_issues: config.include_issues,
+            min_remaining_percent: config.min_remaining_percent,
+        };
+        let request = build_graphql_request(repositories, config.include_issues)?;
+        let response = transport.execute(&request)?;
+        let response = if config.include_issues {
+            pages::collect(&batch, &request, response, &collected_at, transport)?
+        } else {
+            response
+        };
+        let result = parse_graphql_response(repositories, &response, collected_at.clone())?;
+        let latest = result.api_consumption();
+        let total_cost = combined
+            .api_consumption
+            .consumed()
+            .checked_add(latest.consumed())
+            .ok_or(DigestError::MalformedHttpResponse {
+                reason: "repository batch rate-limit cost overflow",
+            })?;
+        combined.api_consumption = ApiConsumption::new(
+            ConsumptionUnit::Points,
+            total_cost,
+            latest.remaining(),
+            latest.limit().map(NonZeroU64::get),
+            latest.reset_at().cloned(),
+        )
+        .map_err(DigestError::Validation)?;
+        combined
+            .pull_requests
+            .extend_from_slice(result.pull_requests());
+        combined.tickets.extend_from_slice(result.tickets());
+        combined
+            .partial_errors
+            .extend_from_slice(result.partial_errors());
+    }
+    AdapterResult::new(combined).map_err(DigestError::Validation)
 }
 
 fn build_skipped_result(

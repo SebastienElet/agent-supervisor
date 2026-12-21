@@ -48,10 +48,10 @@ pub(super) fn execute_run_pass(
             options,
         )
     };
-    if crate::inspect::record_pass(&lock, store, &now, &result).is_err() {
+    if let Err(error) = crate::inspect::record_pass(&lock, store, &now, &result) {
         let _ = writeln!(
             std::io::stderr().lock(),
-            "run: could not persist inspection observations"
+            "run: could not persist inspection observations: {error}"
         );
     }
     if result.is_ok() {

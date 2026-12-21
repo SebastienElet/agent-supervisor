@@ -8,6 +8,7 @@ use crate::state::RepositoryId;
 use super::DigestError;
 
 const MAX_PULL_REQUESTS_PER_REPO: u32 = 25;
+const MAX_COMMITS_PER_PR: u32 = 1;
 const MAX_CHECK_CONTEXTS_PER_PR: u32 = 50;
 const MAX_REVIEWS_PER_PR: u32 = 50;
 const MAX_COMMENTS_PER_PR: u32 = 50;
@@ -15,6 +16,45 @@ const MAX_THREADS_PER_PR: u32 = 50;
 const MAX_COMMENTS_PER_THREAD: u32 = 20;
 const MAX_ISSUES_PER_REPO: u32 = 50;
 const MAX_COMMENTS_PER_ISSUE: u32 = 20;
+const MAX_ISSUE_METADATA_PER_CONNECTION: u32 = 100;
+const SAFE_NODE_BUDGET: u32 = 400_000;
+
+#[must_use]
+pub(super) const fn possible_nodes_per_repository(include_issues: bool) -> u32 {
+    let pull_requests = MAX_PULL_REQUESTS_PER_REPO
+        * (1 + MAX_COMMITS_PER_PR * (1 + MAX_CHECK_CONTEXTS_PER_PR)
+            + MAX_REVIEWS_PER_PR
+            + MAX_COMMENTS_PER_PR
+            + MAX_THREADS_PER_PR * (1 + MAX_COMMENTS_PER_THREAD));
+    let issues = if include_issues {
+        MAX_ISSUES_PER_REPO * (1 + 6 * MAX_ISSUE_METADATA_PER_CONNECTION + MAX_COMMENTS_PER_ISSUE)
+    } else {
+        0
+    };
+    pull_requests + issues
+}
+
+pub(super) fn repositories_per_request(include_issues: bool) -> usize {
+    usize::try_from(
+        SAFE_NODE_BUDGET
+            .checked_div(possible_nodes_per_repository(include_issues))
+            .unwrap_or(0),
+    )
+    .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{possible_nodes_per_repository, repositories_per_request};
+
+    #[test]
+    fn possible_nodes_include_each_nested_connection() {
+        assert_eq!(possible_nodes_per_repository(false), 30_050);
+        assert_eq!(possible_nodes_per_repository(true), 61_100);
+        assert_eq!(repositories_per_request(false), 13);
+        assert_eq!(repositories_per_request(true), 6);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GithubRepo {
@@ -94,7 +134,7 @@ pub fn repo_alias(index: usize) -> String {
 /// optional open GitHub Issues, and `rateLimit` metadata in one request.
 ///
 /// # Errors
-/// Returns [`DigestError::InvalidConfig`] if `repos` is empty.
+/// Returns [`DigestError::InvalidConfig`] if `repos` is empty or exceeds the safe node budget.
 pub fn build_graphql_request(
     repos: &[GithubRepo],
     include_issues: bool,
@@ -102,6 +142,11 @@ pub fn build_graphql_request(
     if repos.is_empty() {
         return Err(DigestError::InvalidConfig {
             reason: "at least one GitHub repository is required",
+        });
+    }
+    if repos.len() > repositories_per_request(include_issues) {
+        return Err(DigestError::InvalidConfig {
+            reason: "GitHub repository batch exceeds the safe GraphQL node budget",
         });
     }
 
@@ -208,7 +253,7 @@ fn append_pull_requests_selection(query: &mut String) {
 }
 
 fn append_commits_selection(query: &mut String) {
-    query.push_str("        commits(last: 1) {\n");
+    let _ = writeln!(query, "        commits(last: {MAX_COMMITS_PER_PR}) {{");
     query.push_str("          nodes {\n");
     query.push_str("            commit {\n");
     query.push_str("              oid\n");
@@ -262,12 +307,31 @@ fn append_issues_selection(query: &mut String, idx: usize) {
     query.push_str("        state\n");
     query.push_str("        updatedAt\n");
     query.push_str("        body createdAt author { login }\n");
-    query.push_str("        assignees(first: 100) { pageInfo { hasNextPage } nodes { login } }\n");
-    query.push_str("        labels(first: 100) { pageInfo { hasNextPage } nodes { name } }\n");
-    query.push_str("        blockedBy(first: 100) { pageInfo { hasNextPage } nodes { number state stateReason repository { nameWithOwner } } }\n");
-    query.push_str("        projectItems(first: 100) { pageInfo { hasNextPage } nodes { fieldValueByName(name: \"Priority\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }\n");
-    query.push_str("        issueFieldValues(first: 100) { pageInfo { hasNextPage } nodes { ... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } } } }\n");
-    query.push_str("        closedByPullRequestsReferences(first: 100) { pageInfo { hasNextPage } nodes { state number repository { nameWithOwner } } }\n");
+    for (field, selection) in [
+        ("assignees", "login"),
+        ("labels", "name"),
+        (
+            "blockedBy",
+            "number state stateReason repository { nameWithOwner }",
+        ),
+        (
+            "projectItems",
+            "fieldValueByName(name: \"Priority\") { ... on ProjectV2ItemFieldSingleSelectValue { name } }",
+        ),
+        (
+            "issueFieldValues",
+            "... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } }",
+        ),
+        (
+            "closedByPullRequestsReferences",
+            "state number repository { nameWithOwner }",
+        ),
+    ] {
+        let _ = writeln!(
+            query,
+            "        {field}(first: {MAX_ISSUE_METADATA_PER_CONNECTION}) {{ pageInfo {{ hasNextPage }} nodes {{ {selection} }} }}"
+        );
+    }
     let _ = writeln!(
         query,
         "        comments(first: {MAX_COMMENTS_PER_ISSUE}) {{"
