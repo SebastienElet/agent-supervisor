@@ -1,0 +1,163 @@
+use super::{
+    AdapterSource, BlockedConfig, DegradedScopes, HerdrSource, PassInputs, RunError, blocked,
+    evaluate, obsolete_unjustified_decisions, personal, planning,
+};
+use crate::digest::is_rate_limit_skipped;
+use crate::route::{CodexbarRunner, route_with_runner};
+use crate::state::{EventId, PartialError, Timestamp};
+use crate::store::{DecisionId, MachineState, RunMode};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pass collection joins explicit read-only source boundaries"
+)]
+pub(super) fn collect_inputs(
+    previous_state: Option<&MachineState>,
+    mode: RunMode,
+    now: Timestamp,
+    state_path: String,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    blocked_config: BlockedConfig,
+) -> Result<PassInputs, RunError> {
+    if let Some(prev) = &previous_state
+        && now < *prev.updated_at()
+    {
+        return Err(RunError::ClockRegression {
+            previous: prev.updated_at().clone(),
+            current: now,
+        });
+    }
+
+    let mut seen = BTreeSet::new();
+    if adapters.is_empty()
+        || adapters
+            .iter()
+            .any(|adapter| !seen.insert(adapter.adapter_id()))
+    {
+        return Err(RunError::InvalidConfig {
+            reason: "sources must contain distinct adapters",
+        });
+    }
+    let herdr_snapshot = herdr.read_snapshot().map_err(RunError::Herdr)?;
+    let mut adapter_results = Vec::new();
+    for adapter in adapters {
+        let expected = adapter.adapter_id();
+        let previous = previous_state
+            .as_ref()
+            .and_then(|state| state.adapter(expected));
+        let result = adapter.collect_with_previous(previous, now.clone())?;
+        if result.adapter() != expected {
+            return Err(RunError::AdapterMismatch {
+                expected,
+                found: result.adapter(),
+            });
+        }
+        adapter_results.push(result);
+    }
+    let degraded = adapter_results
+        .iter()
+        .map(|result| {
+            (
+                result.adapter(),
+                DegradedScopes::from_adapter_result(result),
+            )
+        })
+        .collect();
+    let route_decision = route_with_runner(codexbar);
+
+    Ok(PassInputs {
+        mode,
+        now,
+        state_path,
+        herdr_snapshot,
+        adapter_results,
+        degraded,
+        route_decision,
+        blocked_config,
+    })
+}
+
+impl PassInputs {
+    pub(super) fn enqueue(
+        &self,
+        state: &mut MachineState,
+        paths: &crate::store::StatePaths,
+        policy: &crate::plan::PlanPolicy,
+    ) -> Result<Vec<DecisionId>, RunError> {
+        personal::enqueue_open_issues(
+            state,
+            paths,
+            &self.degraded,
+            &self.now,
+            self.herdr_snapshot.active_issue_sessions(),
+            policy,
+        )
+    }
+
+    pub(super) const fn blocked_context(&self) -> blocked::BlockedPassContext<'_> {
+        blocked::BlockedPassContext {
+            herdr: &self.herdr_snapshot,
+            refreshed: &self.degraded,
+            now: &self.now,
+            config: self.blocked_config,
+        }
+    }
+
+    pub(super) fn derive_decisions(
+        &self,
+        state: &mut MachineState,
+        new_events: &[EventId],
+        obsoleted_decisions: &mut Vec<DecisionId>,
+    ) -> Result<evaluate::DecisionDerivation, RunError> {
+        let mut candidates = Vec::new();
+        let mut reasons = BTreeMap::new();
+        for (adapter, degraded) in &self.degraded {
+            obsoleted_decisions.extend(obsolete_unjustified_decisions(
+                state, *adapter, degraded, &self.now,
+            )?);
+            let derivation = evaluate::derive_new_decisions(
+                new_events,
+                state.adapters(),
+                *adapter,
+                degraded,
+                &self.now,
+            )
+            .map_err(RunError::Store)?;
+            candidates.extend(derivation.decisions);
+            reasons.extend(derivation.reasons);
+        }
+        Ok(evaluate::DecisionDerivation {
+            decisions: candidates,
+            reasons,
+        })
+    }
+
+    pub(super) fn plan(
+        &self,
+        state: &MachineState,
+        policy: &crate::plan::PlanPolicy,
+    ) -> Result<crate::plan::Plan, RunError> {
+        planning::evaluate(
+            state,
+            &self.herdr_snapshot,
+            &self.route_decision,
+            &self.degraded,
+            policy,
+            &self.now,
+        )
+    }
+
+    pub(super) fn partial_errors(&self) -> Vec<PartialError> {
+        self.adapter_results
+            .iter()
+            .flat_map(|result| result.partial_errors().iter().cloned())
+            .collect()
+    }
+
+    pub(super) fn rate_limit_skipped(&self) -> bool {
+        self.adapter_results.iter().any(is_rate_limit_skipped)
+    }
+}
