@@ -30,7 +30,7 @@ pub(super) fn classify_errors(repos: &[GithubRepo], errors: &[GraphqlErrorEntry]
                         .pr_nodes
                         .entry((repo_idx, *node_idx))
                         .or_default()
-                        .push(entry.message.clone());
+                        .push((super::GRAPHQL_PARTIAL_CODE, entry.message.clone()));
                 } else {
                     taint
                         .repo_prs

@@ -7,14 +7,21 @@ use crate::state::RepositoryId;
 
 use super::DigestError;
 
-const MAX_PULL_REQUESTS_PER_REPO: u32 = 25;
-const MAX_CHECK_CONTEXTS_PER_PR: u32 = 50;
-const MAX_REVIEWS_PER_PR: u32 = 50;
-const MAX_COMMENTS_PER_PR: u32 = 50;
-const MAX_THREADS_PER_PR: u32 = 50;
-const MAX_COMMENTS_PER_THREAD: u32 = 20;
-const MAX_ISSUES_PER_REPO: u32 = 50;
-const MAX_COMMENTS_PER_ISSUE: u32 = 20;
+const PR_PAGE: u32 = 5;
+pub(super) const PR_LIMIT: usize = 25;
+const ISSUE_PAGE: u32 = 20;
+const ISSUE_CONTINUATION: u32 = 60;
+pub(super) const ISSUE_CONTINUATIONS: usize = 100;
+const COMMITS: u32 = 1;
+const CONTEXTS: u32 = 50;
+const REVIEWS: u32 = 50;
+const PR_COMMENTS: u32 = 50;
+const THREADS: u32 = 10;
+const DETAIL_THREADS: u32 = 50;
+const THREAD_COMMENTS: u32 = 20;
+const ISSUE_METADATA: u32 = 100;
+const ISSUE_COMMENTS: u32 = 20;
+const NODE_BUDGET: u32 = 50_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GithubRepo {
@@ -88,198 +95,278 @@ pub fn repo_alias(index: usize) -> String {
     format!("r{index}")
 }
 
-/// Builds a single GraphQL query and variable map for all target repositories.
-///
-/// Fetches open pull requests (head SHA, CI runs with attempt, reviews, comments, threads),
-/// optional open GitHub Issues, and `rateLimit` metadata in one request.
+/// Builds the first page for a single repository.
 ///
 /// # Errors
-/// Returns [`DigestError::InvalidConfig`] if `repos` is empty.
+/// Returns an error for an invalid repository count or an unsafe query.
 pub fn build_graphql_request(
     repos: &[GithubRepo],
     include_issues: bool,
 ) -> Result<GraphqlRequest, DigestError> {
-    if repos.is_empty() {
+    let [repo] = repos else {
         return Err(DigestError::InvalidConfig {
-            reason: "at least one GitHub repository is required",
+            reason: "a digest request requires exactly one GitHub repository",
         });
+    };
+    Page::Initial { include_issues }.request(repo)
+}
+
+pub(super) enum Page<'a> {
+    Initial { include_issues: bool },
+    PullRequests(&'a str),
+    Issues(&'a str),
+    Detail(u64),
+}
+
+impl Page<'_> {
+    pub(super) fn request(&self, repo: &GithubRepo) -> Result<GraphqlRequest, DigestError> {
+        self.build(repo, NODE_BUDGET)
     }
 
-    let mut variable_defs = Vec::with_capacity(repos.len().saturating_mul(2));
-    let mut variables = Map::with_capacity(repos.len().saturating_mul(2));
-    for (idx, repo) in repos.iter().enumerate() {
-        let owner_var = format!("owner{idx}");
-        let name_var = format!("name{idx}");
-        variable_defs.push(format!("${owner_var}: String!"));
-        variable_defs.push(format!("${name_var}: String!"));
-        variables.insert(owner_var, Value::String(repo.owner().to_owned()));
-        variables.insert(name_var, Value::String(repo.name().to_owned()));
-        if include_issues {
-            variable_defs.push(format!("$issuesCursor{idx}: String"));
-            variables.insert(format!("issuesCursor{idx}"), Value::Null);
+    fn build(&self, repo: &GithubRepo, budget: u32) -> Result<GraphqlRequest, DigestError> {
+        let mut variables = Map::from_iter([
+            ("owner".into(), Value::from(repo.owner())),
+            ("name".into(), Value::from(repo.name())),
+        ]);
+        let mut fields = Selection::new("nameWithOwner");
+        let extra = match self {
+            Self::Initial { include_issues } => {
+                fields.open("pullRequests", PR_PAGE, false, &pull_request(THREADS)?)?;
+                if *include_issues {
+                    fields.open("issues", ISSUE_PAGE, false, &issue()?)?;
+                }
+                ""
+            }
+            Self::PullRequests(cursor) | Self::Issues(cursor) => {
+                variables.insert("cursor".into(), Value::from(*cursor));
+                if matches!(self, Self::Issues(_)) {
+                    fields.open("issues", ISSUE_CONTINUATION, true, &issue()?)?;
+                } else {
+                    fields.open("pullRequests", PR_PAGE, true, &pull_request(THREADS)?)?;
+                }
+                ", $cursor: String!"
+            }
+            Self::Detail(number) => {
+                variables.insert("number".into(), Value::from(*number));
+                fields.nested(
+                    "pullRequest(number: $number)",
+                    &pull_request(DETAIL_THREADS)?,
+                )?;
+                ", $number: Int!"
+            }
+        };
+        if fields.nodes > budget {
+            return Err(OVER_BUDGET);
+        }
+        let query = format!(
+            "query($owner: String!, $name: String!{extra}) {{
+              rateLimit {{ cost remaining limit resetAt }}
+              r0: repository(owner: $owner, name: $name) {{ {} }}
+            }}",
+            fields.text
+        );
+        Ok(GraphqlRequest { query, variables })
+    }
+}
+
+struct Selection {
+    text: String,
+    nodes: u32,
+}
+
+const OVER_BUDGET: DigestError = DigestError::InvalidConfig {
+    reason: "GitHub digest exceeds the GraphQL node budget",
+};
+
+impl Selection {
+    fn new(fields: &str) -> Self {
+        Self {
+            text: fields.to_owned(),
+            nodes: 0,
         }
     }
 
-    let mut query = String::new();
-    let _ = writeln!(query, "query({}) {{", variable_defs.join(", "));
-    query.push_str("  rateLimit {\n    cost\n    remaining\n    limit\n    resetAt\n  }\n");
-
-    for idx in 0..repos.len() {
-        append_repository_selection(&mut query, idx, include_issues);
+    fn account(&mut self, nodes: u32) -> Result<(), DigestError> {
+        self.nodes = self.nodes.checked_add(nodes).ok_or(OVER_BUDGET)?;
+        Ok(())
     }
 
-    query.push_str("}\n");
-
-    Ok(GraphqlRequest { query, variables })
-}
-
-fn append_repository_selection(query: &mut String, idx: usize, include_issues: bool) {
-    let alias = repo_alias(idx);
-    let _ = writeln!(
-        query,
-        "  {alias}: repository(owner: $owner{idx}, name: $name{idx}) {{"
-    );
-    query.push_str("    nameWithOwner\n");
-    append_pull_requests_selection(query);
-    if include_issues {
-        append_issues_selection(query, idx);
+    fn nested(&mut self, name: &str, fields: &Self) -> Result<(), DigestError> {
+        self.account(fields.nodes)?;
+        let _ = write!(self.text, " {name} {{ {} }}", fields.text);
+        Ok(())
     }
-    query.push_str("  }\n");
+
+    fn open(
+        &mut self,
+        name: &str,
+        size: u32,
+        after: bool,
+        fields: &Self,
+    ) -> Result<(), DigestError> {
+        let cursor = if after { ", after: $cursor" } else { "" };
+        self.connection(
+            name,
+            size,
+            &format!(", states: [OPEN], orderBy: {{ field: CREATED_AT, direction: ASC }}{cursor}"),
+            fields,
+        )
+    }
+
+    fn connection(
+        &mut self,
+        name: &str,
+        size: u32,
+        args: &str,
+        fields: &Self,
+    ) -> Result<(), DigestError> {
+        if !(1..=100).contains(&size) {
+            return Err(DigestError::InvalidConfig {
+                reason: "GraphQL page size must be between 1 and 100",
+            });
+        }
+        let nodes = fields
+            .nodes
+            .checked_add(1)
+            .and_then(|n| size.checked_mul(n))
+            .ok_or(OVER_BUDGET)?;
+        self.account(nodes)?;
+        let (bound, info) = if name == "commits" {
+            ("last", "")
+        } else if args.is_empty() {
+            ("first", "pageInfo { hasNextPage }")
+        } else {
+            ("first", "pageInfo { hasNextPage endCursor }")
+        };
+        let _ = write!(
+            self.text,
+            " {name}({bound}: {size}{args}) {{ {info} nodes {{ {} }} }}",
+            fields.text
+        );
+        Ok(())
+    }
 }
 
-fn append_pull_requests_selection(query: &mut String) {
-    let _ = writeln!(
-        query,
-        "    pullRequests(first: {MAX_PULL_REQUESTS_PER_REPO}, states: [OPEN], orderBy: {{ field: UPDATED_AT, direction: DESC }}) {{"
-    );
-    query.push_str("      pageInfo { hasNextPage }\n");
-    query.push_str("      nodes {\n");
-    query.push_str("        number\n");
-    query.push_str("        title\n");
-    query.push_str("        state\n");
-    query.push_str("        isDraft\n");
-    query.push_str("        headRefOid\n");
-    query.push_str("        updatedAt\n");
-    query.push_str("        author { login }\n");
-    append_commits_selection(query);
-    let _ = writeln!(query, "        reviews(first: {MAX_REVIEWS_PER_PR}) {{");
-    query.push_str("          pageInfo { hasNextPage }\n");
-    query.push_str("          nodes {\n");
-    query.push_str("            id\n");
-    query.push_str("            state\n");
-    query.push_str("            submittedAt\n");
-    query.push_str("            author { login }\n");
-    query.push_str("          }\n");
-    query.push_str("        }\n");
-    let _ = writeln!(query, "        comments(first: {MAX_COMMENTS_PER_PR}) {{");
-    query.push_str("          pageInfo { hasNextPage }\n");
-    query.push_str("          nodes {\n");
-    query.push_str("            id\n");
-    query.push_str("            createdAt\n");
-    query.push_str("            updatedAt\n");
-    query.push_str("            author { login }\n");
-    query.push_str("          }\n");
-    query.push_str("        }\n");
-    let _ = writeln!(
-        query,
-        "        reviewThreads(first: {MAX_THREADS_PER_PR}) {{"
-    );
-    query.push_str("          pageInfo { hasNextPage }\n");
-    query.push_str("          nodes {\n");
-    query.push_str("            id\n");
-    query.push_str("            isResolved\n");
-    query.push_str("            isOutdated\n");
-    let _ = writeln!(
-        query,
-        "            comments(first: {MAX_COMMENTS_PER_THREAD}) {{"
-    );
-    query.push_str("              pageInfo { hasNextPage }\n");
-    query.push_str("              nodes {\n");
-    query.push_str("                id\n");
-    query.push_str("                createdAt\n");
-    query.push_str("                updatedAt\n");
-    query.push_str("                author { login }\n");
-    query.push_str("              }\n");
-    query.push_str("            }\n");
-    query.push_str("          }\n");
-    query.push_str("        }\n");
-    query.push_str("      }\n");
-    query.push_str("    }\n");
+fn comments() -> Selection {
+    Selection::new("id createdAt updatedAt author { login }")
 }
 
-fn append_commits_selection(query: &mut String) {
-    query.push_str("        commits(last: 1) {\n");
-    query.push_str("          nodes {\n");
-    query.push_str("            commit {\n");
-    query.push_str("              oid\n");
-    query.push_str("              statusCheckRollup {\n");
-    let _ = writeln!(
-        query,
-        "                contexts(first: {MAX_CHECK_CONTEXTS_PER_PR}) {{"
-    );
-    query.push_str("                  pageInfo { hasNextPage }\n");
-    query.push_str("                  nodes {\n");
-    query.push_str("                    __typename\n");
-    query.push_str("                    ... on CheckRun {\n");
-    query.push_str("                      id\n");
-    query.push_str("                      databaseId\n");
-    query.push_str("                      name\n");
-    query.push_str("                      status\n");
-    query.push_str("                      conclusion\n");
-    query.push_str("                      completedAt\n");
-    query.push_str("                      startedAt\n");
-    query.push_str("                      checkSuite {\n");
-    query.push_str("                        workflowRun {\n");
-    query.push_str("                          runAttempt\n");
-    query.push_str("                        }\n");
-    query.push_str("                      }\n");
-    query.push_str("                    }\n");
-    query.push_str("                    ... on StatusContext {\n");
-    query.push_str("                      id\n");
-    query.push_str("                      context\n");
-    query.push_str("                      state\n");
-    query.push_str("                      createdAt\n");
-    query.push_str("                      updatedAt\n");
-    query.push_str("                    }\n");
-    query.push_str("                  }\n");
-    query.push_str("                }\n");
-    query.push_str("              }\n");
-    query.push_str("            }\n");
-    query.push_str("          }\n");
-    query.push_str("        }\n");
+fn pull_request(threads: u32) -> Result<Selection, DigestError> {
+    let mut pr = Selection::new("number title state isDraft headRefOid updatedAt author { login }");
+    let mut rollup = Selection::new("");
+    rollup.connection(
+        "contexts",
+        CONTEXTS,
+        "",
+        &Selection::new(
+            "
+        __typename
+        ... on CheckRun {
+            id databaseId name status conclusion completedAt startedAt
+            checkSuite { workflowRun { runAttempt } }
+        }
+        ... on StatusContext { id context state createdAt updatedAt }
+    ",
+        ),
+    )?;
+    let mut commit = Selection::new("oid");
+    commit.nested("statusCheckRollup", &rollup)?;
+    let mut latest = Selection::new("");
+    latest.nested("commit", &commit)?;
+    pr.connection("commits", COMMITS, "", &latest)?;
+    pr.connection(
+        "reviews",
+        REVIEWS,
+        "",
+        &Selection::new("id state submittedAt author { login }"),
+    )?;
+    pr.connection("comments", PR_COMMENTS, "", &comments())?;
+    let mut thread = Selection::new("id isResolved isOutdated");
+    thread.connection("comments", THREAD_COMMENTS, "", &comments())?;
+    pr.connection("reviewThreads", threads, "", &thread)?;
+    Ok(pr)
 }
 
-fn append_issues_selection(query: &mut String, idx: usize) {
-    let _ = writeln!(
-        query,
-        "    issues(first: {MAX_ISSUES_PER_REPO}, after: $issuesCursor{idx}, states: [OPEN], orderBy: {{ field: UPDATED_AT, direction: DESC }}) {{"
-    );
-    query.push_str("      pageInfo { hasNextPage endCursor }\n");
-    query.push_str("      nodes {\n");
-    query.push_str("        id\n");
-    query.push_str("        number\n");
-    query.push_str("        title\n");
-    query.push_str("        state\n");
-    query.push_str("        updatedAt\n");
-    query.push_str("        body createdAt author { login }\n");
-    query.push_str("        assignees(first: 100) { pageInfo { hasNextPage } nodes { login } }\n");
-    query.push_str("        labels(first: 100) { pageInfo { hasNextPage } nodes { name } }\n");
-    query.push_str("        blockedBy(first: 100) { pageInfo { hasNextPage } nodes { number state stateReason repository { nameWithOwner } } }\n");
-    query.push_str("        projectItems(first: 100) { pageInfo { hasNextPage } nodes { fieldValueByName(name: \"Priority\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }\n");
-    query.push_str("        issueFieldValues(first: 100) { pageInfo { hasNextPage } nodes { ... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } } } }\n");
-    query.push_str("        closedByPullRequestsReferences(first: 100) { pageInfo { hasNextPage } nodes { state number repository { nameWithOwner } } }\n");
-    let _ = writeln!(
-        query,
-        "        comments(first: {MAX_COMMENTS_PER_ISSUE}) {{"
-    );
-    query.push_str("          pageInfo { hasNextPage }\n");
-    query.push_str("          nodes {\n");
-    query.push_str("            id\n");
-    query.push_str("            createdAt\n");
-    query.push_str("            updatedAt\n");
-    query.push_str("            author { login }\n");
-    query.push_str("          }\n");
-    query.push_str("        }\n");
-    query.push_str("      }\n");
-    query.push_str("    }\n");
+fn issue() -> Result<Selection, DigestError> {
+    let mut issue =
+        Selection::new("id number title state updatedAt body createdAt author { login }");
+    for (field, selection) in [
+        ("assignees", "login"),
+        ("labels", "name"),
+        (
+            "blockedBy",
+            "number state stateReason repository { nameWithOwner }",
+        ),
+        (
+            "projectItems",
+            r#"fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } }"#,
+        ),
+        (
+            "issueFieldValues",
+            "... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } }",
+        ),
+        (
+            "closedByPullRequestsReferences",
+            "state number repository { nameWithOwner }",
+        ),
+    ] {
+        issue.connection(field, ISSUE_METADATA, "", &Selection::new(selection))?;
+    }
+    issue.connection("comments", ISSUE_COMMENTS, "", &comments())?;
+    Ok(issue)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_page_requires_its_full_node_budget() -> Result<(), DigestError> {
+        let repo = GithubRepo::parse("example/project")?;
+        for (page, expected) in [
+            (
+                Page::Initial {
+                    include_issues: true,
+                },
+                14_230,
+            ),
+            (
+                Page::Initial {
+                    include_issues: false,
+                },
+                1_810,
+            ),
+            (Page::Issues("after"), 37_260),
+            (Page::PullRequests("after"), 1_810),
+            (Page::Detail(42), 1_201),
+        ] {
+            assert_eq!(page.build(&repo, expected)?, page.request(&repo)?);
+            assert_eq!(page.build(&repo, expected - 1), Err(OVER_BUDGET));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_bounds_and_arithmetic_overflow_are_rejected() -> Result<(), DigestError> {
+        for size in [0, 101, u32::MAX] {
+            assert!(
+                Selection::new("")
+                    .open("issues", size, false, &issue()?)
+                    .is_err()
+            );
+        }
+        let mut fields = Selection::new("");
+        fields.nodes = u32::MAX;
+        assert_eq!(fields.nested("issue", &issue()?), Err(OVER_BUDGET));
+        assert_eq!(
+            Selection::new("").open("issues", 1, true, &fields),
+            Err(OVER_BUDGET)
+        );
+        fields.nodes = u32::MAX - 1;
+        assert_eq!(
+            Selection::new("").open("issues", 2, true, &fields),
+            Err(OVER_BUDGET)
+        );
+        Ok(())
+    }
 }

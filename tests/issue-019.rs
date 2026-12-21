@@ -1,3 +1,5 @@
+#[path = "support/github.rs"]
+mod github;
 use std::error::Error;
 
 use agent_supervisor::{
@@ -15,11 +17,15 @@ const PARTIAL: &str = include_str!("fixtures/github_graphql_partial_errors.json"
 struct FixtureTransport<'a>(&'a str);
 
 impl GraphqlTransport for FixtureTransport<'_> {
-    fn execute(&self, _: &GraphqlRequest) -> Result<RawGraphqlResponse, DigestError> {
-        Ok(RawGraphqlResponse {
-            status_code: 200,
-            body: self.0.to_owned(),
-        })
+    fn execute(&self, request: &GraphqlRequest) -> Result<RawGraphqlResponse, DigestError> {
+        github::response(
+            self.0,
+            request
+                .variables
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 mod cli;
 mod clock;
+mod collect;
 mod pages;
 mod parser;
 mod query;
@@ -17,7 +18,7 @@ pub use cli::{DigestArgs, DigestForge, run_cli};
 pub use clock::{now_utc_timestamp, timestamp_from_unix_secs};
 pub use parser::parse_graphql_response;
 pub use query::{GithubRepo, GraphqlRequest, build_graphql_request};
-pub use reconcile::{DigestSnapshot, ReconciledDigest, reconcile_snapshot};
+pub use reconcile::{DegradedScopes, DigestSnapshot, ReconciledDigest, reconcile_snapshot};
 pub use transport::{GhCliTransport, GraphqlTransport, RawGraphqlResponse, parse_http_response};
 
 pub const DEFAULT_MIN_REMAINING_PERCENT: u8 = 20;
@@ -129,6 +130,10 @@ pub enum DigestError {
     GraphqlFailure {
         messages: Vec<String>,
     },
+    RateLimited {
+        retry_after_secs: u64,
+        response: RawGraphqlResponse,
+    },
     MissingRateLimit,
     Validation(ValidationError),
     Clock {
@@ -170,6 +175,9 @@ impl fmt::Display for DigestError {
                     messages.join("; ")
                 )
             }
+            Self::RateLimited {
+                retry_after_secs, ..
+            } => write!(f, "GitHub rate limited the request for {retry_after_secs}s"),
             Self::MissingRateLimit => {
                 write!(f, "GitHub GraphQL response omitted `rateLimit`")
             }
@@ -213,13 +221,13 @@ pub fn should_skip_for_rate_limit(
     }
 }
 
-/// Returns `true` when `result` represents a pass skipped by the GitHub rate-limit guard.
+/// Returns `true` when a rate limit prevented some or all of a pass.
 #[must_use]
 pub fn is_rate_limit_skipped(result: &AdapterResult) -> bool {
-    result.partial_errors().iter().any(|err| {
-        err.scope() == &PartialErrorScope::Adapter
-            && err.code().map(ErrorCode::as_str) == Some(RATE_LIMIT_LOW_CODE)
-    })
+    result
+        .partial_errors()
+        .iter()
+        .any(|err| err.code().map(ErrorCode::as_str) == Some(RATE_LIMIT_LOW_CODE))
 }
 
 /// Executes a single GitHub digest pass through `transport`, honoring the rate-limit guard
@@ -233,53 +241,48 @@ pub fn digest_github(
     collected_at: Timestamp,
     transport: &impl GraphqlTransport,
 ) -> Result<AdapterResult, DigestError> {
-    if let Some(previous) = previous_consumption
-        && let Some(skip) =
+    if let Some(previous) = previous_consumption {
+        if let Some(retry_at) = previous.next_poll_at().filter(|next| collected_at < **next) {
+            return build_skipped_result(
+                previous,
+                collected_at,
+                &format!("GitHub requested a pause until {retry_at}"),
+            );
+        }
+        if let Some(skip) =
             should_skip_for_rate_limit(previous, &collected_at, config.min_remaining_percent)
-    {
-        return build_skipped_result(&skip, collected_at);
+        {
+            return build_skipped_result(
+                previous,
+                collected_at,
+                &format!(
+                    "GitHub remaining quota {}/{} is below {}%",
+                    skip.remaining, skip.limit, skip.min_remaining_percent
+                ),
+            );
+        }
     }
-
-    let request = build_graphql_request(&config.repositories, config.include_issues)?;
-    let response = transport.execute(&request)?;
-    let response = if config.include_issues {
-        pages::collect(config, &request, response, &collected_at, transport)?
-    } else {
-        response
-    };
-    parse_graphql_response(&config.repositories, &response, collected_at)
+    collect::collect(config, collected_at, transport)
 }
 
 fn build_skipped_result(
-    skip: &RateLimitSkip,
+    previous: &ApiConsumption,
     collected_at: Timestamp,
+    message: &str,
 ) -> Result<AdapterResult, DigestError> {
-    let api_consumption = ApiConsumption::new(
+    let mut api_consumption = ApiConsumption::new(
         ConsumptionUnit::Points,
         0,
-        Some(skip.remaining),
-        Some(skip.limit.get()),
-        skip.reset_at.clone(),
+        previous.remaining(),
+        previous.limit().map(NonZeroU64::get),
+        previous.reset_at().cloned(),
     )
     .map_err(DigestError::Validation)?;
-
-    let message = skip.reset_at.as_ref().map_or_else(
-        || {
-            format!(
-                "skipped pass: GitHub remaining rate limit {}/{} is below {}% threshold",
-                skip.remaining, skip.limit, skip.min_remaining_percent
-            )
-        },
-        |reset_at| {
-            format!(
-                "skipped pass: GitHub remaining rate limit {}/{} is below {}% threshold (resets at {reset_at})",
-                skip.remaining, skip.limit, skip.min_remaining_percent
-            )
-        },
-    );
-
+    if let Some(retry_at) = previous.next_poll_at() {
+        api_consumption = api_consumption.with_next_poll_at(retry_at.clone());
+    }
     let partial_error =
-        parser::make_partial_error(PartialErrorScope::Adapter, RATE_LIMIT_LOW_CODE, &message)?;
+        parser::make_partial_error(PartialErrorScope::Adapter, RATE_LIMIT_LOW_CODE, message)?;
 
     AdapterResult::new(AdapterResultInput {
         schema_version: SCHEMA_VERSION,

@@ -153,10 +153,10 @@ pub(super) fn unwrap_connection(
     conn: RawConnection,
     label: &str,
 ) -> Result<Vec<Value>, EntityFailure> {
-    if conn.page_info.as_ref().is_some_and(|p| p.has_next_page) {
+    if conn.page_info.as_ref().is_none_or(|p| p.has_next_page) {
         return Err(EntityFailure {
             code: GRAPHQL_TRUNCATED_CODE,
-            message: format!("`{label}` connection truncated (`hasNextPage = true`)"),
+            message: format!("`{label}` connection incomplete (missing or nonterminal pageInfo)"),
         });
     }
     conn.nodes.ok_or_else(|| EntityFailure {

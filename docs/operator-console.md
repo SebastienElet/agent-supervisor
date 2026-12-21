@@ -74,9 +74,16 @@ raw remote URLs are discarded. Handled or obsolete decisions alone do not
 exclude an issue that is still open. Explicit operator ignores suppress future
 wake-ups for that work item.
 
-GitHub issue pagination follows cursors, up to 100 additional pages per pass,
-while preserving the rate-limit guard. Incomplete pages, link data or adapters
-remain deferred through the existing degraded-scope handling.
+The GitHub digest reads one repository at a time. It starts with five open PRs
+and, when enabled, twenty open issues. Each list follows its own cursor. The
+digest supports up to 25 open PRs and 100 additional pages of 60 issues per
+repository. A PR with more than ten review threads gets a separate read for up
+to 50 threads. The repository, PR number and head commit must still match.
+
+A failed or unfinished list retains its previous state and defers the affected
+work. Other repositories continue while quota permits. The digest checks the
+remaining quota before each request and stops below the configured threshold
+(20% by default). Dispatch verification can perform a second collection.
 
 Bitbucket and Linear sources remain observable but do not produce wake-ups.
 `run --observation-only` also disables personal wake-ups. Use separate mode/state

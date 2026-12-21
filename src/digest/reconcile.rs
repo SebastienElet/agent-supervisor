@@ -3,13 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    AdapterResult, ApiConsumption, EventId, Forge, PartialErrorScope, PullRequest, PullRequestKey,
-    RepositoryId, Ticket, Tracker,
+    AdapterResult, ApiConsumption, ErrorCode, EventId, ExternalId, Forge, PartialErrorScope,
+    PullRequest, PullRequestKey, RepositoryId, Ticket, Tracker,
 };
 
 use super::{
     GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, POLL_INTERVAL_CODE,
-    RATE_LIMIT_LOW_CODE, is_rate_limit_skipped,
+    is_rate_limit_skipped,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -37,24 +37,20 @@ pub struct ReconciledDigest {
     pub skipped: bool,
 }
 
-struct PreservationPolicy<'a> {
-    preserve_all_prs: bool,
-    preserve_all_tickets: bool,
-    preserved_prs: BTreeSet<PullRequestKey>,
-    preserved_repos: BTreeSet<(Forge, &'a RepositoryId)>,
-    preserved_tickets: BTreeSet<(Tracker, &'a str)>,
+#[derive(Debug, Default)]
+pub struct DegradedScopes {
+    all_prs: bool,
+    all_tickets: bool,
+    prs: BTreeSet<PullRequestKey>,
+    repos: BTreeSet<(Forge, RepositoryId)>,
+    issue_repos: BTreeSet<String>,
+    tickets: BTreeSet<(Tracker, ExternalId)>,
 }
 
-impl<'a> PreservationPolicy<'a> {
-    fn from_result(result: &'a AdapterResult) -> Self {
-        let mut policy = Self {
-            preserve_all_prs: false,
-            preserve_all_tickets: false,
-            preserved_prs: BTreeSet::new(),
-            preserved_repos: BTreeSet::new(),
-            preserved_tickets: BTreeSet::new(),
-        };
-
+impl DegradedScopes {
+    #[must_use]
+    pub fn from_adapter_result(result: &AdapterResult) -> Self {
+        let mut degraded = Self::default();
         for err in result.partial_errors() {
             match err.scope() {
                 PartialErrorScope::PullRequest {
@@ -62,59 +58,67 @@ impl<'a> PreservationPolicy<'a> {
                     repository,
                     number,
                 } => {
-                    policy.preserved_prs.insert(PullRequestKey::new(
-                        *forge,
-                        repository.clone(),
-                        *number,
-                    ));
+                    degraded
+                        .prs
+                        .insert(PullRequestKey::new(*forge, repository.clone(), *number));
                 }
                 PartialErrorScope::Repository { forge, repository } => {
-                    policy.preserved_repos.insert((*forge, repository));
+                    degraded.repos.insert((*forge, repository.clone()));
+                    if *forge == Forge::Github {
+                        degraded.issue_repos.insert(repository.to_string());
+                    }
+                }
+                PartialErrorScope::GithubPullRequests { repository } => {
+                    degraded.repos.insert((Forge::Github, repository.clone()));
+                }
+                PartialErrorScope::GithubIssues { repository } => {
+                    degraded.issue_repos.insert(repository.to_string());
                 }
                 PartialErrorScope::Ticket { tracker, id } => {
-                    policy.preserved_tickets.insert((*tracker, id.as_str()));
+                    degraded.tickets.insert((*tracker, id.clone()));
                 }
                 PartialErrorScope::Adapter => {
-                    let code = err.code().map(crate::state::ErrorCode::as_str);
-                    policy.preserve_all_tickets = true;
+                    let code = err.code().map(ErrorCode::as_str);
+                    degraded.all_tickets = true;
                     if !matches!(
                         code,
                         Some(GRAPHQL_ISSUES_PARTIAL_CODE | GRAPHQL_ISSUES_TRUNCATED_CODE)
-                    ) || code == Some(RATE_LIMIT_LOW_CODE)
-                    {
-                        policy.preserve_all_prs = true;
+                    ) {
+                        degraded.all_prs = true;
                     }
                 }
             }
         }
-
-        policy
+        degraded
     }
 
-    fn preserves_pr(&self, pr: &PullRequest) -> bool {
-        self.preserve_all_prs
-            || self.preserved_prs.contains(&pr.key())
+    #[must_use]
+    pub fn covers_pr(&self, key: &PullRequestKey) -> bool {
+        self.all_prs
+            || self.prs.contains(key)
             || self
-                .preserved_repos
-                .contains(&(pr.forge(), pr.repository()))
+                .repos
+                .contains(&(key.forge(), key.repository().clone()))
     }
 
-    fn preserves_ticket(&self, ticket: &Ticket) -> bool {
-        if self.preserve_all_tickets
-            || self
-                .preserved_tickets
-                .contains(&(ticket.tracker(), ticket.id().as_str()))
-        {
+    #[must_use]
+    pub fn covers_ticket(
+        &self,
+        tracker: Tracker,
+        id: &ExternalId,
+        ticket: Option<&Ticket>,
+    ) -> bool {
+        if self.all_tickets || self.tickets.contains(&(tracker, id.clone())) {
             return true;
         }
-        if ticket.tracker() == Tracker::GithubIssues {
-            let key = ticket.key().as_str();
-            return self.preserved_repos.iter().any(|(forge, repo)| {
-                *forge == Forge::Github
-                    && key
-                        .strip_prefix(repo.as_str())
-                        .is_some_and(|rest| rest.starts_with('#'))
-            });
+        if tracker == Tracker::GithubIssues
+            && let Some(ticket) = ticket
+        {
+            return ticket
+                .key()
+                .as_str()
+                .rsplit_once('#')
+                .is_some_and(|(repo, _)| self.issue_repos.contains(repo));
         }
         false
     }
@@ -141,7 +145,7 @@ pub fn reconcile_snapshot(previous: &DigestSnapshot, current: &AdapterResult) ->
         };
     }
     let skipped = is_rate_limit_skipped(current);
-    let policy = PreservationPolicy::from_result(current);
+    let policy = DegradedScopes::from_adapter_result(current);
 
     let previous_prs: BTreeMap<PullRequestKey, &PullRequest> = previous
         .pull_requests
@@ -175,7 +179,7 @@ pub fn reconcile_snapshot(previous: &DigestSnapshot, current: &AdapterResult) ->
 
     for prev_pr in &previous.pull_requests {
         let key = prev_pr.key();
-        if !seen_prs.contains(&key) && policy.preserves_pr(prev_pr) {
+        if !seen_prs.contains(&key) && policy.covers_pr(&key) {
             seen_prs.insert(key);
             next_prs.push(prev_pr.clone());
         }
@@ -202,7 +206,9 @@ pub fn reconcile_snapshot(previous: &DigestSnapshot, current: &AdapterResult) ->
 
     for prev_ticket in &previous.tickets {
         let key = (prev_ticket.tracker(), prev_ticket.id().as_str());
-        if !seen_tickets.contains(&key) && policy.preserves_ticket(prev_ticket) {
+        if !seen_tickets.contains(&key)
+            && policy.covers_ticket(prev_ticket.tracker(), prev_ticket.id(), Some(prev_ticket))
+        {
             seen_tickets.insert(key);
             next_tickets.push(prev_ticket.clone());
         }

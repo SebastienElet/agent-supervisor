@@ -44,3 +44,6 @@ multiple_unsafe_ops_per_block = "deny"
 undocumented_unsafe_blocks = "deny"
 integer_division = "deny"
 wildcard_enum_match_arm = "deny"
+
+[dev-dependencies]
+graphql-parser = "=0.4.1"

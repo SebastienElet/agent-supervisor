@@ -19,7 +19,9 @@ pub(super) fn parse_repo_issues(
     if let Some(messages) = taint.repo_issues.get(&repo_idx) {
         for message in messages {
             partial_errors.push(make_partial_error(
-                PartialErrorScope::Adapter,
+                PartialErrorScope::GithubIssues {
+                    repository: repository.clone(),
+                },
                 GRAPHQL_ISSUES_PARTIAL_CODE,
                 message,
             )?);
@@ -32,7 +34,9 @@ pub(super) fn parse_repo_issues(
     };
     if issues_val.is_null() {
         partial_errors.push(make_partial_error(
-            PartialErrorScope::Adapter,
+            PartialErrorScope::GithubIssues {
+                repository: repository.clone(),
+            },
             GRAPHQL_ISSUES_PARTIAL_CODE,
             &format!("`issues` connection was null for `{repository}`"),
         )?);
@@ -43,7 +47,9 @@ pub(super) fn parse_repo_issues(
         Ok(conn) => conn,
         Err(err) => {
             partial_errors.push(make_partial_error(
-                PartialErrorScope::Adapter,
+                PartialErrorScope::GithubIssues {
+                    repository: repository.clone(),
+                },
                 GRAPHQL_ISSUES_PARTIAL_CODE,
                 &format!("malformed `issues` connection for `{repository}`: {err}"),
             )?);
@@ -54,75 +60,78 @@ pub(super) fn parse_repo_issues(
     if issues_conn
         .page_info
         .as_ref()
-        .is_some_and(|p| p.has_next_page)
+        .is_none_or(|p| p.has_next_page)
     {
         partial_errors.push(make_partial_error(
-            PartialErrorScope::Adapter,
+            PartialErrorScope::GithubIssues {
+                repository: repository.clone(),
+            },
             GRAPHQL_ISSUES_TRUNCATED_CODE,
-            &format!("`issues` connection truncated for `{repository}` (`hasNextPage = true`)"),
+            &format!(
+                "`issues` connection truncated for `{repository}` (missing or nonterminal pageInfo)"
+            ),
         )?);
+        return Ok(());
     }
 
     let Some(nodes) = issues_conn.nodes else {
         partial_errors.push(make_partial_error(
-            PartialErrorScope::Adapter,
+            PartialErrorScope::GithubIssues {
+                repository: repository.clone(),
+            },
             GRAPHQL_ISSUES_PARTIAL_CODE,
             &format!("missing `issues.nodes` for `{repository}`"),
         )?);
         return Ok(());
     };
 
-    for (issue_idx, issue_val) in nodes.into_iter().enumerate() {
-        let maybe_id = extract_issue_id(&issue_val);
+    parse_issue_nodes(repo_idx, repository, nodes, taint, out, partial_errors)
+}
 
+pub(in crate::digest) fn parse_issue_nodes(
+    repo_idx: usize,
+    repository: &RepositoryId,
+    nodes: Vec<Value>,
+    taint: &TaintIndex,
+    out: &mut Vec<Ticket>,
+    partial_errors: &mut Vec<PartialError>,
+) -> Result<(), DigestError> {
+    let Some(ids) = nodes
+        .iter()
+        .map(extract_issue_id)
+        .collect::<Option<Vec<_>>>()
+    else {
+        partial_errors.push(make_partial_error(
+            PartialErrorScope::GithubIssues {
+                repository: repository.clone(),
+            },
+            GRAPHQL_ISSUES_PARTIAL_CODE,
+            "missing or invalid issue identity",
+        )?);
+        return Ok(());
+    };
+    for (issue_idx, (issue_val, id)) in nodes.into_iter().zip(ids).enumerate() {
+        let scope = PartialErrorScope::Ticket {
+            tracker: Tracker::GithubIssues,
+            id: id.clone(),
+        };
         if let Some(messages) = taint.issue_nodes.get(&(repo_idx, issue_idx)) {
-            let (scope, code) = maybe_id.map_or(
-                (PartialErrorScope::Adapter, GRAPHQL_ISSUES_PARTIAL_CODE),
-                |id| {
-                    (
-                        PartialErrorScope::Ticket {
-                            tracker: Tracker::GithubIssues,
-                            id,
-                        },
-                        GRAPHQL_PARTIAL_CODE,
-                    )
-                },
-            );
             for message in messages {
-                partial_errors.push(make_partial_error(scope.clone(), code, message)?);
+                partial_errors.push(make_partial_error(
+                    scope.clone(),
+                    GRAPHQL_PARTIAL_CODE,
+                    message,
+                )?);
             }
             continue;
         }
-
-        if issue_val.is_null() {
-            partial_errors.push(make_partial_error(
-                PartialErrorScope::Adapter,
-                GRAPHQL_ISSUES_PARTIAL_CODE,
-                &format!("null issue node at `{repository}` index {issue_idx}"),
-            )?);
-            continue;
-        }
-
-        match parse_issue(repository, issue_val) {
+        match parse_issue(repository, id, issue_val) {
             Ok(ticket) => out.push(ticket),
             Err(failure) => {
-                let (scope, code) = maybe_id.map_or(
-                    (PartialErrorScope::Adapter, GRAPHQL_ISSUES_PARTIAL_CODE),
-                    |id| {
-                        (
-                            PartialErrorScope::Ticket {
-                                tracker: Tracker::GithubIssues,
-                                id,
-                            },
-                            failure.code,
-                        )
-                    },
-                );
-                partial_errors.push(make_partial_error(scope, code, &failure.message)?);
+                partial_errors.push(make_partial_error(scope, failure.code, &failure.message)?);
             }
         }
     }
-
     Ok(())
 }
 
@@ -133,15 +142,15 @@ fn extract_issue_id(val: &Value) -> Option<ExternalId> {
         .and_then(|raw| ExternalId::parse(raw).ok())
 }
 
-fn parse_issue(repository: &RepositoryId, node_val: Value) -> Result<Ticket, EntityFailure> {
-    let scheduling = crate::plan::github_metadata(&node_val);
+fn parse_issue(
+    repository: &RepositoryId,
+    id: ExternalId,
+    node_val: Value,
+) -> Result<Ticket, EntityFailure> {
+    let mut scheduling = crate::plan::github_metadata(&node_val);
     let raw: RawIssue = serde_json::from_value(node_val).map_err(|err| EntityFailure {
         code: GRAPHQL_PARTIAL_CODE,
         message: format!("malformed issue node: {err}"),
-    })?;
-    let id = ExternalId::parse(raw.id).map_err(|err| EntityFailure {
-        code: GRAPHQL_PARTIAL_CODE,
-        message: format!("invalid issue id: {err}"),
     })?;
     let number = PullRequestNumber::new(raw.number).map_err(|err| EntityFailure {
         code: GRAPHQL_PARTIAL_CODE,
@@ -204,6 +213,7 @@ fn parse_issue(repository: &RepositoryId, node_val: Value) -> Result<Ticket, Ent
         }
         open
     } else {
+        scheduling.complete = false;
         false
     };
 
