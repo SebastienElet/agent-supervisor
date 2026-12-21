@@ -65,13 +65,21 @@ pub(super) fn recover(
         })
         .collect();
     for (key, candidate_id) in incomplete {
-        let execution = state.planning().executions.get(&key).cloned();
-        let Some(execution) = execution
-            .filter(|execution| execution.submitted && execution.decision_id == candidate_id)
+        let Some(execution) = state
+            .planning()
+            .executions
+            .get(&key)
+            .filter(|execution| execution.decision_id == candidate_id)
+            .cloned()
         else {
             state.planning_mut().reservations.remove(&key);
             continue;
         };
+        if !execution.submitted {
+            state.planning_mut().executions.remove(&key);
+            state.planning_mut().reservations.remove(&key);
+            continue;
+        }
         let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
         if herdr::session(&snapshot, &execution.terminal_id)
             .is_some_and(|session| session.started(&execution))

@@ -220,6 +220,13 @@ fn local_server_receives_authenticated_post_and_transitions_pending_to_sent_on_2
     assert_eq!(meta.attempt, 1);
 
     let persisted = store.load_state()?.ok_or("expected persisted state")?;
+    assert!(
+        persisted
+            .planning()
+            .reservations
+            .values()
+            .all(|reservation| !reservation.active)
+    );
     let decision = persisted.decisions().first().ok_or("expected decision")?;
     assert_eq!(decision.status(), DecisionStatus::Sent);
     assert_eq!(decision.id(), &meta.id);
@@ -242,6 +249,7 @@ fn local_server_receives_authenticated_post_and_transitions_pending_to_sent_on_2
     let t2 = ts("2026-12-15T14:12:00Z")?;
     let c2 = comment("c-2", "bob", &t2)?;
     let pass2 = run_pr_pass(&store, &t2, Vec::new(), vec![c1, c2], &dispatcher)?;
+    assert_eq!(pass2.plan.ok_or("plan")?.capacity.active.used, 0);
     assert_eq!(pass2.counters.wakeups, 1);
     assert_eq!(pass2.sent_decisions.len(), 1);
     assert_eq!(server.requests().len(), 2);

@@ -37,7 +37,7 @@ fn inspection_applies_live_controls_and_current_reservations() -> Result<(), Box
         reserved.pointer("/plan/items/0/reason"),
         Some(&json!("RESERVED"))
     );
-    assert_eq!(reserved.pointer("/capacity/active/used"), Some(&json!(1)));
+    assert_eq!(reserved.pointer("/capacity/active/used"), Some(&json!(0)));
     assert_eq!(reserved.pointer("/capacity/open/used"), Some(&json!(1)));
     assert_eq!(reserved.pointer("/capacity/wakeups/used"), Some(&json!(1)));
     assert_eq!(

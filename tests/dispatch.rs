@@ -393,3 +393,6 @@ mod ci_tests;
 
 #[path = "dispatch_support/run_tests.rs"]
 mod run_tests;
+
+#[path = "dispatch_support/session_tests.rs"]
+mod session_tests;

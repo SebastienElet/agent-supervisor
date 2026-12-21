@@ -67,6 +67,7 @@ fn full_pass_confirms_only_an_observed_start_and_preserves_a_starting_reservatio
             .reservations
             .get(WORK)
             .ok_or("reservation")?;
+        assert!(reservation.active);
         assert_eq!(
             reservation.delivery,
             if effective {
@@ -77,6 +78,7 @@ fn full_pass_confirms_only_an_observed_start_and_preserves_a_starting_reservatio
         );
         let repeated = run(14)?;
         assert!(repeated.sent_decisions.is_empty());
+        assert_eq!(repeated.plan.ok_or("plan")?.capacity.active.used, 1);
         assert_eq!(
             dispatcher
                 .commands
@@ -428,6 +430,63 @@ fn several_failed_checks_on_one_pr_launch_exactly_one_step_per_pass() -> TestRes
             .filter(|(_, args)| args.get(1).is_some_and(|command| command == "prompt"))
             .count(),
         1
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_agent_start_releases_capacity_and_a_later_pass_can_retry() -> TestResult {
+    let h = Harness::new(false)?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    dispatcher.commands.exists.set(false);
+    dispatcher.commands.has_agent.set(false);
+    dispatcher.commands.reject_start.set(true);
+    let source = Source(h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone());
+    let policies = RunPolicies {
+        planning: h.policy.clone(),
+        ..RunPolicies::default()
+    };
+    let run = |minute: u8| {
+        run_pass_with_planning(
+            &h.store,
+            Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
+                .map_err(RunError::Validation)?,
+            &Herdr,
+            &[&source],
+            &Quota,
+            &dispatcher,
+            &policies,
+        )
+    };
+    run(0)?;
+    assert!(
+        matches!(run(2), Err(RunError::WakeupDispatch { message }) if message.contains("start rejected"))
+    );
+    let failed = h.store.load_state()?.ok_or("state")?;
+    assert!(failed.planning().reservations.is_empty());
+    assert!(failed.planning().executions.is_empty());
+    assert!(failed.planning().wakeups.is_empty());
+    assert!(!dispatcher.commands.exists.get());
+    dispatcher.commands.reject_start.set(false);
+    assert_eq!(run(3)?.sent_decisions.len(), 1);
+    let retried = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        retried
+            .planning()
+            .reservations
+            .get(WORK)
+            .is_some_and(|r| r.active)
+    );
+    assert!(
+        retried
+            .planning()
+            .executions
+            .get(WORK)
+            .is_some_and(|e| e.verified)
     );
     Ok(())
 }

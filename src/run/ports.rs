@@ -163,12 +163,14 @@ pub trait WakeupDispatcher {
     /// Returns delivery, start verification or persistence failures.
     fn dispatch_planned(
         &self,
-        _lock: &crate::store::RunLock,
-        _state: &mut crate::store::MachineState,
+        lock: &crate::store::RunLock,
+        state: &mut crate::store::MachineState,
         batch: &WakeupBatch,
-        _selected: &[crate::plan::Candidate],
+        selected: &[crate::plan::Candidate],
         _policy: &crate::plan::PlanPolicy,
     ) -> Result<(WakeupOutcome, Option<crate::webhook::WebhookDelivery>), RunError> {
+        super::planning::reserve(state, selected, &batch.evaluated_at, false);
+        lock.save_state(state).map_err(RunError::Store)?;
         self.dispatch_with_receipt(batch)
     }
 
