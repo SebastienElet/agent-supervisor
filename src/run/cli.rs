@@ -24,7 +24,7 @@ use crate::{
 
 use super::{
     BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, GithubAdapterSource, RunError, RunPolicies,
-    RunReport, RunStatus, WakeupPolicy, ports::BitbucketAdapterSource, sources::RunSources,
+    RunReport, RunStatus, ports::BitbucketAdapterSource, sources::RunSources,
 };
 
 #[derive(Debug, Clone, Args)]
@@ -254,7 +254,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
 
     let policies = RunPolicies {
         planning: sources.planning.clone(),
-        wakeup: WakeupPolicy::default(),
+        wakeup: sources.planning.wakeup,
         budget: budget_policy,
         blocked: blocked_config,
     };

@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn default_policy_allows_nights_and_weekends_without_moving_rate_limits()
+-> Result<(), Box<dyn Error>> {
+    let policy = WakeupPolicy::default();
+    for raw in [
+        "2026-12-18T22:00:00Z",
+        "2026-12-19T12:00:00Z",
+        "2026-12-20T01:00:00Z",
+    ] {
+        let at = ts(raw)?;
+        assert!(
+            matches!(
+                evaluate_wakeup_gate(&at, &[], &policy)?,
+                WakeupGate::Allow { .. }
+            ),
+            "{raw}"
+        );
+        assert!(is_within_weekday_window(&at, &policy)?);
+    }
+    assert_deferral_unlocks_at_next_allowed(
+        "2026-12-18T23:59:00Z",
+        &[ts("2026-12-18T23:55:00Z")?],
+        &policy,
+        WakeupBlockReason::Debounce,
+        "2026-12-19T00:05:00Z",
+    )
+}
+
+#[test]
 fn weekday_window_08_to_18_blocks_evenings_and_weekends_while_preserving_and_reevaluating_pending()
 -> Result<(), Box<dyn Error>> {
     assert_weekday_window(RunMode::Live)
@@ -13,8 +41,11 @@ fn dry_run_weekday_window_preserves_and_reevaluates_pending() -> Result<(), Box<
 
 fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
     let h = RunHarness::with_mode("weekday-window", "2026-12-18T17:58:00Z", mode)?;
+    let policy = WakeupPolicy::default().with_weekday_hours(8, 18)?;
+    let poll =
+        |ci_runs, comments| h.poll_custom(ci_runs, comments, &h.codexbar, &h.dispatcher, &policy);
     let t_base = h.clock.now()?;
-    let _ = h.poll_pr(
+    let _ = poll(
         vec![ci_run(
             "ci-w",
             "ci",
@@ -29,13 +60,13 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
     let t_fri_in = h.clock.advance(Duration::from_secs(119))?;
     assert_eq!(t_fri_in, ts("2026-12-18T17:59:59Z")?);
     let c_fri_in = comment("c-fri-in", "alice", &t_fri_in)?;
-    let pass_fri_in = h.poll_pr(Vec::new(), vec![c_fri_in.clone()])?;
+    let pass_fri_in = poll(Vec::new(), vec![c_fri_in.clone()])?;
     assert_eq!(pass_fri_in.counters.wakeups, 1);
     h.record_handled(&pass_fri_in.sent_decisions, &t_fri_in)?;
 
     let t_fri_1800 = h.clock.advance(Duration::from_secs(1))?;
     let c_fri_after = comment("c-fri-1800", "bob", &t_fri_1800)?;
-    let pass_fri_1800 = h.poll_pr(Vec::new(), vec![c_fri_in.clone(), c_fri_after.clone()])?;
+    let pass_fri_1800 = poll(Vec::new(), vec![c_fri_in.clone(), c_fri_after.clone()])?;
     assert_eq!(pass_fri_1800.counters.wakeups, 0);
     assert_eq!(
         pass_fri_1800.wakeup_deferral,
@@ -57,7 +88,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
         Some(CiConclusion::Failure),
         &h.clock.now()?,
     )?;
-    let pass_sat = h.poll_pr(
+    let pass_sat = poll(
         vec![ci_sat_fail.clone()],
         vec![c_fri_in.clone(), c_fri_after.clone()],
     )?;
@@ -73,7 +104,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
         Some(CiConclusion::Success),
         &h.clock.now()?,
     )?;
-    let pass_sun = h.poll_pr(
+    let pass_sun = poll(
         vec![ci_sat_fail.clone(), ci_sun_ok.clone()],
         vec![c_fri_in.clone(), c_fri_after.clone()],
     )?;
@@ -81,7 +112,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
     assert_eq!(pass_sun.counters.wakeups, 0);
 
     h.clock.set(ts("2026-12-21T07:59:59Z")?)?;
-    let pass_mon_early = h.poll_pr(
+    let pass_mon_early = poll(
         vec![ci_sat_fail.clone(), ci_sun_ok.clone()],
         vec![c_fri_in.clone(), c_fri_after.clone()],
     )?;
@@ -89,7 +120,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
 
     let t_mon_open = h.clock.advance(Duration::from_secs(1))?;
     assert_eq!(t_mon_open, ts("2026-12-21T08:00:00Z")?);
-    let pass_mon_open = h.poll_pr(vec![ci_sat_fail, ci_sun_ok], vec![c_fri_in, c_fri_after])?;
+    let pass_mon_open = poll(vec![ci_sat_fail, ci_sun_ok], vec![c_fri_in, c_fri_after])?;
     assert_eq!(pass_mon_open.counters.wakeups, 1);
     assert_eq!(pass_mon_open.sent_decisions.len(), 3);
 
@@ -119,7 +150,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn weekday_window_calendar_bounds_handle_leap_years_and_all_days() -> Result<(), Box<dyn Error>> {
-    let policy = WakeupPolicy::default();
+    let policy = WakeupPolicy::default().with_weekday_hours(8, 18)?;
     for (stamp, expected) in [
         ("2024-02-29T07:59:59Z", false),
         ("2024-02-29T08:00:00Z", true),
@@ -143,7 +174,8 @@ fn weekday_window_calendar_bounds_handle_leap_years_and_all_days() -> Result<(),
 #[test]
 fn timezone_fixed_offset_and_europe_paris_dst_compute_exact_window_and_next_allowed()
 -> Result<(), Box<dyn Error>> {
-    let paris = WakeupPolicy::default().with_timezone(WindowTimezone::EuropeParis);
+    let policy = WakeupPolicy::default().with_weekday_hours(8, 18)?;
+    let paris = policy.with_timezone(WindowTimezone::EuropeParis);
     assert!(!is_within_weekday_window(
         &ts("2026-12-15T06:59:59Z")?,
         &paris
@@ -207,8 +239,7 @@ fn timezone_fixed_offset_and_europe_paris_dst_compute_exact_window_and_next_allo
         "2026-10-26T07:00:00Z",
     )?;
 
-    let nyc_fixed = WakeupPolicy::default()
-        .with_timezone(WindowTimezone::Fixed(UtcOffset::from_minutes(-300)?));
+    let nyc_fixed = policy.with_timezone(WindowTimezone::Fixed(UtcOffset::from_minutes(-300)?));
     assert!(!is_within_weekday_window(
         &ts("2026-12-21T01:00:00Z")?,
         &nyc_fixed
@@ -226,7 +257,7 @@ fn timezone_fixed_offset_and_europe_paris_dst_compute_exact_window_and_next_allo
 #[test]
 fn combined_guards_and_window_rollover_compute_exact_next_allowed_at() -> Result<(), Box<dyn Error>>
 {
-    let policy = WakeupPolicy::default();
+    let policy = WakeupPolicy::default().with_weekday_hours(8, 18)?;
 
     assert_deferral_unlocks_at_next_allowed(
         "2026-12-15T17:58:00Z",

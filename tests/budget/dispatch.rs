@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn default_schedule_dispatches_at_night_and_on_weekends_with_budget_checks()
+-> Result<(), Box<dyn Error>> {
+    for start in ["2026-12-18T21:58:00Z", "2026-12-19T11:58:00Z"] {
+        let mut h = BudgetRunHarness::new("unrestricted", start, RunMode::Live)?;
+        h.poll_low()?;
+        let now = h.clock.advance(Duration::from_mins(2))?;
+        h.comments.push(comment("new-comment", "alice", &now)?);
+        let report = h.poll_low()?;
+        assert_eq!(report.wakeup_deferral, None);
+        assert_eq!(report.budget_deferral, None);
+        assert_eq!(report.counters.wakeups, 1);
+        assert_eq!(h.dispatcher.batches().len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn malformed_missing_or_duplicate_grok_bot_payloads_yield_unknown_usage_and_block()
 -> Result<(), Box<dyn Error>> {
     let policy = BudgetPolicy::default();
@@ -297,6 +314,45 @@ fn assert_weekly_counts_do_not_block_dispatch(mode: RunMode) -> Result<(), Box<d
         h.dispatcher.batches().len(),
         if mode == RunMode::Live { 4 } else { 0 }
     );
+    Ok(())
+}
+
+#[test]
+fn cli_uses_configured_weekday_hours_in_run_and_preview() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("cli-window")?;
+    let (state_dir, path_env) = setup_fake_cli_env(tmp.path())?;
+    let config = tmp.path().join("sources.json");
+    let wakeup = WakeupPolicy::default().with_weekday_hours(9, 17)?;
+    fs::write(&config, json!({"planning": {"wakeup": wakeup}}).to_string())?;
+    for command in ["run", "tick"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args([
+                command,
+                "--dry-run",
+                "--json",
+                "--repo",
+                "acme/service",
+                "--config",
+            ])
+            .arg(&config)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .env_clear()
+            .env("HOME", tmp.path())
+            .env("PATH", &path_env)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: RunReport = serde_json::from_slice(&out.stdout)?;
+        let input = report
+            .plan
+            .and_then(|plan| plan.input)
+            .ok_or("plan input")?;
+        assert_eq!(input.policy.wakeup, wakeup, "{command}");
+    }
     Ok(())
 }
 

@@ -183,11 +183,13 @@ fn even_human_review_requests_respect_quota_and_time_guards() -> Result<(), Box<
             reason
         );
     }
+    let mut restricted = policy.clone();
+    restricted.wakeup = restricted.wakeup.with_weekday_hours(8, 18)?;
     for day in ["2026-12-19", "2026-12-20"] {
         assert_eq!(
             plan(
                 &input,
-                &policy,
+                &restricted,
                 &state,
                 &Timestamp::parse(format!("{day}T14:00:00Z"))?
             )?

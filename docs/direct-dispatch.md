@@ -21,7 +21,8 @@ outside analyzed worktrees. Checkout paths identify existing repositories;
 `herdr worktree create` creates the task checkout without changing user focus.
 A repository also needs an eligible `planning.repositories` rule. Missing rules
 and `observe` policies never authorize an agent launch. Existing GitHub source,
-assignment, capacity, weekday, debounce and hourly guards still apply. The selected
+assignment, capacity, debounce and hourly guards still apply, along with any
+configured weekday window. The selected
 provider's usage and guard windows must all remain below 85%; unavailable quota
 suspends launches. No new dependency or shell command interpolation is used.
 

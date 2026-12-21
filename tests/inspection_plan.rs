@@ -36,6 +36,48 @@ fn inspection_plans_empty_state_without_creating_files() -> Result<(), Box<dyn E
 }
 
 #[test]
+fn planning_config_accepts_only_complete_weekday_windows() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor::{
+        plan::PlanPolicy,
+        run::{WakeupPolicy, WindowTimezone},
+    };
+    use serde_json::json;
+    let default = PlanPolicy::default();
+    assert_eq!(
+        serde_json::from_value::<PlanPolicy>(serde_json::to_value(&default)?)?,
+        default
+    );
+    let policy: PlanPolicy = serde_json::from_value(json!({
+        "wakeup": {"window_start_hour": 9, "window_end_hour": 17}
+    }))?;
+    assert_eq!(
+        policy.wakeup,
+        WakeupPolicy::default().with_weekday_hours(9, 17)?
+    );
+    let unrestricted: WakeupPolicy = serde_json::from_value(json!({
+        "timezone": "EuropeParis", "max_wakeups_per_hour": 2
+    }))?;
+    assert_eq!(
+        unrestricted,
+        WakeupPolicy::default()
+            .with_timezone(WindowTimezone::EuropeParis)
+            .with_max_wakeups_per_hour(2)?
+    );
+    assert_eq!(unrestricted.window_start_hour(), None);
+    assert_eq!(unrestricted.window_end_hour(), None);
+    for invalid in [
+        json!({"window_start_hour": 9}),
+        json!({"window_end_hour": 17}),
+        json!({"window_start_hour": 17, "window_end_hour": 9}),
+        json!({"window_start_hour": 9, "window_end_hour": 25}),
+        json!({"window_start": 9}),
+    ] {
+        assert!(serde_json::from_value::<WakeupPolicy>(invalid).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn serialized_wakeup_policies_preserve_nondefault_guards_and_reject_invalid_values()
 -> Result<(), Box<dyn Error>> {
     use agent_supervisor::run::{UtcOffset, WakeupPolicy, WindowTimezone};

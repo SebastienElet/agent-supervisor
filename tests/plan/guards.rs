@@ -20,17 +20,19 @@ fn p0_respects_quota_calendar_debounce_and_hourly_limits() -> Result<(), Box<dyn
         );
     }
     snapshot.quota_used_percent = Some(10.0);
-    assert_eq!(
-        plan(
-            &snapshot,
-            &policy()?,
-            &PlanState::default(),
-            &Timestamp::parse("2026-12-19T14:00:00Z")?
-        )?
-        .items[0]
-            .reason,
-        Reason::OutsideWindow
-    );
+    let mut restricted = policy()?;
+    restricted.wakeup = restricted.wakeup.with_weekday_hours(8, 18)?;
+    for raw in ["2026-12-18T22:00:00Z", "2026-12-19T14:00:00Z"] {
+        let at = Timestamp::parse(raw)?;
+        assert_eq!(
+            plan(&snapshot, &policy()?, &PlanState::default(), &at)?.items[0].reason,
+            Reason::Selected
+        );
+        assert_eq!(
+            plan(&snapshot, &restricted, &PlanState::default(), &at)?.items[0].reason,
+            Reason::OutsideWindow
+        );
+    }
     let mut state = PlanState {
         wakeups: vec![Timestamp::parse("2026-12-15T13:50:01Z")?],
         ..PlanState::default()

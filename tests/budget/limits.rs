@@ -184,11 +184,11 @@ fn daily_and_weekly_counts_are_reporting_only_with_calendar_resets() -> Result<(
 
     for weekend in ["2026-12-19T12:00:00Z", "2026-12-20T12:00:00Z"] {
         let gate = evaluate_budget_gate(&ts(weekend)?, &[], &probe_ok, &policy)?;
-        let BudgetGate::Block(def) = gate else {
-            return Err(format!("expected weekend block at {weekend}").into());
-        };
-        assert_eq!(def.reason, BudgetBlockReason::NonWorkingDay);
-        assert_eq!(def.next_budget_reset_at, Some(ts("2026-12-21T00:00:00Z")?));
+        assert!(
+            matches!(gate, BudgetGate::Allow { counters, .. }
+            if counters.remaining_today == 4),
+            "{weekend}"
+        );
     }
 
     let zero_policy = BudgetPolicy::default().with_weekly_morning_reports_cost_percent(2.0)?;
@@ -196,10 +196,7 @@ fn daily_and_weekly_counts_are_reporting_only_with_calendar_resets() -> Result<(
         evaluate_budget_gate(&ts("2026-12-14T10:00:00Z")?, &[], &probe_ok, &zero_policy)?;
     assert!(matches!(zero_gate, BudgetGate::Allow { .. }));
     let weekend = evaluate_budget_gate(&ts("2026-12-19T12:00:00Z")?, &[], &probe_ok, &zero_policy)?;
-    assert!(matches!(weekend, BudgetGate::Block(def)
-        if def.reason == BudgetBlockReason::NonWorkingDay
-            && def.next_budget_reset_at == Some(ts("2026-12-21T00:00:00Z")?)
-    ));
+    assert!(matches!(weekend, BudgetGate::Allow { counters, .. } if counters.remaining_today == 0));
     Ok(())
 }
 
@@ -236,19 +233,14 @@ fn timezone_dst_deduplication_and_clock_regression_are_enforced() -> Result<(), 
     ));
 
     let fri_before_spring_dst = vec![ts("2026-03-27T10:00:00Z")?];
-    let blocked_spring = evaluate_budget_gate(
-        &ts("2026-03-28T11:00:00Z")?,
+    let spring_sunday = evaluate_budget_gate(
+        &ts("2026-03-29T21:59:59Z")?,
         &fri_before_spring_dst,
         &probe_ok,
         &paris,
     )?;
-    let BudgetGate::Block(def_spring) = blocked_spring else {
-        return Err(format!("expected weekend block before DST, got {blocked_spring:?}").into());
-    };
-    assert_eq!(
-        def_spring.next_budget_reset_at,
-        Some(ts("2026-03-29T22:00:00Z")?)
-    );
+    assert!(matches!(spring_sunday, BudgetGate::Allow { counters, .. }
+        if counters.wakeups_this_week == 1));
     let spring_monday_gate = evaluate_budget_gate(
         &ts("2026-03-29T22:00:00Z")?,
         &fri_before_spring_dst,
@@ -262,21 +254,14 @@ fn timezone_dst_deduplication_and_clock_regression_are_enforced() -> Result<(), 
     ));
 
     let fri_before_autumn_dst = vec![ts("2026-10-23T10:00:00Z")?];
-    let blocked_autumn = evaluate_budget_gate(
-        &ts("2026-10-24T11:00:00Z")?,
+    let autumn_sunday = evaluate_budget_gate(
+        &ts("2026-10-25T22:59:59Z")?,
         &fri_before_autumn_dst,
         &probe_ok,
         &paris,
     )?;
-    let BudgetGate::Block(def_autumn) = blocked_autumn else {
-        return Err(
-            format!("expected weekend block before autumn DST, got {blocked_autumn:?}").into(),
-        );
-    };
-    assert_eq!(
-        def_autumn.next_budget_reset_at,
-        Some(ts("2026-10-25T23:00:00Z")?)
-    );
+    assert!(matches!(autumn_sunday, BudgetGate::Allow { counters, .. }
+        if counters.wakeups_this_week == 1));
     let autumn_monday_gate = evaluate_budget_gate(
         &ts("2026-10-25T23:00:00Z")?,
         &fri_before_autumn_dst,

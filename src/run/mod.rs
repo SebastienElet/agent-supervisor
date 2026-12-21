@@ -52,10 +52,9 @@ pub use cli::{RunArgs, run_cli, run_tick};
 pub use debounce::{
     DEFAULT_DEBOUNCE_INTERVAL, DEFAULT_DEBOUNCE_INTERVAL_SECS, DEFAULT_HOURLY_WINDOW,
     DEFAULT_HOURLY_WINDOW_SECS, DEFAULT_MAX_WAKEUPS_PER_HOUR, DEFAULT_POLL_INTERVAL,
-    DEFAULT_POLL_INTERVAL_SECS, DEFAULT_WINDOW_END_HOUR, DEFAULT_WINDOW_START_HOUR, UtcOffset,
-    WakeupBlockReason, WakeupDeferral, WakeupGate, WakeupPolicy, WindowTimezone,
-    evaluate_state_wakeup_gate, evaluate_wakeup_gate, extract_wakeup_timestamps,
-    is_within_weekday_window,
+    DEFAULT_POLL_INTERVAL_SECS, UtcOffset, WakeupBlockReason, WakeupDeferral, WakeupGate,
+    WakeupPolicy, WindowTimezone, evaluate_state_wakeup_gate, evaluate_wakeup_gate,
+    extract_wakeup_timestamps, is_within_weekday_window,
 };
 pub use decision_id::derive_decision_id;
 pub(crate) use decision_id::sha256;

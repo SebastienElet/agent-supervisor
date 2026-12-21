@@ -10,9 +10,7 @@ use crate::{
 
 use super::{
     BudgetError, BudgetPolicy, GrokBotUsageProbe,
-    calendar::{
-        InstantKey, LocalDayInfo, local_day_info, next_working_day_midnight_utc, parse_instant,
-    },
+    calendar::{InstantKey, LocalDayInfo, local_day_info, parse_instant},
     usage::read_grok_bot_usage,
 };
 
@@ -78,8 +76,7 @@ pub enum BudgetGate {
     Block(BudgetDeferral),
 }
 
-/// Evaluates whether an autonomous wake-up is allowed on a working day under the
-/// global 85% Grok Bot usage guard.
+/// Evaluates whether an autonomous wake-up is allowed under the Grok Bot usage guard.
 ///
 /// # Errors
 /// Returns [`BudgetError::ClockRegression`] if any wake-up timestamp in `wakeup_history` is later
@@ -92,8 +89,7 @@ pub fn evaluate_budget_gate(
     policy: &BudgetPolicy,
 ) -> Result<BudgetGate, BudgetError> {
     let now_inst = parse_instant(now)?;
-    let timezone = policy.timezone();
-    let now_day = local_day_info(now_inst, timezone)?;
+    let now_day = local_day_info(now_inst, policy.timezone())?;
     let counters = compute_budget_counters(now, now_inst, now_day, wakeup_history, policy)?;
     let grok_bot_limit_percent = policy.max_grok_bot_usage_percent();
 
@@ -106,7 +102,6 @@ pub fn evaluate_budget_gate(
                 counters,
                 None,
                 grok_bot_limit_percent,
-                None,
             ));
         }
     };
@@ -120,19 +115,6 @@ pub fn evaluate_budget_gate(
             counters,
             Some(grok_bot_used_percent),
             grok_bot_limit_percent,
-            None,
-        ));
-    }
-
-    if !now_day.is_working_day() {
-        let next_reset = next_working_day_midnight_utc(now_day, timezone)?;
-        return Ok(block_gate(
-            BudgetBlockReason::NonWorkingDay,
-            "autonomous wake-ups are restricted to working days (Monday-Friday)".to_owned(),
-            counters,
-            Some(grok_bot_used_percent),
-            grok_bot_limit_percent,
-            Some(next_reset),
         ));
     }
 
@@ -200,13 +182,10 @@ fn compute_budget_counters(
 
     let caps = policy.compute_caps();
     let remaining_this_week = caps.weekly_cap.saturating_sub(wakeups_this_week);
-    let remaining_today = if now_day.is_working_day() {
-        caps.daily_cap
-            .saturating_sub(wakeups_today)
-            .min(remaining_this_week)
-    } else {
-        0
-    };
+    let remaining_today = caps
+        .daily_cap
+        .saturating_sub(wakeups_today)
+        .min(remaining_this_week);
 
     Ok(BudgetCounters {
         wakeups_this_week,
@@ -244,7 +223,6 @@ const fn block_gate(
     counters: BudgetCounters,
     grok_bot_used_percent: Option<f64>,
     grok_bot_limit_percent: f64,
-    next_budget_reset_at: Option<Timestamp>,
 ) -> BudgetGate {
     BudgetGate::Block(BudgetDeferral {
         reason,
@@ -252,6 +230,6 @@ const fn block_gate(
         counters,
         grok_bot_used_percent,
         grok_bot_limit_percent,
-        next_budget_reset_at,
+        next_budget_reset_at: None,
     })
 }
