@@ -229,3 +229,40 @@ fn record_merges(observations: &mut Observations, state: &crate::store::MachineS
         }
     }
 }
+
+#[test]
+fn observations_round_trip_unrestricted_and_weekday_wakeup_policies()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        plan::{PlanPolicy, PlanSnapshot, PlanState, plan},
+        run::{WakeupPolicy, WindowTimezone},
+    };
+
+    let at = Timestamp::parse("2026-12-21T21:23:35Z")?;
+    let snapshot = PlanSnapshot {
+        candidates: Vec::new(),
+        workload: Vec::new(),
+        quota_used_percent: Some(20.0),
+    };
+    for wakeup in [
+        WakeupPolicy::default(),
+        WakeupPolicy::default()
+            .with_weekday_hours(9, 17)?
+            .with_timezone(WindowTimezone::EuropeParis),
+    ] {
+        let policy = PlanPolicy {
+            wakeup,
+            ..PlanPolicy::default()
+        };
+        let observations = Observations {
+            plan: Some(plan(&snapshot, &policy, &PlanState::default(), &at)?),
+            state_updated_at: Some(at.clone()),
+            ..Observations::default()
+        };
+        let bytes = serde_json::to_vec_pretty(&observations)?;
+        let restored: Observations = serde_json::from_slice(&bytes)?;
+        assert_eq!(restored.plan, observations.plan);
+        assert_eq!(restored.state_updated_at, observations.state_updated_at);
+    }
+    Ok(())
+}
