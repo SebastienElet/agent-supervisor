@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::{
     Action, Classification, Evidence, Incident, IncidentState, Intent, Publication,
     PublicationConfig, Receipt,
@@ -48,7 +50,7 @@ fn sanitized(incident: &Incident) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn body(incident: &Incident, frequency: usize, seconds: u64) -> String {
+fn body(incident: &Incident, frequency: usize, seconds: u64, target: &RepositoryId) -> String {
     let (expected, repro, hypothesis, fix, regression) = match incident.evidence {
         Evidence::StartUnverified => (
             "A submitted execution produces a verified agent start.",
@@ -80,8 +82,22 @@ fn body(incident: &Incident, frequency: usize, seconds: u64) -> String {
     } else {
         ""
     };
+    let mut history = String::new();
+    for lead in &incident.history {
+        if &lead.fix.repository == target
+            && lead.assessment == super::FixAssessment::PossibleRecurrence
+            && lead.fix.pull_request > 0
+            && super::memory::version(&lead.fix.fixed_version).is_some()
+        {
+            let _ = writeln!(
+                history,
+                "Previous validated fix: PR #{}; fixed version {}. Installed version {}: possible recurrence; verify scope and regression before escalation.",
+                lead.fix.pull_request, lead.fix.fixed_version, incident.harness_version
+            );
+        }
+    }
     format!(
-        "<!-- supervisor-incident-loop -->\n<!-- supervisor-fingerprint:{} -->\n\n## Expected\n{expected}\n\n## Observed\n{}\nHarness version: {}\nAttempts: {}\n\n## Minimal repro\n{repro}\n\n## Hypothesis\n{hypothesis}\n\n## Proposed fix\n{fix}\n\n## Regression test\n{regression}\n\n## Frequency and time lost\nOccurrences: {frequency}\nCumulative blocked seconds: {seconds}\n\nHuman review and a passing regression test are required. Automatic approval and merge are disabled.\n{arbitration}",
+        "<!-- supervisor-incident-loop -->\n<!-- supervisor-fingerprint:{} -->\n\n## Expected\n{expected}\n\n## Observed\n{}\nHarness version: {}\nAttempts: {}\n\n## Minimal repro\n{repro}\n\n## Hypothesis\n{hypothesis}\n\n## Proposed fix\n{fix}\n\n## Regression test\n{regression}\n\n## Frequency and time lost\nOccurrences: {frequency}\nCumulative blocked seconds: {seconds}\n\nHuman review and a passing regression test are required. Automatic approval and merge are disabled.\n{arbitration}{history}",
         incident.fingerprint,
         incident.evidence.fact(),
         incident.harness_version,
@@ -180,7 +196,10 @@ pub fn publish(
             target: config.target.clone(),
             issue,
             marker: marker.clone(),
-            body: format!("{}{marker}\n", body(incident, group.len(), seconds)),
+            body: format!(
+                "{}{marker}\n",
+                body(incident, group.len(), seconds, &config.target)
+            ),
             frequency: group.len(),
             attempts: incident.attempts,
             blocked_seconds: seconds,
@@ -214,7 +233,12 @@ fn execute(
     frozen.attempts = intent.attempts;
     let expected_body = format!(
         "{}{marker}\n",
-        body(&frozen, intent.frequency, intent.blocked_seconds)
+        body(
+            &frozen,
+            intent.frequency,
+            intent.blocked_seconds,
+            &intent.target
+        )
     );
     if !sanitized(incident) || intent.marker != marker || intent.body != expected_body {
         if let Some(incident) = state.incidents.get_mut(&intent.incident_id) {

@@ -60,6 +60,31 @@ pub fn collect(
             evidence,
         });
     }
+    let tasks: Vec<_> = plan
+        .input
+        .iter()
+        .flat_map(|input| {
+            input
+                .snapshot
+                .candidates
+                .iter()
+                .map(|candidate| candidate.work_id.clone())
+                .chain(
+                    input
+                        .snapshot
+                        .workload
+                        .iter()
+                        .map(|work| work.work_id.clone()),
+                )
+        })
+        .chain(state.planning().executions.keys().cloned())
+        .collect();
+    for task in tasks {
+        state
+            .planning_mut()
+            .incidents
+            .record_task(&task, env!("CARGO_PKG_VERSION"));
+    }
     attach_fixes(&mut state.planning_mut().incidents, &observations, now)
 }
 

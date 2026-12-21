@@ -22,7 +22,7 @@ pub(super) fn render(frame: &mut Frame<'_>, header: Rect, snapshot: &Snapshot, m
         .count();
     let cyan = Style::default().fg(Color::Cyan);
     frame.render_widget(
-        Paragraph::new(vec![
+        Paragraph::new([vec![
             Line::from(vec![
                 Span::styled(
                     " AGENT SUPERVISOR  /  Pipeline",
@@ -63,7 +63,45 @@ pub(super) fn render(frame: &mut Frame<'_>, header: Rect, snapshot: &Snapshot, m
                 snapshot.status.pointer("/metrics/review_wait").and_then(serde_json::Value::as_array).and_then(|waits| waits.iter().filter_map(|wait| wait.get("seconds").and_then(serde_json::Value::as_u64)).max()).unwrap_or_default(),
                 snapshot.status.pointer("/metrics/reviewed_then_merged").and_then(serde_json::Value::as_u64).unwrap_or_default())),
             Line::from(format!(" {}", terminal_text(message))),
-        ]),
+        ], incident_lines(snapshot)].concat()),
         header,
     );
+}
+
+fn incident_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
+    let metrics = snapshot
+        .status
+        .pointer("/metrics/incidents")
+        .unwrap_or(&serde_json::Value::Null);
+    let mut lines = vec![Line::from(format!(
+        " Incidents {}   Occurrences {}   Blocked {}s   Recurrences {}",
+        metrics["distinct_incidents"].as_u64().unwrap_or_default(),
+        metrics["occurrences"].as_u64().unwrap_or_default(),
+        metrics["blocked_seconds"].as_u64().unwrap_or_default(),
+        metrics["post_deployment_recurrences"]
+            .as_u64()
+            .unwrap_or_default()
+    ))];
+    if let Some(versions) = metrics["by_version"].as_object() {
+        lines.extend(versions.iter().rev().take(3).map(|(version, stats)| {
+            let rate = stats["incidents_per_100_tasks"]
+                .as_f64()
+                .map_or_else(|| "unknown".into(), |rate| format!("{rate:.2}"));
+            Line::from(format!(
+                " {version}: {rate}/100 tasks ({} tasks)",
+                stats["tasks"].as_u64().unwrap_or_default()
+            ))
+        }));
+    }
+    lines
+}
+
+pub(super) fn height(snapshot: &Snapshot) -> u16 {
+    6 + snapshot
+        .status
+        .pointer("/metrics/incidents/by_version")
+        .and_then(serde_json::Value::as_object)
+        .map_or(0, |versions| {
+            u16::try_from(versions.len().min(3)).unwrap_or(3)
+        })
 }

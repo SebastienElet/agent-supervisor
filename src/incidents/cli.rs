@@ -37,7 +37,20 @@ pub enum IncidentCommand {
         id: String,
         work: String,
     },
+    RecordFix(FixArgs),
     Publish,
+}
+
+#[derive(Debug, Args)]
+pub struct FixArgs {
+    id: String,
+    pull_request: String,
+    #[arg(long)]
+    regression_test: String,
+    #[arg(long, value_enum)]
+    scope: super::FixScope,
+    #[arg(long)]
+    fixed_version: String,
 }
 
 #[derive(Parser)]
@@ -77,6 +90,10 @@ fn execute(args: &IncidentArgs) -> Result<String, String> {
             state.planning_mut().incidents.bind_fix(id, work)?;
             lock.save_state(&state).map_err(|error| error.to_string())?;
         }
+        IncidentCommand::RecordFix(fix) => {
+            record_fix(&mut state, fix)?;
+            lock.save_state(&state).map_err(|error| error.to_string())?;
+        }
         IncidentCommand::Publish => {
             if args.dry_run {
                 return Err("Dry-run publication is disabled".into());
@@ -107,6 +124,60 @@ fn execute(args: &IncidentArgs) -> Result<String, String> {
         .map_err(|error| error.to_string())?;
     lock.release().map_err(|error| error.to_string())?;
     Ok(output)
+}
+
+fn record_fix(state: &mut crate::store::MachineState, args: &FixArgs) -> Result<(), String> {
+    let FixArgs {
+        id,
+        pull_request,
+        regression_test,
+        scope,
+        fixed_version,
+    } = args;
+    let (repo, number) = pull_request
+        .rsplit_once('#')
+        .ok_or("Fix requires OWNER/REPO#NUMBER")?;
+    let repository =
+        crate::state::RepositoryId::parse(repo).map_err(|_| "Invalid fix repository")?;
+    crate::digest::GithubRepo::from_repository_id(&repository)
+        .map_err(|_| "Invalid fix repository")?;
+    if number.starts_with('0') {
+        return Err("Invalid fix PR number".into());
+    }
+    let number = number
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or("Invalid fix PR number")?;
+    let incident = state
+        .planning()
+        .incidents
+        .incidents
+        .get(id)
+        .ok_or("Unknown incident")?;
+    if incident.target.as_ref() != Some(&repository) {
+        return Err("Fix repository differs from the original issue target".into());
+    }
+    let (merged_at, merge_commit) = GithubIssues {
+        commands: &SystemDispatchCommand {
+            timeout: Duration::from_secs(20),
+        },
+    }
+    .verify_merge(&repository, number)?;
+    let fix = super::ValidatedFix {
+        fingerprint: incident.fingerprint.clone(),
+        step: incident.step.clone(),
+        component: incident.evidence.component().into(),
+        source: incident.source.clone(),
+        repository,
+        pull_request: number,
+        merged_at,
+        merge_commit,
+        regression_test: regression_test.clone(),
+        scope: *scope,
+        fixed_version: fixed_version.clone(),
+    };
+    state.planning_mut().incidents.record_fix(id, fix)
 }
 
 #[must_use]

@@ -1,12 +1,16 @@
 mod cli;
 mod collect;
 mod github;
+mod memory;
+mod metrics;
 mod model;
 mod publication;
 
 pub use cli::{IncidentArgs, run_cli};
 pub(crate) use collect::{checkpoint as publish_checkpoint, collect};
 pub use github::GithubIssues;
+pub use memory::{FixAssessment, FixLead, FixScope, ValidatedFix};
+pub use metrics::{IncidentMetrics, VersionMetrics};
 pub use model::*;
 pub use publication::{IssueForge, publish};
 
@@ -56,6 +60,8 @@ impl IncidentState {
             active: std::collections::BTreeMap::new(),
             intents: std::collections::BTreeMap::new(),
             fix_work: std::collections::BTreeMap::new(),
+            fixes: std::collections::BTreeMap::new(),
+            tasks_by_version: std::collections::BTreeMap::new(),
         }
     }
 
@@ -70,16 +76,17 @@ impl IncidentState {
             return Err("Incident clock regressed".into());
         }
         for observation in observations {
-            if !observation.blocked || observation.wait.is_some() {
-                if let Some(id) = self.active.remove(&observation.task)
-                    && let Some(incident) = self.incidents.get_mut(&id)
-                {
-                    incident.last_seen = now.clone();
-                    incident.blocked_seconds =
-                        elapsed_seconds(&incident.first_seen, now).unwrap_or(0);
-                    incident.resolved = true;
+            self.record_task(&observation.task, &observation.harness_version);
+            let version_changed = self
+                .active
+                .get(&observation.task)
+                .and_then(|id| self.incidents.get(id))
+                .is_some_and(|incident| incident.harness_version != observation.harness_version);
+            if !observation.blocked || observation.wait.is_some() || version_changed {
+                self.resolve(&observation.task, now);
+                if !observation.blocked || observation.wait.is_some() {
+                    continue;
                 }
-                continue;
             }
             if let Some(id) = self.active.get(&observation.task)
                 && let Some(incident) = self.incidents.get_mut(id)
@@ -101,6 +108,9 @@ impl IncidentState {
                         &incident.step,
                         observation.evidence.fact(),
                     );
+                    let id = id.clone();
+                    self.refresh_history(&id);
+                    let incident = self.incidents.get_mut(&id).ok_or("Missing incident")?;
                     incident.publication = if incident.parent.is_some() {
                         Publication::Arbitration
                     } else {
@@ -109,7 +119,10 @@ impl IncidentState {
                 }
                 continue;
             }
-            let id = digest(&format!("{}\0{}", observation.task, observation.epoch));
+            let id = digest(&format!(
+                "{}\0{}\0{}\0{now}",
+                observation.task, observation.epoch, observation.harness_version
+            ));
             self.active.insert(observation.task.clone(), id.clone());
             let parent = self.fix_work.get(&observation.task).cloned();
             let evidence = if parent.is_some() && observation.evidence == Evidence::Unknown {
@@ -117,6 +130,9 @@ impl IncidentState {
             } else {
                 observation.evidence
             };
+            let mut qualified = observation.clone();
+            qualified.evidence = evidence;
+            let history = self.consult(&qualified, now);
             self.incidents
                 .entry(id.clone())
                 .or_insert_with(|| Incident {
@@ -145,9 +161,20 @@ impl IncidentState {
                     },
                     receipt: None,
                     target: None,
+                    history,
                 });
         }
         Ok(())
+    }
+
+    fn resolve(&mut self, task: &str, now: &Timestamp) {
+        if let Some(id) = self.active.remove(task)
+            && let Some(incident) = self.incidents.get_mut(&id)
+        {
+            incident.last_seen = now.clone();
+            incident.blocked_seconds = elapsed_seconds(&incident.first_seen, now).unwrap_or(0);
+            incident.resolved = true;
+        }
     }
 
     /// # Errors
@@ -193,6 +220,7 @@ impl IncidentState {
         } else {
             Publication::Local
         };
+        self.refresh_history(id);
         Ok(())
     }
 }

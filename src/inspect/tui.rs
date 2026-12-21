@@ -279,7 +279,7 @@ pub(super) fn render(
         ..frame.area()
     };
     let [header, tabs, content, footer] = Layout::vertical([
-        Constraint::Length(5),
+        Constraint::Length(super::header::height(snapshot)),
         Constraint::Length(2),
         Constraint::Min(0),
         Constraint::Length(3),
