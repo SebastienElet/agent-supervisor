@@ -78,6 +78,7 @@ impl MachineState {
     pub const fn empty(mode: RunMode, updated_at: Timestamp) -> Self {
         Self {
             planning: crate::plan::PlanState {
+                incidents: crate::incidents::IncidentState::empty(),
                 pr_fixes: std::collections::BTreeMap::new(),
                 executions: BTreeMap::new(),
                 ci_attempts: BTreeMap::new(),

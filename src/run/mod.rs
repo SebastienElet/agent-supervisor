@@ -1,7 +1,7 @@
 mod blocked;
 mod cli;
 mod debounce;
-mod decision_id;
+pub(crate) mod decision_id;
 pub mod dispatch;
 mod evaluate;
 mod personal;
@@ -260,6 +260,7 @@ pub fn run_pass(
         dispatcher,
         RunPassOptions {
             cleanup: None,
+            incidents: None,
             policy: &policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -294,6 +295,7 @@ pub fn run_pass_with_policy(
         dispatcher,
         RunPassOptions {
             cleanup: None,
+            incidents: None,
             policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -326,6 +328,7 @@ pub fn run_pass_with_blocked_config(
         dispatcher,
         RunPassOptions {
             cleanup: None,
+            incidents: None,
             policy: &policy,
             blocked_config,
             budget_policy: None,
@@ -366,6 +369,7 @@ pub fn run_pass_with_budget(
         dispatcher,
         RunPassOptions {
             cleanup: None,
+            incidents: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -396,6 +400,7 @@ pub fn run_pass_with_sources(
         dispatcher,
         RunPassOptions {
             cleanup: None,
+            incidents: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -426,6 +431,7 @@ pub fn run_pass_with_planning(
         dispatcher,
         RunPassOptions {
             cleanup: None,
+            incidents: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: None,
@@ -438,6 +444,7 @@ pub fn run_pass_with_planning(
 struct RunPassOptions<'a> {
     planning: &'a crate::plan::PlanPolicy,
     cleanup: Option<&'a crate::cleanup::CleanupConfig>,
+    incidents: Option<&'a crate::incidents::PublicationConfig>,
     policy: &'a WakeupPolicy,
     blocked_config: BlockedConfig,
     budget_policy: Option<&'a BudgetPolicy>,
@@ -778,7 +785,10 @@ fn initialize_baseline_pass(
         options.planning,
         &inputs.now,
     )?;
+    crate::incidents::collect(&mut baseline, &inputs.herdr_snapshot, &inputs.now, &planned)
+        .map_err(|message| RunError::SourceConfig { message })?;
     lock.save_state(&baseline).map_err(RunError::Store)?;
+    publish_incidents(lock, &mut baseline, options)?;
     blocked::save_blocked_state(lock.paths(), &blocked_baseline)?;
     Ok(RunReport {
         preview: false,
@@ -849,6 +859,7 @@ fn evaluate_diff_pass(
         dispatcher.recover(lock, &mut state, &inputs.now)?;
         planned = inputs.plan(&state, options.planning)?;
     }
+    record_incidents(lock, &mut state, &inputs, options, &planned)?;
     let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
 
     let mut counters = RunCounters {
@@ -1416,4 +1427,39 @@ fn finalize_delivery(
         }
     }
     Ok(())
+}
+
+fn publish_incidents(
+    lock: &crate::store::RunLock,
+    state: &mut MachineState,
+    options: RunPassOptions<'_>,
+) -> Result<(), RunError> {
+    if let Some(config) = options.incidents.filter(|_| lock.mode() == RunMode::Live) {
+        crate::incidents::publish_checkpoint(
+            lock,
+            state,
+            config,
+            options.planning,
+            &crate::incidents::GithubIssues {
+                commands: &dispatch::SystemDispatchCommand {
+                    timeout: std::time::Duration::from_secs(20),
+                },
+            },
+        )
+        .map_err(|message| RunError::SourceConfig { message })?;
+    }
+    Ok(())
+}
+
+fn record_incidents(
+    lock: &crate::store::RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    options: RunPassOptions<'_>,
+    planned: &crate::plan::Plan,
+) -> Result<(), RunError> {
+    crate::incidents::collect(state, &inputs.herdr_snapshot, &inputs.now, planned)
+        .map_err(|message| RunError::SourceConfig { message })?;
+    lock.save_state(state).map_err(RunError::Store)?;
+    publish_incidents(lock, state, options)
 }

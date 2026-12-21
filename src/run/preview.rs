@@ -44,6 +44,7 @@ pub fn preview_pass(
         super::RunPassOptions {
             planning: &policy,
             cleanup: None,
+            incidents: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),

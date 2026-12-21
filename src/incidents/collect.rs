@@ -1,0 +1,214 @@
+use super::{Evidence, Observation, Wait};
+use crate::{
+    herdr::{AgentStatus, HerdrSnapshot},
+    state::{EventId, RepositoryId, Timestamp},
+    store::{MachineState, RunLock},
+};
+
+pub fn collect(
+    state: &mut MachineState,
+    snapshot: &HerdrSnapshot,
+    now: &Timestamp,
+    plan: &crate::plan::Plan,
+) -> Result<(), String> {
+    let mut observations = agent_observations(state, snapshot, plan);
+    for decision in state.decisions() {
+        let evidence = match decision.kind().as_str() {
+            "dispatch_start_unverified" => Evidence::StartUnverified,
+            "finished_without_pr" => Evidence::MissingPullRequest,
+            _ => continue,
+        };
+        let execution = state.planning().executions.iter().find(|(_, execution)| {
+            crate::store::DecisionId::parse(&execution.decision_id)
+                .ok()
+                .and_then(|id| state.find_decision(&id))
+                .is_some_and(|origin| origin.event_ids() == decision.event_ids())
+        });
+        let task = execution.map_or_else(
+            || {
+                decision
+                    .event_ids()
+                    .first()
+                    .map_or_else(|| decision.id().to_string(), crate::control::work_key)
+            },
+            |(work, _)| work.clone(),
+        );
+        observations.retain(|observation| observation.task != task);
+        observations.push(Observation {
+            source: task_repository(&task).or_else(|| {
+                decision.event_ids().iter().find_map(|event| match event {
+                    EventId::PullRequestHead { pr, .. }
+                    | EventId::CiRun { pr, .. }
+                    | EventId::Review { pr, .. }
+                    | EventId::Comment { pr, .. }
+                    | EventId::Task { pr, .. } => Some(pr.repository().clone()),
+                    EventId::Ticket { .. }
+                    | EventId::TicketComment { .. }
+                    | EventId::Herdr { .. } => None,
+                })
+            }),
+            task: task.clone(),
+            epoch: decision.id().to_string(),
+            step: execution.map_or_else(
+                || "dispatch".into(),
+                |(_, execution)| execution.step.clone(),
+            ),
+            harness_version: env!("CARGO_PKG_VERSION").into(),
+            attempts: attempts(state, &task, execution.map(|(_, execution)| execution)),
+            blocked: decision.status().is_active(),
+            wait: None,
+            evidence,
+        });
+    }
+    attach_fixes(&mut state.planning_mut().incidents, &observations, now)
+}
+
+fn agent_observations(
+    state: &MachineState,
+    snapshot: &HerdrSnapshot,
+    plan: &crate::plan::Plan,
+) -> Vec<Observation> {
+    let mut observations = Vec::new();
+    for agent in snapshot.agents() {
+        if agent.agent().is_none() {
+            continue;
+        }
+        let execution = state
+            .planning()
+            .executions
+            .iter()
+            .find(|(_, execution)| execution.terminal_id == agent.terminal_id().as_str());
+        let task = execution.map_or_else(
+            || {
+                agent.issue_key().map_or_else(
+                    || format!("herdr:{}", agent.terminal_id()),
+                    ToString::to_string,
+                )
+            },
+            |(work, _)| work.clone(),
+        );
+        let source = task_repository(&task).or_else(|| {
+            agent
+                .issue_key()
+                .and_then(|key| task_repository(key.as_str()))
+        });
+        let step =
+            execution.map_or_else(|| "agent".into(), |(_, execution)| execution.step.clone());
+        let attempts = attempts(state, &task, execution.map(|(_, execution)| execution));
+        let fallback = state.decisions().iter().find(|decision| {
+            decision.kind().as_str() == "declared_blocked" && decision.status().is_active()
+                && decision.event_ids().iter().any(|event| matches!(event, EventId::Herdr { terminal_id, .. } if terminal_id == agent.terminal_id()))
+        });
+        let reported = agent.status() == AgentStatus::Blocked;
+        let wait = if reported {
+            None
+        } else {
+            normal_wait(plan, &task, fallback.map(|decision| decision.id().as_str()))
+        };
+        observations.push(Observation {
+            task,
+            epoch: fallback.map_or_else(
+                || agent.state_change_seq().to_string(),
+                |decision| decision.id().to_string(),
+            ),
+            source,
+            step,
+            harness_version: env!("CARGO_PKG_VERSION").into(),
+            attempts,
+            blocked: reported || (agent.status() == AgentStatus::Working && fallback.is_some()),
+            wait,
+            evidence: Evidence::Unknown,
+        });
+    }
+    observations
+}
+
+fn attach_fixes(
+    incident_state: &mut super::IncidentState,
+    observations: &[Observation],
+    now: &Timestamp,
+) -> Result<(), String> {
+    for observation in observations {
+        if let Some((id, _)) = incident_state.incidents.iter().find(|(_, incident)| {
+            incident.parent.is_none()
+                && incident
+                    .receipt
+                    .as_ref()
+                    .zip(incident.target.as_ref())
+                    .is_some_and(|(receipt, repo)| {
+                        observation.task == format!("{repo}#{}", receipt.issue)
+                    })
+        }) {
+            incident_state
+                .fix_work
+                .insert(observation.task.clone(), id.clone());
+        }
+    }
+    incident_state.observe(observations, now)
+}
+
+fn task_repository(task: &str) -> Option<RepositoryId> {
+    task.rsplit_once('#')
+        .and_then(|(repo, _)| RepositoryId::parse(repo).ok())
+}
+
+pub fn checkpoint(
+    lock: &RunLock,
+    state: &mut MachineState,
+    config: &super::PublicationConfig,
+    policy: &crate::plan::PlanPolicy,
+    forge: &dyn super::IssueForge,
+) -> Result<(), String> {
+    let mut incidents = state.planning().incidents.clone();
+    super::publish(&mut incidents, config, policy, forge, &mut |incidents| {
+        state.planning_mut().incidents = incidents.clone();
+        lock.save_state(state).map_err(|error| error.to_string())
+    })
+}
+
+fn attempts(
+    state: &MachineState,
+    task: &str,
+    execution: Option<&crate::run::dispatch::Execution>,
+) -> u32 {
+    execution
+        .and_then(|execution| {
+            state
+                .planning()
+                .step_visits
+                .get(&format!("{task}:{}:{}", execution.workflow, execution.step))
+        })
+        .copied()
+        .unwrap_or(1)
+}
+
+fn normal_wait(plan: &crate::plan::Plan, task: &str, decision: Option<&str>) -> Option<Wait> {
+    use crate::plan::Reason;
+    if plan.input.as_ref().is_some_and(|input| {
+        input
+            .snapshot
+            .quota_used_percent
+            .is_none_or(|used| used >= 85.0)
+    }) {
+        return Some(Wait::Quota);
+    }
+    plan.items
+        .iter()
+        .filter(|item| {
+            item.candidate.work_id == task || Some(item.candidate.id.as_str()) == decision
+        })
+        .find_map(|item| {
+            if item.reason == Reason::WaitingForCi {
+                Some(Wait::Ci)
+            } else if item.reason == Reason::ReviewNotRequested {
+                Some(Wait::Review)
+            } else if matches!(item.reason, Reason::QuotaUnknown | Reason::QuotaExceeded) {
+                Some(Wait::Quota)
+            } else {
+                None
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests;

@@ -415,3 +415,38 @@ fn historical_machine_state_defaults_to_no_forge_progress() -> TestResult {
     assert!(decoded.planning().pr_fixes.is_empty());
     Ok(())
 }
+
+#[test]
+fn incident_loop_fixes_never_auto_approve_or_merge_even_with_all_grants() -> TestResult {
+    let harness = Harness::new()?;
+    let config = harness.config(
+        "work",
+        "acme-corp/service",
+        "1001",
+        &["publish", "approve", "merge"],
+        true,
+    )?;
+    for marker in [true, false] {
+        let forge = ForgeStub::new()?;
+        if marker {
+            forge.current.borrow_mut().description = "<!-- supervisor-incident-loop -->".into();
+        } else {
+            forge.current.borrow_mut().branch = "incident/regression".into();
+        }
+        let agent = AgentStub::default();
+        let outcome = advance(
+            &config,
+            &target(),
+            &forge,
+            &agent,
+            &mut Progress::default(),
+            &mut |_| Ok(()),
+        )?;
+        assert!(
+            matches!(outcome, Outcome::Human(ref reason) if reason.contains("regression test") && reason.contains("human review"))
+        );
+        assert!(forge.writes.borrow().is_empty());
+        assert_eq!(agent.calls.get(), 0);
+    }
+    Ok(())
+}

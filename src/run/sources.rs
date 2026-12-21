@@ -9,6 +9,7 @@ use super::{RunArgs, RunError};
 pub struct RunSources {
     pub planning: crate::plan::PlanPolicy,
     pub dispatch: Option<super::dispatch::DispatchConfig>,
+    pub incidents: Option<crate::incidents::PublicationConfig>,
     pub github_repos: Vec<String>,
     #[serde(skip)]
     pub cleanup_repos: Vec<String>,

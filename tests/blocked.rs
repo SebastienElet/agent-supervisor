@@ -1457,6 +1457,21 @@ fn reported_blocked_wakes_without_quota_and_respects_the_usual_debounce()
     assert_eq!(pass(2, &spec)?.counters.wakeups, 0);
     assert_eq!(pass(11, &spec)?.counters.wakeups, 1);
     assert_eq!(dispatcher.batches().len(), 2);
+    let persisted = store.load_state()?.ok_or("state")?;
+    assert_eq!(persisted.planning().incidents.incidents.len(), 1);
+    let incident = persisted
+        .planning()
+        .incidents
+        .incidents
+        .values()
+        .next()
+        .ok_or("incident")?;
+    assert_eq!(incident.task, "herdr:work-bot");
+    assert_eq!(incident.blocked_seconds, 600);
+    assert_eq!(
+        incident.publication,
+        agent_supervisor::incidents::Publication::Arbitration
+    );
     Ok(())
 }
 

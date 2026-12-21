@@ -350,6 +350,7 @@ pub(super) fn rows(
     let blocked = read_blocked_state(store.paths());
     let mut result = tracked_agents(&blocked, observations, decisions);
     result.extend(cleanup_rows(state));
+    result.extend(super::incidents::rows(state));
     for row in decisions {
         result.push(decision_row(
             row,

@@ -7,6 +7,7 @@ pub mod control;
 pub mod digest;
 pub mod forge;
 pub mod herdr;
+pub mod incidents;
 pub mod inspect;
 pub mod linear;
 pub mod plan;

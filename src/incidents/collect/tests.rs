@@ -1,0 +1,147 @@
+use super::collect;
+use crate::{
+    herdr::{AgentStatus, HerdrId, HerdrSnapshot},
+    incidents::{Evidence, Observation, Receipt},
+    plan::{Plan, PlanInput, PlanPolicy, PlanSnapshot, PlanState, PlannedItem, Reason},
+    state::{EventId, NonEmptyText, RepositoryId, Timestamp},
+    store::{DecisionId, DecisionKind, DecisionRecord, MachineState, RunMode},
+};
+use serde_json::json;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn context(
+    reason: Reason,
+) -> Result<(MachineState, HerdrSnapshot, Plan, Timestamp), Box<dyn std::error::Error>> {
+    let now = Timestamp::parse("2026-01-01T00:00:00Z")?;
+    let snapshot: HerdrSnapshot = serde_json::from_value(json!({
+        "schema_version":1,"herdr_version":"0.9.5","protocol":22,
+        "counters":{"workspaces":1,"tabs":1,"panes":1,"agents":1,"idle":0,"working":1,"blocked":0,"done":0,"unknown":0},
+        "agents":[{"terminal_id":"work-bot","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","agent":"codex","status":"working","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null,"issue_key":"acme-corp/harness#7"}]
+    }))?;
+    let mut state = MachineState::empty(RunMode::Live, now.clone());
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        DecisionId::parse("stall")?,
+        DecisionKind::parse("declared_blocked")?,
+        vec![EventId::Herdr {
+            terminal_id: HerdrId::parse("work-bot")?,
+            status: AgentStatus::Working,
+            state_change_seq: 1,
+        }],
+        NonEmptyText::parse("No progress")?,
+        now.clone(),
+    )?)?;
+    let candidate = serde_json::from_value(json!({
+        "id":"stall","work_id":"acme-corp/harness#7","repository":"acme-corp/harness","kind":"resume","issue":false,"resume_authorized":true,"queued_at":now,"author":null,"assignees":[],"labels":[],"open":true,"linked_pr":false,"active_session":true,"structured":true,"metadata_complete":true,"dependencies":[],"available":true
+    }))?;
+    let plan = Plan {
+        items: vec![PlannedItem {
+            candidate,
+            reason,
+            explanation: "Neutral scheduling fixture".into(),
+        }],
+        capacity: crate::plan::CapacityCounters::default(),
+        input: Some(PlanInput {
+            snapshot: PlanSnapshot {
+                candidates: vec![],
+                workload: vec![],
+                quota_used_percent: Some(20.0),
+            },
+            policy: PlanPolicy::default(),
+            state: PlanState::default(),
+            evaluated_at: now.clone(),
+        }),
+    };
+    Ok((state, snapshot, plan, now))
+}
+
+#[test]
+fn no_progress_detection_excludes_real_ci_review_and_quota_plan_waits() -> TestResult {
+    for reason in [
+        Reason::Selected,
+        Reason::WaitingForCi,
+        Reason::ReviewNotRequested,
+        Reason::QuotaUnknown,
+        Reason::QuotaExceeded,
+    ] {
+        let (mut state, snapshot, plan, now) = context(reason)?;
+        collect(&mut state, &snapshot, &now, &plan)?;
+        assert_eq!(
+            state.planning().incidents.incidents.len(),
+            usize::from(reason == Reason::Selected)
+        );
+        state = serde_json::from_str(&serde_json::to_string(&state)?)?;
+        collect(&mut state, &snapshot, &now, &plan)?;
+        assert_eq!(
+            state.planning().incidents.incidents.len(),
+            usize::from(reason == Reason::Selected)
+        );
+    }
+    let (mut state, snapshot, mut plan, now) = context(Reason::Selected)?;
+    plan.input
+        .as_mut()
+        .ok_or("input")?
+        .snapshot
+        .quota_used_percent = None;
+    collect(&mut state, &snapshot, &now, &plan)?;
+    assert!(state.planning().incidents.incidents.is_empty());
+    Ok(())
+}
+
+#[test]
+fn observed_work_on_a_published_incident_is_bound_to_the_original_without_cascading() -> TestResult
+{
+    let (mut state, snapshot, plan, now) = context(Reason::Selected)?;
+    state.planning_mut().incidents.observe(
+        &[Observation {
+            task: "acme-corp/service#42".into(),
+            epoch: "1".into(),
+            source: Some(RepositoryId::parse("acme-corp/service")?),
+            step: "implement".into(),
+            harness_version: "0.3.0".into(),
+            attempts: 1,
+            blocked: true,
+            wait: None,
+            evidence: Evidence::StartUnverified,
+        }],
+        &now,
+    )?;
+    let original = state
+        .planning()
+        .incidents
+        .incidents
+        .keys()
+        .next()
+        .ok_or("original")?
+        .clone();
+    let incident = state
+        .planning_mut()
+        .incidents
+        .incidents
+        .get_mut(&original)
+        .ok_or("original")?;
+    incident.receipt = Some(Receipt {
+        issue: 7,
+        revision: "1".into(),
+    });
+    incident.target = Some(RepositoryId::parse("acme-corp/harness")?);
+    collect(&mut state, &snapshot, &now, &plan)?;
+    assert_eq!(
+        state
+            .planning()
+            .incidents
+            .fix_work
+            .get("acme-corp/harness#7"),
+        Some(&original)
+    );
+    assert!(
+        state
+            .planning()
+            .incidents
+            .incidents
+            .values()
+            .any(|incident| incident.parent.as_ref() == Some(&original)
+                && incident.evidence == Evidence::FixBlocked)
+    );
+    Ok(())
+}

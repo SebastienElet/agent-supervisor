@@ -2,6 +2,7 @@ mod action_context;
 mod actions;
 mod explain;
 mod header;
+mod incidents;
 mod interaction;
 mod native_priority;
 mod observations;
@@ -163,6 +164,7 @@ impl Snapshot {
         events.truncate(100);
 
         let status = json!({
+            "incidents": state.as_ref().map(|state| &state.planning().incidents),
             "plan": planned,
             "planned_queue": planned.items,
             "capacity": planned.capacity,

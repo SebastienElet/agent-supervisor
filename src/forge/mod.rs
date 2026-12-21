@@ -146,6 +146,13 @@ pub fn advance(
             "Bot identity mismatch or PR is not open".into(),
         ));
     }
+    if snapshot
+        .description
+        .contains("<!-- supervisor-incident-loop -->")
+        || snapshot.branch.starts_with("incident/")
+    {
+        return Ok(Outcome::Human("Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled".into()));
+    }
     if !progress.started {
         if !snapshot.requested_reviewers.contains(&settings.reviewer) {
             return Ok(Outcome::WaitingForRequest);
@@ -208,6 +215,9 @@ fn publish(
             Ok(s) => s,
             Err(e) => return Ok(Outcome::Human(e)),
         };
+        if incident_fix(&current) {
+            return Ok(Outcome::Human("Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled".into()));
+        }
         if current.head != evaluation.head {
             return Ok(Outcome::Reverify);
         }
@@ -264,4 +274,11 @@ fn real_id(forge: Forge, value: &str) -> bool {
                     })
             }),
     }
+}
+
+fn incident_fix(snapshot: &Snapshot) -> bool {
+    snapshot
+        .description
+        .contains("<!-- supervisor-incident-loop -->")
+        || snapshot.branch.starts_with("incident/")
 }

@@ -21,6 +21,7 @@ const QUERY: &str = r"query($owner:String!,$name:String!,$number:Int!) {
   pullRequest(number:$number) {
    headRefOid headRefName title body state isDraft mergeable mergeStateStatus reviewDecision viewerCanUpdate
    reviewRequests(first:100) { nodes { requestedReviewer { ... on User { databaseId } } } pageInfo { hasNextPage } }
+   closingIssuesReferences(first:100) { nodes { body } pageInfo { hasNextPage } }
    commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
   }
  }
@@ -117,7 +118,7 @@ impl ForgePort for Github<'_> {
             can_approve: can_write,
             can_merge: can_write,
             title: text(pr, "/title")?.into(),
-            description: text(pr, "/body")?.into(),
+            description: incident_description(pr)?,
             branch: text(pr, "/headRefName")?.into(),
         })
     }
@@ -181,4 +182,25 @@ pub(super) fn verdict_body(verdict: &Evaluation) -> String {
         "Evaluated commit: {}\n\n## Changes\n{}\n\n## Tests\n{}\n\n## Caveats\n{}",
         verdict.head, verdict.changes, verdict.tests, verdict.caveats
     )
+}
+
+fn incident_description(pr: &Value) -> Result<String> {
+    if pr
+        .pointer("/closingIssuesReferences/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        != Some(false)
+    {
+        return Err("Incomplete linked issue evidence".into());
+    }
+    let issues = pr
+        .pointer("/closingIssuesReferences/nodes")
+        .and_then(Value::as_array)
+        .ok_or("Missing linked issue evidence")?;
+    let mut description = text(pr, "/body")?.to_owned();
+    for issue in issues {
+        if text(issue, "/body")?.contains("<!-- supervisor-incident-loop -->") {
+            description.push_str("\n<!-- supervisor-incident-loop -->");
+        }
+    }
+    Ok(description)
 }
