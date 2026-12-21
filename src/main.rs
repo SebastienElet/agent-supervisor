@@ -39,6 +39,8 @@ enum SupervisorCommand {
     Validate(agent_supervisor::config::ValidateArgs),
     #[command(about = "Run an opted-in review/fix workflow with revision-bound forge gates")]
     PrFix(agent_supervisor::forge::PrFixArgs),
+    #[command(about = "Diagnose blocked incidents and publish sanitized harness evidence")]
+    Incidents(agent_supervisor::incidents::IncidentArgs),
 }
 
 fn main() -> ExitCode {
@@ -53,5 +55,6 @@ fn main() -> ExitCode {
         SupervisorCommand::Top(args) => run_top(&args),
         SupervisorCommand::Validate(args) => agent_supervisor::config::run_validate(&args),
         SupervisorCommand::PrFix(args) => agent_supervisor::forge::run_cli(&args),
+        SupervisorCommand::Incidents(args) => agent_supervisor::incidents::run_cli(&args),
     }
 }

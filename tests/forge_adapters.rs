@@ -45,6 +45,7 @@ fn target() -> Target {
 fn evidence() -> Value {
     json!({"errors":null,"data":{"repository":{"nameWithOwner":"acme-corp/service","viewerPermission":"WRITE","pullRequest":{
         "headRefOid":SHA,"headRefName":"service-fix","title":"Service fix","body":"Neutral body","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","viewerCanUpdate":true,
+        "closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false}},
         "reviewRequests":{"nodes":[{"requestedReviewer":{"databaseId":2001,"name":"work-bot"}}],"pageInfo":{"hasNextPage":false}},
         "commits":{"nodes":[{"commit":{"oid":SHA,"statusCheckRollup":{"state":"SUCCESS"}}}]}
     }}}})
@@ -289,5 +290,28 @@ fn bitbucket_reads_uuid_identity_and_never_treats_unknown_gates_as_satisfied() -
     assert!(!snapshot.protections_satisfied);
     assert!(!snapshot.can_approve);
     assert!(!snapshot.can_merge);
+    Ok(())
+}
+
+#[test]
+fn github_marks_incident_fixes_from_linked_issues_and_refuses_incomplete_links() -> TestResult {
+    for complete in [true, false] {
+        let mut data = evidence();
+        data.pointer_mut("/data/repository/pullRequest").ok_or("pr")?.as_object_mut().ok_or("pr object")?.insert("closingIssuesReferences".into(), json!({"nodes":[{"body":"<!-- supervisor-incident-loop -->"}],"pageInfo":{"hasNextPage":!complete}}));
+        let commands = Commands::new(vec![json!({"id":1001}), data]);
+        let result = Github {
+            commands: &commands,
+        }
+        .snapshot(&target());
+        if complete {
+            assert!(
+                result?
+                    .description
+                    .contains("<!-- supervisor-incident-loop -->")
+            );
+        } else {
+            assert!(result.is_err());
+        }
+    }
     Ok(())
 }

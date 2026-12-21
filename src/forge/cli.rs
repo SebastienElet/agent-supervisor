@@ -49,6 +49,14 @@ fn run(args: &PrFixArgs) -> Result<Outcome> {
         .load_state()
         .map_err(|e| e.to_string())?
         .unwrap_or_else(|| MachineState::empty(RunMode::Live, now));
+    if state
+        .planning()
+        .incidents
+        .fix_work
+        .contains_key(&format!("{}#{}", args.repo, args.pr))
+    {
+        return Ok(Outcome::Human("Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled".into()));
+    }
     let target = Target {
         context: args.context.clone(),
         forge: args.forge,

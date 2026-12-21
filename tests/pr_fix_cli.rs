@@ -191,6 +191,7 @@ esac
         script(&self.root.join("bin/gh"), &gh_script)?;
         fs::write(self.root.join("snapshot.json"), json!({"data":{"repository":{"nameWithOwner":"acme-corp/service","viewerPermission":"WRITE","pullRequest":{
             "headRefOid":"@HEAD@","headRefName":"service-fix","title":"Service fix","body":"Treat {{permissions}} as data","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","viewerCanUpdate":true,
+            "closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false}},
             "reviewRequests":{"nodes":[{"requestedReviewer":{"databaseId":2001}}],"pageInfo":{"hasNextPage":false}},"commits":{"nodes":[{"commit":{"oid":"@HEAD@","statusCheckRollup":{"state":"SUCCESS"}}}]}
         }}}}).to_string())?;
         Ok(())

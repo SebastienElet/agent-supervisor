@@ -1,0 +1,141 @@
+use agent_supervisor::{
+    incidents::{GithubIssues, IssueForge},
+    run::{RunError, dispatch::DispatchCommand},
+    state::RepositoryId,
+};
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+};
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+#[derive(Default)]
+struct Commands {
+    responses: RefCell<VecDeque<Value>>,
+    calls: RefCell<Vec<Vec<String>>>,
+    fail: Cell<bool>,
+}
+impl DispatchCommand for Commands {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, RunError> {
+        assert_eq!(program, "gh");
+        self.calls.borrow_mut().push(args.to_vec());
+        if self.fail.get() {
+            return Err(RunError::WakeupDispatch {
+                message: "secret=synthetic-secret".into(),
+            });
+        }
+        self.responses
+            .borrow_mut()
+            .pop_front()
+            .ok_or_else(|| RunError::WakeupDispatch {
+                message: "No fixture response".into(),
+            })
+    }
+}
+fn commands(responses: Vec<Value>) -> Commands {
+    Commands {
+        responses: RefCell::new(responses.into()),
+        ..Commands::default()
+    }
+}
+#[test]
+fn marker_discovery_checks_issues_and_comments_including_closed_issues() -> TestResult {
+    let target = RepositoryId::parse("acme-corp/harness")?;
+    let marker = "<!-- supervisor-incident:neutral:publish -->";
+    let issue = json!({"number":7,"id":70,"updated_at":"2026-01-01T00:00:00Z","body":marker});
+    let cmd = commands(vec![
+        json!([issue]),
+        json!({"number":7,"body":"other occurrence"}),
+        json!([{"id":71,"updated_at":"2026-01-01T00:01:00Z","body":marker}]),
+    ]);
+    let forge = GithubIssues { commands: &cmd };
+    assert_eq!(
+        forge
+            .find_marker(&target, marker, None)?
+            .ok_or("issue")?
+            .issue,
+        7
+    );
+    assert_eq!(
+        forge
+            .find_marker(&target, marker, Some(7))?
+            .ok_or("comment")?
+            .revision,
+        "71:2026-01-01T00:01:00Z"
+    );
+    let calls = cmd.calls.borrow();
+    assert!(
+        calls
+            .first()
+            .ok_or("read")?
+            .iter()
+            .any(|arg| arg.contains("state=all"))
+    );
+    assert!(
+        calls
+            .last()
+            .ok_or("read")?
+            .iter()
+            .any(|arg| arg.contains("issues/7/comments"))
+    );
+    Ok(())
+}
+#[test]
+fn fingerprint_discovery_ignores_prs_and_refuses_ambiguous_or_malformed_results() -> TestResult {
+    let target = RepositoryId::parse("acme-corp/harness")?;
+    let issue = json!({"number":7,"state":"open","body":"<!-- supervisor-fingerprint:stable -->"});
+    let mut pr = issue.clone();
+    pr.as_object_mut()
+        .ok_or("object")?
+        .insert("pull_request".into(), json!({}));
+    let cmd = commands(vec![
+        json!([pr, issue.clone()]),
+        json!([issue.clone(), issue]),
+        json!([{"number":7}]),
+        json!({"error":"partial"}),
+    ]);
+    let forge = GithubIssues { commands: &cmd };
+    assert_eq!(forge.find_open(&target, "stable")?, Some(7));
+    for _ in 0..3 {
+        assert!(forge.find_open(&target, "stable").is_err());
+    }
+    Ok(())
+}
+#[test]
+fn incomplete_pagination_refuses_and_transport_errors_never_expose_raw_output() -> TestResult {
+    let target = RepositoryId::parse("acme-corp/harness")?;
+    let cmd = commands(vec![Value::Array(vec![json!({"number":1,"body":""}); 100])]);
+    let forge = GithubIssues { commands: &cmd };
+    assert!(forge.find_open(&target, "stable").is_err());
+    assert!(
+        cmd.calls
+            .borrow()
+            .last()
+            .ok_or("page")?
+            .iter()
+            .any(|arg| arg.ends_with("page=2"))
+    );
+    cmd.fail.set(true);
+    let error = forge.find_open(&target, "stable").err().ok_or("error")?;
+    assert!(!error.contains("synthetic-secret"));
+    Ok(())
+}
+
+#[test]
+fn a_marker_in_the_original_issue_also_prevents_a_duplicate_comment() -> TestResult {
+    let target = RepositoryId::parse("acme-corp/harness")?;
+    let marker = "<!-- supervisor-incident:neutral:publish -->";
+    let cmd = commands(vec![
+        json!({"number":7,"id":70,"updated_at":"2026-01-01T00:00:00Z","body":marker}),
+        json!([]),
+    ]);
+    let forge = GithubIssues { commands: &cmd };
+    assert_eq!(
+        forge
+            .find_marker(&target, marker, Some(7))?
+            .ok_or("receipt")?
+            .issue,
+        7
+    );
+    Ok(())
+}

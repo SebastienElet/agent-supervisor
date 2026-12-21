@@ -212,10 +212,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     } else {
         RunMode::Live
     };
-    let store = match &args.state_dir {
-        Some(root) => StateStore::new(root, mode),
-        None => StateStore::default_for_mode(mode).map_err(RunError::Store)?,
-    };
+    let store = state_store(args, mode)?;
 
     let now = now_utc_timestamp().map_err(RunError::Digest)?;
     let herdr = HerdrSnapshotReader::new();
@@ -282,6 +279,10 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
                 blocked_config: policies.blocked,
                 budget_policy: Some(&policies.budget),
                 cleanup: Some(&cleanup),
+                incidents: sources
+                    .incidents
+                    .as_ref()
+                    .filter(|_| !args.delivery.observation_only),
             },
         )?
     };
@@ -391,5 +392,12 @@ fn format_human_summary(report: &RunReport) -> String {
         report.counters.decisions_deferred,
         report.counters.wakeups,
         route_agent,
+    )
+}
+
+fn state_store(args: &RunArgs, mode: RunMode) -> Result<StateStore, RunError> {
+    args.state_dir.as_ref().map_or_else(
+        || StateStore::default_for_mode(mode).map_err(RunError::Store),
+        |root| Ok(StateStore::new(root, mode)),
     )
 }

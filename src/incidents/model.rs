@@ -1,0 +1,157 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::state::{RepositoryId, Timestamp};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    Unknown,
+    StartUnverified,
+    MissingPullRequest,
+    FixBlocked,
+    InfrastructureUnavailable,
+    RegressionFailed,
+}
+
+impl Evidence {
+    #[must_use]
+    pub const fn component(self) -> &'static str {
+        match self {
+            Self::Unknown | Self::FixBlocked => "agent",
+            Self::StartUnverified | Self::MissingPullRequest => "dispatch",
+            Self::InfrastructureUnavailable => "infrastructure",
+            Self::RegressionFailed => "project",
+        }
+    }
+
+    #[must_use]
+    pub const fn class(self) -> Classification {
+        match self {
+            Self::Unknown => Classification::Uncertain,
+            Self::StartUnverified | Self::MissingPullRequest | Self::FixBlocked => {
+                Classification::Harness
+            }
+            Self::InfrastructureUnavailable => Classification::Environment,
+            Self::RegressionFailed => Classification::Project,
+        }
+    }
+
+    #[must_use]
+    pub const fn fact(self) -> &'static str {
+        match self {
+            Self::Unknown => "Blocked without a qualified observable fact",
+            Self::FixBlocked => "An incident fix entered a blocked state",
+            Self::StartUnverified => "Submitted workflow execution has no verified agent start",
+            Self::MissingPullRequest => "Completed workflow execution has no expected pull request",
+            Self::InfrastructureUnavailable => "Required infrastructure is unavailable",
+            Self::RegressionFailed => "A regression test failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Classification {
+    Project,
+    Environment,
+    Harness,
+    Uncertain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    Ci,
+    Quota,
+    Review,
+}
+
+#[derive(Debug, Clone)]
+pub struct Observation {
+    pub task: String,
+    pub epoch: String,
+    pub source: Option<RepositoryId>,
+    pub step: String,
+    pub harness_version: String,
+    pub attempts: u32,
+    pub blocked: bool,
+    pub wait: Option<Wait>,
+    pub evidence: Evidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Publication {
+    Local,
+    Arbitration,
+    Suspended,
+    Published,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
+    pub issue: u64,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Incident {
+    pub id: String,
+    pub task: String,
+    pub source: Option<RepositoryId>,
+    pub step: String,
+    pub harness_version: String,
+    pub attempts: u32,
+    pub evidence: Evidence,
+    pub filtered_errors: Vec<String>,
+    pub fingerprint: String,
+    pub first_seen: Timestamp,
+    pub last_seen: Timestamp,
+    pub blocked_seconds: u64,
+    pub resolved: bool,
+    pub parent: Option<String>,
+    pub publication: Publication,
+    pub receipt: Option<Receipt>,
+    pub target: Option<RepositoryId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Create,
+    Append,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Intent {
+    pub incident_id: String,
+    pub action: Action,
+    pub target: RepositoryId,
+    pub issue: Option<u64>,
+    pub marker: String,
+    pub body: String,
+    pub frequency: usize,
+    pub attempts: u32,
+    pub blocked_seconds: u64,
+    pub result: Option<Receipt>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IncidentState {
+    pub incidents: BTreeMap<String, Incident>,
+    pub active: BTreeMap<String, String>,
+    pub intents: BTreeMap<String, Intent>,
+    pub fix_work: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationConfig {
+    pub target: RepositoryId,
+    pub allowed_sources: Vec<RepositoryId>,
+}
