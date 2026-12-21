@@ -1,0 +1,353 @@
+use super::*;
+
+#[test]
+fn multiple_sources_observe_work_and_dispatch_only_personal_decisions() -> Result<(), Box<dyn Error>>
+{
+    use agent_supervisor::run::{RunPolicies, run_pass_with_sources};
+    let tmp = TempDir::new("combined-dispatch")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let herdr = StaticHerdr::ok()?;
+    let mut codexbar = StubCodexbar::codex_eligible();
+    codexbar.usage.insert(Provider::Cursor, Ok(CommandOutput {
+        exit_code: Some(0),
+        stdout: r#"[{"provider":"cursor","usage":{"extraRateWindows":[{"id":"cursor-grok-bot","window":{"usedPercent":10}}]}}]"#.to_owned(),
+        stderr: String::new(),
+    }));
+    let dispatcher = RecordingDispatcher::accepting();
+    let policies = RunPolicies {
+        planning: scheduling::policy(),
+        ..RunPolicies::default()
+    };
+    let at = "2026-12-15T14:00:00Z";
+    let github = StubAdapter::ok(adapter_result(at, Vec::new(), Vec::new(), Vec::new())?);
+    let linear = StubAdapter::ok(linear_run_result(at, Vec::new())?);
+    let _ = run_pass_with_sources(
+        &store,
+        ts(at)?,
+        &herdr,
+        &[&github, &linear],
+        &codexbar,
+        &dispatcher,
+        &policies,
+    )?;
+    let at = "2026-12-15T14:02:00Z";
+    let github = StubAdapter::ok(adapter_result(
+        at,
+        Vec::new(),
+        vec![ticket("99", "open", at)?],
+        Vec::new(),
+    )?);
+    let linear = StubAdapter::ok(linear_run_result(at, vec![linear_run_ticket(at)?])?);
+    let report = run_pass_with_sources(
+        &store,
+        ts(at)?,
+        &herdr,
+        &[&github, &linear],
+        &codexbar,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(report.counters.events_detected, 2);
+    assert_eq!(report.counters.wakeups, 1);
+    let batches = dispatcher.batches();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches.first().ok_or("batch")?.decisions.len(), 1);
+    let at = "2026-12-15T14:04:00Z";
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("lock".into());
+    };
+    let state = lock.load_state()?.ok_or("state")?;
+    let linear_decision = state
+        .decisions()
+        .iter()
+        .find(|decision| {
+            decision
+                .event_ids()
+                .iter()
+                .any(|event| event.to_string().starts_with("linear:"))
+        })
+        .ok_or("Linear decision")?
+        .id()
+        .clone();
+    assert_eq!(
+        state
+            .active_decision(&linear_decision)
+            .ok_or("Linear observation")?
+            .status(),
+        DecisionStatus::Pending
+    );
+    lock.save_state(&state)?;
+    lock.release()?;
+    let report = run_pass_with_sources(
+        &store,
+        ts(at)?,
+        &herdr,
+        &[&github],
+        &codexbar,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(report.counters.decisions_deferred, 1);
+    assert!(report.obsoleted_decisions.is_empty());
+    assert_eq!(report.counters.events_detected, 0);
+    assert_eq!(report.counters.wakeups, 0);
+    assert_eq!(dispatcher.batches().len(), 1);
+    Ok(())
+}
+
+fn linear_run_ticket(at: &str) -> Result<Ticket, Box<dyn Error>> {
+    Ok(Ticket::new(TicketInput {
+        scheduling: agent_supervisor::plan::SchedulingMetadata {
+            author: Some("acme-user".into()),
+            structured: true,
+            complete: true,
+            ..Default::default()
+        },
+        has_open_pull_request: false,
+        tracker: Tracker::Linear,
+        id: ExternalId::parse("linear-42")?,
+        key: TicketKey::parse("ENG-42")?,
+        title: NonEmptyText::parse("Handle work")?,
+        state: TicketState::parse("started")?,
+        updated_at: ts(at)?,
+        coordinator: None,
+        comments: Vec::new(),
+    })?)
+}
+
+fn linear_run_result(at: &str, tickets: Vec<Ticket>) -> Result<AdapterResult, Box<dyn Error>> {
+    Ok(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Linear,
+        collected_at: ts(at)?,
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Requests, 1, None, None, None)?,
+        pull_requests: Vec::new(),
+        tickets,
+        partial_errors: Vec::new(),
+    })?)
+}
+
+#[test]
+fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twice()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("all-personal-issues")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let at = "2026-12-15T14:00:00Z";
+    let make_ticket = |id: &str, linked: bool| -> Result<Ticket, Box<dyn Error>> {
+        Ok(Ticket::new(TicketInput {
+            scheduling: agent_supervisor::plan::SchedulingMetadata {
+                author: Some("acme-user".into()),
+                structured: true,
+                complete: true,
+                ..Default::default()
+            },
+            tracker: Tracker::GithubIssues,
+            id: ExternalId::parse(id)?,
+            key: TicketKey::parse(format!("acme-corp/service#{id}"))?,
+            title: NonEmptyText::parse("Unlabelled open issue")?,
+            state: TicketState::parse("open")?,
+            updated_at: ts(at)?,
+            coordinator: None,
+            has_open_pull_request: linked,
+            comments: Vec::new(),
+        })?)
+    };
+    let snapshot = adapter_result(
+        at,
+        Vec::new(),
+        vec![make_ticket("11", false)?, make_ticket("12", true)?],
+        Vec::new(),
+    )?;
+    let dispatcher = RecordingDispatcher::accepting();
+    let baseline = run_with_result(
+        &store,
+        at,
+        snapshot.clone(),
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(baseline.pending_decisions.len(), 1);
+    let state = store.load_state()?.ok_or("state")?;
+    assert!(
+        state
+            .decisions()
+            .iter()
+            .all(|decision| decision.summary().as_str().contains("acme-corp/service#11"))
+    );
+    let sent = run_with_result(
+        &store,
+        "2026-12-15T14:02:00Z",
+        snapshot.clone(),
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(sent.sent_decisions.len(), 1);
+    let repeated = run_with_result(
+        &store,
+        "2026-12-15T14:14:00Z",
+        snapshot.clone(),
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(repeated.counters.wakeups, 0);
+    assert_eq!(dispatcher.batches().len(), 1);
+    let id = sent.sent_decisions.first().ok_or("sent issue")?;
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("lock".into());
+    };
+    let mut state = lock.load_state()?.ok_or("state")?;
+    state.mark_decision_handled(id, ts("2026-12-15T14:15:00Z")?, None, None)?;
+    lock.save_state(&state)?;
+    lock.release()?;
+    let next = run_with_result(
+        &store,
+        "2026-12-15T14:16:00Z",
+        snapshot,
+        &StubCodexbar::all_unavailable(),
+        &dispatcher,
+    )?;
+    assert_eq!(next.created_decisions.len(), 1);
+    assert_ne!(next.created_decisions.first(), Some(id));
+    let observations: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join("observations.json"))?)?;
+    assert!(
+        observations
+            .get("queue")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|queue| queue.len() == 2)
+    );
+    Ok(())
+}
+
+#[test]
+fn pause_ignore_relaunch_and_observation_write_failure_preserve_delivery_guards()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("operator-controls")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    agent_supervisor::control::set_paused(store.paths(), true)?;
+    let report = run_pass(
+        &store,
+        ts("2026-12-15T14:00:00Z")?,
+        &StaticHerdr::failing("must not collect"),
+        &StubAdapter::failing(AdapterId::Github, "must not collect"),
+        &StubCodexbar::all_unavailable(),
+        &RecordingDispatcher::failing("must not dispatch"),
+    )?;
+    assert_eq!(report.status, RunStatus::Paused);
+    assert!(!store.paths().state_file().exists());
+    agent_supervisor::control::set_paused(store.paths(), false)?;
+    let dispatcher = RecordingDispatcher::accepting();
+    let pr = PrBuilder::open(42, 'a', "2026-12-15T14:02:00Z").build()?;
+    let _ = run_with_result(
+        &store,
+        "2026-12-15T14:02:00Z",
+        adapter_result("2026-12-15T14:02:00Z", vec![pr], Vec::new(), Vec::new())?,
+        &StubCodexbar::all_unavailable(),
+        &dispatcher,
+    )?;
+    let pr = PrBuilder::open(42, 'a', "2026-12-15T14:04:00Z")
+        .comment(comment("new", "alice", "2026-12-15T14:04:00Z")?)
+        .build()?;
+    let snapshot = adapter_result("2026-12-15T14:04:00Z", vec![pr], Vec::new(), Vec::new())?;
+    let pending = run_with_result(
+        &store,
+        "2026-12-15T14:04:00Z",
+        snapshot.clone(),
+        &StubCodexbar::all_unavailable(),
+        &dispatcher,
+    )?;
+    let id = pending.pending_decisions.first().ok_or("pending")?;
+    agent_supervisor::control::ignore(&store, id)?;
+    let ignored = run_with_result(
+        &store,
+        "2026-12-15T14:06:00Z",
+        snapshot.clone(),
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(ignored.counters.wakeups, 0);
+    assert_eq!(
+        store
+            .load_state()?
+            .ok_or("state")?
+            .historical_decision(id)
+            .ok_or("ignored")?
+            .status(),
+        DecisionStatus::Obsolete
+    );
+    agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:07:00Z")?)?;
+    fs::remove_file(tmp.path().join("observations.json"))?;
+    fs::create_dir(tmp.path().join("observations.json"))?;
+    let relaunched = run_with_result(
+        &store,
+        "2026-12-15T14:08:00Z",
+        snapshot,
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(relaunched.counters.wakeups, 1);
+    assert_eq!(dispatcher.batches().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_existing_personal_issue_session_defers_launch_until_the_session_ends()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("existing-session")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let dispatcher = RecordingDispatcher::accepting();
+    let mut raw = serde_json::to_value(StaticHerdr::ok()?.read_snapshot()?)?;
+    raw.as_object_mut().ok_or("snapshot")?.insert(
+        "active_issue_sessions".into(),
+        serde_json::json!(["acme-corp/service#11"]),
+    );
+    let herdr = StaticHerdr {
+        snapshot: Ok(serde_json::from_value(raw)?),
+    };
+    let snapshot = adapter_result(
+        "2026-12-15T14:00:00Z",
+        Vec::new(),
+        vec![Ticket::new(TicketInput {
+            scheduling: agent_supervisor::plan::SchedulingMetadata {
+                author: Some("acme-user".into()),
+                structured: true,
+                complete: true,
+                ..Default::default()
+            },
+            tracker: Tracker::GithubIssues,
+            id: ExternalId::parse("11")?,
+            key: TicketKey::parse("acme-corp/service#11")?,
+            title: NonEmptyText::parse("Open issue")?,
+            state: TicketState::parse("open")?,
+            updated_at: ts("2026-12-15T14:00:00Z")?,
+            coordinator: None,
+            has_open_pull_request: false,
+            comments: Vec::new(),
+        })?],
+        Vec::new(),
+    )?;
+    for minute in [0, 2] {
+        let report = run_pass(
+            &store,
+            ts(&format!("2026-12-15T14:{minute:02}:00Z"))?,
+            &herdr,
+            &StubAdapter::ok(snapshot.clone()),
+            &StubCodexbar::codex_eligible(),
+            &dispatcher,
+        )?;
+        assert!(report.created_decisions.is_empty());
+        assert_eq!(report.counters.wakeups, 0);
+    }
+    assert!(dispatcher.batches().is_empty());
+    let ended = run_pass(
+        &store,
+        ts("2026-12-15T14:04:00Z")?,
+        &StaticHerdr::ok()?,
+        &StubAdapter::ok(snapshot),
+        &StubCodexbar::codex_eligible(),
+        &dispatcher,
+    )?;
+    assert_eq!(ended.created_decisions.len(), 1);
+    assert_eq!(ended.counters.wakeups, 1);
+    Ok(())
+}
