@@ -106,6 +106,7 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
             .iter_mut()
             .find(|row| row.decision_id.as_deref() == Some(&item.candidate.id))
         {
+            row.candidate_id = Some(item.candidate.id.clone());
             row.delivery.clone_from(&item.explanation);
             row.detail.push_str("\nPlanning      ");
             row.detail.push_str(&item.explanation);
@@ -122,6 +123,8 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
                 detail: item.explanation.clone(),
                 links: Vec::new(),
                 decision_id: None,
+                candidate_id: Some(item.candidate.id.clone()),
+                terminal_id: None,
                 observation: item.excluded(),
                 webhook: false,
             });

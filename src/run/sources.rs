@@ -6,7 +6,7 @@ use super::{RunArgs, RunError};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct RunSources {
+pub struct RunSources {
     pub planning: crate::plan::PlanPolicy,
     pub dispatch: Option<super::dispatch::DispatchConfig>,
     pub github_repos: Vec<String>,

@@ -43,6 +43,13 @@ pub struct RunArgs {
     )]
     pub config: Option<PathBuf>,
 
+    #[arg(
+        long,
+        value_name = "WORK_ID",
+        help = "Run only this work item, preserving all planning and delivery guards"
+    )]
+    pub only_work: Option<String>,
+
     #[command(flatten)]
     pub bitbucket: RunBitbucketArgs,
 
@@ -194,6 +201,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         .map_err(RunError::Budget)?;
 
     let mut sources = RunSources::load(args)?;
+    sources.planning.only_work.clone_from(&args.only_work);
     if let Some(config) = &sources.dispatch {
         config.configure_policy(&mut sources.planning)?;
     }

@@ -8,7 +8,7 @@ mod personal;
 mod planning;
 mod ports;
 mod preview;
-mod sources;
+pub(crate) mod sources;
 pub use preview::preview_pass;
 
 use std::{

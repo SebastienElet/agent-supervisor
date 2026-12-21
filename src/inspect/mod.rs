@@ -1,8 +1,13 @@
+mod action_context;
+mod actions;
 mod explain;
 mod header;
+mod interaction;
+mod native_priority;
 mod observations;
 mod pipeline;
 mod planning;
+mod priority;
 pub use explain::{ExplainArgs, run_explain};
 mod projection;
 mod tui;
@@ -92,6 +97,8 @@ struct Snapshot {
     events: Vec<String>,
     pipeline: Vec<pipeline::PipelineRow>,
     planned: crate::plan::Plan,
+    agents: Vec<crate::herdr::AgentSnapshot>,
+    operator_policy: crate::plan::PlanPolicy,
 }
 
 impl Snapshot {
@@ -182,7 +189,14 @@ impl Snapshot {
             decisions,
             events,
             pipeline,
+            operator_policy: planned
+                .input
+                .as_ref()
+                .map_or_else(crate::plan::PlanPolicy::default, |input| {
+                    input.policy.clone()
+                }),
             planned,
+            agents: observations.agents.clone(),
         })
     }
 }

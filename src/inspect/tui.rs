@@ -6,7 +6,7 @@ use std::{
 };
 
 use clap::{Args, ValueEnum};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event};
 use ratatui::{
     Frame, Terminal,
     backend::TestBackend,
@@ -16,14 +16,11 @@ use ratatui::{
     widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap},
 };
 
-use super::{Snapshot, StateArgs, pipeline::PipelineRow, terminal_text};
-use crate::{
-    digest::now_utc_timestamp,
-    store::{DecisionId, StateStore},
-};
+use super::{Snapshot, StateArgs, action_context::Target, pipeline::PipelineRow, terminal_text};
+use crate::store::StateStore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum View {
+pub(super) enum View {
     Attention,
     Observations,
     All,
@@ -33,7 +30,7 @@ enum View {
 }
 
 impl View {
-    fn rows(self, snapshot: &Snapshot) -> Vec<&PipelineRow> {
+    pub(super) fn rows(self, snapshot: &Snapshot) -> Vec<&PipelineRow> {
         snapshot
             .pipeline
             .iter()
@@ -45,6 +42,86 @@ impl View {
                 Self::Queue | Self::Log => false,
             })
             .collect()
+    }
+    pub(super) fn target(self, snapshot: &Snapshot, selected: usize) -> Target {
+        if self == Self::Queue {
+            return snapshot
+                .planned
+                .items
+                .get(selected)
+                .map_or_else(Target::default, |item| {
+                    let decision = snapshot
+                        .decisions
+                        .iter()
+                        .find(|row| row.id == item.candidate.id)
+                        .map(|row| row.id.clone());
+                    Target::from_item(item, decision)
+                });
+        }
+        let Some(row) = self.rows(snapshot).get(selected).copied() else {
+            return Target::default();
+        };
+        let mut target = row
+            .candidate_id
+            .as_ref()
+            .and_then(|id| {
+                snapshot
+                    .planned
+                    .items
+                    .iter()
+                    .find(|item| &item.candidate.id == id)
+            })
+            .map_or_else(Target::default, |item| {
+                Target::from_item(item, row.decision_id.clone())
+            });
+        target.decision_id.clone_from(&row.decision_id);
+        target.detail = Some(row.detail.clone());
+        target.terminal_id = row.terminal_id.clone().or_else(|| {
+            snapshot
+                .decisions
+                .iter()
+                .find(|decision| Some(&decision.id) == row.decision_id.as_ref())
+                .and_then(|decision| {
+                    decision.event_ids.iter().find_map(|event| {
+                        if let crate::state::EventId::Herdr { terminal_id, .. } = event {
+                            Some(terminal_id.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                })
+        });
+        if target.repository.is_none() {
+            let repositories = snapshot
+                .decisions
+                .iter()
+                .find(|decision| Some(&decision.id) == target.decision_id.as_ref())
+                .into_iter()
+                .flat_map(|decision| &decision.sources)
+                .filter_map(|source| source.repository.as_ref())
+                .collect::<std::collections::BTreeSet<_>>();
+            if let Some(repository) = repositories.first().filter(|_| repositories.len() == 1) {
+                target.repository = crate::state::RepositoryId::parse(repository.as_str()).ok();
+            }
+        }
+        if target.repository.is_none() {
+            target.repository = snapshot
+                .agents
+                .iter()
+                .find(|agent| Some(agent.terminal_id().as_str()) == target.terminal_id.as_deref())
+                .and_then(crate::herdr::AgentSnapshot::issue_key)
+                .and_then(|key| key.as_str().rsplit_once('#'))
+                .and_then(|(repo, _)| crate::state::RepositoryId::parse(repo).ok());
+        }
+        target
+    }
+
+    pub(super) fn len(self, snapshot: &Snapshot) -> usize {
+        if self == Self::Queue {
+            snapshot.planned.items.len()
+        } else {
+            self.rows(snapshot).len()
+        }
     }
 }
 
@@ -121,25 +198,24 @@ fn interact(
     store: &StateStore,
     args: &TopArgs,
 ) -> io::Result<()> {
-    let mut selected = 0;
-    let mut view = args.view;
-    let mut queue_scroll = 0_u16;
-    let mut message = String::new();
-    let mut child: Option<Child> = None;
+    let mut interaction = super::interaction::Interaction::new(args.view);
+    let commands = crate::run::dispatch::SystemDispatchCommand {
+        timeout: Duration::from_secs(15),
+    };
     loop {
-        if let Some(running) = child.as_mut()
-            && let Some(status) = running.try_wait()?
-        {
-            message = format!("Forced pass finished: {status}");
-            child = None;
-        }
-        let snapshot = Snapshot::read_at(store, args.state.at.as_deref());
-        match &snapshot {
+        interaction.poll_child()?;
+        let mut snapshot = Snapshot::read_at(store, args.state.at.as_deref());
+        match &mut snapshot {
             Ok(snapshot) => {
-                selected = selected.min(view.rows(snapshot).len().saturating_sub(1));
-                terminal.draw(|frame| {
-                    render(frame, snapshot, view, selected, queue_scroll, &message);
-                })?;
+                match super::action_context::sources(args) {
+                    Ok(sources) => snapshot.operator_policy = sources.planning,
+                    Err(error) => {
+                        snapshot.operator_policy = crate::plan::PlanPolicy::default();
+                        interaction.message = format!("Controls disabled: {error}");
+                    }
+                }
+                interaction.refresh(snapshot);
+                terminal.draw(|frame| interaction.render(frame, snapshot))?;
             }
             Err(error) => {
                 terminal.draw(|frame| {
@@ -155,65 +231,19 @@ fn interact(
         if !event::poll(Duration::from_secs(1))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
-        };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-        if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) && child.is_none() {
+        if let Event::Key(key) = event::read()?
+            && interaction.key(key, snapshot.as_ref().ok(), store, args, &commands)
+        {
             return Ok(());
-        }
-        let next_view = if let KeyCode::Char(character) = key.code {
-            match character {
-                '1' => Some(View::Attention),
-                '2' => Some(View::Observations),
-                '3' => Some(View::All),
-                '4' => Some(View::Queue),
-                '5' => Some(View::Log),
-                '6' => Some(View::Webhooks),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if let Some(next) = next_view {
-            view = next;
-            selected = 0;
-            queue_scroll = 0;
-            continue;
-        }
-        if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) {
-            queue_scroll = 0;
-            selected = selected.saturating_add(1);
-        }
-        if matches!(key.code, KeyCode::Up | KeyCode::Char('k')) {
-            queue_scroll = 0;
-            selected = selected.saturating_sub(1);
-        }
-        if key.code == KeyCode::PageDown {
-            queue_scroll = queue_scroll.saturating_add(5);
-        }
-        if key.code == KeyCode::PageUp {
-            queue_scroll = queue_scroll.saturating_sub(5);
-        }
-        if key.code == KeyCode::Char('f') && child.is_none() {
-            child = Some(force_pass(store, args)?);
-            "Forced pass started".clone_into(&mut message);
-        } else if let KeyCode::Char(action) = key.code {
-            let id = snapshot
-                .as_ref()
-                .ok()
-                .and_then(|snapshot| view.rows(snapshot).get(selected).copied())
-                .and_then(|row| row.decision_id.as_deref());
-            if matches!(action, 'p' | 'i' | 'r') {
-                message = control_action(action, store, id);
-            }
         }
     }
 }
 
-fn force_pass(store: &StateStore, args: &TopArgs) -> io::Result<Child> {
+pub(super) fn force_pass(
+    store: &StateStore,
+    args: &TopArgs,
+    work: Option<&str>,
+) -> io::Result<Child> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .arg("run")
@@ -230,38 +260,13 @@ fn force_pass(store: &StateStore, args: &TopArgs) -> io::Result<Child> {
     for repo in &args.repos {
         command.arg("--repo").arg(repo);
     }
+    if let Some(work) = work {
+        command.arg("--only-work").arg(work);
+    }
     command.spawn()
 }
 
-fn control_action(action: char, store: &StateStore, id: Option<&str>) -> String {
-    let result = if action == 'p' {
-        crate::control::is_paused(store.paths())
-            .and_then(|paused| crate::control::set_paused(store.paths(), !paused))
-    } else if let Some(id) = id {
-        DecisionId::parse(id).and_then(|id| {
-            if action == 'i' {
-                crate::control::ignore(store, &id)
-            } else {
-                let now =
-                    now_utc_timestamp().map_err(|_| crate::store::StoreError::InvalidField {
-                        field: "clock",
-                        reason: "current time unavailable",
-                    })?;
-                crate::control::relaunch(store, &id, &now)
-            }
-        })
-    } else {
-        return "Select a decision first".to_owned();
-    };
-    if result.is_ok() {
-        "Control saved; run honours leases and delivery guards"
-    } else {
-        "Control failed or request already exists"
-    }
-    .to_owned()
-}
-
-fn render(
+pub(super) fn render(
     frame: &mut Frame<'_>,
     snapshot: &Snapshot,
     view: View,
@@ -277,13 +282,13 @@ fn render(
         Constraint::Length(5),
         Constraint::Length(2),
         Constraint::Min(0),
-        Constraint::Length(2),
+        Constraint::Length(3),
     ])
     .areas(area);
     super::header::render(frame, header, snapshot, message);
     render_tabs(frame, tabs, snapshot, view);
     match view {
-        View::Queue => render_queue(frame, content, snapshot, scroll),
+        View::Queue => render_queue(frame, content, snapshot, selected, scroll),
         View::Log => frame.render_widget(
             Paragraph::new(
                 snapshot
@@ -302,7 +307,13 @@ fn render(
             render_pipeline(frame, content, &view.rows(snapshot), selected, scroll);
         }
     }
-    frame.render_widget(Paragraph::new("j/k select | PgUp/PgDn scroll | p pause/resume | r relaunch selected | i ignore selected | f force pass | q quit\nControls are mode-scoped. Force respects pause, leases, debounce, quotas and budget."), footer);
+    let target = view.target(snapshot, selected);
+    let controls = if target.saved_writable(snapshot) {
+        "p pause/resume | P priority | n start once | i ignore | r relaunch | f force pass"
+    } else {
+        "DISABLED: observe / unresolved · p pause/resume | P priority | n start | i ignore | r relaunch | f force"
+    };
+    frame.render_widget(Paragraph::new(format!("j/k select | PgUp/PgDn scroll | Enter join | ? explain | a arbitrate | q quit\n{controls}")), footer);
 }
 
 fn render_tabs(
@@ -434,6 +445,7 @@ fn render_queue(
     frame: &mut Frame<'_>,
     area: ratatui::layout::Rect,
     snapshot: &Snapshot,
+    selected: usize,
     scroll: u16,
 ) {
     let queue_text = if snapshot
@@ -449,7 +461,8 @@ fn render_queue(
             .enumerate()
             .map(|(index, item)| {
                 format!(
-                    "{}. {} · {:?} · {:?}\n   {}",
+                    "{}{}. {} · {:?} · {:?}\n   {}",
+                    if index == selected { "› " } else { "  " },
                     index + 1,
                     terminal_text(&item.candidate.work_id),
                     item.candidate.kind,
@@ -464,7 +477,14 @@ fn render_queue(
     };
     frame.render_widget(
         Paragraph::new(queue_text)
-            .scroll((scroll, 0))
+            .scroll((
+                scroll.max(
+                    u16::try_from(selected.saturating_mul(2))
+                        .unwrap_or(u16::MAX)
+                        .saturating_sub(area.height.saturating_sub(4)),
+                ),
+                0,
+            ))
             .wrap(Wrap { trim: false })
             .block(Block::bordered().title("Queue by priority")),
         area,

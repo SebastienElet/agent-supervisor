@@ -20,6 +20,8 @@ pub(super) struct PipelineRow {
     pub detail: String,
     pub links: Vec<String>,
     pub decision_id: Option<String>,
+    pub candidate_id: Option<String>,
+    pub terminal_id: Option<String>,
     pub observation: bool,
     pub webhook: bool,
 }
@@ -208,6 +210,8 @@ fn decision_row(
         detail,
         links: source_links,
         decision_id: Some(row.id.clone()),
+        candidate_id: None,
+        terminal_id: None,
         observation: row.observation_only && row.status == "pending",
         webhook: false,
     }
@@ -278,7 +282,7 @@ fn tracked_agents(
                 result.push(PipelineRow {
                     title: if is_blocked { crate::claims::elapsed_seconds(&tracked.last_progress_at, blocked.updated_at()).map_or_else(|| "Agent · blocked".to_owned(), |seconds| format!("Agent · blocked ({})", human_duration(seconds))) } else { format!("Agent · {}", progress.status) }, origin: agent_origin(id, progress.state_change_seq, observations), status: if is_blocked { "WATCHING" } else { "OBSERVED" }.to_owned(), delivery: "No recorded decision".to_owned(),
                     detail: format!("Herdr terminal {id}\nHerdr status  {}\nLast progress {}\nObserved at   {}\nThreshold     {threshold}\nEvaluation    No retained decision for this tracked agent", progress.status, tracked.last_progress_at, blocked.updated_at()),
-                    links: agent_issue_link(id, progress.state_change_seq, observations).into_iter().collect(), decision_id: None, observation: !is_blocked, webhook: false,
+                    links: agent_issue_link(id, progress.state_change_seq, observations).into_iter().collect(), decision_id: None, candidate_id: None, terminal_id: Some(id.to_string()), observation: !is_blocked, webhook: false,
                 });
             }
         }
@@ -291,6 +295,8 @@ fn tracked_agents(
             detail: "Cannot read blocked tracking state (I/O, schema or mode mismatch)".to_owned(),
             links: Vec::new(),
             decision_id: None,
+            candidate_id: None,
+            terminal_id: None,
             observation: false,
             webhook: false,
         }),
@@ -327,6 +333,8 @@ fn cleanup_rows(state: Option<&MachineState>) -> impl Iterator<Item = PipelineRo
                 ),
                 links: source.url.into_iter().collect(),
                 decision_id: None,
+                candidate_id: None,
+                terminal_id: None,
                 observation: false,
                 webhook: false,
             })
@@ -391,6 +399,8 @@ pub(super) fn rows(
                 ),
                 links: Vec::new(),
                 decision_id: None,
+                candidate_id: None,
+                terminal_id: None,
                 observation: false,
                 webhook: pass.failed_wakeup,
             });
@@ -414,6 +424,8 @@ pub(super) fn rows(
                 ),
                 links: source.and_then(|source| source.url).into_iter().collect(),
                 decision_id: None,
+                candidate_id: None,
+                terminal_id: None,
                 observation: true,
                 webhook: false,
             });
@@ -473,6 +485,8 @@ fn webhook_row(pass: &super::observations::PassObservation, mode: RunMode) -> Pi
         ),
         links: Vec::new(),
         decision_id: None,
+        candidate_id: None,
+        terminal_id: None,
         observation: false,
         webhook: true,
     }
