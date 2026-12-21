@@ -1,0 +1,417 @@
+mod forge_support;
+use agent_supervisor::{
+    config::Permission,
+    forge::{Outcome, Progress, advance},
+};
+use forge_support::{AgentStub, ForgeStub, Harness, NEXT, SHA, TestResult, target};
+
+#[test]
+fn opted_in_review_publishes_approves_and_merges_the_evaluated_commit() -> TestResult {
+    let harness = Harness::new()?;
+    let config = harness.config(
+        "work",
+        "acme-corp/service",
+        "1001",
+        &["publish", "approve", "merge"],
+        true,
+    )?;
+    let forge = ForgeStub::new()?;
+    let agent = AgentStub::default();
+    let mut progress = Progress::default();
+    let result = advance(
+        &config,
+        &target(),
+        &forge,
+        &agent,
+        &mut progress,
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(result, Outcome::Done);
+    let writes = forge.writes.borrow();
+    assert_eq!(
+        writes.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+        [Permission::Publish, Permission::Approve, Permission::Merge]
+    );
+    assert!(writes.iter().all(|(_, v)| v.head.as_str() == SHA));
+    Ok(())
+}
+
+#[test]
+fn generic_grants_and_opt_ins_are_rejected() -> TestResult {
+    let harness = Harness::new()?;
+    for selector in ["*", "acme-corp/*"] {
+        assert!(
+            harness
+                .config("work", selector, "1001", &["approve", "merge"], false)
+                .is_err()
+        );
+        assert!(harness.config("work", selector, "1001", &[], true).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_opt_in_or_request_never_launches_the_coding_agent() -> TestResult {
+    let harness = Harness::new()?;
+    let forge = ForgeStub::new()?;
+    let agent = AgentStub::default();
+    for opt_in in [false, true] {
+        let config = harness.config(
+            "work",
+            "acme-corp/service",
+            "1001",
+            &["publish", "approve", "merge"],
+            opt_in,
+        )?;
+        forge.current.borrow_mut().requested_reviewers = vec!["work-bot".into(), "2002".into()];
+        let result = advance(
+            &config,
+            &target(),
+            &forge,
+            &agent,
+            &mut Progress::default(),
+            &mut |_| Ok(()),
+        )?;
+        assert_eq!(
+            result,
+            if opt_in {
+                Outcome::WaitingForRequest
+            } else {
+                Outcome::Disabled
+            }
+        );
+    }
+    assert_eq!(agent.calls.get(), 0);
+    assert!(forge.writes.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn wrong_account_ids_display_names_and_personal_context_never_approve_or_merge() -> TestResult {
+    let harness = Harness::new()?;
+    for scenario in [
+        "wrong_grant",
+        "wrong_authenticated_id",
+        "display_name",
+        "personal",
+        "wrong_forge",
+    ] {
+        let mut target = target();
+        let forge = ForgeStub::new()?;
+        let grant = match scenario {
+            "wrong_grant" => "1002",
+            "display_name" => "work-bot",
+            _ => "1001",
+        };
+        if scenario == "personal" {
+            target.context = "personal".into();
+        }
+        if scenario == "display_name" {
+            target.bot = "work-bot".into();
+            forge.current.borrow_mut().bot = "work-bot".into();
+        }
+        if scenario == "wrong_forge" {
+            target.forge = agent_supervisor::config::Forge::Bitbucket;
+            target.bot = "{11111111-1111-1111-1111-111111111111}".into();
+        }
+        if scenario == "wrong_authenticated_id" {
+            forge.current.borrow_mut().bot = "1002".into();
+        }
+        let config = harness.config(
+            &target.context,
+            "acme-corp/service",
+            grant,
+            &["publish", "approve", "merge"],
+            true,
+        )?;
+        let result = advance(
+            &config,
+            &target,
+            &forge,
+            &AgentStub::default(),
+            &mut Progress::default(),
+            &mut |_| Ok(()),
+        )?;
+        assert_ne!(result, Outcome::Done);
+        assert!(
+            forge
+                .writes
+                .borrow()
+                .iter()
+                .all(|(p, _)| *p == Permission::Publish)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn head_changes_stop_writes_and_force_a_new_evaluation() -> TestResult {
+    let harness = Harness::new()?;
+    let config = harness.config(
+        "work",
+        "acme-corp/service",
+        "1001",
+        &["publish", "approve", "merge"],
+        true,
+    )?;
+    for change_at in [2, 3, 4] {
+        let forge = ForgeStub::new()?;
+        forge.change_at.set(Some(change_at));
+        let agent = AgentStub::default();
+        let mut progress = Progress::default();
+        assert_eq!(
+            advance(
+                &config,
+                &target(),
+                &forge,
+                &agent,
+                &mut progress,
+                &mut |_| Ok(())
+            )?,
+            Outcome::Reverify
+        );
+        assert!(
+            forge
+                .writes
+                .borrow()
+                .iter()
+                .all(|(_, v)| v.head.as_str() == SHA)
+        );
+        assert!(
+            !forge
+                .writes
+                .borrow()
+                .iter()
+                .any(|(p, _)| *p == Permission::Merge)
+        );
+        forge.current.borrow_mut().ci_green = false;
+        forge.change_at.set(None);
+        assert_eq!(
+            advance(
+                &config,
+                &target(),
+                &forge,
+                &agent,
+                &mut progress,
+                &mut |_| Ok(())
+            )?,
+            Outcome::WaitingForCi
+        );
+        assert_eq!(agent.calls.get(), 2);
+        assert_eq!(
+            progress.evaluation.as_ref().map(|v| v.head.as_str()),
+            Some(NEXT)
+        );
+        assert!(
+            forge
+                .writes
+                .borrow()
+                .iter()
+                .filter(|(_, v)| v.head.as_str() == NEXT)
+                .all(|(p, _)| *p == Permission::Publish)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn each_permission_is_independent_and_missing_permissions_wait_for_a_human() -> TestResult {
+    let harness = Harness::new()?;
+    for (grants, expected) in [
+        (vec!["approve", "merge"], vec![]),
+        (vec!["publish", "merge"], vec![Permission::Publish]),
+        (
+            vec!["publish", "approve"],
+            vec![Permission::Publish, Permission::Approve],
+        ),
+    ] {
+        let config = harness.config("work", "acme-corp/service", "1001", &grants, true)?;
+        let forge = ForgeStub::new()?;
+        let outcome = advance(
+            &config,
+            &target(),
+            &forge,
+            &AgentStub::default(),
+            &mut Progress::default(),
+            &mut |_| Ok(()),
+        )?;
+        assert!(matches!(outcome, Outcome::Human(_)));
+        assert_eq!(
+            forge
+                .writes
+                .borrow()
+                .iter()
+                .map(|(p, _)| *p)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_protection_approver_ci_or_forge_permission_prevents_sensitive_writes() -> TestResult {
+    let harness = Harness::new()?;
+    let config = harness.config(
+        "work",
+        "acme-corp/service",
+        "1001",
+        &["publish", "approve", "merge"],
+        true,
+    )?;
+    for scenario in [
+        "protection",
+        "approver",
+        "ci",
+        "publish",
+        "approve",
+        "merge",
+        "needs_fix",
+    ] {
+        let forge = ForgeStub::new()?;
+        let agent = AgentStub::default();
+        {
+            let mut s = forge.current.borrow_mut();
+            match scenario {
+                "protection" => s.protections_satisfied = false,
+                "approver" => s.additional_approver = true,
+                "ci" => s.ci_green = false,
+                "publish" => s.can_publish = false,
+                "approve" => s.can_approve = false,
+                "merge" => s.can_merge = false,
+                _ => agent.needs_fix.set(true),
+            }
+        }
+        let result = advance(
+            &config,
+            &target(),
+            &forge,
+            &agent,
+            &mut Progress::default(),
+            &mut |_| Ok(()),
+        )?;
+        assert!(matches!(result, Outcome::Human(_) | Outcome::WaitingForCi));
+        assert!(
+            !forge
+                .writes
+                .borrow()
+                .iter()
+                .any(|(p, _)| *p == Permission::Merge)
+        );
+        if scenario != "merge" {
+            assert!(
+                !forge
+                    .writes
+                    .borrow()
+                    .iter()
+                    .any(|(p, _)| *p == Permission::Approve)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unavailable_evidence_and_uncertain_writes_never_retry_mutations() -> TestResult {
+    let harness = Harness::new()?;
+    let config = harness.config(
+        "work",
+        "acme-corp/service",
+        "1001",
+        &["publish", "approve", "merge"],
+        true,
+    )?;
+    let forge = ForgeStub::new()?;
+    let agent = AgentStub::default();
+    let mut progress = Progress::default();
+    forge.fail_read.set(true);
+    assert!(matches!(
+        advance(
+            &config,
+            &target(),
+            &forge,
+            &agent,
+            &mut progress,
+            &mut |_| Ok(())
+        )?,
+        Outcome::Human(_)
+    ));
+    assert!(forge.writes.borrow().is_empty());
+    forge.fail_read.set(false);
+    forge.fail_write.set(true);
+    let mut durable = Progress::default();
+    assert!(matches!(
+        advance(
+            &config,
+            &target(),
+            &forge,
+            &agent,
+            &mut progress,
+            &mut |p| {
+                durable = p.clone();
+                Ok(())
+            }
+        )?,
+        Outcome::Human(_)
+    ));
+    assert!(durable.intent.is_some());
+    let recovered: Progress = serde_json::from_str(&serde_json::to_string(&durable)?)?;
+    progress = recovered;
+    assert!(matches!(
+        advance(
+            &config,
+            &target(),
+            &forge,
+            &agent,
+            &mut progress,
+            &mut |_| Ok(())
+        )?,
+        Outcome::Human(_)
+    ));
+    assert_eq!(forge.writes.borrow().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn failed_checkpoint_prevents_external_write() -> TestResult {
+    let harness = Harness::new()?;
+    let config = harness.config(
+        "work",
+        "acme-corp/service",
+        "1001",
+        &["publish", "approve", "merge"],
+        true,
+    )?;
+    let forge = ForgeStub::new()?;
+    assert!(
+        advance(
+            &config,
+            &target(),
+            &forge,
+            &AgentStub::default(),
+            &mut Progress::default(),
+            &mut |_| Err("disk full".into())
+        )
+        .is_err()
+    );
+    assert!(forge.writes.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn historical_machine_state_defaults_to_no_forge_progress() -> TestResult {
+    use agent_supervisor::{
+        state::Timestamp,
+        store::{MachineState, RunMode},
+    };
+    let state = MachineState::empty(RunMode::Live, Timestamp::parse("2026-12-15T14:00:00Z")?);
+    let mut historical = serde_json::to_value(state)?;
+    historical
+        .get_mut("planning")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("planning")?
+        .remove("pr_fixes");
+    let decoded: MachineState = serde_json::from_value(historical)?;
+    assert!(decoded.planning().pr_fixes.is_empty());
+    Ok(())
+}

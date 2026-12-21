@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::plan::CapacityCaps;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, clap::ValueEnum,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Forge {
     Github,
@@ -104,7 +106,17 @@ pub(super) struct Settings {
     pub caps: CapOverrides,
     pub workflows: Option<Vec<String>>,
     pub permissions: Option<Vec<Permission>>,
+    pub pr_fix: Option<PrFix>,
     pub steps: BTreeMap<String, BTreeMap<String, Step>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrFix {
+    pub reviewer: String,
+    pub checkout: std::path::PathBuf,
+    pub agent_home: std::path::PathBuf,
+    pub tests: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -144,4 +156,5 @@ pub struct ResolvedWorkflowConfig {
     pub caps: CapacityCaps,
     pub workflows: BTreeMap<String, Workflow>,
     pub permissions: Vec<Permission>,
+    pub pr_fix: Option<PrFix>,
 }

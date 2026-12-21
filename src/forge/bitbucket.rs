@@ -1,0 +1,86 @@
+use super::{
+    Evaluation, ForgePort, Result, Snapshot, Target,
+    github::{text, verdict_body},
+};
+use crate::{config::Permission, run::dispatch::DispatchCommand, state::CommitSha};
+use serde_json::Value;
+
+pub struct Bitbucket<'a> {
+    pub commands: &'a dyn DispatchCommand,
+    pub context: &'a str,
+}
+
+impl Bitbucket<'_> {
+    fn api(&self, path: &str, extra: &[String]) -> Result<Value> {
+        let mut args = vec![
+            "api".into(),
+            path.into(),
+            "--context".into(),
+            self.context.into(),
+        ];
+        args.extend_from_slice(extra);
+        self.commands.run("bkt", &args).map_err(|e| e.to_string())
+    }
+}
+
+impl ForgePort for Bitbucket<'_> {
+    fn snapshot(&self, target: &Target) -> Result<Snapshot> {
+        crate::state::RepositoryId::parse(&target.repository).map_err(|e| e.to_string())?;
+        let user = self.api("/user", &[])?;
+        let pr = self.api(
+            &format!(
+                "/repositories/{}/pullrequests/{}",
+                target.repository, target.number
+            ),
+            &[],
+        )?;
+        if text(&pr, "/destination/repository/full_name")? != target.repository {
+            return Err("Repository identity mismatch".into());
+        }
+        let reviewers = pr
+            .get("reviewers")
+            .and_then(Value::as_array)
+            .ok_or("Missing reviewers")?
+            .iter()
+            .map(|r| text(r, "/uuid").map(str::to_owned))
+            .collect::<Result<Vec<_>>>()?;
+        let head =
+            CommitSha::parse(text(&pr, "/source/commit/hash")?).map_err(|e| e.to_string())?;
+        Ok(Snapshot {
+            head,
+            bot: text(&user, "/uuid")?.into(),
+            requested_reviewers: reviewers,
+            open: text(&pr, "/state")? == "OPEN",
+            ci_green: false,
+            protections_satisfied: false,
+            additional_approver: false,
+            can_publish: true,
+            can_approve: false,
+            can_merge: false,
+            title: text(&pr, "/title")?.into(),
+            description: text(&pr, "/description")?.into(),
+            branch: text(&pr, "/source/branch/name")?.into(),
+        })
+    }
+    fn write(&self, target: &Target, permission: Permission, verdict: &Evaluation) -> Result<()> {
+        if permission != Permission::Publish {
+            return Err("Bitbucket Cloud has no revision-conditional approval/merge contract; wait for a human".into());
+        }
+        let response = self.api(
+            &format!(
+                "/repositories/{}/commit/{}/comments",
+                target.repository, verdict.head
+            ),
+            &[
+                "--method".into(),
+                "POST".into(),
+                "--input".into(),
+                serde_json::json!({"content":{"raw": verdict_body(verdict)}}).to_string(),
+            ],
+        )?;
+        if response.get("id").and_then(Value::as_u64).is_none() {
+            return Err("Comment was not confirmed".into());
+        }
+        Ok(())
+    }
+}

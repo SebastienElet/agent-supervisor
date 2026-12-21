@@ -5,6 +5,7 @@ mod cleanup;
 pub mod config;
 pub mod control;
 pub mod digest;
+pub mod forge;
 pub mod herdr;
 pub mod inspect;
 pub mod linear;

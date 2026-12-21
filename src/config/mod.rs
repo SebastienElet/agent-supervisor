@@ -15,7 +15,9 @@ mod workflow;
 use std::{fmt, path::Path};
 
 pub use cli::{ValidateArgs, run_validate};
-pub use model::{Action, CapOverrides, Forge, Permission, ResolvedWorkflowConfig, Step, Workflow};
+pub use model::{
+    Action, CapOverrides, Forge, Permission, PrFix, ResolvedWorkflowConfig, Step, Workflow,
+};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use sources::{SourceContexts, SourceScope};
 
