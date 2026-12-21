@@ -8,6 +8,35 @@ pub struct GithubIssues<'a> {
 }
 
 impl GithubIssues<'_> {
+    /// # Errors
+    /// Refuses unmerged, incomplete or mismatched pull request evidence.
+    pub fn verify_merge(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+    ) -> Result<(crate::state::Timestamp, String), String> {
+        crate::digest::GithubRepo::from_repository_id(repository)
+            .map_err(|_| "Invalid fix repository")?;
+        if number == 0 {
+            return Err("Invalid fix PR number".into());
+        }
+        let pr = self.api(&[format!("repos/{repository}/pulls/{number}")])?;
+        if pr.get("merged").and_then(Value::as_bool) != Some(true)
+            || pr.get("number").and_then(Value::as_u64) != Some(number)
+            || pr.pointer("/base/repo/full_name").and_then(Value::as_str)
+                != Some(repository.as_str())
+        {
+            return Err("Fix pull request is not a verified merge in the incident target".into());
+        }
+        let merged_at = crate::state::Timestamp::parse(text(&pr, "merged_at")?)
+            .map_err(|_| "Invalid merge timestamp")?;
+        let commit = text(&pr, "merge_commit_sha")?;
+        if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("Invalid merge commit".into());
+        }
+        Ok((merged_at, commit.into()))
+    }
+
     fn api(&self, arguments: &[String]) -> Result<Value, String> {
         let mut args = vec!["api".into(), "--hostname".into(), "github.com".into()];
         args.extend_from_slice(arguments);

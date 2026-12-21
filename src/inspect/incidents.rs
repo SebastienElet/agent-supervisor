@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::pipeline::PipelineRow;
 use crate::{
     incidents::{Incident, Publication},
@@ -14,13 +16,33 @@ pub(super) fn rows(state: Option<&MachineState>) -> Vec<PipelineRow> {
 }
 
 fn row(incident: &Incident) -> PipelineRow {
-    let links = incident
+    let mut links: Vec<_> = incident
         .target
         .as_ref()
         .zip(incident.receipt.as_ref())
         .map(|(repo, receipt)| format!("https://github.com/{repo}/issues/{}", receipt.issue))
         .into_iter()
         .collect();
+    links.extend(incident.history.iter().map(|lead| {
+        format!(
+            "https://github.com/{}/pull/{}",
+            lead.fix.repository, lead.fix.pull_request
+        )
+    }));
+    let mut history = String::new();
+    for lead in &incident.history {
+        let _ = write!(
+            history,
+            "\nLocal history: {:?}; merged fix {}#{}; regression test {}; scope {:?}; fixed version {}. Verify applicability against installed version {} before escalation.",
+            lead.assessment,
+            lead.fix.repository,
+            lead.fix.pull_request,
+            lead.fix.regression_test,
+            lead.fix.scope,
+            lead.fix.fixed_version,
+            incident.harness_version
+        );
+    }
     PipelineRow {
         title: format!("Incident · {:?}", incident.evidence.class()),
         origin: incident.task.clone(),
@@ -43,7 +65,7 @@ fn row(incident: &Incident) -> PipelineRow {
             incident.blocked_seconds,
             incident.publication,
             incident.id
-        ),
+        ) + &history,
         links,
         decision_id: None,
         candidate_id: None,

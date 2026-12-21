@@ -172,7 +172,7 @@ impl Snapshot {
             "source_observed_at": observations.plan.as_ref().and_then(|plan| plan.input.as_ref()).map(|input| &input.evaluated_at),
             "planning_inputs_available": observations.plan.as_ref().is_some_and(|plan| plan.input.is_some()),
             "next_pass_in": planning::countdown(observations.passes.last().map(|pass| &pass.at), &now),
-            "metrics": planning::metrics(&planned, &observations, &now),
+            "metrics": planning::metrics(&planned, &observations, &now, state.as_ref()),
             "cleanup_events": cleanup_events,
             "mode": store.mode(), "paused": crate::control::is_paused(store.paths()).map_err(|_| "cannot read pause marker")?, "initialized": state.is_some(),
             "last_pass": state.as_ref().map(MachineState::updated_at), "last_attempt": observations.passes.last(),

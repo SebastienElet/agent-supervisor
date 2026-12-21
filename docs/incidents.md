@@ -105,3 +105,60 @@ the supervisor appends the new blocked fact to the original issue and requests
 arbitration in `top`. It never opens a successor issue. The fix's source must still
 be explicitly allowed for publication. A publication failure creates no issue about
 the failure and never starts another incident loop.
+
+## Validated fix memory
+
+After human review, a passing regression test and merge, record the fix locally:
+
+```sh
+agent-supervisor incidents record-fix INCIDENT_ID acme-corp/harness#19 \
+  --regression-test unacknowledged_start_survives_restart \
+  --scope harness --fixed-version 0.4.0
+```
+
+The command reads GitHub to verify the PR number, target repository, merge timestamp
+and merge commit. The operator supplies the regression test identifier and first
+fixed version; the command does not infer a test result or a release from a merge.
+`--scope harness` applies to matching fingerprints across sources;
+`--scope repository` applies only to the original source repository. A fix must
+reference a published original harness incident in the PR's repository. Identical
+recording is idempotent; conflicting metadata is refused without replacing memory.
+Unavailable or incomplete merge evidence leaves state unchanged.
+
+Fix memory lives under `planning.incidents.fixes` in runtime `state.json`, with the
+same lock and atomic persistence as publication. No dependency on an external
+memory service, repository file or LLM is required. Existing runtime state loads
+with empty memory and task telemetry; incident and publication identities survive.
+
+Every new blockage consults this history before arbitration. A matching qualified
+fingerprint on an older installed version suggests an upgrade; an equal or newer
+version records a possible recurrence referencing the previous fix. Comparison uses
+numeric `major.minor.patch` versions, without guessing prerelease or unknown
+versions. Unknown evidence receives only a similar-step lead: memory does not qualify
+it or authorize a write. `incidents list` and `top` incident details show the PR,
+regression test, scope, fixed version and assessment for human verification before
+any optional LLM escalation. A supervisor upgrade during an active blockage closes
+the old version's occurrence and opens one for the new version.
+
+Recurrence publications include only the previous PR number and numeric fixed
+version when that PR belongs to the configured target. Test identifiers and other
+local memory metadata never enter forge payloads. The write-ahead journal freezes
+this reference with the occurrence, so recovery uses the same sanitized body.
+
+## Incident metrics
+
+`top` shows distinct fingerprint groups, occurrences, cumulative observed blocked
+seconds and possible post-deployment recurrences. A recurrence counts once per
+occurrence, even if several prior fixes match. Blocked time is summed across tasks
+and stops at the last observation or observed recovery; it does not extrapolate
+through downtime. Repeated passes do not add occurrences or tasks.
+
+The header also shows up to three identified versions; `status --json` exposes all
+versions under `metrics.incidents.by_version`. Each rate is distinct observed
+fingerprints per 100 distinct observed task identities for that installed supervisor
+version. Candidates, workload, executions and attached-agent observations feed the
+runtime task census, including healthy tasks. Task identities are stored as digests.
+A task observed on two supervisor versions belongs to each version's denominator.
+Unknown versions are excluded from version rates but retained in overall totals.
+Historical incidents remain visible; rates only include incidents whose tasks have
+been observed by the census, and a missing denominator is `null`, never zero.

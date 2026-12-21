@@ -116,6 +116,8 @@ pub struct Incident {
     pub publication: Publication,
     pub receipt: Option<Receipt>,
     pub target: Option<RepositoryId>,
+    #[serde(default)]
+    pub history: Vec<super::FixLead>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +149,8 @@ pub struct IncidentState {
     pub active: BTreeMap<String, String>,
     pub intents: BTreeMap<String, Intent>,
     pub fix_work: BTreeMap<String, String>,
+    pub fixes: BTreeMap<String, super::ValidatedFix>,
+    pub tasks_by_version: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

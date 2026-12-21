@@ -76,3 +76,31 @@ fn review_then_merge_counts_once_across_restart_and_ignores_unknown_history()
     assert_eq!(observations.get("reviewed_then_merged"), Some(&json!([])));
     Ok(())
 }
+
+#[test]
+fn task_census_includes_healthy_planned_work_once_across_restart() -> Result<(), Box<dyn Error>> {
+    let h = Harness::new()?;
+    let source = Source::new();
+    for minute in 0..3 {
+        let store = StateStore::new(&h.root, RunMode::Live);
+        run_pass_with_planning(
+            &store,
+            Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))?,
+            &EmptyHerdr,
+            &[&source],
+            &Quota,
+            &agent_supervisor::run::DisabledWakeupDispatcher,
+            &h.policies,
+        )?;
+        let state = store.load_state()?.ok_or("state")?;
+        let metrics = state.planning().incidents.metrics();
+        assert_eq!(metrics.occurrences, 0);
+        let version = metrics
+            .by_version
+            .get(env!("CARGO_PKG_VERSION"))
+            .ok_or("version")?;
+        assert_eq!(version.tasks, 1);
+        assert_eq!(version.incidents_per_100_tasks, Some(0.0));
+    }
+    Ok(())
+}

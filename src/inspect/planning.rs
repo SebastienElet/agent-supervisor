@@ -94,10 +94,11 @@ pub(super) fn metrics(
     plan: &Plan,
     observations: &Observations,
     now: &Timestamp,
+    state: Option<&MachineState>,
 ) -> serde_json::Value {
     let waits: Vec<_> = plan.items.iter().filter(|item| item.candidate.kind == crate::plan::CandidateKind::Review)
         .map(|item| serde_json::json!({"work_id": item.candidate.work_id, "seconds": crate::claims::elapsed_seconds(&item.candidate.queued_at, now)})).collect();
-    serde_json::json!({"review_wait": waits, "reviewed_then_merged": observations.reviewed_then_merged.len(), "coverage": "Pull requests observed with a submitted review before a later merged snapshot or confirmed cleanup target; unavailable historical merges are not inferred."})
+    serde_json::json!({"incidents": state.map_or_else(crate::incidents::IncidentMetrics::default, |state| state.planning().incidents.metrics()), "review_wait": waits, "reviewed_then_merged": observations.reviewed_then_merged.len(), "coverage": "Pull requests observed with a submitted review before a later merged snapshot or confirmed cleanup target; unavailable historical merges are not inferred."})
 }
 
 pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, plan: &Plan) {

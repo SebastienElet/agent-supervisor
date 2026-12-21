@@ -139,3 +139,50 @@ fn a_marker_in_the_original_issue_also_prevents_a_duplicate_comment() -> TestRes
     );
     Ok(())
 }
+
+#[test]
+fn fix_memory_requires_a_complete_merge_in_the_original_target() -> TestResult {
+    let target = RepositoryId::parse("acme-corp/harness")?;
+    let valid = json!({"number":19,"merged":true,"merged_at":"2026-01-01T00:01:00Z","merge_commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base":{"repo":{"full_name":"acme-corp/harness"}}});
+    let cmd = commands(vec![valid.clone()]);
+    let (merged_at, commit) = GithubIssues { commands: &cmd }.verify_merge(&target, 19)?;
+    assert_eq!(merged_at.as_str(), "2026-01-01T00:01:00Z");
+    assert_eq!(commit, "a".repeat(40));
+    assert_eq!(
+        *cmd.calls.borrow(),
+        vec![vec![
+            "api",
+            "--hostname",
+            "github.com",
+            "repos/acme-corp/harness/pulls/19"
+        ]]
+    );
+    for (pointer, value) in [
+        ("/merged", json!(false)),
+        ("/merged", Value::Null),
+        ("/number", json!(20)),
+        ("/merged_at", Value::Null),
+        ("/merged_at", json!("invalid")),
+        ("/merge_commit_sha", json!("")),
+        ("/merge_commit_sha", json!("z".repeat(40))),
+        ("/base/repo/full_name", json!("acme-corp/other")),
+    ] {
+        let mut pr = valid.clone();
+        *pr.pointer_mut(pointer).ok_or("fixture")? = value;
+        let cmd = commands(vec![pr]);
+        assert!(
+            GithubIssues { commands: &cmd }
+                .verify_merge(&target, 19)
+                .is_err(),
+            "accepted {pointer}"
+        );
+    }
+    let cmd = Commands::default();
+    cmd.fail.set(true);
+    let error = GithubIssues { commands: &cmd }
+        .verify_merge(&target, 19)
+        .err()
+        .ok_or("error")?;
+    assert!(!error.contains("synthetic-secret"));
+    Ok(())
+}
