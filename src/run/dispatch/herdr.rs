@@ -1,7 +1,75 @@
 use serde_json::Value;
 
 use super::{DispatchCommand, Session, command::args, error};
-use crate::{plan::Candidate, run::RunError};
+use crate::{herdr::HerdrId, plan::Candidate, run::RunError};
+
+pub(super) fn created_workspace(created: &Value) -> Result<HerdrId, RunError> {
+    if created.pointer("/result/type").and_then(Value::as_str) != Some("worktree_created") {
+        return Err(error("missing confirmation of a new Herdr workspace"));
+    }
+    created
+        .pointer("/result/workspace/workspace_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.starts_with('-'))
+        .and_then(|id| HerdrId::parse(id).ok())
+        .ok_or_else(|| error("missing or invalid created workspace ID"))
+}
+
+pub(super) fn created_session(
+    commands: &dyn DispatchCommand,
+    created: &Value,
+    candidate: &Candidate,
+    branch: &str,
+) -> Result<Session, RunError> {
+    let pane = created
+        .pointer("/result/root_pane/pane_id")
+        .and_then(Value::as_str);
+    find(commands, &snapshot(commands)?, candidate, branch)?
+        .filter(|session| pane == Some(&session.pane_id))
+        .ok_or_else(|| error("created worktree has no observable session"))
+}
+
+pub(super) fn remove_workspace(
+    commands: &dyn DispatchCommand,
+    workspace: &HerdrId,
+) -> Result<(), RunError> {
+    let response = commands.run(
+        "herdr",
+        &args(&["worktree", "remove", "--workspace", workspace.as_str()]),
+    )?;
+    if response.pointer("/result/type").and_then(Value::as_str) != Some("worktree_removed")
+        || response
+            .pointer("/result/workspace_id")
+            .and_then(Value::as_str)
+            != Some(workspace.as_str())
+    {
+        return Err(error("worktree removal was not confirmed"));
+    }
+    Ok(())
+}
+
+pub(super) fn workspace_label(work_id: &str) -> &str {
+    work_id
+        .strip_prefix("pr:github:")
+        .unwrap_or(work_id)
+        .rsplit('/')
+        .next()
+        .map(str::trim)
+        .filter(|label| {
+            !label.is_empty() && !label.starts_with('-') && !label.contains(char::is_control)
+        })
+        .unwrap_or("work")
+}
+
+pub(super) fn agent_name(decision_id: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut name = String::from("work-bot-");
+    for byte in crate::run::sha256(decision_id.as_bytes()).iter().take(11) {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name
+}
 
 pub(super) fn snapshot(commands: &dyn DispatchCommand) -> Result<Value, RunError> {
     let value = commands.run("herdr", &args(&["api", "snapshot"]))?;

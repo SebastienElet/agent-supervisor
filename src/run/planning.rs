@@ -156,7 +156,12 @@ pub(super) fn evaluate(
     )
 }
 
-pub(super) fn reserve(state: &mut MachineState, candidates: &[Candidate], now: &Timestamp) {
+pub(super) fn reserve(
+    state: &mut MachineState,
+    candidates: &[Candidate],
+    now: &Timestamp,
+    active: bool,
+) {
     for candidate in candidates
         .iter()
         .filter(|candidate| candidate.kind != CandidateKind::Cleanup)
@@ -172,7 +177,7 @@ pub(super) fn reserve(state: &mut MachineState, candidates: &[Candidate], now: &
                 work_id: candidate.work_id.clone(),
                 repository: repository.clone(),
                 reserved_at: now.clone(),
-                active: true,
+                active,
             },
         );
     }
@@ -183,6 +188,7 @@ pub(super) fn reconcile_reservations(
     herdr: &HerdrSnapshot,
     sources: &[&dyn super::AdapterSource],
 ) {
+    backfill_submitted_reservations(state, herdr);
     retire_closed_work(state, herdr, sources);
     let retired: Vec<_> = state
         .planning()
@@ -204,26 +210,41 @@ pub(super) fn reconcile_reservations(
     for key in retired {
         state.planning_mut().reservations.remove(&key);
     }
-    let linked: Vec<_> = state
+    let active_work: BTreeSet<_> = herdr
+        .agents()
+        .iter()
+        .filter(|agent| {
+            matches!(
+                agent.status(),
+                AgentStatus::Working | AgentStatus::Unknown | AgentStatus::Blocked
+            )
+        })
+        .filter_map(|agent| agent.issue_key().map(crate::state::TicketKey::as_str))
+        .collect();
+    let linked: BTreeSet<_> = state
         .adapters()
         .values()
         .flat_map(crate::state::AdapterResult::tickets)
-        .filter(|ticket| {
-            ticket.has_open_pull_request()
-                && !herdr.agents().iter().any(|agent| {
-                    agent.issue_key() == Some(ticket.key())
-                        && matches!(
-                            agent.status(),
-                            AgentStatus::Working | AgentStatus::Unknown | AgentStatus::Blocked
-                        )
-                })
-        })
+        .filter(|ticket| ticket.has_open_pull_request())
         .map(|ticket| ticket.key().to_string())
         .collect();
-    for key in linked {
-        if let Some(reservation) = state.planning_mut().reservations.get_mut(&key) {
+    let planning = state.planning_mut();
+    for (work, reservation) in &mut planning.reservations {
+        if active_work.contains(work.as_str()) {
+            continue;
+        }
+        let submitted = planning.executions.get(work).is_some_and(|execution| {
+            execution.decision_id == reservation.candidate_id && execution.submitted
+        });
+        if !submitted || linked.contains(work) {
             reservation.active = false;
         }
+    }
+}
+
+fn backfill_submitted_reservations(state: &mut MachineState, herdr: &HerdrSnapshot) {
+    if state.planning().executions.is_empty() {
+        return;
     }
     let legacy: Vec<_> = state
         .decisions()
@@ -235,6 +256,15 @@ pub(super) fn reconcile_reservations(
             )
         })
         .filter_map(|decision| decision_candidate(decision, state, herdr))
+        .filter(|candidate| {
+            state
+                .planning()
+                .executions
+                .get(&candidate.work_id)
+                .is_some_and(|execution| {
+                    execution.decision_id == candidate.id && execution.submitted
+                })
+        })
         .filter(|candidate| {
             state.adapters().values().any(|adapter| {
                 adapter
@@ -255,7 +285,7 @@ pub(super) fn reconcile_reservations(
             .contains_key(&candidate.work_id)
         {
             let now = state.updated_at().clone();
-            reserve(state, std::slice::from_ref(&candidate), &now);
+            reserve(state, std::slice::from_ref(&candidate), &now, true);
             if let Some(reservation) = state
                 .planning_mut()
                 .reservations

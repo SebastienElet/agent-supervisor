@@ -1,0 +1,247 @@
+use super::*;
+
+fn create_session(id: &str, work: &str) -> Result<Commands, Box<dyn std::error::Error>> {
+    let mut h = Harness::new(work != WORK)?;
+    id.clone_into(&mut h.candidate.id);
+    work.clone_into(&mut h.candidate.work_id);
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    dispatcher.commands.exists.set(false);
+    dispatcher.commands.has_agent.set(false);
+    let lock = h.lock()?;
+    dispatcher.dispatch_planned(
+        &lock,
+        &mut h.state,
+        &h.batch,
+        &[h.candidate.clone()],
+        &h.policy,
+    )?;
+    Ok(dispatcher.commands)
+}
+
+#[test]
+fn agent_names_are_valid_and_stable_for_the_entire_decision_id() -> TestResult {
+    let mut names = std::collections::BTreeSet::new();
+    for id in [
+        "ticket_update-0123456789abcdef0123456789abcdef",
+        "ticket_update-0123456789abcdef0123456789abcde0",
+        "CI:123/Å",
+        "1",
+        "",
+    ] {
+        let start_name = || -> Result<String, Box<dyn std::error::Error>> {
+            let commands = create_session(id, WORK)?;
+            let calls = commands.calls.borrow();
+            Ok(calls
+                .iter()
+                .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
+                .and_then(|(_, args)| args.get(2))
+                .ok_or("agent name")?
+                .clone())
+        };
+        let name = start_name()?;
+        assert!((1..=32).contains(&name.len()), "{name}");
+        assert!(name.starts_with(|c: char| c.is_ascii_lowercase()));
+        assert!(
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        );
+        assert_eq!(name, start_name()?);
+        assert!(names.insert(name));
+    }
+    Ok(())
+}
+
+#[test]
+fn workspace_labels_keep_the_short_repository_and_item_number() -> TestResult {
+    for (work, expected) in [
+        (WORK, "service#1"),
+        ("pr:github:owner/dotfiles#988", "dotfiles#988"),
+        ("pr:github:service#7", "service#7"),
+        ("TASK-42", "TASK-42"),
+        ("owner/", "work"),
+    ] {
+        let commands = create_session("launch-1", work)?;
+        let calls = commands.calls.borrow();
+        let label = calls
+            .iter()
+            .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "create"))
+            .and_then(|(_, args)| {
+                args.windows(2)
+                    .find(|pair| pair.first().is_some_and(|arg| arg == "--label"))
+            })
+            .and_then(|pair| pair.get(1))
+            .ok_or("workspace label")?;
+        assert_eq!(label, expected);
+    }
+    Ok(())
+}
+
+fn failed_launch(commands: Commands) -> Result<(Commands, String), Box<dyn std::error::Error>> {
+    let mut h = Harness::new(false)?;
+    commands.has_agent.set(false);
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands,
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let lock = h.lock()?;
+    let error = dispatcher
+        .dispatch_planned(
+            &lock,
+            &mut h.state,
+            &h.batch,
+            &[h.candidate.clone()],
+            &h.policy,
+        )
+        .err()
+        .ok_or("expected launch failure")?;
+    assert!(
+        !dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
+    );
+    Ok((dispatcher.commands, error.to_string()))
+}
+
+#[test]
+fn start_and_readiness_failures_remove_only_the_new_workspace_without_force() -> TestResult {
+    for existing in [false, true] {
+        for rejected in [false, true] {
+            let commands = Commands::default();
+            commands.exists.set(existing);
+            commands.reject_start.set(rejected);
+            commands.blocked_start.set(true);
+            let (commands, error) = failed_launch(commands)?;
+            assert!(
+                error.contains(if rejected {
+                    "start rejected"
+                } else {
+                    "not ready"
+                }),
+                "{error}"
+            );
+            assert_eq!(commands.exists.get(), existing);
+            let calls = commands.calls.borrow();
+            let removals = calls
+                .iter()
+                .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "remove"))
+                .collect::<Vec<_>>();
+            assert_eq!(removals.len(), usize::from(!existing));
+            for (_, args) in removals {
+                assert_eq!(args, &["worktree", "remove", "--workspace", "w1"]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_cleanup_reports_both_errors_without_forcing_removal() -> TestResult {
+    let commands = Commands {
+        removal: Err("dirty worktree"),
+        ..Commands::default()
+    };
+    commands.exists.set(false);
+    commands.reject_start.set(true);
+    let (commands, error) = failed_launch(commands)?;
+    assert!(
+        error.contains("start rejected") && error.contains("dirty worktree"),
+        "{error}"
+    );
+    assert!(commands.exists.get());
+    assert!(
+        !commands
+            .calls
+            .borrow()
+            .iter()
+            .any(|(_, args)| args.iter().any(|arg| arg == "--force"))
+    );
+    Ok(())
+}
+
+#[test]
+fn mismatched_pane_prevents_start_and_unconfirmed_cleanup_is_reported() -> TestResult {
+    let mut commands = Commands {
+        removal: Ok(serde_json::json!({"result":{"type":"worktree_removed","workspace_id":"w2"}})),
+        ..Commands::default()
+    };
+    commands.exists.set(false);
+    *commands
+        .creation
+        .pointer_mut("/result/root_pane/pane_id")
+        .ok_or("pane")? = serde_json::json!("another-pane");
+    let (commands, error) = failed_launch(commands)?;
+    assert!(
+        error.contains("no observable session") && error.contains("removal was not confirmed"),
+        "{error}"
+    );
+    assert!(
+        !commands
+            .calls
+            .borrow()
+            .iter()
+            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
+    );
+    Ok(())
+}
+
+#[test]
+fn unconfirmed_creation_never_targets_a_workspace_for_removal() -> TestResult {
+    for response in [
+        serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"}}}),
+        serde_json::json!({"result":{"type":"worktree_created"}}),
+        serde_json::json!({"result":{"type":"worktree_created","workspace":{"workspace_id":"--force"}}}),
+    ] {
+        let commands = Commands {
+            creation: response,
+            ..Commands::default()
+        };
+        commands.exists.set(false);
+        let (commands, error) = failed_launch(commands)?;
+        assert!(error.contains("workspace"), "{error}");
+        assert!(!commands.calls.borrow().iter().any(|(_, args)| {
+            args.get(1)
+                .is_some_and(|arg| matches!(arg.as_str(), "start" | "remove"))
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestResult {
+    let mut h = Harness::new(false)?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    h.state.planning_mut().executions.insert(
+        WORK.to_owned(),
+        agent_supervisor::run::dispatch::Execution {
+            decision_id: h.candidate.id.clone(),
+            workflow: "ticket".to_owned(),
+            step: "start".to_owned(),
+            terminal_id: String::new(),
+            before_seq: 0,
+            before_completion: None,
+            submitted: false,
+            verified: false,
+            expects_pr: true,
+        },
+    );
+    let lock = h.lock()?;
+    lock.save_state(&h.state)?;
+    let mut interrupted = lock.load_state()?.ok_or("state")?;
+    dispatcher.recover(&lock, &mut interrupted, &now()?)?;
+    let recovered = lock.load_state()?.ok_or("state")?;
+    assert!(recovered.planning().reservations.is_empty());
+    assert!(recovered.planning().executions.is_empty());
+    Ok(())
+}

@@ -65,8 +65,7 @@ pub(super) fn dispatch_wakeups_if_allowed(
         return Ok(result);
     }
     let previous_reservations = state.planning().reservations.clone();
-    planning::reserve(state, &selected, &inputs.now);
-    lock.save_state(state).map_err(RunError::Store)?;
+    let previous_executions = state.planning().executions.clone();
     let batch = WakeupBatch {
         evaluated_at: inputs.now.clone(),
         route,
@@ -77,20 +76,29 @@ pub(super) fn dispatch_wakeups_if_allowed(
             match dispatcher.dispatch_planned(lock, state, &batch, &selected, options.planning) {
                 Ok(delivery) => delivery,
                 Err(error) => {
-                    if matches!(
+                    let rejected = matches!(
                         error,
                         RunError::WebhookRejected {
                             status_code: 300..=599
                         }
-                    ) {
+                    );
+                    let failed_start = matches!(error, RunError::WakeupDispatch { .. })
+                        && selected
+                            .iter()
+                            .all(|candidate| unsubmitted(state, candidate));
+                    if rejected || failed_start {
                         state.planning_mut().reservations = previous_reservations;
+                        state.planning_mut().executions = previous_executions;
                         lock.save_state(state).map_err(RunError::Store)?;
                     }
                     return Err(error);
                 }
             }
         }
-        RunMode::DryRun => (WakeupOutcome::Sent, None),
+        RunMode::DryRun => {
+            planning::reserve(state, &selected, &inputs.now, false);
+            (WakeupOutcome::Sent, None)
+        }
     };
     result.webhook_delivery = receipt;
     finalize_delivery(
@@ -104,6 +112,14 @@ pub(super) fn dispatch_wakeups_if_allowed(
         &mut result,
     )?;
     Ok(result)
+}
+
+fn unsubmitted(state: &MachineState, candidate: &crate::plan::Candidate) -> bool {
+    state
+        .planning()
+        .executions
+        .get(&candidate.work_id)
+        .is_some_and(|execution| execution.decision_id == candidate.id && !execution.submitted)
 }
 
 pub(super) fn delivery_gate(

@@ -405,3 +405,73 @@ fn non_progress_changes_and_reordered_lists_do_not_reset_timer() -> Result<(), B
     assert_eq!(eval_3h.new_decisions.len(), 1);
     Ok(())
 }
+
+#[test]
+fn observed_pr_stall_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor::plan::{Reservation, ReservationDelivery};
+
+    let tmp = TempDir::new("observed-stall")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let clock = ManualClock::new(ts("2026-12-16T08:00:00Z")?);
+    let pr = PrBuilder::open(18, 'a', clock.now()?.as_str()).build()?;
+    let work = format!("pr:{}", pr.key());
+    let herdr = StubHerdr::new(herdr_snapshot(Vec::new())?);
+    let dispatcher = RecordingDispatcher::accepting();
+    let pass = || -> Result<RunReport, Box<dyn Error>> {
+        let adapter = StubAdapter::new(adapter_result(clock.now()?, vec![pr.clone()], vec![])?);
+        Ok(agent_supervisor::run::run_pass(
+            &store,
+            clock.now()?,
+            &herdr,
+            &adapter,
+            &StubCodexbar::codex_eligible(),
+            &dispatcher,
+        )?)
+    };
+    pass()?;
+    clock.advance(DEFAULT_BLOCKED_THRESHOLD)?;
+    let sent = pass()?.sent_decisions;
+    let id = sent.first().ok_or("missing stall notification")?;
+    let state = store.load_state()?.ok_or("state")?;
+    assert_eq!(
+        state.find_decision(id).ok_or("decision")?.kind().as_str(),
+        KIND_DECLARED_BLOCKED
+    );
+    assert!(state.planning().reservations.is_empty());
+    clock.advance(Duration::from_mins(1))?;
+    assert_eq!(pass()?.plan.ok_or("plan")?.capacity.active.used, 0);
+    claim_sent_decisions(&store, &sent, &clock)?;
+    clock.advance(Duration::from_mins(1))?;
+    assert_eq!(pass()?.plan.ok_or("plan")?.capacity.active.used, 0);
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("expected live lock".into());
+    };
+    let mut state = lock.load_state()?.ok_or("state")?;
+    state.planning_mut().reservations.insert(
+        work.clone(),
+        Reservation {
+            candidate_id: id.to_string(),
+            work_id: work,
+            repository: pr.repository().clone(),
+            reserved_at: clock.now()?,
+            delivery: ReservationDelivery::Dispatched,
+            active: true,
+        },
+    );
+    lock.save_state(&state)?;
+    lock.release()?;
+    clock.advance(Duration::from_mins(1))?;
+    assert_eq!(pass()?.plan.ok_or("plan")?.capacity.active.used, 0);
+    assert!(
+        store
+            .load_state()?
+            .ok_or("state")?
+            .planning()
+            .reservations
+            .values()
+            .all(|reservation| !reservation.active)
+    );
+    assert_eq!(dispatcher.batches().len(), 1);
+    Ok(())
+}

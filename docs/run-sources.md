@@ -158,9 +158,10 @@ completed work; partial reads and removed source selections retain reservations.
 Each mode holds its existing OS pass lock across collection, verification, reservation
 and delivery. Planning state shares the atomic `state.json` replacement with decisions:
 reservations, cooldowns, retry deadlines, repository pauses, ignored work and handled-event identities.
-A skipped or explicitly rejected delivery restores prior reservations. A disconnect or
-process death after reservation leaves the outcome uncertain and keeps the slot; inspect
-it before using the existing controlled relaunch. The reservation does not expire merely
-because time passed. Delivery IDs and the existing claim protocol provide the downstream
+A skipped or explicitly rejected delivery restores prior reservations. Webhook delivery
+markers prevent duplicate sends without using an active agent slot. A failed agent start
+before prompt submission releases the slot. An uncertain prompt submission keeps it
+until recovery or controlled relaunch. The reservation does not expire merely because
+time passed. Delivery IDs and the existing claim protocol provide the downstream
 idempotence boundary. Dry runs use the same planner in their isolated state directory.
 `run --json` and `status --json` expose the plan from the latest pass.

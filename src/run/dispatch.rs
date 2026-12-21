@@ -96,6 +96,12 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             .planning_mut()
             .executions
             .insert(candidate.work_id.clone(), execution);
+        super::planning::reserve(
+            state,
+            std::slice::from_ref(candidate),
+            &batch.evaluated_at,
+            true,
+        );
         lock.save_state(state).map_err(RunError::Store)?;
         let base = ci::pull_request(batch, state).map(|pr| pr.head_sha().as_str());
         let session =
@@ -113,32 +119,43 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         cwd: &std::path::Path,
         base: Option<&str>,
     ) -> Result<Session, RunError> {
-        let session = if let Some(session) = existing {
-            session
-        } else {
-            let mut creation = args(&[
-                "worktree",
-                "create",
-                "--cwd",
-                &cwd.to_string_lossy(),
-                "--branch",
-                branch,
-                "--label",
-                &format!("supervisor:{}", candidate.work_id),
-                "--no-focus",
-            ]);
-            if let Some(base) = base {
-                creation.extend(args(&["--base", base]));
-            }
-            self.commands.run("herdr", &creation)?;
-            herdr::find(
-                &self.commands,
-                &herdr::snapshot(&self.commands)?,
-                candidate,
-                branch,
-            )?
-            .ok_or_else(|| error("created worktree has no observable session"))?
-        };
+        if let Some(session) = existing {
+            return self.start_agent(candidate, batch, &session);
+        }
+        let mut creation = args(&[
+            "worktree",
+            "create",
+            "--cwd",
+            &cwd.to_string_lossy(),
+            "--branch",
+            branch,
+            "--label",
+            herdr::workspace_label(&candidate.work_id),
+            "--no-focus",
+        ]);
+        if let Some(base) = base {
+            creation.extend(args(&["--base", base]));
+        }
+        let created = self.commands.run("herdr", &creation)?;
+        let workspace = herdr::created_workspace(&created)?;
+        herdr::created_session(&self.commands, &created, candidate, branch)
+            .and_then(|session| self.start_agent(candidate, batch, &session))
+            .map_err(
+                |failure| match herdr::remove_workspace(&self.commands, &workspace) {
+                    Ok(()) => failure,
+                    Err(cleanup) => error(format!(
+                        "{failure}. Cleanup of {workspace} failed: {cleanup}"
+                    )),
+                },
+            )
+    }
+
+    fn start_agent(
+        &self,
+        candidate: &Candidate,
+        batch: &WakeupBatch,
+        session: &Session,
+    ) -> Result<Session, RunError> {
         let kind = match batch.route.agent {
             crate::route::Agent::Codex => "codex",
             crate::route::Agent::Agy => "agy",
@@ -156,7 +173,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 &args(&[
                     "agent",
                     "start",
-                    &format!("work-bot-{}", candidate.id),
+                    &herdr::agent_name(&candidate.id),
                     "--kind",
                     kind,
                     "--pane",

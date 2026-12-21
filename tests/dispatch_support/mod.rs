@@ -159,6 +159,10 @@ pub struct Commands {
     pub calls: RefCell<Vec<(String, Vec<String>)>>,
     pub exists: Cell<bool>,
     pub has_agent: Cell<bool>,
+    pub reject_start: Cell<bool>,
+    pub blocked_start: Cell<bool>,
+    pub creation: Value,
+    pub removal: Result<Value, &'static str>,
     pub status: RefCell<String>,
     pub agent: RefCell<String>,
     pub seq: Cell<u64>,
@@ -175,6 +179,12 @@ impl Default for Commands {
             calls: RefCell::new(vec![]),
             exists: Cell::new(true),
             has_agent: Cell::new(true),
+            reject_start: Cell::new(false),
+            blocked_start: Cell::new(false),
+            creation: json!({"result":{"type":"worktree_created","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
+            removal: Ok(
+                json!({"result":{"type":"worktree_removed","workspace_id":"w1","forced":false}}),
+            ),
             status: RefCell::new("idle".to_owned()),
             agent: RefCell::new("codex".to_owned()),
             seq: Cell::new(1),
@@ -206,10 +216,28 @@ impl DispatchCommand for Commands {
             }
             ("herdr", ["worktree", "create", ..]) => {
                 self.exists.set(true);
-                Ok(json!({"result":{}}))
+                Ok(self.creation.clone())
+            }
+            ("herdr", ["worktree", "remove", "--workspace", "w1"]) => {
+                let result = self
+                    .removal
+                    .clone()
+                    .map_err(|message| RunError::WakeupDispatch {
+                        message: message.into(),
+                    })?;
+                self.exists.set(false);
+                Ok(result)
             }
             ("herdr", ["agent", "start", ..]) => {
+                if self.reject_start.get() {
+                    return Err(RunError::WakeupDispatch {
+                        message: "start rejected".into(),
+                    });
+                }
                 self.has_agent.set(true);
+                if self.blocked_start.get() {
+                    "blocked".clone_into(&mut self.status.borrow_mut());
+                }
                 if let Some(kind) = words
                     .windows(2)
                     .find(|pair| pair.first() == Some(&"--kind"))
