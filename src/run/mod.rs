@@ -2,6 +2,7 @@ mod blocked;
 mod cli;
 mod debounce;
 mod decision_id;
+pub mod dispatch;
 mod evaluate;
 mod personal;
 mod planning;
@@ -752,7 +753,7 @@ fn initialize_baseline_pass(
         )?);
     }
     let blocked_ctx = inputs.blocked_context();
-    let created_decisions = personal::enqueue_open_issues(
+    let mut created_decisions = personal::enqueue_open_issues(
         &mut baseline,
         lock.paths(),
         &inputs.degraded,
@@ -760,6 +761,14 @@ fn initialize_baseline_pass(
         inputs.herdr_snapshot.active_issue_sessions(),
         options.planning,
     )?;
+    let (blocked_baseline, blocked_decisions) =
+        blocked::baseline_state(inputs.mode, baseline.adapters(), &blocked_ctx)?;
+    created_decisions.extend(queue_new_decisions(
+        &mut baseline,
+        blocked_decisions,
+        lock.paths(),
+        &mut BTreeMap::new(),
+    )?);
     planning::refresh_ignored(&mut baseline, &inputs.herdr_snapshot, lock.paths())?;
     let planned = planning::evaluate(
         &baseline,
@@ -770,7 +779,7 @@ fn initialize_baseline_pass(
         &inputs.now,
     )?;
     lock.save_state(&baseline).map_err(RunError::Store)?;
-    blocked::seed_and_save_baseline(lock.paths(), inputs.mode, baseline.adapters(), &blocked_ctx)?;
+    blocked::save_blocked_state(lock.paths(), &blocked_baseline)?;
     Ok(RunReport {
         preview: false,
         plan: Some(planned),
@@ -818,6 +827,9 @@ fn evaluate_diff_pass(
     if let Some(cleanup) = options.cleanup {
         crate::cleanup::track(&mut state, cleanup);
     }
+    state
+        .set_updated_at(inputs.now.clone())
+        .map_err(RunError::Store)?;
     let PreparedPass {
         blocked_state,
         new_events,
@@ -825,7 +837,7 @@ fn evaluate_diff_pass(
         created_decisions,
         event_reasons,
         applied_controls,
-        planned,
+        mut planned,
     } = prepare_pass(
         &mut state,
         &inputs,
@@ -833,6 +845,10 @@ fn evaluate_diff_pass(
         lock.paths(),
         options.planning,
     )?;
+    if inputs.mode == RunMode::Live {
+        dispatcher.recover(lock, &mut state, &inputs.now)?;
+        planned = inputs.plan(&state, options.planning)?;
+    }
     let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
 
     let mut counters = RunCounters {
@@ -851,6 +867,15 @@ fn evaluate_diff_pass(
         crate::cleanup::run(lock, &mut state, cleanup)?;
     }
 
+    let mut notifications = dispatch::notify(
+        lock,
+        &mut state,
+        dispatcher,
+        &inputs.route_decision,
+        &inputs.now,
+        options.policy,
+        &justified_pending,
+    )?;
     let dispatch = dispatch_wakeups_if_allowed(
         lock,
         &mut state,
@@ -860,9 +885,8 @@ fn evaluate_diff_pass(
         dispatcher,
         options,
     )?;
-    if !dispatch.sent_decisions.is_empty() {
-        counters.wakeups = 1;
-    }
+    counters.wakeups =
+        usize::from(!dispatch.sent_decisions.is_empty()) + usize::from(!notifications.is_empty());
 
     let pending_decisions = pending_decision_ids(&state);
 
@@ -882,7 +906,10 @@ fn evaluate_diff_pass(
         created_decisions,
         obsoleted_decisions,
         pending_decisions,
-        sent_decisions: dispatch.sent_decisions,
+        sent_decisions: {
+            notifications.extend(dispatch.sent_decisions);
+            notifications
+        },
         active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
         observed_agents: inputs.herdr_snapshot.agents().to_vec(),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
@@ -1083,6 +1110,7 @@ fn dispatch_wakeups_if_allowed(
                 .iter()
                 .any(|decision| decision.id().as_str() == candidate.id)
         })
+        .take(dispatcher.batch_limit())
         .cloned()
         .collect();
     let decisions: Vec<_> = selected
@@ -1106,21 +1134,23 @@ fn dispatch_wakeups_if_allowed(
         decisions: decisions.clone(),
     };
     let (outcome, receipt) = match inputs.mode {
-        RunMode::Live => match dispatcher.dispatch_with_receipt(&batch) {
-            Ok(delivery) => delivery,
-            Err(error) => {
-                if matches!(
-                    error,
-                    RunError::WebhookRejected {
-                        status_code: 300..=599
+        RunMode::Live => {
+            match dispatcher.dispatch_planned(lock, state, &batch, &selected, options.planning) {
+                Ok(delivery) => delivery,
+                Err(error) => {
+                    if matches!(
+                        error,
+                        RunError::WebhookRejected {
+                            status_code: 300..=599
+                        }
+                    ) {
+                        state.planning_mut().reservations = previous_reservations;
+                        lock.save_state(state).map_err(RunError::Store)?;
                     }
-                ) {
-                    state.planning_mut().reservations = previous_reservations;
-                    lock.save_state(state).map_err(RunError::Store)?;
+                    return Err(error);
                 }
-                return Err(error);
             }
-        },
+        }
         RunMode::DryRun => (WakeupOutcome::Sent, None),
     };
     result.webhook_delivery = receipt;

@@ -117,9 +117,9 @@ priority = 100
 ```
 
 `on`, `priority` and `action` are required for every base step. `on` is an event
-list; `when` is an optional condition list. These strings are consumed by future
-workflow execution; this foundation checks list integrity and template variables,
-without executing conditions. `priority` is a signed integer score. Actions are
+list; `when` is an optional condition list. The executor consumes these strings as described in
+[direct dispatch](direct-dispatch.md); validation also checks list integrity and
+template variables. `priority` is a signed integer score. Actions are
 `agent`, `wait` and `human`. Agent actions require an existing, nonempty Markdown
 prompt. Wait and human steps may omit prompts. Skills must be declared in the
 top-level skill catalog. Empty workflow definitions are rejected.
@@ -128,9 +128,8 @@ Every `next` entry maps an event to a declared step in that workflow. Empty and
 unknown targets are errors; declare a human step to use `blocked = "human"`.
 An empty `next` table is terminal. Every cycle must traverse a step with positive
 `max_visits`; merely having a bounded step elsewhere does not bound a cycle.
-The resolver exposes this bound for future execution to enforce per workflow
-instance. This issue adds configuration and validation, without enabling execution
-or forge writes in `run`.
+The executor enforces this bound per work item. Enable execution explicitly through
+the trusted source configuration described in [direct dispatch](direct-dispatch.md).
 
 ## Resolution and permissions
 

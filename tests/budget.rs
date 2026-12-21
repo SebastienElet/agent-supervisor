@@ -47,7 +47,7 @@ use agent_supervisor::{
 };
 use serde_json::{Value, json};
 
-const HERDR_MIXED_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_mixed_statuses.json");
+const HERDR_EMPTY_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_no_agents.json");
 const CODEX_USAGE_OK: &str = include_str!("fixtures/codexbar/codex_usage_ok.json");
 const CODEX_GUARD_OK: &str = include_str!("fixtures/codexbar/codex_guard_ok.json");
 const CURSOR_USAGE_OK: &str = include_str!("fixtures/codexbar/cursor_usage_ok.json");
@@ -87,7 +87,7 @@ struct StaticHerdr {
 impl StaticHerdr {
     fn ok() -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            snapshot: parse_snapshot_str(HERDR_MIXED_FIXTURE)?,
+            snapshot: parse_snapshot_str(HERDR_EMPTY_FIXTURE)?,
         })
     }
 }
@@ -411,7 +411,7 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, String), Box<dyn Error>> 
     let gh_file = root.join("gh.json");
     let codex_usage_file = root.join("codex_usage.json");
     let codex_guard_file = root.join("codex_guard.json");
-    fs::write(&herdr_file, HERDR_MIXED_FIXTURE)?;
+    fs::write(&herdr_file, HERDR_EMPTY_FIXTURE)?;
     fs::write(
         &gh_file,
         include_str!("fixtures/github_graphql_complete.json"),

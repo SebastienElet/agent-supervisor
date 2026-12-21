@@ -208,6 +208,19 @@ impl DerivationContext<'_> {
         mut event_ids: Vec<EventId>,
         summary_raw: String,
     ) -> Result<Option<DecisionRecord>, StoreError> {
+        if kind_raw == KIND_CI_FAILURE {
+            let heads: Vec<_> = event_ids
+                .iter()
+                .filter_map(|event| {
+                    if let EventId::CiRun { pr, .. } = event {
+                        find_pr(self.adapters, pr).map(PullRequest::head_event_id)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            event_ids.extend(heads);
+        }
         event_ids.sort();
         event_ids.dedup();
         let kind = DecisionKind::parse(kind_raw)?;
@@ -457,6 +470,15 @@ fn evaluate_ci_failure(
     event_ids: &[EventId],
     adapters: &BTreeMap<AdapterId, AdapterResult>,
 ) -> ReevaluationOutcome {
+    for event in event_ids {
+        if let EventId::PullRequestHead { pr, head_sha } = event
+            && find_pr(adapters, pr).is_none_or(|current| current.head_sha() != head_sha)
+        {
+            return ReevaluationOutcome::Obsolete {
+                reason: "CI failure belongs to an earlier PR head".to_owned(),
+            };
+        }
+    }
     let mut matched_any = false;
     for event in event_ids {
         let EventId::CiRun {

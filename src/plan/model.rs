@@ -88,6 +88,7 @@ pub struct PlanPolicy {
     pub repositories: BTreeMap<RepositoryId, RepositoryRule>,
     pub caps: CapacityCaps,
     pub step_scores: StepScores,
+    pub workflow_priorities: BTreeMap<RepositoryId, BTreeMap<String, i64>>,
     pub linear_targets: BTreeMap<String, Vec<RepositoryId>>,
     #[serde(default)]
     pub wakeup: WakeupPolicy,
@@ -182,6 +183,11 @@ pub struct Reservation {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanState {
+    pub executions: BTreeMap<String, crate::run::dispatch::Execution>,
+    pub ci_attempts: BTreeMap<String, u8>,
+    pub ci_failures: BTreeSet<String>,
+    pub step_visits: BTreeMap<String, u32>,
+    pub step_results: BTreeMap<String, BTreeMap<String, String>>,
     pub reservations: BTreeMap<String, Reservation>,
     pub cooldowns: BTreeMap<String, Timestamp>,
     pub retry_after: BTreeMap<String, Timestamp>,

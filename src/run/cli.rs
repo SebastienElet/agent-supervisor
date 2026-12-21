@@ -193,7 +193,10 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         .with_weekly_morning_reports_cost_percent(args.morning_reports_cost_percent)
         .map_err(RunError::Budget)?;
 
-    let sources = RunSources::load(args)?;
+    let mut sources = RunSources::load(args)?;
+    if let Some(config) = &sources.dispatch {
+        config.configure_policy(&mut sources.planning)?;
+    }
     let adapters = build_adapters(args, &sources)?;
 
     let mode = if args.dry_run && !preview {
@@ -226,6 +229,22 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
                 message: err.to_string(),
             })?,
         )
+    };
+
+    let dispatcher: Box<dyn super::WakeupDispatcher> = if let Some(config) = sources
+        .dispatch
+        .clone()
+        .filter(|_| !preview && !args.delivery.observation_only)
+    {
+        Box::new(super::dispatch::WorkflowDispatcher {
+            config,
+            commands: super::dispatch::SystemDispatchCommand {
+                timeout: Duration::from_secs(args.timeout_secs.max(12)),
+            },
+            notifications: dispatcher,
+        })
+    } else {
+        dispatcher
     };
 
     let policies = RunPolicies {

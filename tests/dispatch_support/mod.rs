@@ -1,0 +1,336 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    error::Error,
+    fs,
+    path::PathBuf,
+};
+
+use agent_supervisor::{
+    digest::{GithubRepo, RawGraphqlResponse, parse_graphql_response},
+    plan::{Candidate, CandidateKind, PlanPolicy, RepositoryPolicy, RepositoryRule},
+    run::{
+        RunError, WakeupBatch,
+        dispatch::{DispatchCommand, DispatchConfig},
+    },
+    state::{AdapterId, NonEmptyText, RepositoryId, Timestamp},
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, MachineState, RunLock, RunLockAcquisition,
+        RunMode, StateStore,
+    },
+};
+use serde_json::{Value, json};
+
+pub type TestResult = Result<(), Box<dyn Error>>;
+pub const REPO: &str = "acme-corp/service";
+pub const WORK: &str = "acme-corp/service#1";
+pub const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+pub fn now() -> Result<Timestamp, Box<dyn Error>> {
+    Ok(Timestamp::parse("2026-12-15T14:00:00Z")?)
+}
+
+pub struct Harness {
+    pub root: PathBuf,
+    pub store: StateStore,
+    pub state: MachineState,
+    pub batch: WakeupBatch,
+    pub candidate: Candidate,
+    pub policy: PlanPolicy,
+}
+
+impl Harness {
+    pub fn new(ci: bool) -> Result<Self, Box<dyn Error>> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "workflow-dispatch-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(root.join("prompts"))?;
+        write_workflow(&root)?;
+        let store = StateStore::new(root.join("state"), RunMode::Live);
+        let mut state = MachineState::empty(RunMode::Live, now()?);
+        populate_tickets(&mut state)?;
+        let ticket = state
+            .adapter(AdapterId::Github)
+            .and_then(|adapter| adapter.tickets().first())
+            .ok_or("ticket")?;
+        let mut candidate = agent_supervisor::plan::Candidate {
+            id: "launch-1".to_owned(),
+            work_id: WORK.to_owned(),
+            repository: Some(RepositoryId::parse(REPO)?),
+            human_request: None,
+            trigger: agent_supervisor::plan::StepTrigger::default(),
+            readiness: agent_supervisor::plan::Readiness::default(),
+            step_score: None,
+            kind: CandidateKind::Issue,
+            issue: true,
+            resume_authorized: false,
+            priority: agent_supervisor::plan::Priority::default(),
+            queued_at: now()?,
+            author: Some("work-bot".to_owned()),
+            assignees: vec!["work-bot".to_owned()],
+            labels: vec![],
+            open: true,
+            linked_pr: false,
+            active_session: false,
+            structured: true,
+            metadata_complete: true,
+            dependencies: vec![],
+            available: true,
+        };
+        let event = ticket.event_id();
+        let mut events = vec![event];
+        if ci {
+            populate_ci(&mut state, &mut candidate, &mut events)?;
+        }
+        let decision = DecisionRecord::new_pending(
+            DecisionId::parse(&candidate.id)?,
+            DecisionKind::parse(if ci { "ci_failure" } else { "issue_start" })?,
+            events,
+            NonEmptyText::parse("Ready workflow step")?,
+            now()?,
+        )?;
+        state.insert_pending_decision(decision.clone())?;
+        state.planning_mut().reservations.insert(
+            WORK.to_owned(),
+            agent_supervisor::plan::Reservation {
+                delivery: agent_supervisor::plan::ReservationDelivery::Starting,
+                candidate_id: candidate.id.clone(),
+                work_id: WORK.to_owned(),
+                repository: RepositoryId::parse(REPO)?,
+                reserved_at: now()?,
+                active: true,
+            },
+        );
+        let route = super::quota_route();
+        let batch = WakeupBatch {
+            evaluated_at: now()?,
+            route,
+            decisions: vec![decision],
+        };
+        let policy = PlanPolicy {
+            repositories: BTreeMap::from([(
+                RepositoryId::parse(REPO)?,
+                RepositoryRule {
+                    policy: RepositoryPolicy::Trusted,
+                    user: Some("work-bot".to_owned()),
+                    active_cap: None,
+                },
+            )]),
+            ..PlanPolicy::default()
+        };
+        Ok(Self {
+            root,
+            store,
+            state,
+            batch,
+            candidate,
+            policy,
+        })
+    }
+    pub fn config(&self) -> Result<DispatchConfig, Box<dyn Error>> {
+        Ok(DispatchConfig {
+            config_dir: self.root.clone(),
+            context: "work".to_owned(),
+            bot: Some("work-bot".to_owned()),
+            repositories: BTreeMap::from([(
+                RepositoryId::parse(REPO)?,
+                PathBuf::from("/tmp/acme-corp/service"),
+            )]),
+        })
+    }
+    pub fn lock(&self) -> Result<RunLock, Box<dyn Error>> {
+        match self.store.try_acquire_run_lock()? {
+            RunLockAcquisition::Acquired(lock) => Ok(lock),
+            RunLockAcquisition::Busy => Err("busy lock".into()),
+        }
+    }
+}
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+pub struct Commands {
+    pub calls: RefCell<Vec<(String, Vec<String>)>>,
+    pub exists: Cell<bool>,
+    pub has_agent: Cell<bool>,
+    pub status: RefCell<String>,
+    pub agent: RefCell<String>,
+    pub seq: Cell<u64>,
+    pub completion: Cell<Option<u64>>,
+    pub start_effective: Cell<bool>,
+    pub disconnect: Cell<bool>,
+    pub check_head: RefCell<String>,
+    pub pr_head: RefCell<String>,
+    pub evidence: RefCell<String>,
+}
+impl Default for Commands {
+    fn default() -> Self {
+        Self {
+            calls: RefCell::new(vec![]),
+            exists: Cell::new(true),
+            has_agent: Cell::new(true),
+            status: RefCell::new("idle".to_owned()),
+            agent: RefCell::new("codex".to_owned()),
+            seq: Cell::new(1),
+            completion: Cell::new(None),
+            start_effective: Cell::new(true),
+            disconnect: Cell::new(false),
+            check_head: RefCell::new(SHA.to_owned()),
+            pr_head: RefCell::new(SHA.to_owned()),
+            evidence: RefCell::new("test failed: assertion mismatch".to_owned()),
+        }
+    }
+}
+impl DispatchCommand for Commands {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, RunError> {
+        self.calls
+            .borrow_mut()
+            .push((program.to_owned(), args.to_vec()));
+        let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        match (program, words.as_slice()) {
+            ("git", ["-C", _, "branch", "--show-current"]) => Ok(json!("issue-1-workflow")),
+            ("git", ["-C", _, "config", "--local", "--get", "remote.origin.url"]) => {
+                Ok(json!("git@github.com:acme-corp/service.git"))
+            }
+            ("herdr", ["api", "snapshot"]) => {
+                let session = json!({"terminal_id":"term-1","pane_id":"pane-1","agent":if self.has_agent.get() {json!(*self.agent.borrow())} else {Value::Null},"agent_status":*self.status.borrow(),"state_change_seq":self.seq.get(),"completion_seq":self.completion.get()});
+                Ok(
+                    json!({"result":{"snapshot":{"workspaces":if self.exists.get() {json!([{"workspace_id":"w1","worktree":{"checkout_path":"/tmp/acme-corp/service"}}])} else {json!([])},"panes":if self.exists.get() {json!([{"workspace_id":"w1","terminal_id":"term-1","pane_id":"pane-1"}])} else {json!([])},"agents":if self.exists.get() {json!([session])} else {json!([])}}}}),
+                )
+            }
+            ("herdr", ["worktree", "create", ..]) => {
+                self.exists.set(true);
+                Ok(json!({"result":{}}))
+            }
+            ("herdr", ["agent", "start", ..]) => {
+                self.has_agent.set(true);
+                if let Some(kind) = words
+                    .windows(2)
+                    .find(|pair| pair.first() == Some(&"--kind"))
+                    .and_then(|pair| pair.get(1))
+                {
+                    (*kind).clone_into(&mut self.agent.borrow_mut());
+                }
+                Ok(json!({"result":{}}))
+            }
+            ("herdr", ["agent", "prompt", ..]) => {
+                if self.start_effective.get() {
+                    self.seq.set(self.seq.get() + 1);
+                    "working".clone_into(&mut self.status.borrow_mut());
+                }
+                if self.disconnect.get() {
+                    Err(RunError::WakeupDispatch {
+                        message: "fixture timeout".to_owned(),
+                    })
+                } else {
+                    Ok(json!({"result":{}}))
+                }
+            }
+            ("gh", ["api", _]) => Ok(
+                json!({"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","output":{"summary":*self.evidence.borrow()}}),
+            ),
+            ("gh", ["pr", "view", ..]) => Ok(
+                json!({"headRefOid":*self.pr_head.borrow(),"headRefName":"issue-1-workflow","number":7,"title":"Implement result","body":"Neutral PR body","url":"https://github.com/acme-corp/service/pull/7","baseRefName":"main","author":{"login":"work-bot"}}),
+            ),
+            ("gh", ["issue", "view", ..]) => Ok(
+                json!({"number":1,"title":"Implement result","body":"Neutral task body","url":"https://github.com/acme-corp/service/issues/1"}),
+            ),
+            _ => Err(RunError::WakeupDispatch {
+                message: format!("unexpected fixture command {program} {words:?}"),
+            }),
+        }
+    }
+}
+
+fn populate_tickets(state: &mut MachineState) -> Result<(), Box<dyn Error>> {
+    let mut fixture: Value =
+        serde_json::from_str(include_str!("../fixtures/github_graphql_complete.json"))?;
+    let empty = json!({"nodes":[],"pageInfo":{"hasNextPage":false}});
+    *fixture
+        .pointer_mut("/data/r0/nameWithOwner")
+        .ok_or("repo")? = json!(REPO);
+    fixture
+        .get_mut("data")
+        .ok_or("data")?
+        .as_object_mut()
+        .ok_or("data")?
+        .retain(|key, _| key == "r0" || key == "rateLimit");
+    *fixture
+        .pointer_mut("/data/r0/pullRequests")
+        .ok_or("pull requests")? = empty.clone();
+    *fixture.pointer_mut("/data/r0/issues").ok_or("issues")? = json!({"nodes":[{"id":"work-item","number":1,"title":"Implement result","state":"OPEN","body":"## Goal\nImplement result\n## Acceptance criteria\nTests pass","createdAt":"2026-12-14T14:00:00Z","updatedAt":"2026-12-15T14:00:00Z","author":{"login":"work-bot"},"assignees":{"nodes":[{"login":"work-bot"}],"pageInfo":{"hasNextPage":false}},"labels":empty,"projectItems":empty,"issueFieldValues":empty,"blockedBy":empty,"closedByPullRequestsReferences":empty,"comments":empty}],"pageInfo":{"hasNextPage":false}});
+    let adapter = parse_graphql_response(
+        &[GithubRepo::parse(REPO)?],
+        &RawGraphqlResponse {
+            status_code: 200,
+            body: fixture.to_string(),
+        },
+        now()?,
+    )?;
+    state.upsert_adapter(adapter);
+    Ok(())
+}
+
+fn populate_ci(
+    state: &mut MachineState,
+    candidate: &mut Candidate,
+    events: &mut Vec<agent_supervisor::state::EventId>,
+) -> Result<(), Box<dyn Error>> {
+    let pr = serde_json::from_value::<agent_supervisor::state::PullRequest>(
+        json!({"forge":"github","repository":REPO,"number":7,"title":"Implement result","state":"open","is_draft":false,"head_sha":SHA,"author":"work-bot","updated_at":"2026-12-15T14:00:00Z","ci_runs":[{"id":"10","name":"test","attempt":1,"status":"completed","conclusion":"failure","updated_at":null}],"reviews":[],"comments":[],"threads":[],"tasks":[]}),
+    )?;
+    *events = vec![
+        pr.ci_runs()
+            .first()
+            .ok_or("ci")?
+            .event_id(&pr.key())
+            .ok_or("event")?,
+        pr.head_event_id(),
+    ];
+    let mut input: agent_supervisor::state::AdapterResultInput = serde_json::from_value(
+        serde_json::to_value(state.adapter(AdapterId::Github).ok_or("adapter")?)?,
+    )?;
+    input.pull_requests.push(pr);
+    state.upsert_adapter(agent_supervisor::state::AdapterResult::new(input)?);
+    candidate.kind = CandidateKind::CiFix;
+    candidate.issue = false;
+    Ok(())
+}
+
+fn write_workflow(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    fs::write(
+        root.join("sources.json"),
+        json!({"contexts":{"work":{"github":{"repos":[REPO],"bots":["work-bot"]}}}}).to_string(),
+    )?;
+    fs::write(
+        root.join("workflows.toml"),
+        r#"version = 1
+skills = ["implement", "tdd"]
+[global.defaults]
+workflows = ["ticket"]
+[workflows.ticket.steps.start]
+on = ["ticket_ready", "ci_failed", "resume"]
+priority = 60
+action = "agent"
+prompt = "prompts/start.md"
+skills = ["implement", "tdd"]
+variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
+next = {pr_opened = "wait"}
+[workflows.ticket.steps.wait]
+on = ["ci_passed"]
+priority = 0
+action = "wait"
+"#,
+    )?;
+    fs::write(
+        root.join("prompts/start.md"),
+        "Implement {{ticket.id}} in {{repo}}. {{ticket.description}} {{pr.head}}",
+    )?;
+    Ok(())
+}

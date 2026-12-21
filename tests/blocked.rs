@@ -577,8 +577,8 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
     assert_eq!(p2.counters.decisions_created, 2);
     assert_eq!(p2.counters.decisions_needed, 2);
     assert_eq!(p2.counters.wakeups, 1);
-    assert_eq!(p2.sent_decisions.len(), 1);
-    assert_eq!(p2.pending_decisions.len(), 1);
+    assert_eq!(p2.sent_decisions.len(), 2);
+    assert_eq!(p2.pending_decisions.len(), 0);
     assert_eq!(dispatcher.batches().len(), 1);
     claim_sent_decisions(&store, &p2.sent_decisions, &clock)?;
 
@@ -592,7 +592,7 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
         &dispatcher,
     )?;
     assert_eq!(p3.counters.decisions_created, 0);
-    assert_eq!(p3.counters.decisions_needed, 1);
+    assert_eq!(p3.counters.decisions_needed, 0);
     assert_eq!(p3.counters.wakeups, 0);
 
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
@@ -616,12 +616,12 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
         &dispatcher,
     )?;
     assert_eq!(p4.counters.decisions_created, 0);
-    assert_eq!(p4.counters.decisions_needed, 1);
+    assert_eq!(p4.counters.decisions_needed, 0);
     assert_eq!(p4.counters.wakeups, 0);
 
     let persisted = store.load_state()?.ok_or("expected state")?;
-    assert_eq!(persisted.decisions().len(), 1);
-    assert_eq!(persisted.history().len(), 1);
+    assert_eq!(persisted.decisions().len(), 0);
+    assert_eq!(persisted.history().len(), 2);
     assert!(
         persisted
             .history()
@@ -1022,7 +1022,7 @@ fn closed_pr_and_done_or_unattached_herdr_agents_obsolete_pending_and_do_not_dec
     let pr_open = PrBuilder::open(9, 'a', "2026-12-16T08:00:00Z").build()?;
 
     let snap_active = herdr_snapshot(vec![active_agent, done_agent.clone(), shell_pane.clone()])?;
-    let _ = run_pr_pass(
+    let baseline = run_pr_pass(
         &store,
         clock.now()?,
         &snap_active,
@@ -1032,6 +1032,7 @@ fn closed_pr_and_done_or_unattached_herdr_agents_obsolete_pending_and_do_not_dec
         &DisabledWakeupDispatcher,
     )?;
 
+    assert_eq!(baseline.counters.decisions_created, 1);
     let p1 = run_pr_pass(
         &store,
         clock.advance(Duration::from_hours(3))?,
@@ -1041,7 +1042,7 @@ fn closed_pr_and_done_or_unattached_herdr_agents_obsolete_pending_and_do_not_dec
         cfg,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p1.counters.decisions_created, 2);
+    assert_eq!(p1.counters.decisions_created, 1);
 
     let finished_agent = make_agent(&AgentSpec {
         terminal_id: "term_active",
@@ -1371,5 +1372,127 @@ fn cli_exposes_and_validates_blocked_after_secs() -> Result<(), Box<dyn Error>> 
     assert_eq!(zero.status.code(), Some(1));
     assert!(zero.stdout.is_empty());
     assert!(!zero.stderr.is_empty());
+    Ok(())
+}
+
+#[test]
+fn reported_blocked_creates_one_decision_immediately_and_resets_on_progress()
+-> Result<(), Box<dyn Error>> {
+    let mut state = BlockedTrackerState::empty(RunMode::Live, ts("2026-12-15T14:00:00Z")?);
+    let mut spec = AgentSpec {
+        terminal_id: "work-bot",
+        pane_id: "w1:p1",
+        agent_name: Some("codex"),
+        status: AgentStatus::Working,
+        state_change_seq: 1,
+        completion_seq: None,
+        focused: false,
+        revision: 1,
+    };
+    state.seed_baseline(
+        ts("2026-12-15T14:00:00Z")?,
+        vec![WorkObservation::from_herdr_agent(&make_agent(&spec)?)],
+    )?;
+    spec.status = AgentStatus::Blocked;
+    spec.state_change_seq = 2;
+    let observe = |state: &mut BlockedTrackerState, minute: u8, spec: &AgentSpec<'_>| {
+        state
+            .evaluate_observations(
+                ts(&format!("2026-12-15T14:{minute:02}:00Z"))?,
+                BlockedConfig::default(),
+                vec![WorkObservation::from_herdr_agent(&make_agent(spec)?)],
+                |_| false,
+                |_| None,
+            )
+            .map_err(Into::<Box<dyn Error>>::into)
+    };
+    assert_eq!(observe(&mut state, 1, &spec)?.new_decisions.len(), 1);
+    assert!(observe(&mut state, 2, &spec)?.new_decisions.is_empty());
+    spec.status = AgentStatus::Working;
+    spec.state_change_seq = 3;
+    assert_eq!(observe(&mut state, 3, &spec)?.obsolete_decisions.len(), 1);
+    spec.status = AgentStatus::Blocked;
+    spec.state_change_seq = 4;
+    assert_eq!(observe(&mut state, 4, &spec)?.new_decisions.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn reported_blocked_wakes_without_quota_and_respects_the_usual_debounce()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("reported-blocked-debounce")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let dispatcher = RecordingDispatcher::accepting();
+    let mut spec = AgentSpec {
+        terminal_id: "work-bot",
+        pane_id: "w1:p1",
+        agent_name: Some("codex"),
+        status: AgentStatus::Working,
+        state_change_seq: 1,
+        completion_seq: None,
+        focused: false,
+        revision: 1,
+    };
+    let pass = |minute: u8, spec: &AgentSpec<'_>| -> Result<RunReport, Box<dyn Error>> {
+        let at = ts(&format!("2026-12-15T14:{minute:02}:00Z"))?;
+        Ok(run_pass(
+            &store,
+            at.clone(),
+            &StubHerdr::new(herdr_snapshot(vec![make_agent(spec)?])?),
+            &StubAdapter::new(adapter_result(at, vec![], vec![])?),
+            &StubCodexbar {
+                usage: HashMap::new(),
+                guard: HashMap::new(),
+            },
+            &dispatcher,
+        )?)
+    };
+    pass(0, &spec)?;
+    spec.status = AgentStatus::Blocked;
+    spec.state_change_seq = 2;
+    let immediate = pass(1, &spec)?;
+    assert_eq!(immediate.counters.decisions_created, 1);
+    assert_eq!(immediate.counters.wakeups, 1);
+    spec.state_change_seq = 3;
+    assert_eq!(pass(2, &spec)?.counters.wakeups, 0);
+    assert_eq!(pass(11, &spec)?.counters.wakeups, 1);
+    assert_eq!(dispatcher.batches().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_reported_blocked_agent_is_queued_on_the_initial_baseline() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("initial-blocked")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let at = ts("2026-12-15T14:00:00Z")?;
+    let agent = make_agent(&AgentSpec {
+        terminal_id: "work-bot",
+        pane_id: "w1:p1",
+        agent_name: Some("codex"),
+        status: AgentStatus::Blocked,
+        state_change_seq: 2,
+        completion_seq: None,
+        focused: false,
+        revision: 1,
+    })?;
+    let baseline = run_pass(
+        &store,
+        at.clone(),
+        &StubHerdr::new(herdr_snapshot(vec![agent])?),
+        &StubAdapter::new(adapter_result(at, vec![], vec![])?),
+        &StubCodexbar::codex_eligible(),
+        &DisabledWakeupDispatcher,
+    )?;
+    assert_eq!(baseline.status, RunStatus::BaselineInitialized);
+    assert_eq!(baseline.counters.decisions_created, 1);
+    assert_eq!(baseline.pending_decisions.len(), 1);
+    assert!(
+        store
+            .load_state()?
+            .ok_or("state")?
+            .decisions()
+            .iter()
+            .all(|decision| decision.kind().as_str() == KIND_DECLARED_BLOCKED)
+    );
     Ok(())
 }

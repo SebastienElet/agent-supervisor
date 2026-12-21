@@ -1,7 +1,7 @@
 mod candidates;
 
-pub(super) use candidates::issue_candidate;
-use candidates::{decision_candidate, pr_work_id};
+use candidates::decision_candidate;
+pub(super) use candidates::{issue_candidate, pr_work_id};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +15,7 @@ use crate::{
 
 use super::{DegradedScopes, RunError};
 
-fn quota(route: &RouteDecision) -> Option<f64> {
+pub(super) fn quota(route: &RouteDecision) -> Option<f64> {
     let evaluation = route
         .evaluations
         .iter()
@@ -29,6 +29,21 @@ fn quota(route: &RouteDecision) -> Option<f64> {
             return None;
         }
         used = used.max(window.used_percent);
+    }
+    {
+        let guard = evaluation.guard.as_ref()?;
+        if guard.checks.is_empty() {
+            return None;
+        }
+        if guard.status != crate::route::GuardStatus::Ok {
+            return None;
+        }
+        for check in &guard.checks {
+            let remaining = check
+                .remaining_percent
+                .filter(|remaining| remaining.is_finite() && (0.0..=100.0).contains(remaining))?;
+            used = used.max(100.0 - remaining);
+        }
     }
     Some(used)
 }

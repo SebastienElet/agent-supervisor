@@ -78,6 +78,11 @@ impl MachineState {
     pub const fn empty(mode: RunMode, updated_at: Timestamp) -> Self {
         Self {
             planning: crate::plan::PlanState {
+                executions: BTreeMap::new(),
+                ci_attempts: BTreeMap::new(),
+                ci_failures: BTreeSet::new(),
+                step_visits: BTreeMap::new(),
+                step_results: BTreeMap::new(),
                 reservations: BTreeMap::new(),
                 cooldowns: BTreeMap::new(),
                 retry_after: BTreeMap::new(),
@@ -392,6 +397,24 @@ fn validate_planning(
     planning: &crate::plan::PlanState,
     updated_at: &Timestamp,
 ) -> Result<(), StoreError> {
+    if planning.ci_attempts.values().any(|attempts| *attempts > 2) {
+        return Err(StoreError::InvalidCombination {
+            reason: "CI fix attempts exceed the two-attempt limit",
+        });
+    }
+    for (work, execution) in &planning.executions {
+        if work.trim().is_empty()
+            || super::DecisionId::parse(&execution.decision_id).is_err()
+            || execution.workflow.trim().is_empty()
+            || execution.step.trim().is_empty()
+            || execution.submitted && execution.terminal_id.trim().is_empty()
+            || execution.verified && !execution.submitted
+        {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted workflow execution",
+            });
+        }
+    }
     for (key, reservation) in &planning.reservations {
         if key != &reservation.work_id
             || reservation.reserved_at > *updated_at

@@ -243,6 +243,14 @@ pub struct ProgressSnapshot {
     pub pr: Option<PrProgress>,
 }
 
+impl ProgressSnapshot {
+    fn reported_blocked(&self) -> bool {
+        self.herdr
+            .as_ref()
+            .is_some_and(|agent| agent.status == AgentStatus::Blocked)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkObservation {
     pub key: WorkKey,
@@ -487,6 +495,13 @@ impl BlockedTrackerState {
             if is_deferred(&key) {
                 continue;
             }
+            self.works
+                .entry(key.clone())
+                .or_insert_with(|| TrackedWork {
+                    progress: obs.progress.clone(),
+                    last_progress_at: now.clone(),
+                    declared_decision_id: None,
+                });
             if let Some(entry) = self.works.get_mut(&key) {
                 if now < entry.last_progress_at {
                     return Err(RunError::ClockRegression {
@@ -501,7 +516,9 @@ impl BlockedTrackerState {
                         obsolete_decisions
                             .push((old_id, format!("work item `{key}` made progress")));
                     }
-                    continue;
+                    if !entry.progress.reported_blocked() {
+                        continue;
+                    }
                 }
 
                 let deadline =
@@ -510,7 +527,7 @@ impl BlockedTrackerState {
                             reason: "blocked threshold overflows timestamp range",
                         }
                     })?;
-                if now >= deadline {
+                if now >= deadline || entry.progress.reported_blocked() {
                     if entry.declared_decision_id.is_none() {
                         let decision = build_blocked_decision(
                             &key,
@@ -533,15 +550,6 @@ impl BlockedTrackerState {
                     ));
                     entry.declared_decision_id = None;
                 }
-            } else {
-                self.works.insert(
-                    key,
-                    TrackedWork {
-                        progress: obs.progress,
-                        last_progress_at: now.clone(),
-                        declared_decision_id: None,
-                    },
-                );
             }
         }
 
@@ -649,16 +657,22 @@ pub(super) struct BlockedPassContext<'a> {
     pub config: BlockedConfig,
 }
 
-pub(super) fn seed_and_save_baseline(
-    paths: &StatePaths,
+pub(super) fn baseline_state(
     mode: RunMode,
     adapters: &BTreeMap<AdapterId, AdapterResult>,
     ctx: &BlockedPassContext<'_>,
-) -> Result<(), RunError> {
+) -> Result<(BlockedTrackerState, Vec<DecisionRecord>), RunError> {
     let mut blocked_state = BlockedTrackerState::empty(mode, ctx.now.clone());
     let observations = collect_pass_observations(ctx.herdr, adapters, ctx.refreshed);
-    blocked_state.seed_baseline(ctx.now.clone(), observations)?;
-    save_blocked_state(paths, &blocked_state)
+    blocked_state.seed_baseline(ctx.now.clone(), observations.clone())?;
+    let evaluation = blocked_state.evaluate_observations(
+        ctx.now.clone(),
+        ctx.config,
+        observations,
+        |key| is_work_deferred(key, ctx.refreshed),
+        |_| None,
+    )?;
+    Ok((blocked_state, evaluation.new_decisions))
 }
 
 pub(super) fn evaluate_pass_and_apply_obsoletions(
@@ -834,10 +848,18 @@ fn build_blocked_decision(
     anchor_events.dedup();
     let kind = DecisionKind::parse(KIND_DECLARED_BLOCKED).map_err(RunError::Store)?;
     let id = derive_blocked_decision_id(&kind, key, last_progress_at, progress, threshold)?;
-    let summary_raw = format!(
-        "Work item `{key}` has made no progress since {last_progress_at} (threshold {}s)",
-        threshold.as_secs()
-    );
+    let summary_raw = if progress
+        .herdr
+        .as_ref()
+        .is_some_and(|agent| agent.status == AgentStatus::Blocked)
+    {
+        format!("Herdr reports work item `{key}` blocked; human input is required")
+    } else {
+        format!(
+            "Work item `{key}` has made no progress since {last_progress_at} (threshold {}s)",
+            threshold.as_secs()
+        )
+    };
     let summary = NonEmptyText::parse(summary_raw).map_err(RunError::Validation)?;
     DecisionRecord::new_pending(id, kind, anchor_events, summary, now.clone())
         .map_err(RunError::Store)

@@ -50,6 +50,23 @@ pub fn plan(
             candidate.repository = policy.linear_target(&candidate.work_id).cloned();
         }
     }
+    for candidate in &mut candidates {
+        let trigger = match candidate.kind {
+            CandidateKind::Issue | CandidateKind::LinearIssue => "ticket_ready",
+            CandidateKind::Review => "review_requested",
+            CandidateKind::CiFix => "ci_failed",
+            CandidateKind::Resume => "resume",
+            CandidateKind::Cleanup => continue,
+        };
+        if let Some(priority) = candidate
+            .repository
+            .as_ref()
+            .and_then(|repo| policy.workflow_priorities.get(repo))
+            .and_then(|priorities| priorities.get(trigger))
+        {
+            candidate.step_score = Some(*priority);
+        }
+    }
     candidates.sort_by(|a, b| queue::compare(a, b, &policy.step_scores));
     let mut capacity = Capacity::read(snapshot, policy, state);
     let counters = inspection::counters(&capacity, policy, &gate);

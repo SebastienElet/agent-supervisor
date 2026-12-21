@@ -8,6 +8,7 @@ use super::{RunArgs, RunError};
 #[serde(default, deny_unknown_fields)]
 pub(super) struct RunSources {
     pub planning: crate::plan::PlanPolicy,
+    pub dispatch: Option<super::dispatch::DispatchConfig>,
     pub github_repos: Vec<String>,
     #[serde(skip)]
     pub cleanup_repos: Vec<String>,

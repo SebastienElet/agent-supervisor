@@ -66,6 +66,18 @@ impl WorkflowConfig {
         Ok(config)
     }
 
+    /// Renders a prompt from this validated configuration snapshot.
+    ///
+    /// # Errors
+    /// Returns invalid step, scope, template or missing value diagnostics.
+    pub fn render_prompt(
+        &self,
+        request: PromptRequest<'_>,
+        values: &std::collections::BTreeMap<String, String>,
+    ) -> Result<RenderedPrompt, ConfigError> {
+        prompt::render(self, request, values)
+    }
+
     /// Validates all definitions and all declared repository/bot resolutions.
     ///
     /// # Errors
