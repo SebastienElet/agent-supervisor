@@ -1,0 +1,321 @@
+use super::{DecisionId, DecisionKind, DecisionStatus, DecisionTransition, StoreError};
+use crate::state::{EventId, NonEmptyText, Timestamp};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::num::NonZeroU64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionRecordInput {
+    pub id: DecisionId,
+    pub kind: DecisionKind,
+    pub event_ids: Vec<EventId>,
+    pub summary: NonEmptyText,
+    pub status: DecisionStatus,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub last_claim_number: Option<NonZeroU64>,
+    pub transitions: Vec<DecisionTransition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "DecisionRecordInput")]
+pub struct DecisionRecord {
+    id: DecisionId,
+    kind: DecisionKind,
+    event_ids: Vec<EventId>,
+    summary: NonEmptyText,
+    status: DecisionStatus,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    last_claim_number: Option<NonZeroU64>,
+    transitions: Vec<DecisionTransition>,
+}
+
+impl DecisionRecord {
+    /// Creates a new decision in the initial `pending` state.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if `event_ids` is empty or contains duplicates.
+    pub fn new_pending(
+        id: DecisionId,
+        kind: DecisionKind,
+        event_ids: Vec<EventId>,
+        summary: NonEmptyText,
+        created_at: Timestamp,
+    ) -> Result<Self, StoreError> {
+        Self::from_input(DecisionRecordInput {
+            id,
+            kind,
+            event_ids,
+            summary,
+            status: DecisionStatus::Pending,
+            created_at: created_at.clone(),
+            updated_at: created_at,
+            last_claim_number: None,
+            transitions: Vec::new(),
+        })
+    }
+
+    /// Validates and constructs a [`DecisionRecord`] from raw fields.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if event IDs, timestamps, claim numbers, or the transition chain are
+    /// inconsistent.
+    pub fn from_input(input: DecisionRecordInput) -> Result<Self, StoreError> {
+        if input.event_ids.is_empty() {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision must reference at least one event_id",
+            });
+        }
+        let mut seen_events = BTreeSet::new();
+        for event_id in &input.event_ids {
+            if !seen_events.insert(event_id) {
+                return Err(StoreError::InvalidCombination {
+                    reason: "decision event_ids must be unique",
+                });
+            }
+        }
+        if input.updated_at < input.created_at {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision updated_at must be >= created_at",
+            });
+        }
+
+        let mut current_status = DecisionStatus::Pending;
+        let mut last_ts = &input.created_at;
+        let mut highest_claim: Option<NonZeroU64> = None;
+
+        for transition in &input.transitions {
+            if transition.from() != current_status {
+                return Err(StoreError::InvalidCombination {
+                    reason: "decision transition chain is not contiguous from `pending`",
+                });
+            }
+            if transition.at() < last_ts {
+                return Err(StoreError::InvalidCombination {
+                    reason: "decision transition timestamps must be non-decreasing",
+                });
+            }
+            if transition.to() == DecisionStatus::Claimed {
+                let Some(claim_number) = transition.claim_number() else {
+                    return Err(StoreError::InvalidCombination {
+                        reason: "claimed transition must include claim_number",
+                    });
+                };
+                if let Some(prev) = highest_claim
+                    && claim_number <= prev
+                {
+                    return Err(StoreError::ClaimNumberNotIncreasing {
+                        previous: prev.get(),
+                        attempted: claim_number.get(),
+                    });
+                }
+                highest_claim = Some(claim_number);
+            } else if transition.to() == DecisionStatus::Handled
+                && let Some(claim_number) = transition.claim_number()
+            {
+                if let Some(prev) = highest_claim
+                    && claim_number < prev
+                {
+                    return Err(StoreError::ClaimNumberNotIncreasing {
+                        previous: prev.get(),
+                        attempted: claim_number.get(),
+                    });
+                }
+                highest_claim = Some(claim_number);
+            }
+            current_status = transition.to();
+            last_ts = transition.at();
+        }
+
+        if current_status != input.status {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision status does not match its transition history",
+            });
+        }
+        if last_ts != &input.updated_at {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision updated_at must equal its latest transition timestamp (or created_at)",
+            });
+        }
+        if highest_claim != input.last_claim_number {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision last_claim_number does not match its transition history",
+            });
+        }
+
+        Ok(Self {
+            id: input.id,
+            kind: input.kind,
+            event_ids: input.event_ids,
+            summary: input.summary,
+            status: input.status,
+            created_at: input.created_at,
+            updated_at: input.updated_at,
+            last_claim_number: input.last_claim_number,
+            transitions: input.transitions,
+        })
+    }
+
+    fn apply_transition(
+        &mut self,
+        to: DecisionStatus,
+        at: Timestamp,
+        claim_number: Option<NonZeroU64>,
+        reason: Option<NonEmptyText>,
+    ) -> Result<(), StoreError> {
+        if at < self.updated_at {
+            return Err(StoreError::InvalidCombination {
+                reason: "transition timestamp cannot precede decision updated_at",
+            });
+        }
+        let transition =
+            DecisionTransition::new(self.status, to, at.clone(), claim_number, reason)?;
+        let next_claim = match to {
+            DecisionStatus::Claimed => {
+                let Some(next) = claim_number else {
+                    return Err(StoreError::InvalidCombination {
+                        reason: "claimed transition must include claim_number",
+                    });
+                };
+                if let Some(prev) = self.last_claim_number
+                    && next <= prev
+                {
+                    return Err(StoreError::ClaimNumberNotIncreasing {
+                        previous: prev.get(),
+                        attempted: next.get(),
+                    });
+                }
+                Some(next)
+            }
+            DecisionStatus::Handled => match (self.last_claim_number, claim_number) {
+                (Some(prev), Some(next)) if next < prev => {
+                    return Err(StoreError::ClaimNumberNotIncreasing {
+                        previous: prev.get(),
+                        attempted: next.get(),
+                    });
+                }
+                (_, Some(next)) => Some(next),
+                (prev, None) => prev,
+            },
+            DecisionStatus::Pending | DecisionStatus::Sent | DecisionStatus::Obsolete => {
+                self.last_claim_number
+            }
+        };
+
+        self.status = to;
+        self.updated_at = at;
+        self.last_claim_number = next_claim;
+        self.transitions.push(transition);
+        Ok(())
+    }
+
+    /// Transitions a `pending` decision to `sent`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is not `pending` or `at` precedes `updated_at`.
+    pub fn mark_sent(&mut self, at: Timestamp) -> Result<(), StoreError> {
+        self.apply_transition(DecisionStatus::Sent, at, None, None)
+    }
+
+    /// Transitions a `sent` decision to `claimed` with a strictly increasing claim number.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the transition is invalid, `at` regresses, or `claim_number` does
+    /// not strictly increase.
+    pub fn mark_claimed(
+        &mut self,
+        claim_number: NonZeroU64,
+        at: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.apply_transition(DecisionStatus::Claimed, at, Some(claim_number), None)
+    }
+
+    /// Returns a `sent` or `claimed` decision back to `pending` for re-evaluation.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is not `sent` or `claimed`, or `at` regresses.
+    pub fn requeue_pending(
+        &mut self,
+        at: Timestamp,
+        reason: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        self.apply_transition(DecisionStatus::Pending, at, None, Some(reason))
+    }
+
+    /// Marks a `sent` or `claimed` decision as `handled`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the transition is invalid, `at` regresses, or `claim_number` is
+    /// older than the latest recorded claim number.
+    pub fn mark_handled(
+        &mut self,
+        at: Timestamp,
+        claim_number: Option<NonZeroU64>,
+        note: Option<NonEmptyText>,
+    ) -> Result<(), StoreError> {
+        self.apply_transition(DecisionStatus::Handled, at, claim_number, note)
+    }
+
+    /// Marks an active decision (`pending`, `sent`, or `claimed`) as `obsolete`.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is already terminal or `at` regresses.
+    pub fn mark_obsolete(&mut self, at: Timestamp, reason: NonEmptyText) -> Result<(), StoreError> {
+        self.apply_transition(DecisionStatus::Obsolete, at, None, Some(reason))
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> &DecisionId {
+        &self.id
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> &DecisionKind {
+        &self.kind
+    }
+
+    #[must_use]
+    pub fn event_ids(&self) -> &[EventId] {
+        &self.event_ids
+    }
+
+    #[must_use]
+    pub const fn summary(&self) -> &NonEmptyText {
+        &self.summary
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> DecisionStatus {
+        self.status
+    }
+
+    #[must_use]
+    pub const fn created_at(&self) -> &Timestamp {
+        &self.created_at
+    }
+
+    #[must_use]
+    pub const fn updated_at(&self) -> &Timestamp {
+        &self.updated_at
+    }
+
+    #[must_use]
+    pub const fn last_claim_number(&self) -> Option<NonZeroU64> {
+        self.last_claim_number
+    }
+
+    #[must_use]
+    pub fn transitions(&self) -> &[DecisionTransition] {
+        &self.transitions
+    }
+}
+
+impl TryFrom<DecisionRecordInput> for DecisionRecord {
+    type Error = StoreError;
+
+    fn try_from(input: DecisionRecordInput) -> Result<Self, Self::Error> {
+        Self::from_input(input)
+    }
+}

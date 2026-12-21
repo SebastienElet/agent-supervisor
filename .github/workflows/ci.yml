@@ -67,6 +67,20 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  source-lines:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enforce 500-line Rust source limit
+        run: |
+          find src -type f -name '*.rs' -exec awk '
+            FNR == 501 { printf "%s exceeds 500 lines\n", FILENAME; failed = 1 }
+            END { exit failed }
+          ' {} +
+
   workflows:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
@@ -90,7 +104,7 @@ jobs:
 
   ci:
     if: always()
-    needs: [changes, rust, workflows]
+    needs: [changes, rust, source-lines, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

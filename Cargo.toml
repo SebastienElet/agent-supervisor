@@ -2,6 +2,7 @@
 name = "agent-supervisor"
 version = "0.3.0"
 edition = "2024"
+rust-version = "1.98.1"
 description = "Local deterministic supervisor for coding agents."
 repository = "https://github.com/SebastienElet/agent-supervisor"
 publish = false
