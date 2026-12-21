@@ -127,6 +127,7 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
             .find(|row| row.decision_id.as_deref() == Some(&item.candidate.id))
         {
             row.candidate_id = Some(item.candidate.id.clone());
+            row.observation |= item.excluded();
             row.delivery.clone_from(&item.explanation);
             row.detail.push_str("\nPlanning      ");
             row.detail.push_str(&item.explanation);

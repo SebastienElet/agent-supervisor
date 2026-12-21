@@ -64,6 +64,48 @@ fn inspection_recomputes_instead_of_trusting_cached_queue_and_counts() -> Result
 }
 
 #[test]
+fn top_snapshot_omits_exclusions_from_attention_and_its_badge() -> Result<(), Box<dyn Error>> {
+    let h = Harness::new()?;
+    let report = h.pass(
+        0,
+        &Source::new(),
+        &agent_supervisor::run::DisabledWakeupDispatcher,
+    )?;
+    let mut input = report.plan.and_then(|plan| plan.input).ok_or("input")?;
+    let original = input.snapshot.candidates.first_mut().ok_or("candidate")?;
+    let mut blocked = original.clone();
+    original.labels.push("no-agent".into());
+    blocked.id = "managed".into();
+    blocked.work_id = "acme-corp/service#2".into();
+    blocked.readiness = agent_supervisor::plan::Readiness::Blocked;
+    input.snapshot.candidates.push(blocked);
+    let path = h.root.join("observations.json");
+    let mut observations: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    *observations.pointer_mut("/plan/input").ok_or("input")? = serde_json::to_value(input)?;
+    fs::write(path, serde_json::to_vec(&observations)?)?;
+
+    let attention = inspect(&h, &["top", "--snapshot"])?;
+    assert!(attention.contains("Attention (1)"), "{attention}");
+    assert!(!attention.contains("EXCLUDED"), "{attention}");
+    assert!(
+        attention
+            .lines()
+            .any(|line| line.contains("› Issue · acme-corp/service#2") && line.contains("BLOCKED")),
+        "{attention}"
+    );
+    let all = inspect(&h, &["top", "--snapshot", "--view", "all"])?;
+    for text in [
+        "Attention (1)",
+        "EXCLUDED NO_AGENT",
+        "acme-corp/service#2",
+        "BLOCKED",
+    ] {
+        assert!(all.contains(text), "missing {text}: {all}");
+    }
+    Ok(())
+}
+
+#[test]
 fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
 -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;

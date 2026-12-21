@@ -8,9 +8,9 @@ unchanged progress signals.
 
 | Key | View |
 | --- | --- |
-| `1` | Attention: watched agents, decisions, cleanup, pass errors and deferrals |
-| `2` | Observations: tracked agents, work-source decisions and events without a retained decision |
-| `3` | All: complete pipeline including grouped wake-ups |
+| `1` | Attention shows current work and its wait or block reason first, then other decisions, watched agents, cleanup and pass issues. The badge omits excluded items. |
+| `2` | Observations: excluded candidates, tracked agents, work-source decisions and events without a retained decision |
+| `3` | All: complete pipeline including excluded candidates and grouped wake-ups |
 | `4` | Queue: planned work in scheduler order with decision reasons |
 | `5` | Log: recent pass, wake-up and cleanup events |
 | `6` | Webhooks: grouped sends and delivery/recovery failures |

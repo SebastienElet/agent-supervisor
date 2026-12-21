@@ -235,12 +235,13 @@ fn interaction_priority_picker_does_not_change_views_or_pause() -> Result<(), Bo
 
 #[test]
 fn interaction_blocks_every_observe_mutation_without_spawning() -> Result<(), Box<dyn Error>> {
+    use crate::inspect::tui::View;
+
     let h = Harness::new()?;
     h.sources("observe")?;
     let snapshot = Snapshot::read_at(&h.store, h.args.state.at.as_deref())?;
     let commands = Commands::default();
-    let mut ui =
-        super::super::super::interaction::Interaction::new(super::super::super::tui::View::Queue);
+    let mut ui = super::super::super::interaction::Interaction::new(View::Queue);
     for key in ['p', 'P', 'n', 'i', 'r', 'f'] {
         ui.key(
             KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
@@ -256,6 +257,13 @@ fn interaction_blocks_every_observe_mutation_without_spawning() -> Result<(), Bo
         );
         assert!(ui.child.is_none());
     }
+    update_plan(&h, |input| input.policy.repositories.clear())?;
+    let observed = Snapshot::read_at(&h.store, h.args.state.at.as_deref())?;
+    assert_eq!(View::Attention.len(&observed), 0);
+    assert!(View::Attention.target(&observed, 0).is_empty());
+    let target = View::All.target(&observed, 0);
+    assert_eq!(target.candidate()?.work_id, "acme-corp/service#1");
+    assert!(!target.saved_writable(&observed));
     assert!(commands.calls.borrow().is_empty());
     assert!(!crate::control::is_paused(h.store.paths())?);
     Ok(())
@@ -363,6 +371,87 @@ fn project_priority_updates_the_exact_project_item() -> Result<(), Box<dyn Error
                 && arg.contains("project-item-1")
                 && arg.contains("option-0"))
     );
+    Ok(())
+}
+
+#[test]
+fn attention_selects_managed_work_and_all_retains_excluded_candidates() -> Result<(), Box<dyn Error>>
+{
+    use crate::{
+        inspect::tui::View,
+        state::NonEmptyText,
+        store::{DecisionId, DecisionKind, DecisionRecord},
+    };
+
+    let h = Harness::new()?;
+    let template = h.target.candidate()?;
+    let mut state = h.store.load_state()?.ok_or("state")?;
+    let mut candidates = Vec::new();
+    for (id, repo) in [
+        ("observe", "acme-corp/docs"),
+        ("managed", "acme-corp/service"),
+        ("prior", "acme-corp/old"),
+    ] {
+        state.insert_pending_decision(DecisionRecord::new_pending(
+            DecisionId::parse(id)?,
+            DecisionKind::parse("ci_failure")?,
+            vec![format!("github:{repo}#42:ci=check-42:attempt=1:failure").parse()?],
+            NonEmptyText::parse("CI failed")?,
+            template.queued_at.clone(),
+        )?)?;
+        if id == "prior" {
+            state.mark_decision_obsolete(
+                &DecisionId::parse(id)?,
+                template.queued_at.clone(),
+                NonEmptyText::parse("Closed")?,
+            )?;
+            continue;
+        }
+        candidates.push(Candidate {
+            id: id.into(),
+            work_id: format!("{repo}#42"),
+            repository: Some(RepositoryId::parse(repo)?),
+            kind: CandidateKind::CiFix,
+            issue: false,
+            active_session: true,
+            ..template.clone()
+        });
+    }
+    let RunLockAcquisition::Acquired(lock) = h.store.try_acquire_run_lock()? else {
+        return Err("busy".into());
+    };
+    lock.save_state(&state)?;
+    lock.release()?;
+    candidates.push(Candidate {
+        id: "blocked".into(),
+        work_id: "acme-corp/service#2".into(),
+        readiness: Readiness::Blocked,
+        ..template.clone()
+    });
+    candidates.push(Candidate {
+        id: "disabled".into(),
+        work_id: "acme-corp/service#3".into(),
+        labels: vec!["no-agent".into()],
+        ..template.clone()
+    });
+    update_plan(&h, |input| input.snapshot.candidates.extend(candidates))?;
+    let snapshot = Snapshot::read_at(&h.store, h.args.state.at.as_deref())?;
+    let rows = View::Attention.rows(&snapshot);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.last().ok_or("history")?.status, "OBSOLETE");
+    assert_eq!(
+        rows.first().ok_or("managed work")?.delivery,
+        "WAIT ACTIVE_SESSION"
+    );
+    assert!(rows.iter().any(|row| row.delivery == "BLOCKED"));
+    assert!(rows.iter().any(|row| row.delivery == "READY"));
+    let target = View::Attention.target(&snapshot, 0);
+    assert_eq!(target.decision_id.as_deref(), Some("managed"));
+    assert_eq!(target.candidate()?.work_id, "acme-corp/service#42");
+    let all = View::All.rows(&snapshot);
+    assert_eq!(all.len(), 6);
+    assert!(all.iter().any(|row| row.delivery == "EXCLUDED OBSERVE"));
+    assert!(all.iter().any(|row| row.delivery == "EXCLUDED NO_AGENT"));
     Ok(())
 }
 
