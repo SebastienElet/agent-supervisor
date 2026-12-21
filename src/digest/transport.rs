@@ -134,8 +134,8 @@ impl GraphqlTransport for GhCliTransport {
 
         // `gh api graphql` exits with code 1 on HTTP 200 responses that include a GraphQL `errors`
         // array, while still writing the full HTTP status, headers, and JSON body to stdout.
-        if let Ok(parsed) = parse_http_response(&stdout) {
-            return Ok(parsed);
+        if stdout.starts_with("HTTP/") {
+            return parse_http_response(&stdout);
         }
 
         if !status.success() {
@@ -154,7 +154,8 @@ impl GraphqlTransport for GhCliTransport {
 /// Parses raw `gh api --include` HTTP status/header output into a status code and body.
 ///
 /// # Errors
-/// Returns [`DigestError::MalformedHttpResponse`] if the input lacks a valid HTTP status line or body separator.
+/// Returns [`DigestError::MalformedHttpResponse`] for invalid framing or retry delays.
+/// A server retry delay returns [`DigestError::RateLimited`] with the original response.
 pub fn parse_http_response(raw: &str) -> Result<RawGraphqlResponse, DigestError> {
     let mut remaining = raw;
 
@@ -166,6 +167,7 @@ pub fn parse_http_response(raw: &str) -> Result<RawGraphqlResponse, DigestError>
         };
         let status_code = parse_status_code(status_line)?;
 
+        let mut retry_after = None;
         let mut cursor = after_status;
         let body = loop {
             let Some((line, next)) = split_line(cursor) else {
@@ -176,6 +178,15 @@ pub fn parse_http_response(raw: &str) -> Result<RawGraphqlResponse, DigestError>
             if line.is_empty() {
                 break next;
             }
+            if let Some((key, value)) = line.split_once(':')
+                && key.eq_ignore_ascii_case("retry-after")
+            {
+                retry_after = Some(value.trim().parse::<u64>().map_err(|_| {
+                    DigestError::MalformedHttpResponse {
+                        reason: "invalid Retry-After header",
+                    }
+                })?);
+            }
             cursor = next;
         };
 
@@ -184,10 +195,17 @@ pub fn parse_http_response(raw: &str) -> Result<RawGraphqlResponse, DigestError>
             continue;
         }
 
-        return Ok(RawGraphqlResponse {
+        let response = RawGraphqlResponse {
             status_code,
             body: body.to_owned(),
-        });
+        };
+        if let Some(retry_after_secs) = retry_after {
+            return Err(DigestError::RateLimited {
+                retry_after_secs,
+                response,
+            });
+        }
+        return Ok(response);
     }
 }
 

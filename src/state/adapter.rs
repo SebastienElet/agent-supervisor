@@ -140,6 +140,12 @@ pub enum PartialErrorScope {
         forge: Forge,
         repository: RepositoryId,
     },
+    GithubIssues {
+        repository: RepositoryId,
+    },
+    GithubPullRequests {
+        repository: RepositoryId,
+    },
     Ticket {
         tracker: Tracker,
         id: ExternalId,
@@ -212,6 +218,7 @@ pub struct AdapterResult {
 struct IndexedPartialErrors<'a> {
     prs: BTreeSet<PullRequestKey>,
     repos: BTreeSet<(Forge, &'a RepositoryId)>,
+    issue_repos: BTreeSet<&'a str>,
     tickets: BTreeSet<(Tracker, &'a ExternalId)>,
 }
 
@@ -222,6 +229,7 @@ fn index_partial_errors(
     let mut indexed = IndexedPartialErrors {
         prs: BTreeSet::new(),
         repos: BTreeSet::new(),
+        issue_repos: BTreeSet::new(),
         tickets: BTreeSet::new(),
     };
     for err in partial_errors {
@@ -249,6 +257,20 @@ fn index_partial_errors(
                     });
                 }
                 indexed.repos.insert((*forge, repository));
+            }
+            PartialErrorScope::GithubIssues { repository }
+            | PartialErrorScope::GithubPullRequests { repository } => {
+                if adapter != AdapterId::Github {
+                    return Err(ValidationError::AdapterSourceMismatch {
+                        adapter: adapter.as_str(),
+                        found: Forge::Github.as_str(),
+                    });
+                }
+                if matches!(err.scope(), PartialErrorScope::GithubIssues { .. }) {
+                    indexed.issue_repos.insert(repository.as_str());
+                } else {
+                    indexed.repos.insert((Forge::Github, repository));
+                }
             }
             PartialErrorScope::Ticket { tracker, id } => {
                 if !adapter.supports_tracker(*tracker) {
@@ -319,7 +341,14 @@ fn validate_tickets(
                 id: format!("{}:{}", ticket.tracker(), ticket.id()),
             });
         }
-        if errors.tickets.contains(&key) {
+        if errors.tickets.contains(&key)
+            || (ticket.tracker() == Tracker::GithubIssues
+                && ticket
+                    .key()
+                    .as_str()
+                    .rsplit_once('#')
+                    .is_some_and(|(repo, _)| errors.issue_repos.contains(repo)))
+        {
             return Err(ValidationError::ConflictingPartialError {
                 scope: format!("{}:{}", ticket.tracker(), ticket.id()),
             });

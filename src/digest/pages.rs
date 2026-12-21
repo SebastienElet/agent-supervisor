@@ -1,145 +1,274 @@
 use std::collections::BTreeSet;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    DigestConfig, DigestError, GraphqlRequest, GraphqlTransport, RawGraphqlResponse,
-    parse_graphql_response, should_skip_for_rate_limit,
+    GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, GRAPHQL_PARTIAL_CODE,
+    GRAPHQL_TRUNCATED_CODE, GithubRepo, GraphqlTransport,
+    collect::{Failure, Session},
+    parser::{self, Response, TaintIndex, make_partial_error},
+    query::{ISSUE_CONTINUATIONS, PR_LIMIT, Page},
 };
-use crate::state::Timestamp;
+use crate::state::PartialErrorScope;
 
-pub(super) fn collect(
-    config: &DigestConfig,
-    request: &GraphqlRequest,
-    response: RawGraphqlResponse,
-    now: &Timestamp,
-    transport: &impl GraphqlTransport,
-) -> Result<RawGraphqlResponse, DigestError> {
-    if response.status_code != 200 {
-        return Ok(response);
-    }
-    let mut combined: Value =
-        serde_json::from_str(&response.body).map_err(|error| DigestError::InvalidJson {
-            message: error.to_string(),
-        })?;
-    let mut cursors = BTreeSet::new();
-    for _ in 0..100 {
-        if combined
-            .get("errors")
-            .and_then(Value::as_array)
-            .is_some_and(|errors| !errors.is_empty())
-        {
-            break;
-        }
-        let pending: Vec<_> = (0..config.repositories.len())
-            .filter_map(|index| {
-                let page = combined.pointer(&format!("/data/r{index}/issues/pageInfo"))?;
-                if page.get("hasNextPage").and_then(Value::as_bool) != Some(true) {
-                    return None;
-                }
-                Some((
-                    index,
-                    page.get("endCursor").and_then(Value::as_str)?.to_owned(),
-                ))
-            })
-            .collect();
-        if pending.is_empty() {
-            break;
-        }
-        let parsed = parse_graphql_response(
-            &config.repositories,
-            &RawGraphqlResponse {
-                status_code: 200,
-                body: combined.to_string(),
-            },
-            now.clone(),
-        )?;
-        if should_skip_for_rate_limit(parsed.api_consumption(), now, config.min_remaining_percent)
-            .is_some()
-        {
-            break;
-        }
-        let mut next_request = request.clone();
-        for (index, cursor) in &pending {
-            if !cursors.insert((*index, cursor.clone())) {
-                return Err(DigestError::MalformedHttpResponse {
-                    reason: "issue pagination cursor did not advance",
-                });
-            }
-            next_request.variables.insert(
-                format!("issuesCursor{index}"),
-                Value::String(cursor.clone()),
-            );
-        }
-        let next = transport.execute(&next_request)?;
-        if next.status_code != 200 {
-            return Err(DigestError::HttpStatus {
-                status: next.status_code,
-                body: next.body,
-            });
-        }
-        let next: Value =
-            serde_json::from_str(&next.body).map_err(|error| DigestError::InvalidJson {
-                message: error.to_string(),
-            })?;
-        if next
-            .get("errors")
-            .and_then(Value::as_array)
-            .is_some_and(|errors| !errors.is_empty())
-        {
-            break;
-        }
-        merge_issue_pages(&mut combined, &next, &pending)?;
-    }
-    Ok(RawGraphqlResponse {
-        status_code: 200,
-        body: combined.to_string(),
-    })
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    PullRequests,
+    Issues,
 }
 
-fn merge_issue_pages(
-    combined: &mut Value,
-    next: &Value,
-    pending: &[(usize, String)],
-) -> Result<(), DigestError> {
-    for (index, _) in pending {
-        let path = format!("/data/r{index}/issues");
-        let Some(next_connection) = next.pointer(&path) else {
-            continue;
-        };
-        let Some(next_nodes) = next_connection.get("nodes").and_then(Value::as_array) else {
-            continue;
-        };
-        let Some(current) = combined.pointer_mut(&path).and_then(Value::as_object_mut) else {
-            continue;
-        };
-        let Some(nodes) = current.get_mut("nodes").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        nodes.extend(next_nodes.iter().cloned());
-        if let Some(page) = next_connection.get("pageInfo") {
-            current.insert("pageInfo".to_owned(), page.clone());
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Connection {
+    nodes: Vec<Value>,
+    page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+impl List {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::PullRequests => "pullRequests",
+            Self::Issues => "issues",
         }
     }
-    let total_cost = combined
-        .pointer("/data/rateLimit/cost")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .checked_add(
-            next.pointer("/data/rateLimit/cost")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-        )
-        .ok_or(DigestError::MalformedHttpResponse {
-            reason: "pagination rate-limit cost overflow",
-        })?;
-    let next_rate = next
-        .pointer("/data/rateLimit")
-        .ok_or(DigestError::MissingRateLimit)?;
-    if let Some(rate) = combined.pointer_mut("/data/rateLimit") {
-        *rate = next_rate.clone();
-        if let Some(rate) = rate.as_object_mut() {
-            rate.insert("cost".to_owned(), total_cost.into());
+
+    fn scope(self, repo: &GithubRepo) -> PartialErrorScope {
+        let repository = repo.repository_id().clone();
+        match self {
+            Self::PullRequests => PartialErrorScope::GithubPullRequests { repository },
+            Self::Issues => PartialErrorScope::GithubIssues { repository },
+        }
+    }
+
+    fn incomplete(self, reason: &str) -> Failure {
+        let code = match self {
+            Self::PullRequests => GRAPHQL_TRUNCATED_CODE,
+            Self::Issues => GRAPHQL_ISSUES_TRUNCATED_CODE,
+        };
+        Failure::Partial(code, format!("incomplete {} list: {reason}", self.name()))
+    }
+
+    fn take(
+        self,
+        response: &mut Response,
+        offset: usize,
+        taint: &mut TaintIndex,
+    ) -> Result<Connection, Failure> {
+        let (errors, code) = match self {
+            Self::PullRequests => (&response.taint.repo_prs, GRAPHQL_PARTIAL_CODE),
+            Self::Issues => (&response.taint.repo_issues, GRAPHQL_ISSUES_PARTIAL_CODE),
+        };
+        if let Some(messages) = errors.get(&0) {
+            return Err(Failure::Partial(code, messages.join("; ")));
+        }
+        let value = response
+            .data
+            .get_mut("r0")
+            .and_then(|repo| repo.get_mut(self.name()))
+            .ok_or_else(|| self.incomplete("missing connection"))?;
+        let connection: Connection = serde_json::from_value(value.take())
+            .map_err(|_| self.incomplete("missing or malformed nodes or pageInfo"))?;
+        let count = connection.nodes.len();
+        match self {
+            Self::PullRequests => self.append_errors(
+                &mut response.taint.pr_nodes,
+                &mut taint.pr_nodes,
+                offset,
+                count,
+            )?,
+            Self::Issues => self.append_errors(
+                &mut response.taint.issue_nodes,
+                &mut taint.issue_nodes,
+                offset,
+                count,
+            )?,
+        }
+        Ok(connection)
+    }
+
+    fn append_errors<E>(
+        self,
+        source: &mut std::collections::BTreeMap<(usize, usize), E>,
+        target: &mut std::collections::BTreeMap<(usize, usize), E>,
+        offset: usize,
+        count: usize,
+    ) -> Result<(), Failure> {
+        for ((_, index), messages) in std::mem::take(source) {
+            if index >= count {
+                return Err(self.incomplete("error references missing node"));
+            }
+            target.insert((0, offset + index), messages);
+        }
+        Ok(())
+    }
+
+    fn collect(
+        self,
+        session: &mut Session<'_, impl GraphqlTransport>,
+        repo: &GithubRepo,
+        initial: &mut Response,
+    ) -> Result<(), Failure> {
+        let mut taint = TaintIndex::default();
+        let mut connection = self.take(initial, 0, &mut taint)?;
+        let mut cursors = BTreeSet::new();
+        let mut seen_ids = BTreeSet::new();
+        let mut seen_numbers = BTreeSet::new();
+        let mut nodes = Vec::new();
+        loop {
+            for node in &connection.nodes {
+                if let Some(number) = node
+                    .get("number")
+                    .and_then(Value::as_u64)
+                    .filter(|n| *n > 0)
+                {
+                    if !seen_numbers.insert(number) {
+                        return Err(self.incomplete("duplicate node number"));
+                    }
+                } else if self == Self::PullRequests {
+                    return Err(self.incomplete("missing pull request number"));
+                }
+                if self == Self::Issues {
+                    let id = node
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(|| self.incomplete("missing issue id"))?;
+                    if !seen_ids.insert(id.to_owned()) {
+                        return Err(self.incomplete("duplicate issue id"));
+                    }
+                }
+            }
+            nodes.append(&mut connection.nodes);
+            if self == Self::PullRequests && nodes.len() > PR_LIMIT {
+                return Err(self.incomplete("PR limit exceeded"));
+            }
+            if !connection.page_info.has_next_page {
+                break;
+            }
+            let cursor = connection
+                .page_info
+                .end_cursor
+                .filter(|cursor| !cursor.trim().is_empty())
+                .ok_or_else(|| self.incomplete("missing pagination cursor"))?;
+            if !cursors.insert(cursor.clone()) {
+                return Err(self.incomplete("repeated pagination cursor"));
+            }
+            let page = match self {
+                Self::PullRequests if nodes.len() >= PR_LIMIT || cursors.len() >= PR_LIMIT => {
+                    return Err(self.incomplete("PR limit exceeded"));
+                }
+                Self::Issues if cursors.len() > ISSUE_CONTINUATIONS => {
+                    return Err(self.incomplete("issue page limit exceeded"));
+                }
+                Self::PullRequests => Page::PullRequests(&cursor),
+                Self::Issues => Page::Issues(&cursor),
+            };
+            let mut response = session.read(repo, &page)?;
+            connection = self.take(&mut response, nodes.len(), &mut taint)?;
+        }
+        if self == Self::PullRequests {
+            refresh_threads(session, repo, &mut nodes, &mut taint)?;
+        }
+        let result = &mut session.result;
+        match self {
+            Self::PullRequests => parser::parse_pr_nodes(
+                0,
+                repo.repository_id(),
+                nodes,
+                &taint,
+                &mut result.pull_requests,
+                &mut result.partial_errors,
+            )?,
+            Self::Issues => parser::parse_issue_nodes(
+                0,
+                repo.repository_id(),
+                nodes,
+                &taint,
+                &mut result.tickets,
+                &mut result.partial_errors,
+            )?,
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn collect(
+    session: &mut Session<'_, impl GraphqlTransport>,
+    repo: &GithubRepo,
+    include_issues: bool,
+) -> Result<(), Failure> {
+    let mut initial = session.read(repo, &Page::Initial { include_issues })?;
+    for list in [List::PullRequests, List::Issues] {
+        if list == List::Issues && !include_issues {
+            break;
+        }
+        match list.collect(session, repo, &mut initial) {
+            Ok(()) => {}
+            Err(Failure::Partial(code, message)) => session
+                .result
+                .partial_errors
+                .push(make_partial_error(list.scope(repo), code, &message)?),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn refresh_threads(
+    session: &mut Session<'_, impl GraphqlTransport>,
+    repo: &GithubRepo,
+    nodes: &mut [Value],
+    taint: &mut TaintIndex,
+) -> Result<(), Failure> {
+    for (index, pr) in nodes.iter_mut().enumerate() {
+        if taint.pr_nodes.contains_key(&(0, index))
+            || pr
+                .pointer("/reviewThreads/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                != Some(true)
+        {
+            continue;
+        }
+        let Some(number) = pr.get("number").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(head) = pr.get("headRefOid").and_then(Value::as_str) else {
+            continue;
+        };
+        let detail = session
+            .read(repo, &Page::Detail(number))
+            .and_then(|mut response| {
+                let replacement = response
+                    .data
+                    .get_mut("r0")
+                    .and_then(|r| r.get_mut("pullRequest"))
+                    .map(Value::take)
+                    .unwrap_or_default();
+                if replacement.get("number").and_then(Value::as_u64) != Some(number)
+                    || replacement.get("headRefOid").and_then(Value::as_str) != Some(head)
+                    || replacement.get("state").and_then(Value::as_str) != Some("OPEN")
+                {
+                    return Err(Failure::Partial(
+                        GRAPHQL_PARTIAL_CODE,
+                        "pull request identity, head or state changed during thread refresh".into(),
+                    ));
+                }
+                Ok(replacement)
+            });
+        match detail {
+            Ok(replacement) => *pr = replacement,
+            Err(Failure::Partial(code, message)) => {
+                taint.pr_nodes.insert((0, index), vec![(code, message)]);
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(())

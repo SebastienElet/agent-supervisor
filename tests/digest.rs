@@ -1,3 +1,5 @@
+#[path = "support/github.rs"]
+mod github;
 use std::{
     cell::RefCell,
     error::Error,
@@ -51,7 +53,14 @@ impl RecordingTransport {
 impl GraphqlTransport for RecordingTransport {
     fn execute(&self, request: &GraphqlRequest) -> Result<RawGraphqlResponse, DigestError> {
         self.calls.borrow_mut().push(request.clone());
-        Ok(self.response.clone())
+        github::response(
+            &self.response.body,
+            request
+                .variables
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default(),
+        )
     }
 }
 
@@ -89,54 +98,7 @@ fn two_repos() -> Result<Vec<GithubRepo>, Box<dyn Error>> {
 }
 
 #[test]
-fn single_graphql_query_includes_pr_details_ci_attempt_rate_limit_and_issues()
--> Result<(), Box<dyn Error>> {
-    let repos = two_repos()?;
-    let request = build_graphql_request(&repos, true)?;
-
-    assert_eq!(
-        request.variables.get("owner0").and_then(|v| v.as_str()),
-        Some("acme")
-    );
-    assert_eq!(
-        request.variables.get("name0").and_then(|v| v.as_str()),
-        Some("service")
-    );
-    assert_eq!(
-        request.variables.get("owner1").and_then(|v| v.as_str()),
-        Some("acme")
-    );
-    assert_eq!(
-        request.variables.get("name1").and_then(|v| v.as_str()),
-        Some("docs")
-    );
-
-    for required_fragment in [
-        "rateLimit",
-        "cost",
-        "remaining",
-        "limit",
-        "resetAt",
-        "r0: repository(owner: $owner0, name: $name0)",
-        "r1: repository(owner: $owner1, name: $name1)",
-        "headRefOid",
-        "statusCheckRollup",
-        "databaseId",
-        "runAttempt",
-        "reviews(",
-        "comments(",
-        "reviewThreads(",
-        "issues(",
-    ] {
-        assert!(
-            request.query.contains(required_fragment),
-            "expected GraphQL query to contain `{required_fragment}`"
-        );
-    }
-
-    let without_issues = build_graphql_request(&repos, false)?;
-    assert!(!without_issues.query.contains("issues("));
-
+fn rejects_invalid_repository_selections_and_quota_thresholds() -> Result<(), Box<dyn Error>> {
     assert!(matches!(
         GithubRepo::parse("group/subgroup/repo"),
         Err(DigestError::InvalidRepository { .. })
@@ -169,7 +131,7 @@ fn complete_recorded_response_normalizes_prs_ci_reviews_threads_issues_and_rate_
 
     let result = digest_github(&config, None, collected_at.clone(), &transport)?;
 
-    assert_eq!(transport.call_count(), 1);
+    assert_eq!(transport.call_count(), 2);
     assert_eq!(result.schema_version(), SCHEMA_VERSION);
     assert_eq!(result.adapter(), AdapterId::Github);
     assert_eq!(result.collected_at(), &collected_at);
@@ -177,7 +139,7 @@ fn complete_recorded_response_normalizes_prs_ci_reviews_threads_issues_and_rate_
     assert!(!is_rate_limit_skipped(&result));
 
     assert_eq!(result.api_consumption().unit(), ConsumptionUnit::Points);
-    assert_eq!(result.api_consumption().consumed(), 28);
+    assert_eq!(result.api_consumption().consumed(), 56);
     assert_eq!(result.api_consumption().remaining(), Some(4972));
     assert_eq!(
         result
@@ -316,7 +278,7 @@ fn partial_http_200_errors_omit_touched_prs_and_preserve_previous_state()
 
 fn assert_partial_errors_adapter_result(partial: &AdapterResult) -> Result<(), Box<dyn Error>> {
     assert!(partial.is_partial());
-    assert_eq!(partial.api_consumption().consumed(), 28);
+    assert_eq!(partial.api_consumption().consumed(), 56);
     assert_eq!(partial.api_consumption().remaining(), Some(4944));
 
     assert_eq!(partial.pull_requests().len(), 1);

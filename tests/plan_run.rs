@@ -59,7 +59,7 @@ impl Harness {
     fn pass(
         &self,
         minute: u8,
-        source: &Source,
+        source: &dyn AdapterSource,
         dispatcher: &dyn WakeupDispatcher,
     ) -> Result<agent_supervisor::run::RunReport, RunError> {
         run_pass_with_planning(

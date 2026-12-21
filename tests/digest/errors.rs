@@ -170,7 +170,7 @@ fn rate_limit_below_20_percent_skips_pass_until_reset_at() -> Result<(), Box<dyn
         before_reset.clone(),
         &boundary_transport,
     )?;
-    assert_eq!(boundary_transport.call_count(), 1);
+    assert_eq!(boundary_transport.call_count(), 2);
     assert!(!is_rate_limit_skipped(&boundary_result));
 
     let below_20_percent = ApiConsumption::new(
@@ -214,7 +214,7 @@ fn rate_limit_below_20_percent_skips_pass_until_reset_at() -> Result<(), Box<dyn
         at_reset,
         &after_reset_transport,
     )?;
-    assert_eq!(after_reset_transport.call_count(), 1);
+    assert_eq!(after_reset_transport.call_count(), 2);
     assert!(!is_rate_limit_skipped(&after_reset));
 
     Ok(())

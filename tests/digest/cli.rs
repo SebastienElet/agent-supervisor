@@ -15,7 +15,7 @@ fn path_with_bin(bin_dir: &Path) -> String {
 }
 
 #[test]
-fn cli_digest_json_and_summary_execute_single_gh_call() -> Result<(), Box<dyn Error>> {
+fn cli_digest_json_and_summary_execute_one_gh_call_per_repo() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("digest-cli-ok")?;
     let bin_dir = tmp.path().join("bin");
     fs::create_dir_all(&bin_dir)?;
@@ -25,14 +25,21 @@ fn cli_digest_json_and_summary_execute_single_gh_call() -> Result<(), Box<dyn Er
     let stdin_file = tmp.path().join("gh_stdin.json");
     let path_env = path_with_bin(&bin_dir);
 
-    fs::write(&fixture_path, COMPLETE_FIXTURE)?;
+    fs::write(
+        &fixture_path,
+        github::response(COMPLETE_FIXTURE, "service")?.body,
+    )?;
+    let docs = tmp.path().join("docs.json");
+    fs::write(&docs, github::response(COMPLETE_FIXTURE, "docs")?.body)?;
     write_fake_gh(
         &bin_dir,
         &format!(
-            "echo call >> '{}'\nprintf '%s' \"$*\" > '{}'\ncat > '{}'\nprintf 'HTTP/2.0 200 OK\\nContent-Type: application/json\\r\\n\\r\\n'\ncat '{}'\n",
+            "echo call >> '{}'\nprintf '%s' \"$*\" > '{}'\ncat > '{}'\nprintf 'HTTP/2.0 200 OK\\nContent-Type: application/json\\r\\n\\r\\n'\nif grep -q docs '{}' ; then cat '{}'; else cat '{}'; fi\n",
             count_file.display(),
             args_file.display(),
             stdin_file.display(),
+            stdin_file.display(),
+            docs.display(),
             fixture_path.display()
         ),
     )?;
@@ -58,9 +65,9 @@ fn cli_digest_json_and_summary_execute_single_gh_call() -> Result<(), Box<dyn Er
     let parsed: AdapterResult = serde_json::from_slice(&ok_output.stdout)?;
     assert_eq!(parsed.pull_requests().len(), 3);
     assert_eq!(parsed.tickets().len(), 3);
-    assert_eq!(parsed.api_consumption().consumed(), 28);
+    assert_eq!(parsed.api_consumption().consumed(), 56);
     assert_eq!(parsed.api_consumption().remaining(), Some(4972));
-    assert_eq!(fs::read_to_string(&count_file)?.lines().count(), 1);
+    assert_eq!(fs::read_to_string(&count_file)?.lines().count(), 2);
     assert_eq!(
         fs::read_to_string(&args_file)?,
         "api graphql --include --input -"
@@ -76,7 +83,7 @@ fn cli_digest_json_and_summary_execute_single_gh_call() -> Result<(), Box<dyn Er
     assert!(human_output.stderr.is_empty());
     let summary = String::from_utf8(human_output.stdout)?;
     assert!(summary.contains("3 PR(s)"));
-    assert!(summary.contains("cost=28"));
+    assert!(summary.contains("cost=56"));
     assert!(summary.contains("remaining=4972/5000"));
 
     Ok(())
@@ -90,7 +97,10 @@ fn cli_digest_json_handles_partial_http_200_when_gh_exits_1() -> Result<(), Box<
     let fixture_path = tmp.path().join("response.json");
     let path_env = path_with_bin(&bin_dir);
 
-    fs::write(&fixture_path, PARTIAL_ERRORS_FIXTURE)?;
+    fs::write(
+        &fixture_path,
+        github::response(PARTIAL_ERRORS_FIXTURE, "service")?.body,
+    )?;
     write_fake_gh(
         &bin_dir,
         &format!(
@@ -100,14 +110,7 @@ fn cli_digest_json_handles_partial_http_200_when_gh_exits_1() -> Result<(), Box<
     )?;
 
     let partial_output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args([
-            "digest",
-            "--json",
-            "--repo",
-            "acme/service",
-            "--repo",
-            "acme/docs",
-        ])
+        .args(["digest", "--json", "--repo", "acme/service"])
         .env("PATH", &path_env)
         .output()?;
 

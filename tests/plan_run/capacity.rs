@@ -113,3 +113,107 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
     );
     Ok(())
 }
+
+#[test]
+fn an_incomplete_repository_does_not_suspend_another_issue_or_allow_a_duplicate_launch()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor::{
+        digest::{DigestConfig, DigestError, GraphqlRequest, GraphqlTransport},
+        run::GithubAdapterSource,
+    };
+
+    struct Repositories<'a> {
+        incomplete: &'a Cell<bool>,
+        snapshot: Value,
+    }
+
+    impl GraphqlTransport for Repositories<'_> {
+        fn execute(&self, request: &GraphqlRequest) -> Result<RawGraphqlResponse, DigestError> {
+            let name = request
+                .variables
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or(DigestError::InvalidConfig {
+                    reason: "missing repository name",
+                })?;
+            let mut repo = self.snapshot.clone();
+            repo.as_object_mut()
+                .ok_or(DigestError::InvalidConfig {
+                    reason: "invalid snapshot",
+                })?
+                .insert("nameWithOwner".into(), json!(format!("acme-corp/{name}")));
+            *repo
+                .pointer_mut("/issues/nodes/0/id")
+                .ok_or(DigestError::InvalidConfig {
+                    reason: "missing issue",
+                })? = json!(format!("issue-{name}"));
+            if name == "service" && self.incomplete.get() {
+                *repo
+                    .pointer_mut("/issues/pageInfo")
+                    .ok_or(DigestError::InvalidConfig {
+                        reason: "missing page",
+                    })? = json!({"hasNextPage":true,"endCursor":null});
+            }
+            Ok(RawGraphqlResponse{status_code:200,body:json!({"data":{"r0":repo,"rateLimit":{"cost":2,"remaining":4000,"limit":5000,"resetAt":"2026-12-15T16:00:00Z"}}}).to_string()})
+        }
+    }
+
+    let mut h = Harness::new()?;
+    let rule = h
+        .policies
+        .planning
+        .repositories
+        .values()
+        .next()
+        .ok_or("rule")?
+        .clone();
+    h.policies
+        .planning
+        .repositories
+        .insert(RepositoryId::parse("acme-corp/docs")?, rule);
+    let incomplete = Cell::new(false);
+    let source = GithubAdapterSource::new(
+        DigestConfig::new(vec![
+            GithubRepo::parse("acme-corp/service")?,
+            GithubRepo::parse("acme-corp/docs")?,
+        ])?,
+        Repositories {
+            incomplete: &incomplete,
+            snapshot: Source::new()
+                .body
+                .into_inner()
+                .pointer("/data/r0")
+                .ok_or("fixture")?
+                .clone(),
+        },
+    );
+    let dispatcher = Dispatcher {
+        store: &h.store,
+        calls: Cell::new(0),
+        outcome: Some(WakeupOutcome::Sent),
+    };
+    assert_eq!(h.pass(0, &source, &dispatcher)?.pending_decisions.len(), 2);
+    incomplete.set(true);
+    let report = h.pass(2, &source, &dispatcher)?;
+    assert_eq!(report.sent_decisions.len(), 1);
+    assert_eq!(report.pending_decisions.len(), 1);
+    assert!(report.obsoleted_decisions.is_empty());
+    let state = h.store.load_state()?.ok_or("state")?;
+    assert_eq!(
+        state
+            .adapter(AdapterId::Github)
+            .ok_or("adapter")?
+            .tickets()
+            .len(),
+        2
+    );
+    assert!(
+        state
+            .planning()
+            .reservations
+            .contains_key("acme-corp/docs#1")
+    );
+    assert!(h.pass(14, &source, &dispatcher)?.sent_decisions.is_empty());
+    assert_eq!(dispatcher.calls.get(), 1);
+    Ok(())
+}

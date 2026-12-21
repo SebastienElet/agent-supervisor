@@ -1,3 +1,5 @@
+pub(super) use issues::parse_issue_nodes;
+pub(super) use pull_request::parse_pr_nodes;
 mod errors;
 use errors::classify_errors;
 mod pull_request;
@@ -36,6 +38,8 @@ struct GraphqlEnvelope {
 
 #[derive(Deserialize)]
 struct GraphqlErrorEntry {
+    #[serde(rename = "type")]
+    kind: Option<String>,
     message: String,
     #[serde(default)]
     path: Option<Vec<PathSegment>>,
@@ -179,7 +183,6 @@ struct RawCommitsConnection {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawIssue {
-    id: String,
     number: u64,
     title: String,
     state: String,
@@ -189,13 +192,13 @@ struct RawIssue {
 }
 
 #[derive(Default)]
-struct TaintIndex {
-    unlocalized: Vec<String>,
-    whole_repo: BTreeMap<usize, Vec<String>>,
-    repo_prs: BTreeMap<usize, Vec<String>>,
-    pr_nodes: BTreeMap<(usize, usize), Vec<String>>,
-    repo_issues: BTreeMap<usize, Vec<String>>,
-    issue_nodes: BTreeMap<(usize, usize), Vec<String>>,
+pub(super) struct TaintIndex {
+    pub unlocalized: Vec<String>,
+    pub whole_repo: BTreeMap<usize, Vec<String>>,
+    pub repo_prs: BTreeMap<usize, Vec<String>>,
+    pub pr_nodes: BTreeMap<(usize, usize), Vec<(&'static str, String)>>,
+    pub repo_issues: BTreeMap<usize, Vec<String>>,
+    pub issue_nodes: BTreeMap<(usize, usize), Vec<String>>,
 }
 
 struct EntityFailure {
@@ -222,6 +225,21 @@ pub fn parse_graphql_response(
             reason: "at least one GitHub repository is required",
         });
     }
+    let page = decode(repos, response)?;
+    normalize(repos, page, collected_at)
+}
+
+pub(super) struct Response {
+    pub data: Map<String, Value>,
+    pub taint: TaintIndex,
+    pub api_consumption: ApiConsumption,
+    pub rate_limited: bool,
+}
+
+pub(super) fn decode(
+    repos: &[GithubRepo],
+    response: &RawGraphqlResponse,
+) -> Result<Response, DigestError> {
     if response.status_code != 200 {
         return Err(DigestError::HttpStatus {
             status: response.status_code,
@@ -246,8 +264,32 @@ pub fn parse_graphql_response(
     };
 
     let api_consumption = parse_rate_limit(&data)?;
-    let taint = classify_errors(repos, &envelope.errors);
+    let rate_limited = envelope.errors.iter().any(|entry| {
+        entry.kind.as_deref() == Some("RATE_LIMITED")
+            || entry
+                .message
+                .to_ascii_lowercase()
+                .contains("secondary rate limit")
+    });
+    Ok(Response {
+        data,
+        taint: classify_errors(repos, &envelope.errors),
+        api_consumption,
+        rate_limited,
+    })
+}
 
+fn normalize(
+    repos: &[GithubRepo],
+    page: Response,
+    collected_at: Timestamp,
+) -> Result<AdapterResult, DigestError> {
+    let Response {
+        data,
+        taint,
+        api_consumption,
+        ..
+    } = page;
     if !taint.unlocalized.is_empty() {
         let partial_errors = taint
             .unlocalized

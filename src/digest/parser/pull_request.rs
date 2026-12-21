@@ -20,8 +20,7 @@ pub(super) fn parse_repo_pull_requests(
     if let Some(messages) = taint.repo_prs.get(&repo_idx) {
         for message in messages {
             partial_errors.push(make_partial_error(
-                PartialErrorScope::Repository {
-                    forge: Forge::Github,
+                PartialErrorScope::GithubPullRequests {
                     repository: repository.clone(),
                 },
                 GRAPHQL_PARTIAL_CODE,
@@ -35,6 +34,17 @@ pub(super) fn parse_repo_pull_requests(
         return Ok(());
     };
 
+    parse_pr_nodes(repo_idx, repository, nodes, taint, out, partial_errors)
+}
+
+pub(in crate::digest) fn parse_pr_nodes(
+    repo_idx: usize,
+    repository: &RepositoryId,
+    nodes: Vec<Value>,
+    taint: &TaintIndex,
+    out: &mut Vec<PullRequest>,
+    partial_errors: &mut Vec<PartialError>,
+) -> Result<(), DigestError> {
     for (node_idx, node_val) in nodes.into_iter().enumerate() {
         let maybe_number = extract_pr_number(&node_val);
 
@@ -46,12 +56,8 @@ pub(super) fn parse_repo_pull_requests(
                     number,
                 }
             });
-            for message in messages {
-                partial_errors.push(make_partial_error(
-                    scope.clone(),
-                    GRAPHQL_PARTIAL_CODE,
-                    message,
-                )?);
+            for (code, message) in messages {
+                partial_errors.push(make_partial_error(scope.clone(), code, message)?);
             }
             continue;
         }
@@ -88,8 +94,7 @@ fn extract_pr_connection_nodes(
     repo_obj: &Map<String, Value>,
     partial_errors: &mut Vec<PartialError>,
 ) -> Result<Option<Vec<Value>>, DigestError> {
-    let repo_scope = || PartialErrorScope::Repository {
-        forge: Forge::Github,
+    let repo_scope = || PartialErrorScope::GithubPullRequests {
         repository: repository.clone(),
     };
     let Some(pr_conn_val) = repo_obj.get("pullRequests").filter(|v| !v.is_null()) else {
@@ -113,11 +118,11 @@ fn extract_pr_connection_nodes(
         }
     };
 
-    if pr_conn.page_info.as_ref().is_some_and(|p| p.has_next_page) {
+    if pr_conn.page_info.as_ref().is_none_or(|p| p.has_next_page) {
         partial_errors.push(make_partial_error(
             repo_scope(),
             GRAPHQL_TRUNCATED_CODE,
-            "pullRequests connection truncated (`hasNextPage = true`)",
+            "pullRequests connection incomplete (missing or nonterminal pageInfo)",
         )?);
         return Ok(None);
     }

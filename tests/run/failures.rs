@@ -227,7 +227,7 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
             "--repo",
             "acme/service",
             "--repo",
-            "acme/web",
+            "acme/docs",
             "--state-dir",
         ])
         .arg(&state_root)
@@ -237,13 +237,14 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
         .output()?;
     assert!(pass1_out.status.success());
     let report1: RunReport = serde_json::from_slice(&pass1_out.stdout)?;
+    assert!(report1.partial_errors.is_empty());
     assert_eq!(report1.mode, RunMode::DryRun);
     assert_eq!(report1.status, RunStatus::BaselineInitialized);
     assert_eq!(report1.route.as_ref().map(|r| r.agent), Some(Agent::Codex));
     assert!(state_root.join("dry-run").join("state.json").exists());
     assert!(!state_root.join("state.json").exists());
 
-    let mut modified_gh: serde_json::Value = serde_json::from_str(GITHUB_COMPLETE_FIXTURE)?;
+    let mut modified_gh: serde_json::Value = serde_json::from_slice(&fs::read(&gh_fixture_file)?)?;
     let comments = modified_gh
         .pointer_mut("/data/r0/pullRequests/nodes/0/comments/nodes")
         .and_then(serde_json::Value::as_array_mut)
@@ -264,7 +265,7 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
             "--repo",
             "acme/service",
             "--repo",
-            "acme/web",
+            "acme/docs",
             "--state-dir",
         ])
         .arg(&state_root)
@@ -286,7 +287,7 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
             "--repo",
             "acme/service",
             "--repo",
-            "acme/web",
+            "acme/docs",
             "--state-dir",
         ])
         .arg(&state_root)
@@ -308,6 +309,11 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
         assert_eq!(line.trim(), "api snapshot");
     }
 
+    Ok(())
+}
+
+#[test]
+fn cli_rejects_a_zero_timeout() -> Result<(), Box<dyn Error>> {
     let bad_timeout = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args([
             "run",
@@ -336,7 +342,15 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf, String)
     let herdr_fixture_file = root.join("herdr_snapshot.json");
 
     fs::write(&herdr_fixture_file, HERDR_EMPTY_FIXTURE)?;
-    fs::write(&gh_fixture_file, GITHUB_COMPLETE_FIXTURE)?;
+    fs::write(
+        &gh_fixture_file,
+        github::response(GITHUB_COMPLETE_FIXTURE, "service")?.body,
+    )?;
+    let docs = root.join("gh_docs.json");
+    fs::write(
+        &docs,
+        github::response(GITHUB_COMPLETE_FIXTURE, "docs")?.body,
+    )?;
     fs::write(&codex_usage_file, CODEX_USAGE_OK)?;
     fs::write(&codex_guard_file, CODEX_GUARD_OK)?;
 
@@ -351,7 +365,8 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf, String)
     write_executable(
         &bin_dir.join("gh"),
         &format!(
-            "#!/bin/sh\ncat > /dev/null\nprintf 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n'\ncat '{}'\n",
+            "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n'\nif grep -q docs; then cat '{}'; else cat '{}'; fi\n",
+            docs.display(),
             gh_fixture_file.display()
         ),
     )?;

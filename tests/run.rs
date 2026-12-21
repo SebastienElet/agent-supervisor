@@ -461,6 +461,8 @@ fn run_with_result(
     )?)
 }
 
+#[path = "support/github.rs"]
+mod github;
 mod support;
 
 use support::write_executable;

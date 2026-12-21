@@ -54,7 +54,7 @@ fn reconcile_drops_closed_prs_on_clean_pass_and_isolates_issues_only_partial_err
     )?;
 
     assert!(current.partial_errors().iter().any(|e| {
-        e.scope() == &PartialErrorScope::Adapter
+        matches!(e.scope(), PartialErrorScope::GithubIssues {repository} if repository.as_str()=="acme/service")
             && e.code().map(agent_supervisor::state::ErrorCode::as_str)
                 == Some(GRAPHQL_ISSUES_PARTIAL_CODE)
     }));
@@ -66,8 +66,8 @@ fn reconcile_drops_closed_prs_on_clean_pass_and_isolates_issues_only_partial_err
     );
     assert_eq!(
         reconciled.snapshot.tickets.len(),
-        3,
-        "previous tickets must be preserved when issues errored"
+        2,
+        "previous tickets for the affected repository must be preserved when issues errored"
     );
     assert!(reconciled.new_events.is_empty());
 
@@ -198,7 +198,7 @@ fn github_collects_open_issues_beyond_the_first_page() -> Result<(), Box<dyn Err
             .requests
             .borrow()
             .get(1)
-            .and_then(|request| request.variables.get("issuesCursor0")),
+            .and_then(|request| request.variables.get("cursor")),
         Some(&serde_json::json!("next-page"))
     );
     Ok(())
