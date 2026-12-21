@@ -1,0 +1,182 @@
+use agent_supervisor::{
+    config::{Forge, Permission, WorkflowConfig},
+    forge::{CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target},
+    state::CommitSha,
+};
+use std::{
+    cell::{Cell, RefCell},
+    error::Error,
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+pub type TestResult = std::result::Result<(), Box<dyn Error>>;
+pub const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+pub struct Harness(pub PathBuf);
+impl Harness {
+    pub fn new() -> std::result::Result<Self, Box<dyn Error>> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "forge-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("sources.json"),
+            r#"{"contexts":{"work":{"github":{"repos":["acme-corp/service"],"bots":["1001","1002","work-bot"]},"bitbucket":{"repos":["acme-corp/service"],"bots":["{11111111-1111-1111-1111-111111111111}"]}},"personal":{"github":{"repos":["acme-corp/service"],"bots":["1001"]}}}}"#,
+        )?;
+        fs::write(
+            root.join("review.md"),
+            "Review {{pr.head}} in {{repo}}: {{pr.description}}",
+        )?;
+        fs::write(
+            root.join("fix.md"),
+            "Fix {{pr.head}} in {{repo}}: {{steps.pr-fix.review.result}}",
+        )?;
+        Ok(Self(root))
+    }
+    pub fn config(
+        &self,
+        context: &str,
+        selector: &str,
+        bot: &str,
+        permissions: &[&str],
+        opt_in: bool,
+    ) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
+        let grants = permissions
+            .iter()
+            .map(|p| format!("\"{p}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let opt_in = if opt_in {
+            "[rules.config.pr_fix]\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
+        } else {
+            ""
+        };
+        fs::write(
+            self.0.join("workflows.toml"),
+            format!(
+                r#"
+version = 1
+[workflows.pr-fix.steps.review]
+on = ["review_requested"]
+priority = 100
+action = "agent"
+prompt = "review.md"
+variables = ["repo", "pr.head", "pr.description"]
+[workflows.pr-fix.steps.fix]
+on = ["changes_requested"]
+priority = 90
+action = "agent"
+prompt = "fix.md"
+variables = ["repo", "pr.head", "steps.pr-fix.review.result"]
+[[rules]]
+context = "{context}"
+forge = "github"
+repo = "{selector}"
+bot = "{bot}"
+[rules.config]
+permissions = [{grants}]
+workflows = ["pr-fix"]
+{opt_in}
+"#
+            ),
+        )?;
+        Ok(WorkflowConfig::load(&self.0)?)
+    }
+}
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn target() -> Target {
+    Target {
+        context: "work".into(),
+        forge: Forge::Github,
+        repository: "acme-corp/service".into(),
+        number: 7,
+        bot: "1001".into(),
+    }
+}
+pub fn snapshot() -> std::result::Result<Snapshot, Box<dyn Error>> {
+    Ok(Snapshot {
+        head: CommitSha::parse(SHA)?,
+        bot: "1001".into(),
+        requested_reviewers: vec!["2001".into()],
+        open: true,
+        ci_green: true,
+        protections_satisfied: true,
+        additional_approver: false,
+        can_publish: true,
+        can_approve: true,
+        can_merge: true,
+        title: "Improve service".into(),
+        description: "Neutral task data".into(),
+        branch: "service-fix".into(),
+    })
+}
+
+pub struct ForgeStub {
+    pub current: RefCell<Snapshot>,
+    pub writes: RefCell<Vec<(Permission, Evaluation)>>,
+    pub reads: Cell<usize>,
+    pub change_at: Cell<Option<usize>>,
+    pub fail_write: Cell<bool>,
+    pub fail_read: Cell<bool>,
+}
+impl ForgeStub {
+    pub fn new() -> std::result::Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            current: RefCell::new(snapshot()?),
+            writes: RefCell::new(vec![]),
+            reads: Cell::new(0),
+            change_at: Cell::new(None),
+            fail_write: Cell::new(false),
+            fail_read: Cell::new(false),
+        })
+    }
+}
+impl ForgePort for ForgeStub {
+    fn snapshot(&self, _: &Target) -> Result<Snapshot> {
+        self.reads.set(self.reads.get() + 1);
+        if self.fail_read.get() {
+            return Err("unavailable evidence".into());
+        }
+        if self.change_at.get() == Some(self.reads.get()) {
+            self.current.borrow_mut().head = CommitSha::parse(NEXT).map_err(|e| e.to_string())?;
+        }
+        Ok(self.current.borrow().clone())
+    }
+    fn write(&self, _: &Target, permission: Permission, verdict: &Evaluation) -> Result<()> {
+        self.writes.borrow_mut().push((permission, verdict.clone()));
+        if self.fail_write.get() {
+            Err("permission denied or uncertain write".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AgentStub {
+    pub calls: Cell<usize>,
+    pub needs_fix: Cell<bool>,
+}
+impl CodingAgent for AgentStub {
+    fn evaluate(&self, _: &WorkflowConfig, _: &Target, snapshot: &Snapshot) -> Result<Evaluation> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(Evaluation {
+            head: snapshot.head.clone(),
+            needs_fix: self.needs_fix.get(),
+            changes: "Reviewed service".into(),
+            tests: "cargo test passed".into(),
+            caveats: "None".into(),
+        })
+    }
+}

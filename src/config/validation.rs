@@ -104,6 +104,23 @@ fn validate_settings(
     settings: &Settings,
     exact_bot: bool,
 ) -> Result<(), ConfigError> {
+    if let Some(settings) = &settings.pr_fix {
+        if !exact_bot {
+            return fail("pr-fix requires an exact repository and bot opt-in");
+        }
+        if settings.reviewer.trim().is_empty()
+            || !settings.checkout.is_absolute()
+            || !settings.agent_home.is_absolute()
+            || settings
+                .tests
+                .first()
+                .is_none_or(|command| command.trim().is_empty())
+        {
+            return fail(
+                "pr-fix requires a reviewer ID, absolute checkout and agent_home, and a test command",
+            );
+        }
+    }
     if let Some(permissions) = &settings.permissions {
         unique(permissions, "permission")?;
         if !permissions.is_empty() && !exact_bot {
@@ -129,6 +146,7 @@ fn validate_settings(
         caps: config.document.global.caps,
         workflows: config.document.workflows.clone(),
         permissions: Vec::new(),
+        pr_fix: None,
     };
     apply(&mut resolved, &mut Vec::new(), settings)?;
     validate_resolved(config, &resolved)

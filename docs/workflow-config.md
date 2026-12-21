@@ -160,8 +160,8 @@ the global cap; exceeding it is an error. Omitted global caps use `3`, `6`, `1`,
 The sensitive permissions `publish`, `approve` and `merge` are separate grants,
 defaulting to none. They require both an exact repository selector and an exact
 declared bot selector. Generic grants and globally prohibited grants are rejected.
-Resolution returns configuration only; executing forge actions will additionally
-require the revision, CI and branch-protection gates from the forge workflow.
+Resolution returns configuration only. The [pr-fix engine](pr-fix.md) enforces
+forge permissions with revision, CI and branch-protection gates at execution.
 
 ## Prompt variables
 

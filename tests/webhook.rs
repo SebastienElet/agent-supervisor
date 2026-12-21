@@ -1567,6 +1567,18 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, String), Box<dyn
     let state_root = root.join("state");
     fs::create_dir_all(&bin_dir)?;
 
+    let config_dir = state_root.join(".config/agent-supervisor");
+    fs::create_dir_all(&config_dir)?;
+    fs::write(
+        config_dir.join("sources.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "planning": {"repositories": {
+                "acme/service": {"policy": "trusted", "user": "work-bot"},
+                "acme/web": {"policy": "trusted", "user": "work-bot"}
+            }}
+        }))?,
+    )?;
+
     let gh_fixture_file = root.join("gh_body.json");
     let codex_usage_file = root.join("codex_usage.json");
     let codex_guard_file = root.join("codex_guard.json");

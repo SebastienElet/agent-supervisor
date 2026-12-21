@@ -183,6 +183,7 @@ pub struct Reservation {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanState {
+    pub pr_fixes: BTreeMap<String, crate::forge::Progress>,
     pub executions: BTreeMap<String, crate::run::dispatch::Execution>,
     pub ci_attempts: BTreeMap<String, u8>,
     pub ci_failures: BTreeSet<String>,
