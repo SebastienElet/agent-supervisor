@@ -111,3 +111,87 @@ fn stale_observations_are_degraded_and_invalid_inspection_is_read_only()
     assert_eq!(fs::read(h.store.paths().state_file())?, before);
     Ok(())
 }
+
+#[test]
+fn observe_queue_visibly_disables_all_mutating_keys() -> Result<(), Box<dyn Error>> {
+    let mut h = Harness::new()?;
+    for rule in h.policies.planning.repositories.values_mut() {
+        rule.policy = RepositoryPolicy::Observe;
+    }
+    h.pass(
+        0,
+        &Source::new(),
+        &agent_supervisor::run::DisabledWakeupDispatcher,
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "top",
+            "--snapshot",
+            "--view",
+            "queue",
+            "--at",
+            "2026-12-15T14:01:00Z",
+            "--state-dir",
+        ])
+        .arg(&h.root)
+        .env_clear()
+        .output()?;
+    assert!(output.status.success());
+    let frame = String::from_utf8(output.stdout)?;
+    assert!(frame.contains("DISABLED: observe"), "{frame}");
+    assert!(frame.contains("Enter join"));
+    assert!(frame.contains("? explain"));
+    Ok(())
+}
+
+#[test]
+fn one_off_pass_launches_only_the_selected_work_and_never_falls_back() -> Result<(), Box<dyn Error>>
+{
+    let mut h = Harness::new()?;
+    let source = Source::new();
+    {
+        let mut body = source.body.borrow_mut();
+        let issues = body
+            .pointer_mut("/data/r0/issues/nodes")
+            .and_then(Value::as_array_mut)
+            .ok_or("issues")?;
+        let mut second = issues.first().ok_or("first issue")?.clone();
+        second
+            .as_object_mut()
+            .ok_or("issue object")?
+            .insert("id".into(), json!("acme-issue-2"));
+        second
+            .as_object_mut()
+            .ok_or("issue object")?
+            .insert("number".into(), json!(2));
+        issues.push(second);
+    }
+    let dispatcher = Dispatcher {
+        store: &h.store,
+        calls: Cell::new(0),
+        outcome: Some(WakeupOutcome::Sent),
+    };
+    h.pass(0, &source, &agent_supervisor::run::DisabledWakeupDispatcher)?;
+    h.policies.planning.only_work = Some("acme-corp/service#2".into());
+    let report = h.pass(2, &source, &dispatcher)?;
+    assert_eq!(dispatcher.calls.get(), 1);
+    let state = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        state
+            .planning()
+            .reservations
+            .contains_key("acme-corp/service#2")
+    );
+    assert!(
+        !state
+            .planning()
+            .reservations
+            .contains_key("acme-corp/service#1")
+    );
+    assert_eq!(report.sent_decisions.len(), 1);
+    h.policies.planning.only_work = Some("acme-corp/service#999".into());
+    let report = h.pass(14, &source, &dispatcher)?;
+    assert!(report.sent_decisions.is_empty());
+    assert_eq!(dispatcher.calls.get(), 1);
+    Ok(())
+}

@@ -50,6 +50,12 @@ pub fn plan(
             candidate.repository = policy.linear_target(&candidate.work_id).cloned();
         }
     }
+    candidates.retain(|candidate| {
+        policy
+            .only_work
+            .as_ref()
+            .is_none_or(|work| work == &candidate.work_id)
+    });
     for candidate in &mut candidates {
         let trigger = match candidate.kind {
             CandidateKind::Issue | CandidateKind::LinearIssue => "ticket_ready",

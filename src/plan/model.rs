@@ -85,6 +85,8 @@ impl Default for CapacityCaps {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanPolicy {
+    #[serde(skip)]
+    pub only_work: Option<String>,
     pub repositories: BTreeMap<RepositoryId, RepositoryRule>,
     pub caps: CapacityCaps,
     pub step_scores: StepScores,

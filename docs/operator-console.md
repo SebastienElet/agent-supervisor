@@ -81,3 +81,52 @@ remain deferred through the existing degraded-scope handling.
 Bitbucket and Linear sources remain observable but do not produce wake-ups.
 `run --observation-only` also disables personal wake-ups. Use separate mode/state
 roots for personal and work installations; control files are local to that root.
+
+## Interactive queue actions
+
+Select work in the queue (`4`) or pipeline using `j`/`k`. Selection applies to
+that item; the priority picker consumes its next key without switching views.
+
+| Key | Action |
+| --- | --- |
+| `p` | Pause/resume the mode-scoped runner |
+| `P` | Choose `0`–`3` to write P0–P3 to the forge; another key cancels |
+| `n` | Start only the selected work item in one guarded pass |
+| `Enter` | Focus the item's known Herdr agent session |
+| `?` | Show the decision and winning configuration rules |
+| `a` | Open arbitration for triage or blocked work |
+| `i` / `r` / `f` | Keep ignore, relaunch and force-pass controls |
+
+`P` updates an existing GitHub native Priority field (issue field or project
+single-select) when present. Multiple native sources or missing/ambiguous options
+require arbitration in the forge first. Otherwise it replaces priority labels
+with the selected P0–P3 label, preserving other labels read from the forge. Create
+these labels in the repository before use. The label replacement is one API
+update; avoid concurrent label edits during that update. Linear items use native
+priority and require a unique managed target repository. Unsupported identities,
+incomplete metadata, API errors and unconfirmed writes show a diagnostic; mutations
+are never retried automatically. Priority stays in the forge, with no local
+priority override. Press `f` after a successful write to collect the new priority.
+
+`n` invokes `run --only-work WORK_ID` and requires direct workflow dispatch. It
+filters candidates before selection while retaining the complete workload. It
+never falls back to another item and keeps pause, assignment, dependencies,
+readiness, capacity, leases, quota, time window, debounce and hourly guards. This
+selection is transient and does not change the saved repository configuration.
+
+Arbitration shows the blocker and available actions. In the panel, `Enter` joins,
+`i` ignores and `r` requests a guarded relaunch of a retained decision. Resolve
+missing structured metadata or dependencies in the forge; resolve an ambiguous
+Linear target in `planning.linear_targets` in the source configuration, then
+refresh with `f`. Arbitration does not turn incomplete work into launchable work.
+Unknown repository identities remain read-only. `Esc` closes the panel;
+`PgUp`/`PgDn` scroll decision details and field-by-field workflow provenance.
+Saved planning rules and currently loaded workflow rules are labeled separately.
+
+Observe repositories visibly disable `p`, `P`, `n`, `i`, `r` and `f`. Execution
+checks reload source policy before accepting a mutation, including after a
+priority picker was opened. Missing or invalid policy also disables controls.
+Joining and explanation remain available. On an empty/global view, pause and
+force-pass require at least one explicitly managed repository; the runner still
+excludes observe repositories. Snapshot rendering remains read-only and uses
+saved policy without loading configuration.
