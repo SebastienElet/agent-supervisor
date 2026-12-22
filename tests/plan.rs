@@ -57,6 +57,7 @@ fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
 }
 const fn snapshot(candidates: Vec<Candidate>) -> PlanSnapshot {
     PlanSnapshot {
+        profile_routes: BTreeMap::new(),
         candidates,
         workload: vec![],
         quota_used_percent: Some(20.0),

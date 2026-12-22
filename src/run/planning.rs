@@ -20,6 +20,21 @@ pub(super) fn quota(route: &RouteDecision) -> Option<f64> {
         .evaluations
         .iter()
         .find(|evaluation| evaluation.agent == route.agent)?;
+    evaluation_quota(evaluation)
+}
+
+pub(super) fn profile_quota(
+    route: &RouteDecision,
+    profile: &crate::config::ResolvedProfile,
+) -> Option<f64> {
+    let evaluation = route
+        .evaluations
+        .iter()
+        .find(|evaluation| evaluation.provider.as_str() == profile.definition.provider_pool)?;
+    evaluation_quota(evaluation)
+}
+
+fn evaluation_quota(evaluation: &crate::route::CandidateEvaluation) -> Option<f64> {
     if evaluation.windows.is_empty() {
         return None;
     }
@@ -115,6 +130,7 @@ pub(super) fn snapshot(
         candidates,
         workload: live_workload(state, herdr, refreshed),
         quota_used_percent: quota(route),
+        profile_routes: BTreeMap::new(),
     }
 }
 
@@ -202,12 +218,32 @@ pub(super) fn evaluate(
                 .insert(format!("issue:{}", candidate.work_id));
         }
     }
-    plan(
-        &snapshot(state, herdr, route, refreshed),
-        policy,
-        &planning,
-        now,
-    )
+    let mut snapshot = snapshot(state, herdr, route, refreshed);
+    for candidate in &snapshot.candidates {
+        let Some(resolution) = candidate
+            .repository
+            .as_ref()
+            .and_then(|repo| policy.profile_workflows.get(repo))
+        else {
+            continue;
+        };
+        let decision = state
+            .decisions()
+            .iter()
+            .find(|decision| decision.id().as_str() == candidate.id);
+        if let Some(profile) =
+            super::dispatch::profile_for_candidate(resolution, candidate, decision, state)
+        {
+            snapshot.profile_routes.insert(
+                candidate.id.clone(),
+                crate::plan::ProfileRoute {
+                    quota_used_percent: profile_quota(route, &profile),
+                    profile,
+                },
+            );
+        }
+    }
+    plan(&snapshot, policy, &planning, now)
 }
 
 pub(super) fn discard_ineligible_pending(

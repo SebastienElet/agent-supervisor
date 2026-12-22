@@ -147,7 +147,7 @@ pub(super) fn candidate_reason(
     if candidate.kind == CandidateKind::Cleanup {
         return Reason::Selected;
     }
-    if let Some(reason) = guard_reason(snapshot, gate) {
+    if let Some(reason) = guard_reason(candidate, snapshot, gate) {
         return reason;
     }
     if capacity.manual_overflow {
@@ -195,8 +195,18 @@ fn capacity_reason(
     Reason::Selected
 }
 
-fn guard_reason(snapshot: &PlanSnapshot, gate: &WakeupGate) -> Option<Reason> {
-    match snapshot.quota_used_percent {
+fn guard_reason(
+    candidate: &Candidate,
+    snapshot: &PlanSnapshot,
+    gate: &WakeupGate,
+) -> Option<Reason> {
+    let quota = snapshot
+        .profile_routes
+        .get(&candidate.id)
+        .map_or(snapshot.quota_used_percent, |route| {
+            route.quota_used_percent
+        });
+    match quota {
         Some(used) if used.is_finite() && (0.0..85.0).contains(&used) => {}
         Some(used) if used.is_finite() && (85.0..=100.0).contains(&used) => {
             return Some(Reason::QuotaExceeded);

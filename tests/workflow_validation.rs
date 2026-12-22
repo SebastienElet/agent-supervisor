@@ -231,3 +231,46 @@ fn unrelated_bounds_do_not_hide_self_or_disconnected_cycles() -> Result<(), Box<
     harness.rejects("unbounded cycle")?;
     Ok(())
 }
+
+#[test]
+fn rejects_unknown_profiles_and_unsupported_combinations() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let base = BASE.replace(
+        "[workflows.ticket.steps.start]",
+        "[workflows.ticket.steps.start]\nprofile = \"worker\"",
+    );
+    harness.write(&base)?;
+    harness.rejects("unknown profile")?;
+    for (definition, diagnostic) in [
+        (
+            "harness = \"codex\"\nmodel = \"gpt-5\"\nprovider_pool = \"cursor\"",
+            "unsupported harness/provider pool",
+        ),
+        (
+            "harness = \"claude\"\nmodel = \"--dangerously-skip-permissions\"\nprovider_pool = \"local\"",
+            "invalid model",
+        ),
+        (
+            "harness = \"codex\"\nmodel = \"gpt-5\"\nprovider_pool = \"codex\"\nsettings = \"/tmp/settings.json\"",
+            "settings are supported only by Claude",
+        ),
+        (
+            "harness = \"claude\"\nmodel = \"qwen\"\nprovider_pool = \"local\"\nsettings = \"relative.json\"",
+            "settings path must be absolute",
+        ),
+        (
+            "harness = \"claude\"\nmodel = \"qwen\"\nprovider_pool = \"local\"\napi_key = \"secret\"",
+            "unknown field",
+        ),
+    ] {
+        harness.write(&format!("{base}\n[profiles.worker]\n{definition}\n"))?;
+        harness.rejects(diagnostic)?;
+    }
+    let base = BASE.replace(
+        "[workflows.ticket.steps.wait_ci]",
+        "[workflows.ticket.steps.wait_ci]\nprofile = \"worker\"",
+    );
+    harness.write(&format!("{base}\n[profiles.worker]\nharness = \"claude\"\nmodel = \"qwen\"\nprovider_pool = \"local\"\n"))?;
+    harness.rejects("profiles require an agent action")?;
+    Ok(())
+}

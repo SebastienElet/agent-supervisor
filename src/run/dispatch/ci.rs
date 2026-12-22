@@ -63,19 +63,21 @@ pub(super) fn pull_request<'a>(
     batch: &WakeupBatch,
     state: &'a MachineState,
 ) -> Option<&'a PullRequest> {
-    let key = batch
-        .decisions
-        .first()?
-        .event_ids()
-        .iter()
-        .find_map(|event| match event {
-            EventId::CiRun { pr, .. }
-            | EventId::PullRequestHead { pr, .. }
-            | EventId::Review { pr, .. }
-            | EventId::Comment { pr, .. }
-            | EventId::Task { pr, .. } => Some(pr),
-            EventId::Ticket { .. } | EventId::TicketComment { .. } | EventId::Herdr { .. } => None,
-        })?;
+    decision_pull_request(batch.decisions.first()?, state)
+}
+
+pub(super) fn decision_pull_request<'a>(
+    decision: &crate::store::DecisionRecord,
+    state: &'a MachineState,
+) -> Option<&'a PullRequest> {
+    let key = decision.event_ids().iter().find_map(|event| match event {
+        EventId::CiRun { pr, .. }
+        | EventId::PullRequestHead { pr, .. }
+        | EventId::Review { pr, .. }
+        | EventId::Comment { pr, .. }
+        | EventId::Task { pr, .. } => Some(pr),
+        EventId::Ticket { .. } | EventId::TicketComment { .. } | EventId::Herdr { .. } => None,
+    })?;
     state
         .adapters()
         .values()

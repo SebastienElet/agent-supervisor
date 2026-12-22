@@ -59,6 +59,7 @@ fn obsolete_pr_alerts_release_repository_and_pass_capacity_immediately()
             state.planning_mut().executions.insert(
                 work.clone(),
                 agent_supervisor::run::dispatch::Execution {
+                    profile: None,
                     decision_id: id.to_string(),
                     workflow: "pull_request".into(),
                     step: "review".into(),

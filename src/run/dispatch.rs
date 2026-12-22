@@ -8,6 +8,7 @@ pub(super) use notifications::{is_notification, notify};
 mod recovery;
 pub(in crate::run) use recovery::prune_bindings;
 mod workflow;
+pub(super) use workflow::profile_for_candidate;
 
 pub use ci::{FailureClass, classify_failure};
 pub use command::{DispatchCommand, SystemDispatchCommand};
@@ -33,6 +34,29 @@ fn error(message: impl Into<String>) -> RunError {
     }
 }
 
+fn verify_session_profile(
+    state: &MachineState,
+    candidate: &Candidate,
+    existing: Option<&Session>,
+    profile: Option<&crate::config::ResolvedProfile>,
+) -> Result<(), RunError> {
+    let Some(session) = existing.filter(|session| session.agent.is_some()) else {
+        return Ok(());
+    };
+    let previous = state.planning().executions.get(&candidate.work_id);
+    let original = previous.filter(|execution| execution.terminal_id == session.terminal_id);
+    if (profile.is_some()
+        || previous.is_some_and(|execution| execution.profile.is_some())
+        || state.planning().profiled_work.contains(&candidate.work_id))
+        && original.is_none_or(|execution| execution.profile.as_ref() != profile)
+    {
+        return Err(error(
+            "existing session profile is incompatible or unverified; human review required",
+        ));
+    }
+    Ok(())
+}
+
 impl<C: DispatchCommand> WorkflowDispatcher<C> {
     fn launch(
         &self,
@@ -40,6 +64,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         state: &mut MachineState,
         batch: &WakeupBatch,
         candidate: &Candidate,
+        planned: Option<&crate::config::ResolvedProfile>,
     ) -> Result<WakeupOutcome, RunError> {
         let repo = candidate
             .repository
@@ -62,7 +87,14 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         } else {
             None
         };
-        let launch = workflow::resolve(&self.config, &self.commands, batch, candidate, state)?;
+        let launch = workflow::resolve(
+            &self.config,
+            &self.commands,
+            batch,
+            candidate,
+            state,
+            planned,
+        )?;
         if launch.definition.action != Some(Action::Agent) {
             if launch.definition.action == Some(Action::Human) {
                 recovery::alert(
@@ -91,9 +123,16 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         }) {
             return Ok(WakeupOutcome::Skipped);
         }
-        let base = ci::pull_request(batch, state).map(|pr| pr.head_sha().as_str());
-        let session =
-            self.prepare_session(candidate, batch, &launch.branch, existing, cwd, base)?;
+        verify_session_profile(state, candidate, existing.as_ref(), launch.profile.as_ref())?;
+        if launch.profile.is_some()
+            && state
+                .planning_mut()
+                .profiled_work
+                .insert(candidate.work_id.clone())
+        {
+            lock.save_state(state).map_err(RunError::Store)?;
+        }
+        let session = self.prepare_session(candidate, batch, &launch, existing, cwd, state)?;
         ci::verify_head(&self.commands, batch, state)?;
         if state
             .planning()
@@ -109,6 +148,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             return Ok(WakeupOutcome::Skipped);
         }
         let execution = Execution {
+            profile: launch.profile.clone(),
             decision_id: candidate.id.clone(),
             workflow: launch.workflow,
             step: launch.step,
@@ -123,6 +163,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             .planning_mut()
             .executions
             .insert(candidate.work_id.clone(), execution);
+
         self.submit(lock, state, candidate, &session, &launch.prompt, ci)
     }
 
@@ -130,33 +171,39 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         &self,
         candidate: &Candidate,
         batch: &WakeupBatch,
-        branch: &str,
+        launch: &workflow::Launch,
         existing: Option<Session>,
         cwd: &std::path::Path,
-        base: Option<&str>,
+        state: &MachineState,
     ) -> Result<Session, RunError> {
         if let Some(session) = existing {
-            return self.start_agent(candidate, batch, &session);
+            return self.start_agent(candidate, batch, &session, launch.profile.as_ref());
         }
-        let open = herdr::worktree_exists(&self.commands, cwd, branch)?;
+        let open = herdr::worktree_exists(&self.commands, cwd, &launch.branch)?;
         let mut operation = args(&[
             "worktree",
             if open { "open" } else { "create" },
             "--cwd",
             &cwd.to_string_lossy(),
             "--branch",
-            branch,
+            &launch.branch,
             "--label",
             herdr::workspace_label(&candidate.work_id),
             "--no-focus",
         ]);
-        if let Some(base) = base.filter(|_| !open) {
+        if let Some(base) = ci::pull_request(batch, state)
+            .map(|pr| pr.head_sha().as_str())
+            .filter(|_| !open)
+        {
             operation.extend(args(&["--base", base]));
         }
         let prepared = self.commands.run("herdr", &operation)?;
         let workspace = herdr::prepared_workspace(&prepared, open)?;
-        let session = herdr::prepared_session(&self.commands, &prepared, candidate, branch)
-            .and_then(|session| self.start_agent(candidate, batch, &session));
+        let session = herdr::prepared_session(&self.commands, &prepared, candidate, &launch.branch)
+            .and_then(|session| {
+                verify_session_profile(state, candidate, Some(&session), launch.profile.as_ref())?;
+                self.start_agent(candidate, batch, &session, launch.profile.as_ref())
+            });
         if open {
             return session;
         }
@@ -175,12 +222,17 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         candidate: &Candidate,
         batch: &WakeupBatch,
         session: &Session,
+        profile: Option<&crate::config::ResolvedProfile>,
     ) -> Result<Session, RunError> {
-        let kind = match batch.route.agent {
-            crate::route::Agent::Codex => "codex",
-            crate::route::Agent::Agy => "agy",
-            crate::route::Agent::Grok => "cursor",
-            crate::route::Agent::None => return Err(error("no eligible agent")),
+        let kind = if let Some(profile) = profile {
+            profile.definition.harness.as_str()
+        } else {
+            match batch.route.agent {
+                crate::route::Agent::Codex => "codex",
+                crate::route::Agent::Agy => "agy",
+                crate::route::Agent::Grok => "cursor",
+                crate::route::Agent::None => return Err(error("no eligible agent")),
+            }
         };
         if session.agent.as_deref().is_some_and(|agent| agent != kind) {
             return Err(error(
@@ -188,23 +240,30 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             ));
         }
         if session.agent.is_none() {
-            self.commands.run(
-                "herdr",
-                &args(&[
-                    "agent",
-                    "start",
-                    &herdr::agent_name(&candidate.id),
-                    "--kind",
-                    kind,
-                    "--pane",
-                    &session.pane_id,
-                    "--timeout",
-                    "10000",
-                ]),
-            )?;
+            let mut arguments = args(&[
+                "agent",
+                "start",
+                &herdr::agent_name(&candidate.id),
+                "--kind",
+                kind,
+                "--pane",
+                &session.pane_id,
+                "--timeout",
+                "10000",
+            ]);
+            if let Some(profile) = profile {
+                arguments.extend(args(&["--", "--model", &profile.definition.model]));
+                if let Some(settings) = &profile.definition.settings {
+                    arguments.extend(args(&["--settings", &settings.to_string_lossy()]));
+                }
+            }
+            self.commands.run("herdr", &arguments)?;
         }
         let session = herdr::session(&herdr::snapshot(&self.commands)?, &session.terminal_id)
             .ok_or_else(|| error("agent start has no observable session"))?;
+        if profile.is_some() && session.agent.as_deref() != Some(kind) {
+            return Err(error("profile harness start could not be verified"));
+        }
         if !matches!(session.status.as_str(), "idle" | "done") {
             return Err(error("session is not ready for a controlled prompt"));
         }
@@ -378,10 +437,30 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         {
             return Ok((WakeupOutcome::Skipped, None));
         }
-        if super::planning::quota(&batch.route).is_none_or(|usage| !(0.0..85.0).contains(&usage)) {
+        let planned = candidate
+            .repository
+            .as_ref()
+            .and_then(|repo| policy.profile_workflows.get(repo))
+            .and_then(|resolution| {
+                profile_for_candidate(resolution, candidate, batch.decisions.first(), state)
+            });
+        if let Some(execution) = state
+            .planning()
+            .executions
+            .get(&candidate.work_id)
+            .filter(|execution| execution.decision_id == candidate.id)
+            && execution.profile.as_ref() != planned.as_ref()
+        {
+            return Err(error("reserved profile changed; human review required"));
+        }
+        let quota = planned.as_ref().map_or_else(
+            || super::planning::quota(&batch.route),
+            |profile| super::planning::profile_quota(&batch.route, profile),
+        );
+        if quota.is_none_or(|usage| !(0.0..85.0).contains(&usage)) {
             return Ok((WakeupOutcome::Skipped, None));
         }
-        self.launch(lock, state, batch, candidate)
+        self.launch(lock, state, batch, candidate, planned.as_ref())
             .map(|outcome| (outcome, None))
     }
 }

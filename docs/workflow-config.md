@@ -230,3 +230,51 @@ capabilities. Rendering returns prompt content only, never permissions, and
 cannot modify the permission configuration. Forge authorization remains a
 separate check against the resolved exact repository/bot grants and global
 prohibitions. Markdown display fences do not replace that authorization check.
+
+## Optional execution profiles
+
+Declare named profiles in the trusted TOML catalog and select one on an agent
+step or in a step override. The following two Claude Code profiles share a
+provider pool. `settings` is an optional absolute path to an existing local
+Claude settings file outside analyzed worktrees. Claude receives the model and
+settings path through its native CLI arguments. Configure the provider endpoint
+and credentials in Claude's local configuration.
+
+```toml
+[profiles.qwen]
+harness = "claude"
+model = "qwen3-coder"
+provider_pool = "local"
+settings = "/opt/work-bot/claude-settings.json"
+
+[profiles.oss]
+harness = "claude"
+model = "gpt-oss-120b"
+provider_pool = "local"
+settings = "/opt/work-bot/claude-settings.json"
+
+[global.defaults.steps.ticket.start]
+profile = "qwen"
+```
+
+A repository or bot override can select `profile = "oss"`. Profile names,
+models, harnesses and pools are distinct. Model IDs are passed to the harness as
+configured. The available harnesses are `claude`, `codex`, `agy` and `cursor`.
+Codex requires the `codex` pool, Agy requires `antigravity`, and Cursor requires
+`cursor`. Claude supports an operator-configured backend. The pool must identify
+the actual quota source used by that backend. Settings files are supported only
+by Claude. Unknown profile references, invalid model identifiers, unsupported
+harness/pool combinations and profiles on wait or human steps fail validation.
+
+Profiles are opt-in. The existing route and launch arguments apply to steps
+without a profile. `explain --config-dir … --context … --repo …` shows the named
+profile definition and winning step rule. Run and tick dry runs show the selected
+profile, origin and planning decision. Profile definitions store identifiers and
+settings paths only. Keep credentials and endpoint configuration in local files
+or the harness environment.
+
+The existing quota guard recognizes pools `codex`, `antigravity` and `cursor`.
+A pool without a known measurement, such as `local` above, produces
+`QUOTA_UNKNOWN` and suspends the launch. A profile uses the quota of its own
+pool, including when a different legacy route is eligible. Shared capacity and
+provider outage handling are covered by #105.

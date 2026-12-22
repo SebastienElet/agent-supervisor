@@ -3,7 +3,7 @@ use super::{
     evaluate, obsolete_unjustified_decisions, personal, planning,
 };
 use crate::digest::is_rate_limit_skipped;
-use crate::route::{CodexbarRunner, route_with_runner};
+use crate::route::{CodexbarRunner, route_for_policy};
 use crate::state::{EventId, PartialError, Timestamp};
 use crate::store::{DecisionId, MachineState, RunMode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +21,7 @@ pub(super) fn collect_inputs(
     adapters: &[&dyn AdapterSource],
     codexbar: &dyn CodexbarRunner,
     blocked_config: BlockedConfig,
+    policy: &crate::plan::PlanPolicy,
 ) -> Result<PassInputs, RunError> {
     if let Some(prev) = &previous_state
         && now < *prev.updated_at()
@@ -68,7 +69,7 @@ pub(super) fn collect_inputs(
             )
         })
         .collect();
-    let route_decision = route_with_runner(codexbar);
+    let route_decision = route_for_policy(codexbar, policy);
 
     Ok(PassInputs {
         mode,

@@ -304,3 +304,80 @@ fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<
     }
     Ok(())
 }
+
+#[test]
+fn profiles_share_a_pool_and_follow_step_rule_precedence() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let base = BASE.replace(
+        "[workflows.ticket.steps.start]",
+        "[workflows.ticket.steps.start]\nprofile = \"qwen\"",
+    );
+    harness.write(&format!(
+        r#"{base}
+[profiles.qwen]
+harness = "claude"
+model = "qwen3-coder"
+provider_pool = "local"
+[profiles.oss]
+harness = "claude"
+model = "gpt-oss-120b"
+provider_pool = "local"
+[[rules]]
+context = "work"
+forge = "github"
+repo = "acme-corp/api"
+[rules.config.steps.ticket.start]
+profile = "oss"
+"#
+    ))?;
+    let config = harness.load()?;
+    for (repo, name, model, origin) in [
+        (
+            "acme-corp/api",
+            "oss",
+            "gpt-oss-120b",
+            "work / Github / acme-corp/api",
+        ),
+        ("acme-corp/web", "qwen", "qwen3-coder", "global.workflow"),
+    ] {
+        let resolved =
+            config.resolve_with_origins("work", Forge::Github, repo, Some("work-bot"))?;
+        let profile = resolved.profile("ticket", "start").ok_or("profile")?;
+        assert_eq!(profile.name, name);
+        assert_eq!(profile.origin, origin);
+        assert_eq!(profile.definition.model, model);
+        assert_eq!(profile.definition.provider_pool, "local");
+        assert_eq!(
+            profile.definition.harness,
+            agent_supervisor::config::Harness::Claude
+        );
+        assert!(resolved.resolved.permissions.is_empty());
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--json", "--config-dir"])
+        .arg(&harness.0)
+        .args([
+            "--context",
+            "work",
+            "--repo",
+            "acme-corp/api",
+            "--state-dir",
+        ])
+        .arg(harness.0.join("state"))
+        .output()?;
+    assert!(output.status.success());
+    let explained: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        explained.pointer("/resolution/fields/steps.ticket.start.profile/value"),
+        Some(&serde_json::json!("oss"))
+    );
+    assert_eq!(
+        explained.pointer("/resolution/fields/steps.ticket.start.profile/winner"),
+        Some(&serde_json::json!("work / Github / acme-corp/api"))
+    );
+    assert_eq!(
+        explained.pointer("/resolution/resolved/profiles/oss/model"),
+        Some(&serde_json::json!("gpt-oss-120b"))
+    );
+    Ok(())
+}

@@ -19,6 +19,7 @@ pub(super) fn evaluate(
         .and_then(|plan| plan.input.as_ref());
     let mut snapshot = input.map_or_else(
         || PlanSnapshot {
+            profile_routes: std::collections::BTreeMap::new(),
             candidates: Vec::new(),
             workload: Vec::new(),
             quota_used_percent: None,

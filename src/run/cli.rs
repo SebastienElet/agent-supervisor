@@ -381,7 +381,7 @@ fn format_human_summary(report: &RunReport) -> String {
         "run"
     };
     let herdr_agents = report.herdr.map_or(0, |counters| counters.agents);
-    format!(
+    let mut summary = format!(
         "{label} [{} {}]: events_detected={} decisions_needed={} (created={}, obsoleted={}, deferred={}) wakeups={} route={} herdr_agents={herdr_agents}",
         report.mode,
         report.status,
@@ -392,7 +392,22 @@ fn format_human_summary(report: &RunReport) -> String {
         report.counters.decisions_deferred,
         report.counters.wakeups,
         route_agent,
-    )
+    );
+    if let Some(plan) = &report.plan {
+        for item in &plan.items {
+            if let Some(profile) = &item.profile {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    summary,
+                    "\n{}: {} · {}",
+                    item.candidate.work_id,
+                    profile,
+                    item.reason.as_str()
+                );
+            }
+        }
+    }
+    summary
 }
 
 fn state_store(args: &RunArgs, mode: RunMode) -> Result<StateStore, RunError> {

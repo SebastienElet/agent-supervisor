@@ -145,6 +145,12 @@ fn creates_a_worktree_and_starts_each_supported_agent_only_after_searching() -> 
             .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
             .ok_or("start")?;
         assert!(start.1.windows(2).any(|args| args == ["--kind", expected]));
+        assert_eq!(start.1.len(), 9);
+        assert!(
+            start
+                .1
+                .ends_with(&["--timeout".to_owned(), "10000".to_owned()])
+        );
         assert!(
             calls
                 .iter()
@@ -402,3 +408,262 @@ mod reservation_tests;
 
 #[path = "dispatch_support/budget_tests.rs"]
 mod budget_tests;
+
+fn configure_profile(harness: &mut Harness, model: &str, pool: &str) -> TestResult {
+    let path = harness.root.join("workflows.toml");
+    let original = fs::read_to_string(&path)?;
+    let settings = harness.root.join("claude.json");
+    fs::write(
+        &settings,
+        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"fixture-secret"}}"#,
+    )?;
+    let body = original
+        .split("\n[profiles.worker]")
+        .next()
+        .ok_or("workflow")?
+        .replace("profile = \"worker\"\n", "")
+        .replace(
+            "[workflows.ticket.steps.start]",
+            "[workflows.ticket.steps.start]\nprofile = \"worker\"",
+        );
+    fs::write(
+        path,
+        format!(
+            "{body}\n[profiles.worker]\nharness = \"claude\"\nmodel = {model:?}\nprovider_pool = {pool:?}\nsettings = {:?}\n",
+            settings.to_string_lossy()
+        ),
+    )?;
+    harness.config()?.configure_policy(&mut harness.policy)?;
+    Ok(())
+}
+
+#[test]
+fn named_models_use_the_same_measured_pool_and_preserve_launch_arguments() -> TestResult {
+    for model in ["qwen3-coder", "gpt-oss-120b"] {
+        let mut h = Harness::new(false)?;
+        configure_profile(&mut h, model, "codex")?;
+        let dispatcher = WorkflowDispatcher {
+            config: h.config()?,
+            commands: Commands::default(),
+            notifications: Box::new(DisabledWakeupDispatcher),
+        };
+        dispatcher.commands.has_agent.set(false);
+        let lock = h.lock()?;
+        assert_eq!(
+            dispatcher
+                .dispatch_planned(
+                    &lock,
+                    &mut h.state,
+                    &h.batch,
+                    &[h.candidate.clone()],
+                    &h.policy
+                )?
+                .0,
+            WakeupOutcome::Sent
+        );
+        let calls = dispatcher.commands.calls.borrow();
+        let start = calls
+            .iter()
+            .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
+            .ok_or("start")?;
+        assert!(start.1.windows(2).any(|args| args == ["--kind", "claude"]));
+        assert!(
+            start.1.ends_with(&[
+                "--".into(),
+                "--model".into(),
+                model.into(),
+                "--settings".into(),
+                h.root
+                    .join("claude.json")
+                    .canonicalize()?
+                    .to_string_lossy()
+                    .into_owned()
+            ])
+        );
+        let persisted = lock.load_state()?.ok_or("state")?;
+        let profile = persisted
+            .planning()
+            .executions
+            .get(WORK)
+            .and_then(|execution| execution.profile.as_ref())
+            .ok_or("persisted profile")?;
+        assert_eq!(profile.definition.model, model);
+        assert_eq!(profile.definition.provider_pool, "codex");
+        assert!(!serde_json::to_string(&persisted)?.contains("fixture-secret"));
+        let mut malformed = serde_json::to_value(&persisted)?;
+        let definition = malformed
+            .pointer_mut("/planning/executions/acme-corp~1service#1/profile/definition/model")
+            .ok_or("persisted model")?;
+        *definition = serde_json::json!("--dangerously-skip-permissions");
+        assert!(
+            serde_json::from_value::<agent_supervisor::store::MachineState>(malformed).is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unknown_profile_pool_and_observe_policy_refuse_launch_despite_legacy_quota() -> TestResult {
+    for (pool, observe) in [("local", false), ("codex", true)] {
+        let mut h = Harness::new(false)?;
+        configure_profile(&mut h, "qwen3-coder", pool)?;
+        if observe {
+            for rule in h.policy.repositories.values_mut() {
+                rule.policy = agent_supervisor::plan::RepositoryPolicy::Observe;
+            }
+        }
+        let dispatcher = WorkflowDispatcher {
+            config: h.config()?,
+            commands: Commands::default(),
+            notifications: Box::new(DisabledWakeupDispatcher),
+        };
+        let lock = h.lock()?;
+        assert_eq!(
+            dispatcher
+                .dispatch_planned(
+                    &lock,
+                    &mut h.state,
+                    &h.batch,
+                    &[h.candidate.clone()],
+                    &h.policy
+                )?
+                .0,
+            WakeupOutcome::Skipped
+        );
+        assert!(dispatcher.commands.calls.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn incompatible_profile_changes_require_review_before_reusing_a_session() -> TestResult {
+    let mut h = Harness::new(false)?;
+    configure_profile(&mut h, "qwen3-coder", "codex")?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    dispatcher.commands.has_agent.set(false);
+    let lock = h.lock()?;
+    assert_eq!(
+        dispatcher
+            .dispatch_planned(
+                &lock,
+                &mut h.state,
+                &h.batch,
+                &[h.candidate.clone()],
+                &h.policy
+            )?
+            .0,
+        WakeupOutcome::Sent
+    );
+    dispatcher.commands.status.replace("idle".into());
+    h.candidate.kind = agent_supervisor::plan::CandidateKind::Resume;
+    lock.save_state(&h.state)?;
+    h.state = lock.load_state()?.ok_or("persisted execution")?;
+    dispatcher.commands.calls.borrow_mut().clear();
+    assert_eq!(
+        dispatcher
+            .dispatch_planned(
+                &lock,
+                &mut h.state,
+                &h.batch,
+                &[h.candidate.clone()],
+                &h.policy
+            )?
+            .0,
+        WakeupOutcome::Sent
+    );
+    assert!(
+        dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .all(|(_, args)| args.get(1).is_none_or(|arg| arg != "start"))
+    );
+    dispatcher.commands.status.replace("idle".into());
+    configure_profile(&mut h, "gpt-oss-120b", "codex")?;
+    dispatcher.commands.calls.borrow_mut().clear();
+    let error = dispatcher
+        .dispatch_planned(
+            &lock,
+            &mut h.state,
+            &h.batch,
+            &[h.candidate.clone()],
+            &h.policy,
+        )
+        .err()
+        .ok_or("incompatible resume accepted")?;
+    assert!(error.to_string().contains("human review required"));
+    assert!(dispatcher.commands.calls.borrow().iter().all(|(_, args)| {
+        args.get(1)
+            .is_none_or(|arg| arg != "prompt" && arg != "start")
+    }));
+    let profile = h
+        .state
+        .planning()
+        .executions
+        .get(WORK)
+        .and_then(|execution| execution.profile.as_ref())
+        .ok_or("original profile")?;
+    assert_eq!(profile.definition.model, "qwen3-coder");
+    Ok(())
+}
+
+#[test]
+fn interrupted_profile_start_cannot_fall_back_to_an_unverified_session() -> TestResult {
+    let mut h = Harness::new(false)?;
+    let workflow_path = h.root.join("workflows.toml");
+    let legacy_workflow = fs::read_to_string(&workflow_path)?;
+    configure_profile(&mut h, "qwen3-coder", "codex")?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    dispatcher.commands.has_agent.set(false);
+    dispatcher.commands.blocked_start.set(true);
+    let lock = h.lock()?;
+    assert!(
+        dispatcher
+            .dispatch_planned(
+                &lock,
+                &mut h.state,
+                &h.batch,
+                &[h.candidate.clone()],
+                &h.policy
+            )
+            .is_err()
+    );
+    h.state = lock.load_state()?.ok_or("profile history")?;
+    assert!(h.state.planning().executions.is_empty());
+    assert!(h.state.planning().profiled_work.contains(WORK));
+    fs::write(workflow_path, legacy_workflow)?;
+    h.config()?.configure_policy(&mut h.policy)?;
+    dispatcher.commands.blocked_start.set(false);
+    dispatcher.commands.status.replace("idle".into());
+    dispatcher.commands.agent.replace("codex".into());
+    dispatcher.commands.calls.borrow_mut().clear();
+    let error = dispatcher
+        .dispatch_planned(
+            &lock,
+            &mut h.state,
+            &h.batch,
+            &[h.candidate.clone()],
+            &h.policy,
+        )
+        .err()
+        .ok_or("unverified reuse accepted")?;
+    assert!(error.to_string().contains("human review required"));
+    assert!(
+        dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .all(|(_, args)| args.get(1).is_none_or(|arg| arg != "prompt"))
+    );
+    Ok(())
+}

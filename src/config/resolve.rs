@@ -35,6 +35,7 @@ impl WorkflowConfig {
             ));
         }
         let mut resolved = ResolvedWorkflowConfig {
+            profiles: self.document.profiles.clone(),
             caps: self.document.global.caps,
             workflows: self.document.workflows.clone(),
             permissions: Vec::new(),

@@ -54,6 +54,14 @@ pub(super) fn initial(
         &value(&prohibited)?,
         "global.prohibited",
     );
+    for (name, profile) in &resolved.profiles {
+        flatten(
+            &mut fields,
+            &format!("profiles.{name}"),
+            &value(profile)?,
+            "global.profile",
+        );
+    }
     for (name, workflow) in &resolved.workflows {
         for (step, definition) in &workflow.steps {
             flatten(

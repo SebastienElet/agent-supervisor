@@ -28,6 +28,7 @@ pub fn preview_pass(
         adapters,
         codexbar,
         policies.blocked,
+        &policies.planning,
     )?;
     let mut state = previous.unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
     state.set_updated_at(now.clone()).map_err(RunError::Store)?;

@@ -225,6 +225,7 @@ fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestRes
     h.state.planning_mut().executions.insert(
         WORK.to_owned(),
         agent_supervisor::run::dispatch::Execution {
+            profile: None,
             decision_id: h.candidate.id.clone(),
             workflow: "ticket".to_owned(),
             step: "start".to_owned(),
