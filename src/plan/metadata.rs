@@ -30,7 +30,13 @@ pub struct SchedulingMetadata {
     pub priority: Priority,
     pub dependencies: Vec<Dependency>,
     pub linked_pull_requests: Vec<String>,
-    pub structured: bool,
+    #[serde(
+        rename = "structured",
+        skip_serializing,
+        deserialize_with = "ignore_legacy_structure"
+    )]
+    #[doc(hidden)]
+    pub legacy_structure: (),
     pub complete: bool,
 }
 
@@ -49,22 +55,10 @@ fn names(value: &Value, field: &str, name: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-fn structured(body: &str) -> bool {
-    let mut section = "";
-    let mut goal = false;
-    let mut validation = false;
-    for line in body.lines().map(str::trim) {
-        if line.starts_with('#') {
-            section = line.trim_start_matches('#').trim().trim_end_matches(':');
-        } else if !line.is_empty() && !line.starts_with("<!--") {
-            match section.to_ascii_lowercase().as_str() {
-                "goal" | "objective" | "expected behavior" | "expected behaviour" => goal = true,
-                "acceptance criteria" | "validation" | "test plan" => validation = true,
-                _ => {}
-            }
-        }
-    }
-    goal && validation
+fn ignore_legacy_structure<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
 }
 
 fn github_native_priority(value: &Value) -> Result<Option<Priority>, ()> {
@@ -140,7 +134,7 @@ fn github(value: &Value) -> Option<SchedulingMetadata> {
                 ))
             })
             .collect(),
-        structured: structured(value.get("body")?.as_str().unwrap_or_default()),
+        legacy_structure: (),
         labels,
         complete: true,
     })
@@ -179,7 +173,7 @@ fn linear(value: &Value) -> Option<SchedulingMetadata> {
         priority: Priority::resolve(native, &labels),
         dependencies: Vec::new(),
         linked_pull_requests: Vec::new(),
-        structured: structured(value.get("description")?.as_str().unwrap_or_default()),
+        legacy_structure: (),
         complete: true,
     })
 }

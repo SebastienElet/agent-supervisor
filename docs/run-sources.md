@@ -171,11 +171,8 @@ to someone else. Unassignment is evaluated every pass and immediately before dis
 Bitbucket and Linear remain observation sources.
 
 `no-agent` excludes an issue; `needs-design` requests human arbitration. New issues
-must be open without a linked open PR or active session. The conservative structure
-check requires nonempty Markdown sections named `Goal`, `Objective`, or `Expected
-behavior`, and `Acceptance criteria`, `Validation`, or `Test plan`. Missing structure
-or incomplete metadata yields `NEEDS_TRIAGE`, visible in the queue and JSON plan.
-This heuristic establishes structure, not the safety or correctness of issue text.
+must be open without a linked open PR or active session. Issue Markdown structure is unrestricted. Incomplete scheduling metadata yields
+`NEEDS_TRIAGE`, visible in the queue and JSON plan.
 
 Priorities come from GitHub's native issue `Priority` or Project v2 field, or Linear's
 native priority, falling back to `P0`–`P3` / `urgent` labels and then `P2`. Conflicting

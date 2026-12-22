@@ -32,7 +32,7 @@ fn context(
         now.clone(),
     )?)?;
     let candidate = serde_json::from_value(json!({
-        "id":"stall","work_id":"acme-corp/harness#7","repository":"acme-corp/harness","kind":"resume","issue":false,"resume_authorized":true,"queued_at":now,"author":null,"assignees":[],"labels":[],"open":true,"linked_pr":false,"active_session":true,"structured":true,"metadata_complete":true,"dependencies":[],"available":true
+        "id":"stall","work_id":"acme-corp/harness#7","repository":"acme-corp/harness","kind":"resume","issue":false,"resume_authorized":true,"queued_at":now,"author":null,"assignees":[],"labels":[],"open":true,"linked_pr":false,"active_session":true,"metadata_complete":true,"dependencies":[],"available":true
     }))?;
     let plan = Plan {
         items: vec![PlannedItem {

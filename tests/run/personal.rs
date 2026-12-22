@@ -99,7 +99,6 @@ fn linear_run_ticket(at: &str) -> Result<Ticket, Box<dyn Error>> {
     Ok(Ticket::new(TicketInput {
         scheduling: agent_supervisor::plan::SchedulingMetadata {
             author: Some("acme-user".into()),
-            structured: true,
             complete: true,
             ..Default::default()
         },
@@ -137,7 +136,6 @@ fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twic
         Ok(Ticket::new(TicketInput {
             scheduling: agent_supervisor::plan::SchedulingMetadata {
                 author: Some("acme-user".into()),
-                structured: true,
                 complete: true,
                 ..Default::default()
             },
@@ -310,7 +308,6 @@ fn an_existing_personal_issue_session_defers_launch_until_the_session_ends()
         vec![Ticket::new(TicketInput {
             scheduling: agent_supervisor::plan::SchedulingMetadata {
                 author: Some("acme-user".into()),
-                structured: true,
                 complete: true,
                 ..Default::default()
             },

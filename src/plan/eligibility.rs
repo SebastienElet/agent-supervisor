@@ -64,9 +64,6 @@ pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason>
         if candidate.is_ticket_start() && candidate.linked_pr {
             return Some(Reason::LinkedPr);
         }
-        if candidate.is_ticket_start() && !candidate.structured {
-            return Some(Reason::NeedsTriage);
-        }
     }
     None
 }

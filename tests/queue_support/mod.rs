@@ -42,7 +42,6 @@ pub fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
         open: true,
         linked_pr: false,
         active_session: false,
-        structured: true,
         metadata_complete: true,
         dependencies: vec![],
         available: true,

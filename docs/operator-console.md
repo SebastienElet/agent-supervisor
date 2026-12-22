@@ -124,7 +124,7 @@ selection is transient and does not change the saved repository configuration.
 
 Arbitration shows the blocker and available actions. In the panel, `Enter` joins,
 `i` ignores and `r` requests a guarded relaunch of a retained decision. Resolve
-missing structured metadata or dependencies in the forge; resolve an ambiguous
+missing scheduling metadata or dependencies in the forge; resolve an ambiguous
 Linear target in `planning.linear_targets` in the source configuration, then
 refresh with `f`. Arbitration does not turn incomplete work into launchable work.
 Unknown repository identities remain read-only. `Esc` closes the panel;

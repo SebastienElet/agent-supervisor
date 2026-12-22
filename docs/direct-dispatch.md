@@ -33,9 +33,11 @@ are `ticket_ready`, `ci_failed`, `resume`, `review_requested`, `ci_passed` and
 identity breaking ties. A known PR also resolves the intervening `pr_opened`
 wait transition before a CI reaction. Resolved priorities feed the common queue and resolved
 caps tighten its limits. A missing matching step refuses execution. Conditions currently supported at the
-execution boundary are `assigned`, `structured` and `open`; unsupported or unmet
-conditions refuse execution. Step visit limits are durable. Repository overrides
-are reloaded for every dispatch, and prompt content and skills come from the same
+execution boundary are `assigned` and `open`; unsupported or unmet conditions
+refuse execution. The obsolete `structured` condition is accepted as a no-op.
+For GitHub tickets, `ticket.acceptance` receives the complete issue body. Step visit
+limits are durable. Repository overrides are reloaded for every dispatch, and
+prompt content and skills come from the same
 configuration snapshot. Required values that are unavailable refuse execution.
 Previous completed steps expose `steps.<workflow>.<step>.result` as `completed`,
 scoped to the work item. Prompt data does not grant tool permissions.

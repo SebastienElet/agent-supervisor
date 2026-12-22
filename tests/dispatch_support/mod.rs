@@ -76,7 +76,6 @@ impl Harness {
             open: true,
             linked_pr: false,
             active_session: false,
-            structured: true,
             metadata_complete: true,
             dependencies: vec![],
             available: true,
@@ -315,7 +314,7 @@ fn populate_tickets(state: &mut MachineState) -> Result<(), Box<dyn Error>> {
     *fixture
         .pointer_mut("/data/r0/pullRequests")
         .ok_or("pull requests")? = empty.clone();
-    *fixture.pointer_mut("/data/r0/issues").ok_or("issues")? = json!({"nodes":[{"id":"work-item","number":1,"title":"Implement result","state":"OPEN","body":"## Goal\nImplement result\n## Acceptance criteria\nTests pass","createdAt":"2026-12-14T14:00:00Z","updatedAt":"2026-12-15T14:00:00Z","author":{"login":"work-bot"},"assignees":{"nodes":[{"login":"work-bot"}],"pageInfo":{"hasNextPage":false}},"labels":empty,"projectItems":empty,"issueFieldValues":empty,"blockedBy":empty,"closedByPullRequestsReferences":empty,"comments":empty}],"pageInfo":{"hasNextPage":false}});
+    *fixture.pointer_mut("/data/r0/issues").ok_or("issues")? = json!({"nodes":[{"id":"work-item","number":1,"title":"Implement result","state":"OPEN","body":"Neutral task body","createdAt":"2026-12-14T14:00:00Z","updatedAt":"2026-12-15T14:00:00Z","author":{"login":"work-bot"},"assignees":{"nodes":[{"login":"work-bot"}],"pageInfo":{"hasNextPage":false}},"labels":empty,"projectItems":empty,"issueFieldValues":empty,"blockedBy":empty,"closedByPullRequestsReferences":empty,"comments":empty}],"pageInfo":{"hasNextPage":false}});
     let adapter = parse_graphql_response(
         &[GithubRepo::parse(REPO)?],
         &RawGraphqlResponse {

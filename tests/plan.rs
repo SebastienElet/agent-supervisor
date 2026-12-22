@@ -49,7 +49,6 @@ fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
         open: true,
         linked_pr: false,
         active_session: false,
-        structured: true,
         metadata_complete: true,
         dependencies: vec![],
         available: true,
@@ -136,7 +135,6 @@ fn eligibility_explains_every_refusal() -> Result<(), Box<dyn Error>> {
     for (field, expected) in [
         ("no-agent", Reason::NoAgent),
         ("needs-design", Reason::NeedsDesign),
-        ("unstructured", Reason::NeedsTriage),
         ("incomplete", Reason::NeedsTriage),
         ("closed", Reason::Closed),
         ("linked", Reason::LinkedPr),
@@ -146,7 +144,6 @@ fn eligibility_explains_every_refusal() -> Result<(), Box<dyn Error>> {
         let mut item = candidate("1")?;
         match field {
             "no-agent" | "needs-design" => item.labels.push(field.into()),
-            "unstructured" => item.structured = false,
             "incomplete" => item.metadata_complete = false,
             "closed" => item.open = false,
             "linked" => item.linked_pr = true,
@@ -190,7 +187,7 @@ fn github_and_linear_metadata_are_read_without_trusting_incomplete_connections()
     let connection = |nodes| json!({"nodes": nodes, "pageInfo":{"hasNextPage": false}});
     let mut github = json!({"createdAt": now()?, "body":"## Goal\nReturn a stable result\n## Acceptance criteria\nThe regression test passes", "author":{"login":"acme-user"}, "assignees": connection(json!([])), "labels":connection(json!([{"name":"urgent"}])), "projectItems":connection(json!([{"fieldValueByName":{"name":"Low"}}])), "issueFieldValues":connection(json!([])), "blockedBy":connection(json!([{"number":2,"repository":{"nameWithOwner":"acme-corp/service"},"state":"CLOSED","stateReason":"NOT_PLANNED"}]))});
     let parsed = github_metadata(&github);
-    assert!(parsed.complete && parsed.structured);
+    assert!(parsed.complete);
     assert_eq!(parsed.priority, Priority::P3);
     assert_eq!(
         parsed.dependencies[0].resolution,
@@ -229,7 +226,7 @@ fn github_and_linear_metadata_are_read_without_trusting_incomplete_connections()
     ] {
         linear["priority"] = json!(native);
         let parsed = linear_metadata(&linear);
-        assert!(parsed.complete && parsed.structured);
+        assert!(parsed.complete);
         assert_eq!(parsed.priority, expected);
     }
     linear["priority"] = json!(5);
@@ -414,3 +411,20 @@ fn capacity_counts_live_workloads_manual_agents_and_existing_tasks() -> Result<(
 
 #[path = "plan/guards.rs"]
 mod guards;
+
+#[test]
+fn legacy_scheduling_metadata_remains_readable() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor::plan::SchedulingMetadata;
+    use serde_json::json;
+
+    for structured in [true, false] {
+        let metadata: SchedulingMetadata = serde_json::from_value(json!({
+            "structured": structured,
+            "complete": true,
+        }))?;
+        assert!(metadata.complete);
+        assert!(serde_json::to_value(&metadata)?.get("structured").is_none());
+    }
+    assert!(serde_json::from_value::<SchedulingMetadata>(json!({"unknown": true})).is_err());
+    Ok(())
+}
