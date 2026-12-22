@@ -73,7 +73,7 @@ mod tests {
     use crate::{plan::Reservation, state::RepositoryId, store::RunMode};
 
     #[test]
-    fn only_completed_dispatches_can_be_released() -> Result<(), Box<dyn std::error::Error>> {
+    fn only_completed_dispatches_can_be_retired() -> Result<(), Box<dyn std::error::Error>> {
         for (active, delivery, verified, expected) in [
             (false, ReservationDelivery::Dispatched, None, true),
             (false, ReservationDelivery::Dispatched, Some(true), true),

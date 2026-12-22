@@ -12,9 +12,6 @@ use crate::{
     store::{DecisionId, DecisionRecord, MachineState, StatePaths, StateStore, StoreError},
 };
 
-mod reservations;
-pub use reservations::{ReleaseReservationArgs, run_release_reservation};
-
 fn io_error(source: io::Error) -> StoreError {
     StoreError::Io {
         operation: "access supervisor controls",

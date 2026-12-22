@@ -52,7 +52,7 @@ fn pass(
 }
 
 #[test]
-fn finished_work_stays_reserved_until_an_update_or_explicit_release() -> TestResult {
+fn finished_work_stays_reserved_until_the_issue_is_updated() -> TestResult {
     let h = Harness::new(false)?;
     let source = Source(RefCell::new(
         h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
@@ -104,17 +104,11 @@ fn finished_work_stays_reserved_until_an_update_or_explicit_release() -> TestRes
             .sent_decisions
             .is_empty()
     );
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["release-reservation", WORK, "--state-dir"])
-        .arg(h.store.paths().root())
-        .args(["--at", "2026-12-15T14:29:00Z"])
-        .output()?;
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        pass(&h, &source, &dispatcher, 30)?
+            .sent_decisions
+            .is_empty()
     );
-    assert_eq!(pass(&h, &source, &dispatcher, 30)?.sent_decisions.len(), 1);
     assert_eq!(
         dispatcher
             .commands
@@ -123,7 +117,7 @@ fn finished_work_stays_reserved_until_an_update_or_explicit_release() -> TestRes
             .iter()
             .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
             .count(),
-        3
+        2
     );
     Ok(())
 }
