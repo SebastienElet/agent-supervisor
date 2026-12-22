@@ -18,24 +18,20 @@ pub(super) fn is_in_window_instant(
     inst: InstantKey,
     policy: &WakeupPolicy,
 ) -> Result<bool, RunError> {
-    let (local_days, secs_of_day) = local_day_and_secs(inst, policy.timezone)?;
-    let weekday = weekday_from_unix_days(local_days);
-    if weekday > 4 {
-        return Ok(false);
-    }
-    let start_secs = i64::from(policy.window_start_hour) * SECONDS_PER_HOUR;
-    let end_secs = i64::from(policy.window_end_hour) * SECONDS_PER_HOUR;
-    Ok(secs_of_day >= start_secs && secs_of_day < end_secs)
+    Ok(align_instant_to_window(inst, policy)? == inst)
 }
 
 pub(super) fn align_instant_to_window(
     inst: InstantKey,
     policy: &WakeupPolicy,
 ) -> Result<InstantKey, RunError> {
+    let Some(hours) = policy.weekday_hours else {
+        return Ok(inst);
+    };
     let (local_days, secs_of_day) = local_day_and_secs(inst, policy.timezone)?;
     let weekday = weekday_from_unix_days(local_days);
-    let start_secs = i64::from(policy.window_start_hour) * SECONDS_PER_HOUR;
-    let end_secs = i64::from(policy.window_end_hour) * SECONDS_PER_HOUR;
+    let start_secs = i64::from(hours.window_start_hour) * SECONDS_PER_HOUR;
+    let end_secs = i64::from(hours.window_end_hour) * SECONDS_PER_HOUR;
 
     if weekday <= 4 && secs_of_day >= start_secs && secs_of_day < end_secs {
         return Ok(inst);

@@ -192,7 +192,26 @@ terminals exist. Open PRs consume task capacity; cleanup consumes no slots.
 Repository identity comes from the live worktree origin or a live workflow
 binding, and Linear targets resolve through the configured policy. P0 respects the 85% usage
 threshold, unknown-quota suspension,
-10-minute debounce, four wake-ups per rolling hour and weekday window.
+10-minute debounce, four wake-ups per rolling hour and any configured weekday window.
+
+Wake-ups and dispatches can run at any hour on any day by default. To restrict
+them to weekdays, set both hours under `planning.wakeup` in `sources.json`.
+For example, this allows starts from 09:00 inclusive to 17:00 exclusive in Paris.
+
+```json
+{
+  "planning": {
+    "wakeup": {
+      "window_start_hour": 9,
+      "window_end_hour": 17,
+      "timezone": "EuropeParis"
+    }
+  }
+}
+```
+
+Hours must satisfy `0 <= window_start_hour < window_end_hour <= 24`. The time
+zone defaults to UTC. Setting a time zone alone leaves the schedule unrestricted.
 
 Each mode holds its existing OS pass lock across collection, verification and
 delivery. The atomic `state.json` replacement retains notification event identities,

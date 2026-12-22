@@ -5,7 +5,6 @@ use super::BudgetError;
 const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3_600;
 const SECONDS_PER_MINUTE: i64 = 60;
-const NANOS_PER_SECOND: u32 = 1_000_000_000;
 const CET_OFFSET_SECS: i64 = SECONDS_PER_HOUR;
 const CEST_OFFSET_SECS: i64 = 2 * SECONDS_PER_HOUR;
 
@@ -18,15 +17,7 @@ pub struct InstantKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalDayInfo {
     pub local_days: i64,
-    pub weekday: i64,
     pub week_start_days: i64,
-}
-
-impl LocalDayInfo {
-    #[must_use]
-    pub const fn is_working_day(self) -> bool {
-        self.weekday <= 4
-    }
 }
 
 pub fn local_day_info(
@@ -49,59 +40,7 @@ pub fn local_day_info(
         })?;
     Ok(LocalDayInfo {
         local_days,
-        weekday,
         week_start_days,
-    })
-}
-
-pub fn next_working_day_midnight_utc(
-    day: LocalDayInfo,
-    timezone: WindowTimezone,
-) -> Result<Timestamp, BudgetError> {
-    let delta_days = match day.weekday {
-        4 => 3,
-        5 => 2,
-        _ => 1,
-    };
-    let target_days = day
-        .local_days
-        .checked_add(delta_days)
-        .ok_or(BudgetError::InvalidConfig {
-            reason: "next working day overflow",
-        })?;
-    local_midnight_to_timestamp(target_days, timezone)
-}
-
-fn local_midnight_to_timestamp(
-    local_days: i64,
-    timezone: WindowTimezone,
-) -> Result<Timestamp, BudgetError> {
-    let local_wall = local_days
-        .checked_mul(SECONDS_PER_DAY)
-        .ok_or(BudgetError::InvalidConfig {
-            reason: "local midnight seconds overflow",
-        })?;
-    let offset = match timezone {
-        WindowTimezone::Utc => 0,
-        WindowTimezone::Fixed(fixed) => i64::from(fixed.as_minutes()) * SECONDS_PER_MINUTE,
-        WindowTimezone::EuropeParis => {
-            let cet_guess =
-                local_wall
-                    .checked_sub(CET_OFFSET_SECS)
-                    .ok_or(BudgetError::InvalidConfig {
-                        reason: "local midnight UTC underflow",
-                    })?;
-            europe_paris_offset_secs_at_utc(cet_guess)
-        }
-    };
-    let utc_secs = local_wall
-        .checked_sub(offset)
-        .ok_or(BudgetError::InvalidConfig {
-            reason: "local midnight UTC conversion overflow",
-        })?;
-    format_instant(InstantKey {
-        secs: utc_secs,
-        nanos: 0,
     })
 }
 
@@ -207,37 +146,6 @@ pub fn parse_instant(timestamp: &Timestamp) -> Result<InstantKey, BudgetError> {
             reason: "unix seconds overflow",
         })?;
     Ok(InstantKey { secs, nanos })
-}
-
-fn format_instant(inst: InstantKey) -> Result<Timestamp, BudgetError> {
-    if inst.nanos >= NANOS_PER_SECOND {
-        return Err(BudgetError::InvalidConfig {
-            reason: "nanoseconds must be < 1_000_000_000",
-        });
-    }
-    let days = inst.secs.div_euclid(SECONDS_PER_DAY);
-    let secs_of_day = inst.secs.rem_euclid(SECONDS_PER_DAY);
-    let hour = secs_of_day.div_euclid(SECONDS_PER_HOUR);
-    let rem_hour = secs_of_day.rem_euclid(SECONDS_PER_HOUR);
-    let minute = rem_hour.div_euclid(SECONDS_PER_MINUTE);
-    let second = rem_hour.rem_euclid(SECONDS_PER_MINUTE);
-
-    let (year, month, day) = civil_from_days(days);
-    if !(0..=9999).contains(&year) {
-        return Err(BudgetError::InvalidConfig {
-            reason: "resulting timestamp year is outside 0000..=9999",
-        });
-    }
-
-    let formatted = if inst.nanos == 0 {
-        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
-    } else {
-        let frac = format!("{:09}", inst.nanos);
-        let trimmed = frac.trim_end_matches('0');
-        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{trimmed}Z")
-    };
-
-    Timestamp::parse(formatted).map_err(BudgetError::Validation)
 }
 
 fn parse_u32_slice(text: &str, start: usize, end: usize) -> Result<u32, BudgetError> {

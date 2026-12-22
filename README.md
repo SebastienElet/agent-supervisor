@@ -28,7 +28,7 @@ flowchart TD
         needed -- No --> previous
         needed -- Yes --> pending["pending<br/>Re-evaluate before sending"]
         pending --> ready{"Wake-up allowed?"}
-        limits["Weekdays, 08:00–18:00<br/>10 min between wake-ups · max 4/hour<br/>Personal budget &lt; 2%/week<br/>Grok Bot usage &lt; 85%"] -.-> ready
+        limits["10 min between wake-ups · max 4/hour<br/>Personal budget &lt; 2%/week<br/>Grok Bot usage &lt; 85%"] -.-> ready
         ready -- Wait --> pending
         ready -- Yes --> post["Signed POST to the Mac's bot routine"]
         post -- "2xx: accepted" --> sent["sent"]

@@ -25,8 +25,6 @@ pub const DEFAULT_HOURLY_WINDOW: Duration = Duration::from_secs(DEFAULT_HOURLY_W
 pub const DEFAULT_MAX_WAKEUPS_PER_HOUR: usize = 4;
 pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 2 * 60;
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(DEFAULT_POLL_INTERVAL_SECS);
-pub const DEFAULT_WINDOW_START_HOUR: u8 = 8;
-pub const DEFAULT_WINDOW_END_HOUR: u8 = 18;
 
 const MIN_UTC_OFFSET_MINUTES: i16 = -14 * 60;
 const MAX_UTC_OFFSET_MINUTES: i16 = 14 * 60;
@@ -106,14 +104,20 @@ impl WindowTimezone {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct WeekdayHours {
+    window_start_hour: u8,
+    window_end_hour: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "policy_input::WakeupPolicyInput")]
 pub struct WakeupPolicy {
     min_interval: Duration,
     hourly_window: Duration,
     max_wakeups_per_hour: usize,
-    window_start_hour: u8,
-    window_end_hour: u8,
+    #[serde(flatten)]
+    weekday_hours: Option<WeekdayHours>,
     timezone: WindowTimezone,
 }
 
@@ -123,8 +127,7 @@ impl Default for WakeupPolicy {
             min_interval: DEFAULT_DEBOUNCE_INTERVAL,
             hourly_window: DEFAULT_HOURLY_WINDOW,
             max_wakeups_per_hour: DEFAULT_MAX_WAKEUPS_PER_HOUR,
-            window_start_hour: DEFAULT_WINDOW_START_HOUR,
-            window_end_hour: DEFAULT_WINDOW_END_HOUR,
+            weekday_hours: None,
             timezone: WindowTimezone::Utc,
         }
     }
@@ -143,34 +146,12 @@ impl WakeupPolicy {
         window_end_hour: u8,
         timezone: WindowTimezone,
     ) -> Result<Self, RunError> {
-        if i64::try_from(min_interval.as_secs()).is_err() {
-            return Err(RunError::InvalidConfig {
-                reason: "debounce min_interval overflows i64 seconds",
-            });
-        }
-        if hourly_window.is_zero() || i64::try_from(hourly_window.as_secs()).is_err() {
-            return Err(RunError::InvalidConfig {
-                reason: "hourly_window must be >= 1s and fit in i64 seconds",
-            });
-        }
-        if max_wakeups_per_hour == 0 {
-            return Err(RunError::InvalidConfig {
-                reason: "max_wakeups_per_hour must be >= 1",
-            });
-        }
-        if window_start_hour >= window_end_hour || window_end_hour > 24 {
-            return Err(RunError::InvalidConfig {
-                reason: "weekday window must satisfy 0 <= start_hour < end_hour <= 24",
-            });
-        }
-        Ok(Self {
-            min_interval,
-            hourly_window,
-            max_wakeups_per_hour,
-            window_start_hour,
-            window_end_hour,
-            timezone,
-        })
+        Self::default()
+            .with_min_interval(min_interval)?
+            .with_hourly_window(hourly_window)?
+            .with_max_wakeups_per_hour(max_wakeups_per_hour)?
+            .with_timezone(timezone)
+            .with_weekday_hours(window_start_hour, window_end_hour)
     }
 
     /// Returns a copy with a validated minimum debounce interval between wake-ups.
@@ -178,29 +159,34 @@ impl WakeupPolicy {
     /// # Errors
     /// Returns [`RunError::InvalidConfig`] if `min_interval` overflows `i64` seconds.
     pub fn with_min_interval(self, min_interval: Duration) -> Result<Self, RunError> {
-        Self::new(
+        if i64::try_from(min_interval.as_secs()).is_err() {
+            return Err(RunError::InvalidConfig {
+                reason: "debounce min_interval overflows i64 seconds",
+            });
+        }
+        Ok(Self {
             min_interval,
-            self.hourly_window,
-            self.max_wakeups_per_hour,
-            self.window_start_hour,
-            self.window_end_hour,
-            self.timezone,
-        )
+            ..self
+        })
     }
 
     /// Returns a copy with a validated rolling-window wake-up cap.
     ///
     /// # Errors
     /// Returns [`RunError::InvalidConfig`] if `max_wakeups_per_hour` is `0`.
-    pub fn with_max_wakeups_per_hour(self, max_wakeups_per_hour: usize) -> Result<Self, RunError> {
-        Self::new(
-            self.min_interval,
-            self.hourly_window,
+    pub const fn with_max_wakeups_per_hour(
+        self,
+        max_wakeups_per_hour: usize,
+    ) -> Result<Self, RunError> {
+        if max_wakeups_per_hour == 0 {
+            return Err(RunError::InvalidConfig {
+                reason: "max_wakeups_per_hour must be >= 1",
+            });
+        }
+        Ok(Self {
             max_wakeups_per_hour,
-            self.window_start_hour,
-            self.window_end_hour,
-            self.timezone,
-        )
+            ..self
+        })
     }
 
     /// Returns a copy with a validated rolling cap window duration.
@@ -208,29 +194,34 @@ impl WakeupPolicy {
     /// # Errors
     /// Returns [`RunError::InvalidConfig`] if `hourly_window` is zero or overflows `i64` seconds.
     pub fn with_hourly_window(self, hourly_window: Duration) -> Result<Self, RunError> {
-        Self::new(
-            self.min_interval,
+        if hourly_window.is_zero() || i64::try_from(hourly_window.as_secs()).is_err() {
+            return Err(RunError::InvalidConfig {
+                reason: "hourly_window must be >= 1s and fit in i64 seconds",
+            });
+        }
+        Ok(Self {
             hourly_window,
-            self.max_wakeups_per_hour,
-            self.window_start_hour,
-            self.window_end_hour,
-            self.timezone,
-        )
+            ..self
+        })
     }
 
     /// Returns a copy with validated weekday active hours (`[start_hour, end_hour)`).
     ///
     /// # Errors
     /// Returns [`RunError::InvalidConfig`] if `start_hour >= end_hour` or `end_hour > 24`.
-    pub fn with_weekday_hours(self, start_hour: u8, end_hour: u8) -> Result<Self, RunError> {
-        Self::new(
-            self.min_interval,
-            self.hourly_window,
-            self.max_wakeups_per_hour,
-            start_hour,
-            end_hour,
-            self.timezone,
-        )
+    pub const fn with_weekday_hours(self, start_hour: u8, end_hour: u8) -> Result<Self, RunError> {
+        if start_hour >= end_hour || end_hour > 24 {
+            return Err(RunError::InvalidConfig {
+                reason: "weekday window must satisfy 0 <= start_hour < end_hour <= 24",
+            });
+        }
+        Ok(Self {
+            weekday_hours: Some(WeekdayHours {
+                window_start_hour: start_hour,
+                window_end_hour: end_hour,
+            }),
+            ..self
+        })
     }
 
     #[must_use]
@@ -255,13 +246,13 @@ impl WakeupPolicy {
     }
 
     #[must_use]
-    pub const fn window_start_hour(&self) -> u8 {
-        self.window_start_hour
+    pub fn window_start_hour(&self) -> Option<u8> {
+        self.weekday_hours.map(|hours| hours.window_start_hour)
     }
 
     #[must_use]
-    pub const fn window_end_hour(&self) -> u8 {
-        self.window_end_hour
+    pub fn window_end_hour(&self) -> Option<u8> {
+        self.weekday_hours.map(|hours| hours.window_end_hour)
     }
 
     #[must_use]
@@ -343,7 +334,7 @@ pub fn extract_wakeup_timestamps(state: &MachineState) -> Result<Vec<Timestamp>,
 /// Evaluates whether a wake-up is allowed at `now` under `policy` given prior wake-up timestamps.
 ///
 /// Enforces three independent guards:
-/// 1. Weekday active window (`[window_start_hour, window_end_hour)` in `policy.timezone()`).
+/// 1. Optional weekday active window (`[window_start_hour, window_end_hour)` in `policy.timezone()`).
 /// 2. Minimum debounce spacing (`policy.min_interval()`) since the most recent wake-up.
 /// 3. Rolling hourly cap (`policy.max_wakeups_per_hour()` within `policy.hourly_window()`).
 ///
@@ -400,37 +391,21 @@ pub fn evaluate_wakeup_gate(
         None
     };
 
-    if in_window && debounce_until.is_none() && hourly_cap_until.is_none() {
-        return Ok(WakeupGate::Allow {
-            wakeups_in_last_hour,
-            hourly_cap: policy.max_wakeups_per_hour,
-            last_wakeup_at,
-        });
-    }
-
-    let reason = if in_window {
-        match (debounce_until, hourly_cap_until) {
-            (Some(deb), Some(cap)) if cap >= deb => WakeupBlockReason::HourlyCap,
-            (Some(_), _) => WakeupBlockReason::Debounce,
-            (None, Some(_)) => WakeupBlockReason::HourlyCap,
-            (None, None) => WakeupBlockReason::OutsideWindow,
+    let reason = match (in_window, debounce_until, hourly_cap_until) {
+        (false, _, _) => WakeupBlockReason::OutsideWindow,
+        (true, Some(deb), Some(cap)) if cap >= deb => WakeupBlockReason::HourlyCap,
+        (true, Some(_), _) => WakeupBlockReason::Debounce,
+        (true, None, Some(_)) => WakeupBlockReason::HourlyCap,
+        (true, None, None) => {
+            return Ok(WakeupGate::Allow {
+                wakeups_in_last_hour,
+                hourly_cap: policy.max_wakeups_per_hour,
+                last_wakeup_at,
+            });
         }
-    } else {
-        WakeupBlockReason::OutsideWindow
     };
 
-    let mut earliest_rate_ready = now_inst;
-    if let Some(deb) = debounce_until
-        && deb > earliest_rate_ready
-    {
-        earliest_rate_ready = deb;
-    }
-    if let Some(cap) = hourly_cap_until
-        && cap > earliest_rate_ready
-    {
-        earliest_rate_ready = cap;
-    }
-
+    let earliest_rate_ready = debounce_until.max(hourly_cap_until).unwrap_or(now_inst);
     let next_allowed_inst = align_instant_to_window(earliest_rate_ready, policy)?;
     let next_allowed_at = format_instant(next_allowed_inst)?;
 

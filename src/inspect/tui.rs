@@ -31,7 +31,7 @@ pub(super) enum View {
 
 impl View {
     pub(super) fn rows(self, snapshot: &Snapshot) -> Vec<&PipelineRow> {
-        snapshot
+        let mut rows: Vec<_> = snapshot
             .pipeline
             .iter()
             .filter(|row| match self {
@@ -41,7 +41,11 @@ impl View {
                 Self::All => true,
                 Self::Queue | Self::Log => false,
             })
-            .collect()
+            .collect();
+        if self == Self::Attention {
+            rows.sort_by_key(|row| row.candidate_id.is_none());
+        }
+        rows
     }
     pub(super) fn target(self, snapshot: &Snapshot, selected: usize) -> Target {
         if self == Self::Queue {

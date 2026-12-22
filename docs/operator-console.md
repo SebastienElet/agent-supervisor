@@ -8,9 +8,9 @@ unchanged progress signals.
 
 | Key | View |
 | --- | --- |
-| `1` | Attention: watched agents, decisions, cleanup, pass errors and deferrals |
-| `2` | Observations: tracked agents, work-source decisions and events without a retained decision |
-| `3` | All: complete pipeline including grouped wake-ups |
+| `1` | Attention shows current work and its wait or block reason first, then other decisions, watched agents, cleanup and pass issues. The badge omits excluded items. |
+| `2` | Observations: excluded candidates, tracked agents, work-source decisions and events without a retained decision |
+| `3` | All: complete pipeline including excluded candidates and grouped wake-ups |
 | `4` | Queue: planned work in scheduler order with decision reasons |
 | `5` | Log: recent pass, wake-up and cleanup events |
 | `6` | Webhooks: grouped sends and delivery/recovery failures |
@@ -33,8 +33,9 @@ source selection other than the normal default configuration. A forced pass
 honours pause, debounce, the hourly cap, routing, leases and budget. Exit with `q`
 after the forced pass finishes. There is no background polling process.
 
-Wake-ups retain the 10-minute debounce, rolling limit of four per hour, configured
-time window and Monday-Friday restriction. Grok Bot usage at or above 85%, or
+Wake-ups can run around the clock unless a [weekday window](run-sources.md#planning-policies)
+is configured. The default debounce is 10 minutes with a rolling limit of four
+wake-ups per hour. Grok Bot usage at or above 85%, or
 unavailable usage, blocks delivery. Daily and weekly wake-up counts, cost estimates
 and their former caps remain reporting values; they never block delivery.
 
