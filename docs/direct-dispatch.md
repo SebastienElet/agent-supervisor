@@ -57,6 +57,25 @@ its expected PR (declared by a `pr_opened` transition) creates a
 `finished_without_pr` decision; incomplete forge data
 defers that conclusion.
 
+An unchanged issue retains its completed reservation to prevent automatic restart
+loops. An issue update strictly after `reserved_at` releases that reservation once
+the work is inactive. Completed PR reservations, including issues with an open
+linked PR, are retired. Retirement also removes the old execution record and
+archives its decision and obsolete `finished_without_pr` alert.
+
+Inspect saved reservations with `agent-supervisor status --json`. To release a
+completed reservation without editing state, run:
+
+```sh
+agent-supervisor release-reservation 'owner/repository#135' --state-dir /path/to/state
+```
+
+Use the exact work ID from `reservations`; `--dry-run` selects isolated dry-run
+state. The command holds the pass lock, refuses active or uncertain submissions
+and existing or unreadable leases, and saves the release atomically. Releasing an
+absent reservation is a no-op. The next pass evaluates the work with the usual
+session, eligibility, capacity and delivery guards.
+
 For red CI, both the check's `head_sha` and the live PR head must match the
 normalized PR head. The head is checked again before prompt submission. The
 executor classifies check output, and GitHub Actions job logs when available,

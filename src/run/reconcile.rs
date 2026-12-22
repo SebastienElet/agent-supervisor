@@ -44,7 +44,7 @@ pub(super) fn prepare_pass(
 
     let mut created_decisions = queue_new_decisions(state, candidates, paths, &mut event_reasons)?;
 
-    planning::reconcile_reservations(state, &inputs.herdr_snapshot, adapters);
+    planning::reconcile_reservations(state, &inputs.herdr_snapshot, adapters)?;
     let applied_controls =
         crate::control::apply(state, paths, &inputs.now).map_err(RunError::Store)?;
     obsoleted_decisions.extend(planning::discard_ineligible_pending(

@@ -396,3 +396,6 @@ mod run_tests;
 
 #[path = "dispatch_support/session_tests.rs"]
 mod session_tests;
+
+#[path = "dispatch_support/reservation_tests.rs"]
+mod reservation_tests;

@@ -43,7 +43,7 @@ pub struct StateArgs {
 }
 
 impl StateArgs {
-    fn store(&self) -> Result<StateStore, String> {
+    pub(crate) fn store(&self) -> Result<StateStore, String> {
         let mode = if self.dry_run {
             RunMode::DryRun
         } else {

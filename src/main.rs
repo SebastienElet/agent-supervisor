@@ -33,6 +33,8 @@ enum SupervisorCommand {
     Explain(agent_supervisor::inspect::ExplainArgs),
     #[command(about = "Read health and counters from local state")]
     Status(StatusArgs),
+    #[command(about = "Release a completed reservation so its work can be evaluated again")]
+    ReleaseReservation(agent_supervisor::control::ReleaseReservationArgs),
     #[command(about = "Inspect and control the supervisor in a live terminal UI")]
     Top(TopArgs),
     #[command(about = "Validate trusted TOML workflows, prompts and repository rules")]
@@ -52,6 +54,9 @@ fn main() -> ExitCode {
         SupervisorCommand::Tick(args) => agent_supervisor::run::run_tick(&args),
         SupervisorCommand::Explain(args) => agent_supervisor::inspect::run_explain(&args),
         SupervisorCommand::Status(args) => run_status(&args),
+        SupervisorCommand::ReleaseReservation(args) => {
+            agent_supervisor::control::run_release_reservation(&args)
+        }
         SupervisorCommand::Top(args) => run_top(&args),
         SupervisorCommand::Validate(args) => agent_supervisor::config::run_validate(&args),
         SupervisorCommand::PrFix(args) => agent_supervisor::forge::run_cli(&args),

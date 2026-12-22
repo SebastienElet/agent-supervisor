@@ -2,6 +2,7 @@ mod decision;
 mod error;
 mod fs;
 mod machine;
+mod reservations;
 
 pub use decision::{
     DecisionId, DecisionKind, DecisionRecord, DecisionRecordInput, DecisionStatus,

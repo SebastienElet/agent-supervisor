@@ -151,8 +151,11 @@ resumes, then new P1/P2/P3 issues, oldest first within each rank. Busy repositor
 do not stop the scan. Manual sessions count toward capacity; manual overflow suspends
 dispatch. Starting, working, unknown and blocked work reserve active slots. Waiting
 PRs consume task capacity; cleanup consumes no slots. Idle/done alone does not release
-an existing reservation. A complete read of the same configured scope releases
-completed work; partial reads and removed source selections retain reservations. P0 respects the 85% usage threshold, unknown-quota suspension,
+an unchanged issue reservation. Completed issue reservations retire after an issue
+update strictly after `reserved_at` or an explicit `release-reservation` command;
+completed PR reservations retire once inactive. A complete read of the same
+configured scope also releases missing work; partial reads and removed source
+selections retain that work. P0 respects the 85% usage threshold, unknown-quota suspension,
 10-minute debounce, four wake-ups per rolling hour and weekday window.
 
 Each mode holds its existing OS pass lock across collection, verification, reservation
