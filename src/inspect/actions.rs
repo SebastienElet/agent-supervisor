@@ -206,10 +206,16 @@ fn join(
             }
         })
         .ok_or("No unique known Herdr session for this item")?;
+    let pane = observations
+        .agents
+        .iter()
+        .find(|agent| agent.terminal_id().as_str() == terminal)
+        .ok_or("No observed Herdr pane for this session")?
+        .pane_id();
     commands
         .run(
             "herdr",
-            &["agent".to_owned(), "focus".to_owned(), terminal.to_owned()],
+            &["agent".to_owned(), "focus".to_owned(), pane.to_string()],
         )
         .map_err(|error| error.to_string())?;
     Ok("Joined Herdr session".to_owned())

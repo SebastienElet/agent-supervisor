@@ -162,6 +162,7 @@ pub struct Commands {
     pub reject_start: Cell<bool>,
     pub blocked_start: Cell<bool>,
     pub creation: Value,
+    pub worktrees: Value,
     pub removal: Result<Value, &'static str>,
     pub status: RefCell<String>,
     pub agent: RefCell<String>,
@@ -182,6 +183,7 @@ impl Default for Commands {
             reject_start: Cell::new(false),
             blocked_start: Cell::new(false),
             creation: json!({"result":{"type":"worktree_created","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
+            worktrees: json!("worktree /tmp/checkout\0HEAD abc\0branch refs/heads/main\0\0"),
             removal: Ok(
                 json!({"result":{"type":"worktree_removed","workspace_id":"w1","forced":false}}),
             ),
@@ -208,13 +210,16 @@ impl DispatchCommand for Commands {
             ("git", ["-C", _, "config", "--local", "--get", "remote.origin.url"]) => {
                 Ok(json!("git@github.com:acme-corp/service.git"))
             }
+            ("git", ["-C", _, "worktree", "list", "--porcelain", "-z"]) => {
+                Ok(self.worktrees.clone())
+            }
             ("herdr", ["api", "snapshot"]) => {
                 let session = json!({"terminal_id":"term-1","pane_id":"pane-1","agent":if self.has_agent.get() {json!(*self.agent.borrow())} else {Value::Null},"agent_status":*self.status.borrow(),"state_change_seq":self.seq.get(),"completion_seq":self.completion.get()});
                 Ok(
                     json!({"result":{"snapshot":{"workspaces":if self.exists.get() {json!([{"workspace_id":"w1","worktree":{"checkout_path":"/tmp/acme-corp/service"}}])} else {json!([])},"panes":if self.exists.get() {json!([{"workspace_id":"w1","terminal_id":"term-1","pane_id":"pane-1"}])} else {json!([])},"agents":if self.exists.get() {json!([session])} else {json!([])}}}}),
                 )
             }
-            ("herdr", ["worktree", "create", ..]) => {
+            ("herdr", ["worktree", "create" | "open", ..]) => {
                 self.exists.set(true);
                 Ok(self.creation.clone())
             }
@@ -247,7 +252,7 @@ impl DispatchCommand for Commands {
                 }
                 Ok(json!({"result":{}}))
             }
-            ("herdr", ["agent", "prompt", ..]) => {
+            ("herdr", ["agent", "prompt", "pane-1", ..]) => {
                 if self.start_effective.get() {
                     self.seq.set(self.seq.get() + 1);
                     "working".clone_into(&mut self.status.borrow_mut());

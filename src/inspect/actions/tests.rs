@@ -107,6 +107,19 @@ impl Harness {
         h.sources("trusted")?;
         Ok(h)
     }
+    fn observe_session(&self) -> Result<(), Box<dyn Error>> {
+        let RunLockAcquisition::Acquired(lock) = self.store.try_acquire_run_lock()? else {
+            return Err("busy".into());
+        };
+        let mut observations = super::super::observations::Observations::load(self.store.paths())?;
+        observations.agents = serde_json::from_value(json!([{
+            "terminal_id":"terminal-work-bot", "workspace_id":"w1", "tab_id":"w1:t1",
+            "pane_id":"w1:p1", "agent":"codex", "status":"blocked",
+            "focused":false, "revision":1, "state_change_seq":1, "completion_seq":null
+        }]))?;
+        lock.save_observations(&observations)?;
+        Ok(())
+    }
     fn sources(&self, policy: &str) -> Result<(), Box<dyn Error>> {
         fs::write(self.root.join("sources.json"), json!({"github_repos":["acme-corp/service"], "planning":{"repositories":{"acme-corp/service":{"policy":policy,"user":"work-bot"}}}}).to_string())?;
         Ok(())
@@ -230,12 +243,15 @@ fn enter_focuses_the_exact_session_and_remains_available_on_observe() -> Result<
     h.sources("observe")?;
     h.target.terminal_id = Some("terminal-work-bot".into());
     let commands = Commands::default();
+    assert!(perform(Action::Join, &h.store, &h.args, &h.target, &commands).is_err());
+    assert!(commands.calls.borrow().is_empty());
+    h.observe_session()?;
     perform(Action::Join, &h.store, &h.args, &h.target, &commands)?;
     assert_eq!(
         *commands.calls.borrow(),
         vec![(
             "herdr".into(),
-            vec!["agent".into(), "focus".into(), "terminal-work-bot".into()]
+            vec!["agent".into(), "focus".into(), "w1:p1".into()]
         )]
     );
     h.target.terminal_id = None;

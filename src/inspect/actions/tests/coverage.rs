@@ -319,6 +319,7 @@ fn linear_priority_requires_a_unique_managed_target_and_confirms_the_identifier(
 fn blocked_incident_without_a_decision_can_be_joined_and_arbitrated() -> Result<(), Box<dyn Error>>
 {
     let h = Harness::new()?;
+    h.observe_session()?;
     fs::write(h.root.join("blocked.json"), json!({"schema_version":1,"mode":"live","updated_at":"2026-12-15T14:00:00Z","works":{"herdr:terminal-work-bot":{"progress":{"herdr":{"status":"blocked","state_change_seq":1,"completion_seq":null},"pr":null},"last_progress_at":"2026-12-15T13:00:00Z","declared_decision_id":null}}}).to_string())?;
     let snapshot = Snapshot::read_at(&h.store, h.args.state.at.as_deref())?;
     let view = super::super::super::tui::View::Attention;
@@ -335,7 +336,13 @@ fn blocked_incident_without_a_decision_can_be_joined_and_arbitrated() -> Result<
     };
     assert!(text.contains("Arbitration:"));
     perform(Action::Join, &h.store, &h.args, &target, &commands)?;
-    assert_eq!(commands.calls.borrow().len(), 1);
+    assert_eq!(
+        *commands.calls.borrow(),
+        vec![(
+            "herdr".into(),
+            vec!["agent".into(), "focus".into(), "w1:p1".into()]
+        )]
+    );
     assert!(perform(Action::Force, &h.store, &h.args, &target, &commands).is_err());
     Ok(())
 }

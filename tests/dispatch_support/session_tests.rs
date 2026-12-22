@@ -245,3 +245,82 @@ fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestRes
     assert!(recovered.planning().executions.is_empty());
     Ok(())
 }
+
+#[test]
+fn closed_worktree_is_opened_and_prompt_targets_its_pane() -> TestResult {
+    let mut h = Harness::new(false)?;
+    let commands = Commands {
+        worktrees: serde_json::json!(
+            "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
+        ),
+        creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
+        ..Commands::default()
+    };
+    commands.exists.set(false);
+    commands.has_agent.set(false);
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands,
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let lock = h.lock()?;
+    assert_eq!(
+        dispatcher
+            .dispatch_planned(
+                &lock,
+                &mut h.state,
+                &h.batch,
+                &[h.candidate.clone()],
+                &h.policy
+            )?
+            .0,
+        WakeupOutcome::Sent
+    );
+    let calls = dispatcher.commands.calls.borrow();
+    assert!(calls.iter().any(|(_, args)| args
+        == &[
+            "worktree",
+            "open",
+            "--cwd",
+            "/tmp/acme-corp/service",
+            "--branch",
+            "issue-1-workflow",
+            "--label",
+            "service#1",
+            "--no-focus"
+        ]));
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "create"))
+    );
+    assert!(calls.iter().any(|(_, args)| {
+        args.get(..3)
+            .is_some_and(|prefix| prefix == ["agent", "prompt", "pane-1"])
+    }));
+    Ok(())
+}
+
+#[test]
+fn opened_worktree_is_preserved_if_start_fails() -> TestResult {
+    let commands = Commands {
+        worktrees: serde_json::json!(
+            "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
+        ),
+        creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
+        ..Commands::default()
+    };
+    commands.exists.set(false);
+    commands.reject_start.set(true);
+    let (commands, error) = failed_launch(commands)?;
+    assert!(error.contains("start rejected"));
+    assert!(commands.exists.get());
+    assert!(
+        !commands
+            .calls
+            .borrow()
+            .iter()
+            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "remove"))
+    );
+    Ok(())
+}
