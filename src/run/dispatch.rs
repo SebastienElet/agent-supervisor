@@ -6,6 +6,7 @@ mod notifications;
 mod policy;
 pub(super) use notifications::{is_notification, notify};
 mod recovery;
+pub(in crate::run) use recovery::prune_bindings;
 mod workflow;
 
 pub use ci::{FailureClass, classify_failure};
@@ -52,6 +53,15 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         if !cwd.is_absolute() {
             return Err(error("trusted checkout path must be absolute"));
         }
+        let prior_snapshot = if state.planning().executions.contains_key(&candidate.work_id) {
+            let snapshot = herdr::snapshot(&self.commands)?;
+            recovery::prune(state, &batch.evaluated_at, |terminal| {
+                herdr::session(&snapshot, terminal).is_some()
+            })?;
+            Some(snapshot)
+        } else {
+            None
+        };
         let launch = workflow::resolve(&self.config, &self.commands, batch, candidate, state)?;
         if launch.definition.action != Some(Action::Agent) {
             if launch.definition.action == Some(Action::Human) {
@@ -74,18 +84,35 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 "trusted checkout origin does not match the candidate repository",
             ));
         }
-        let snapshot = herdr::snapshot(&self.commands)?;
+        let snapshot = prior_snapshot.map_or_else(|| herdr::snapshot(&self.commands), Ok)?;
         let existing = herdr::find(&self.commands, &snapshot, candidate, &launch.branch)?;
         if existing.as_ref().is_some_and(|session| {
             matches!(session.status.as_str(), "working" | "blocked" | "unknown")
         }) {
             return Ok(WakeupOutcome::Skipped);
         }
+        let base = ci::pull_request(batch, state).map(|pr| pr.head_sha().as_str());
+        let session =
+            self.prepare_session(candidate, batch, &launch.branch, existing, cwd, base)?;
+        ci::verify_head(&self.commands, batch, state)?;
+        if state
+            .planning()
+            .executions
+            .get(&candidate.work_id)
+            .is_some_and(|execution| {
+                execution.terminal_id == session.terminal_id
+                    && execution.submitted
+                    && !execution.verified
+            })
+            && !candidate.resume_authorized
+        {
+            return Ok(WakeupOutcome::Skipped);
+        }
         let execution = Execution {
             decision_id: candidate.id.clone(),
             workflow: launch.workflow,
             step: launch.step,
-            terminal_id: String::new(),
+            terminal_id: session.terminal_id.clone(),
             before_seq: 0,
             before_completion: None,
             submitted: false,
@@ -96,17 +123,6 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             .planning_mut()
             .executions
             .insert(candidate.work_id.clone(), execution);
-        super::planning::reserve(
-            state,
-            std::slice::from_ref(candidate),
-            &batch.evaluated_at,
-            true,
-        );
-        lock.save_state(state).map_err(RunError::Store)?;
-        let base = ci::pull_request(batch, state).map(|pr| pr.head_sha().as_str());
-        let session =
-            self.prepare_session(candidate, batch, &launch.branch, existing, cwd, base)?;
-        ci::verify_head(&self.commands, batch, state)?;
         self.submit(lock, state, candidate, &session, &launch.prompt, ci)
     }
 
@@ -254,10 +270,11 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let observed = herdr::session(&herdr::snapshot(&self.commands)?, &session.terminal_id);
         if !observed.is_some_and(|session| session.started(execution)) {
             return Err(error(
-                "prompt accepted without an effective agent start; reservation remains starting",
+                "prompt accepted without an effective agent start; start remains unverified",
             ));
         }
         execution.verified = true;
+        lock.save_state(state).map_err(RunError::Store)?;
         Ok(WakeupOutcome::Sent)
     }
     fn ci_gate(
@@ -338,8 +355,8 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         state: &mut MachineState,
         now: &crate::state::Timestamp,
     ) -> Result<(), RunError> {
-        workflow::silence_waits(&self.config, state, now)?;
-        recovery::recover(&self.commands, lock, state, now)
+        recovery::recover(&self.commands, lock, state, now)?;
+        workflow::silence_waits(&self.config, state, now)
     }
 
     fn dispatch_planned(

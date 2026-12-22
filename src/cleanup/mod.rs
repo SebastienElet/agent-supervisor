@@ -84,9 +84,9 @@ pub struct CleanupConfig {
 
 pub fn track(state: &mut MachineState, config: &CleanupConfig) {
     let keys: Vec<_> = state
-        .adapter(AdapterId::Github)
+        .adapter_memory(AdapterId::Github)
         .into_iter()
-        .flat_map(crate::state::AdapterResult::pull_requests)
+        .flat_map(crate::store::AdapterMemory::pull_requests)
         .filter(|pr| {
             pr.forge() == Forge::Github
                 && config

@@ -11,7 +11,13 @@ use super::{HerdrError, HerdrId};
 use crate::state::{RepositoryId, TicketKey};
 use serde_json::Value;
 
-pub(super) fn read(raw: &[u8]) -> Result<BTreeMap<HerdrId, TicketKey>, HerdrError> {
+pub(super) struct WorkspaceIdentity {
+    pub repository: RepositoryId,
+    pub issue: Option<TicketKey>,
+    pub active: bool,
+}
+
+pub(super) fn read(raw: &[u8]) -> Result<BTreeMap<HerdrId, WorkspaceIdentity>, HerdrError> {
     let value: Value = serde_json::from_slice(raw).map_err(HerdrError::InvalidJson)?;
     let mut issues = BTreeMap::new();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -21,26 +27,12 @@ pub(super) fn read(raw: &[u8]) -> Result<BTreeMap<HerdrId, TicketKey>, HerdrErro
         .into_iter()
         .flatten()
     {
-        if workspace.get("agent_status").and_then(Value::as_str) == Some("done") {
-            continue;
-        }
         let Some(path) = workspace
             .pointer("/worktree/checkout_path")
             .and_then(Value::as_str)
             .map(Path::new)
             .filter(|path| path.is_absolute() && path.is_dir())
         else {
-            continue;
-        };
-        let Some(branch) = git_read(
-            path,
-            &["symbolic-ref", "--quiet", "--short", "HEAD"],
-            deadline,
-        )?
-        else {
-            continue;
-        };
-        let Some(number) = issue_number(&branch) else {
             continue;
         };
         let Some(remote) = git_read(
@@ -59,13 +51,30 @@ pub(super) fn read(raw: &[u8]) -> Result<BTreeMap<HerdrId, TicketKey>, HerdrErro
             continue;
         };
         let repo = repo.strip_suffix(".git").unwrap_or(repo);
-        if RepositoryId::parse(repo).is_err() || repo.split('/').count() != 2 {
+        let Ok(repository) = RepositoryId::parse(repo) else {
+            continue;
+        };
+        if repo.split('/').count() != 2 {
             continue;
         }
+        let branch = git_read(
+            path,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            deadline,
+        )?;
+        let issue = branch
+            .as_deref()
+            .and_then(issue_number)
+            .map(|number| TicketKey::parse(format!("{repo}#{number}")))
+            .transpose()?;
         if let Some(id) = workspace.get("workspace_id").and_then(Value::as_str) {
             issues.insert(
                 HerdrId::parse(id)?,
-                TicketKey::parse(format!("{repo}#{number}"))?,
+                WorkspaceIdentity {
+                    repository,
+                    issue,
+                    active: workspace.get("agent_status").and_then(Value::as_str) != Some("done"),
+                },
             );
         }
     }

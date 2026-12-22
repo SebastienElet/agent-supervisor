@@ -12,54 +12,7 @@ pub fn collect(
     plan: &crate::plan::Plan,
 ) -> Result<(), String> {
     let mut observations = agent_observations(state, snapshot, plan);
-    for decision in state.decisions() {
-        let evidence = match decision.kind().as_str() {
-            "dispatch_start_unverified" => Evidence::StartUnverified,
-            "finished_without_pr" => Evidence::MissingPullRequest,
-            _ => continue,
-        };
-        let execution = state.planning().executions.iter().find(|(_, execution)| {
-            crate::store::DecisionId::parse(&execution.decision_id)
-                .ok()
-                .and_then(|id| state.find_decision(&id))
-                .is_some_and(|origin| origin.event_ids() == decision.event_ids())
-        });
-        let task = execution.map_or_else(
-            || {
-                decision
-                    .event_ids()
-                    .first()
-                    .map_or_else(|| decision.id().to_string(), crate::control::work_key)
-            },
-            |(work, _)| work.clone(),
-        );
-        observations.retain(|observation| observation.task != task);
-        observations.push(Observation {
-            source: task_repository(&task).or_else(|| {
-                decision.event_ids().iter().find_map(|event| match event {
-                    EventId::PullRequestHead { pr, .. }
-                    | EventId::CiRun { pr, .. }
-                    | EventId::Review { pr, .. }
-                    | EventId::Comment { pr, .. }
-                    | EventId::Task { pr, .. } => Some(pr.repository().clone()),
-                    EventId::Ticket { .. }
-                    | EventId::TicketComment { .. }
-                    | EventId::Herdr { .. } => None,
-                })
-            }),
-            task: task.clone(),
-            epoch: decision.id().to_string(),
-            step: execution.map_or_else(
-                || "dispatch".into(),
-                |(_, execution)| execution.step.clone(),
-            ),
-            harness_version: env!("CARGO_PKG_VERSION").into(),
-            attempts: attempts(state, &task, execution.map(|(_, execution)| execution)),
-            blocked: decision.status().is_active(),
-            wait: None,
-            evidence,
-        });
-    }
+    observe_dispatch_alerts(state, snapshot, &mut observations);
     let tasks: Vec<_> = plan
         .input
         .iter()
@@ -85,7 +38,105 @@ pub fn collect(
             .incidents
             .record_task(&task, env!("CARGO_PKG_VERSION"));
     }
-    attach_fixes(&mut state.planning_mut().incidents, &observations, now)
+    let incidents = &mut state.planning_mut().incidents;
+    let absent: Vec<_> = incidents
+        .active
+        .iter()
+        .filter(|(task, id)| {
+            !observations.iter().any(|observation| {
+                observation.task == **task
+                    && incidents.incidents.get(*id).is_none_or(|incident| {
+                        !matches!(
+                            incident.evidence,
+                            Evidence::StartUnverified | Evidence::MissingPullRequest
+                        ) || incident.evidence == observation.evidence
+                    })
+            })
+        })
+        .map(|(task, _)| task.clone())
+        .collect();
+    for task in absent {
+        incidents.resolve(&task, now);
+    }
+    attach_fixes(incidents, &observations, now)
+}
+
+fn observe_dispatch_alerts(
+    state: &MachineState,
+    snapshot: &HerdrSnapshot,
+    observations: &mut Vec<Observation>,
+) {
+    for decision in state.decisions() {
+        let evidence = match decision.kind().as_str() {
+            "dispatch_start_unverified" => Evidence::StartUnverified,
+            "finished_without_pr" => Evidence::MissingPullRequest,
+            _ => continue,
+        };
+        let execution = state.planning().executions.iter().find(|(_, execution)| {
+            crate::store::DecisionId::parse(&execution.decision_id)
+                .ok()
+                .and_then(|id| state.find_decision(&id))
+                .is_some_and(|origin| origin.event_ids() == decision.event_ids())
+        });
+        let Some((task, binding)) = execution else {
+            continue;
+        };
+        let Some(agent) = snapshot
+            .agents()
+            .iter()
+            .find(|agent| agent.terminal_id().as_str() == binding.terminal_id)
+        else {
+            continue;
+        };
+        let observed = match evidence {
+            Evidence::StartUnverified => binding.submitted && !binding.verified,
+            Evidence::MissingPullRequest => {
+                binding.verified
+                    && matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
+                    && agent.completion_seq() > binding.before_completion
+                    && state
+                        .adapters()
+                        .values()
+                        .flat_map(crate::state::AdapterResult::tickets)
+                        .any(|ticket| {
+                            ticket.key().as_str() == task
+                                && !ticket.has_open_pull_request()
+                                && ticket.scheduling().linked_pull_requests.is_empty()
+                        })
+            }
+            Evidence::Unknown
+            | Evidence::FixBlocked
+            | Evidence::InfrastructureUnavailable
+            | Evidence::RegressionFailed => false,
+        };
+        if !observed {
+            continue;
+        }
+        let task = task.clone();
+        observations.retain(|observation| observation.task != task);
+        observations.push(Observation {
+            source: task_repository(&task).or_else(|| {
+                decision.event_ids().iter().find_map(|event| match event {
+                    EventId::PullRequestHead { pr, .. }
+                    | EventId::CiRun { pr, .. }
+                    | EventId::Review { pr, .. }
+                    | EventId::Comment { pr, .. }
+                    | EventId::Task { pr, .. } => Some(pr.repository().clone()),
+                    EventId::Ticket { .. }
+                    | EventId::TicketComment { .. }
+                    | EventId::Herdr { .. } => None,
+                })
+            }),
+            task: task.clone(),
+            epoch: decision.id().to_string(),
+            step: binding.step.clone(),
+            harness_version: env!("CARGO_PKG_VERSION").into(),
+            attempts: attempts(state, &task, Some(binding)),
+            blocked: decision.status().is_active(),
+            wait: None,
+            evidence,
+        });
+    }
 }
 
 fn agent_observations(

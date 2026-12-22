@@ -86,8 +86,8 @@ fn partial_errors_and_rate_limit_skip_preserve_state_and_defer_without_obsoletin
     assert_eq!(pass3.counters.wakeups, 1);
     assert_eq!(
         store.load_state()?.and_then(|s| s
-            .adapter(AdapterId::Github)
-            .map(|a| a.pull_requests().len())),
+            .adapter_memory(AdapterId::Github)
+            .map(|a| a.pull_requests().count())),
         Some(2)
     );
 

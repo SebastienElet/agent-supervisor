@@ -161,6 +161,8 @@ pub struct RunReport {
     #[serde(skip)]
     pub(crate) observed_agents: Vec<crate::herdr::AgentSnapshot>,
     #[serde(skip)]
+    pub(crate) observed_adapters: Vec<crate::state::AdapterResult>,
+    #[serde(skip)]
     pub(crate) blocked_threshold_secs: Option<u64>,
     #[serde(skip)]
     pub(crate) webhook_delivery: Option<crate::webhook::WebhookDelivery>,

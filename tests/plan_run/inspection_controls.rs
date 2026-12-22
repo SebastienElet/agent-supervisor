@@ -15,7 +15,7 @@ fn status(h: &Harness, at: &str) -> Result<Value, Box<dyn Error>> {
 }
 
 #[test]
-fn inspection_applies_live_controls_and_current_reservations() -> Result<(), Box<dyn Error>> {
+fn inspection_applies_live_controls_and_delivery_history() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     let source = Source::new();
     let dispatcher = Dispatcher {
@@ -35,19 +35,12 @@ fn inspection_applies_live_controls_and_current_reservations() -> Result<(), Box
     let reserved = status(&h, "2026-12-15T14:14:00Z")?;
     assert_eq!(
         reserved.pointer("/plan/items/0/reason"),
-        Some(&json!("RESERVED"))
+        Some(&json!("HANDLED"))
     );
     assert_eq!(reserved.pointer("/capacity/active/used"), Some(&json!(0)));
-    assert_eq!(reserved.pointer("/capacity/open/used"), Some(&json!(1)));
+    assert_eq!(reserved.pointer("/capacity/open/used"), Some(&json!(0)));
     assert_eq!(reserved.pointer("/capacity/wakeups/used"), Some(&json!(1)));
-    assert_eq!(
-        reserved
-            .get("reservations")
-            .and_then(Value::as_object)
-            .ok_or("reservations")?
-            .len(),
-        1
-    );
+    assert!(reserved.get("reservations").is_none());
     assert_eq!(
         reserved.get("source_observed_at"),
         Some(&json!("2026-12-15T14:02:00Z"))
@@ -176,17 +169,14 @@ fn one_off_pass_launches_only_the_selected_work_and_never_falls_back() -> Result
     let report = h.pass(2, &source, &dispatcher)?;
     assert_eq!(dispatcher.calls.get(), 1);
     let state = h.store.load_state()?.ok_or("state")?;
-    assert!(
+    assert!(state.planning().reservations.is_empty());
+    assert_eq!(
         state
-            .planning()
-            .reservations
-            .contains_key("acme-corp/service#2")
-    );
-    assert!(
-        !state
-            .planning()
-            .reservations
-            .contains_key("acme-corp/service#1")
+            .decisions()
+            .iter()
+            .filter(|decision| decision.status() == agent_supervisor::store::DecisionStatus::Sent)
+            .count(),
+        1
     );
     assert_eq!(report.sent_decisions.len(), 1);
     h.policies.planning.only_work = Some("acme-corp/service#999".into());

@@ -27,8 +27,7 @@ impl AdapterSource for Source {
 }
 
 #[test]
-fn full_pass_confirms_only_an_observed_start_and_preserves_a_starting_reservation_on_failure()
--> TestResult {
+fn full_pass_confirms_only_an_observed_start_and_retains_live_unverified_binding() -> TestResult {
     for effective in [false, true] {
         let h = Harness::new(false)?;
         let dispatcher = WorkflowDispatcher {
@@ -47,7 +46,7 @@ fn full_pass_confirms_only_an_observed_start_and_preserves_a_starting_reservatio
                 &h.store,
                 Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
                     .map_err(RunError::Validation)?,
-                &Herdr,
+                &dispatcher.commands,
                 &[&source],
                 &Quota,
                 &dispatcher,
@@ -62,20 +61,10 @@ fn full_pass_confirms_only_an_observed_start_and_preserves_a_starting_reservatio
             assert!(result.is_err());
         }
         let state = h.store.load_state()?.ok_or("state")?;
-        let reservation = state
-            .planning()
-            .reservations
-            .get(WORK)
-            .ok_or("reservation")?;
-        assert!(reservation.active);
-        assert_eq!(
-            reservation.delivery,
-            if effective {
-                agent_supervisor::plan::ReservationDelivery::Dispatched
-            } else {
-                agent_supervisor::plan::ReservationDelivery::Starting
-            }
-        );
+        let execution = state.planning().executions.get(WORK).ok_or("execution")?;
+        assert_eq!(execution.verified, effective);
+        assert!(execution.submitted);
+        assert!(state.planning().reservations.is_empty());
         let repeated = run(14)?;
         assert!(repeated.sent_decisions.is_empty());
         assert_eq!(repeated.plan.ok_or("plan")?.capacity.active.used, 1);
@@ -145,7 +134,7 @@ fn repository_overrides_are_reloaded_and_missing_required_values_refuse_before_l
             .calls
             .borrow()
             .iter()
-            .any(|(program, _)| program == "herdr")
+            .any(|(program, args)| program == "herdr" && args != &["api", "snapshot"])
     );
     Ok(())
 }
@@ -455,7 +444,7 @@ fn rejected_agent_start_releases_capacity_and_a_later_pass_can_retry() -> TestRe
             &h.store,
             Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
                 .map_err(RunError::Validation)?,
-            &Herdr,
+            &dispatcher.commands,
             &[&source],
             &Quota,
             &dispatcher,
@@ -474,13 +463,7 @@ fn rejected_agent_start_releases_capacity_and_a_later_pass_can_retry() -> TestRe
     dispatcher.commands.reject_start.set(false);
     assert_eq!(run(3)?.sent_decisions.len(), 1);
     let retried = h.store.load_state()?.ok_or("state")?;
-    assert!(
-        retried
-            .planning()
-            .reservations
-            .get(WORK)
-            .is_some_and(|r| r.active)
-    );
+    assert!(retried.planning().reservations.is_empty());
     assert!(
         retried
             .planning()

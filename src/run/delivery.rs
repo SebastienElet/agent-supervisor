@@ -1,7 +1,7 @@
 use super::{
     DegradedScopes, DispatchResult, DispatchSources, PassInputs, RunError, RunPassOptions,
     WakeupBatch, WakeupDispatcher, WakeupGate, WakeupOutcome, debounce, extract_wakeup_timestamps,
-    planning, reconcile_into_state,
+    planning,
 };
 use crate::budget::{BudgetDeferral, BudgetGate, evaluate_state_budget_gate};
 use crate::route::{Agent, CodexbarRunner, RouteDecision, route_with_runner};
@@ -80,12 +80,18 @@ fn dispatch_wakeups_if_allowed(
         return Ok(result);
     }
     let mut result = DispatchResult::default();
-    let (planned, route) =
-        verify_dispatch(state, sources, options.planning, &inputs.now, lock.paths())?;
+    let VerifiedDispatch {
+        plan: planned,
+        route,
+        adapters: fresh_adapters,
+        herdr: fresh_herdr,
+    } = verify_dispatch(state, sources, options.planning, &inputs.now, lock.paths())?;
     if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
         return Ok(result);
     }
     result.plan = Some(planned.clone());
+    result.herdr = Some(fresh_herdr.clone());
+    result.adapters = Some(fresh_adapters.clone());
     let selected: Vec<_> = planned
         .selected()
         .filter(|candidate| {
@@ -108,8 +114,19 @@ fn dispatch_wakeups_if_allowed(
     if decisions.is_empty() {
         return Ok(result);
     }
-    let previous_reservations = state.planning().reservations.clone();
-    let previous_executions = state.planning().executions.clone();
+    state.set_live_adapters(&fresh_adapters);
+    super::dispatch::prune_bindings(state, &fresh_herdr, &inputs.now)?;
+    let previous = state.clone();
+    let webhook = dispatcher.uses_webhook_for_planned_dispatch() && inputs.mode == RunMode::Live;
+    if webhook {
+        record_delivery_attempt(
+            lock,
+            state,
+            &decisions,
+            &inputs.now,
+            options.planning.webhook_retry,
+        )?;
+    }
     let batch = WakeupBatch {
         evaluated_at: inputs.now.clone(),
         route,
@@ -131,31 +148,44 @@ fn dispatch_wakeups_if_allowed(
                             .iter()
                             .all(|candidate| unsubmitted(state, candidate));
                     if rejected || failed_start {
-                        state.planning_mut().reservations = previous_reservations;
-                        state.planning_mut().executions = previous_executions;
+                        *state = previous;
                         lock.save_state(state).map_err(RunError::Store)?;
                     }
                     return Err(error);
                 }
             }
         }
-        RunMode::DryRun => {
-            planning::reserve(state, &selected, &inputs.now, false);
-            (WakeupOutcome::Sent, None)
-        }
+        RunMode::DryRun => (WakeupOutcome::Sent, None),
     };
+    if webhook && outcome == WakeupOutcome::Skipped {
+        *state = previous;
+    }
     result.webhook_delivery = receipt;
-    finalize_delivery(
-        lock,
-        state,
-        &selected,
-        &decisions,
-        &inputs.now,
-        outcome,
-        previous_reservations,
-        &mut result,
-    )?;
+    finalize_delivery(lock, state, &decisions, &inputs.now, outcome, &mut result)?;
     Ok(result)
+}
+
+fn record_delivery_attempt(
+    lock: &crate::store::RunLock,
+    state: &mut MachineState,
+    decisions: &[DecisionRecord],
+    now: &Timestamp,
+    policy: crate::webhook::DecisionRetryPolicy,
+) -> Result<(), RunError> {
+    let deadline = crate::claims::add_duration(
+        now,
+        std::time::Duration::from_secs(u64::from(policy.ack_timeout_secs.get())),
+    )
+    .map_err(|error| RunError::WakeupDispatch {
+        message: error.to_string(),
+    })?;
+    for decision in decisions {
+        state
+            .planning_mut()
+            .retry_after
+            .insert(decision.id().to_string(), deadline.clone());
+    }
+    lock.save_state(state).map_err(RunError::Store)
 }
 
 fn unsubmitted(state: &MachineState, candidate: &crate::plan::Candidate) -> bool {
@@ -207,16 +237,24 @@ pub(super) fn webhook_budget_deferral(
     }
 }
 
+pub(super) struct VerifiedDispatch {
+    pub plan: crate::plan::Plan,
+    route: RouteDecision,
+    adapters: Vec<crate::state::AdapterResult>,
+    herdr: crate::herdr::HerdrSnapshot,
+}
+
 pub(super) fn verify_dispatch(
     state: &MachineState,
     sources: DispatchSources<'_>,
     policy: &crate::plan::PlanPolicy,
     now: &Timestamp,
     paths: &crate::store::StatePaths,
-) -> Result<(crate::plan::Plan, RouteDecision), RunError> {
+) -> Result<VerifiedDispatch, RunError> {
     let fresh_herdr = sources.herdr.read_snapshot().map_err(RunError::Herdr)?;
     let mut verified = state.clone();
     let mut refreshed = BTreeMap::new();
+    let mut results = Vec::new();
     for source in sources.adapters {
         let result =
             source.collect_with_previous(state.adapter(source.adapter_id()), now.clone())?;
@@ -230,26 +268,27 @@ pub(super) fn verify_dispatch(
             result.adapter(),
             DegradedScopes::from_adapter_result(&result),
         );
-        reconcile_into_state(&mut verified, result.adapter(), &result)?;
+        results.push(result);
     }
+    verified.set_live_adapters(&results);
+    super::dispatch::prune_bindings(&mut verified, &fresh_herdr, now)?;
     planning::refresh_ignored(&mut verified, &fresh_herdr, paths)?;
     let route = route_with_runner(sources.codexbar);
     let planned = planning::evaluate(&verified, &fresh_herdr, &route, &refreshed, policy, now)?;
-    Ok((planned, route))
+    Ok(VerifiedDispatch {
+        plan: planned,
+        route,
+        adapters: results,
+        herdr: fresh_herdr,
+    })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "delivery finalization joins the reserved batch and its durable outcome"
-)]
 fn finalize_delivery(
     lock: &crate::store::RunLock,
     state: &mut MachineState,
-    selected: &[crate::plan::Candidate],
     decisions: &[DecisionRecord],
     now: &Timestamp,
     outcome: WakeupOutcome,
-    previous_reservations: BTreeMap<String, crate::plan::Reservation>,
     result: &mut DispatchResult,
 ) -> Result<(), RunError> {
     match outcome {
@@ -258,23 +297,17 @@ fn finalize_delivery(
                 state
                     .mark_decision_sent(decision.id(), now.clone())
                     .map_err(RunError::Store)?;
-                result.sent_decisions.push(decision.id().clone());
-            }
-            for candidate in selected {
-                if let Some(reservation) = state
+                state
                     .planning_mut()
-                    .reservations
-                    .get_mut(&candidate.work_id)
-                {
-                    reservation.delivery = crate::plan::ReservationDelivery::Dispatched;
-                }
+                    .retry_after
+                    .remove(decision.id().as_str());
+                result.sent_decisions.push(decision.id().clone());
             }
             state.planning_mut().wakeups = extract_wakeup_timestamps(state)?;
             lock.save_state(state).map_err(RunError::Store)?;
         }
         WakeupOutcome::Skipped => {
             result.skipped = true;
-            state.planning_mut().reservations = previous_reservations;
             lock.save_state(state).map_err(RunError::Store)?;
         }
     }

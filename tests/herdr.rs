@@ -100,6 +100,7 @@ fn sample_agent(
     Ok(AgentSnapshot::new(AgentSnapshotInput {
         terminal_id: HerdrId::parse(terminal_id)?,
         issue_key: None,
+        repository: None,
         workspace_id: HerdrId::parse("w1")?,
         tab_id: HerdrId::parse("w1:t1")?,
         pane_id: HerdrId::parse(pane_id)?,

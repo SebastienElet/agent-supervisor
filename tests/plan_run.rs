@@ -190,17 +190,13 @@ impl WakeupDispatcher for Dispatcher<'_> {
                 .ok_or(RunError::InvalidConfig {
                     reason: "missing pre-launch state",
                 })?;
-        assert_eq!(persisted.planning().reservations.len(), 1);
-        assert!(
+        assert!(persisted.planning().reservations.is_empty());
+        assert!(batch.decisions.iter().all(|decision| {
             persisted
                 .planning()
-                .reservations
-                .values()
-                .all(
-                    |reservation| reservation.delivery == ReservationDelivery::Starting
-                        && !reservation.active
-                )
-        );
+                .retry_after
+                .contains_key(decision.id().as_str())
+        }));
         assert!(matches!(
             self.store.try_acquire_run_lock().map_err(RunError::Store)?,
             RunLockAcquisition::Busy
@@ -244,7 +240,7 @@ fn webhook_delivery_blocks_duplicates_without_reserving_compute() -> Result<(), 
 }
 
 #[test]
-fn uncertain_delivery_blocks_retries_until_explicit_relaunch() -> Result<(), Box<dyn Error>> {
+fn uncertain_delivery_waits_for_ack_timeout_or_explicit_relaunch() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     let source = Source::new();
     let dispatcher = Dispatcher {
@@ -255,7 +251,8 @@ fn uncertain_delivery_blocks_retries_until_explicit_relaunch() -> Result<(), Box
     h.pass(0, &source, &dispatcher)?;
     assert!(h.pass(2, &source, &dispatcher).is_err());
     let held = h.store.load_state()?.ok_or("state")?;
-    assert_eq!(held.planning().reservations.len(), 1);
+    assert!(held.planning().reservations.is_empty());
+    assert_eq!(held.planning().retry_after.len(), 1);
     let next = h.pass(14, &source, &dispatcher)?;
     assert_eq!(next.counters.wakeups, 0);
     assert_eq!(dispatcher.calls.get(), 1);
@@ -271,7 +268,7 @@ fn uncertain_delivery_blocks_retries_until_explicit_relaunch() -> Result<(), Box
 }
 
 #[test]
-fn skipped_launch_releases_only_the_new_reservation() -> Result<(), Box<dyn Error>> {
+fn skipped_launch_releases_delivery_retry_guard() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     let source = Source::new();
     let skipped = Dispatcher {
@@ -405,58 +402,6 @@ fn local_planning_fields_publish_together_and_legacy_state_is_readable()
         decoded.planning(),
         &agent_supervisor::plan::PlanState::default()
     );
-    Ok(())
-}
-
-#[test]
-fn a_submitted_execution_recovers_its_slot_until_a_pr_is_linked() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    h.pass(0, &source, &dispatcher)?;
-    let sent = h.pass(2, &source, &dispatcher)?.sent_decisions;
-    let RunLockAcquisition::Acquired(lock) = h.store.try_acquire_run_lock()? else {
-        return Err("lock".into());
-    };
-    let mut state = lock.load_state()?.ok_or("state")?;
-    state.planning_mut().reservations.clear();
-    state.planning_mut().executions.insert(
-        "acme-corp/service#1".into(),
-        agent_supervisor::run::dispatch::Execution {
-            decision_id: sent.first().ok_or("decision")?.to_string(),
-            workflow: "ticket".into(),
-            step: "start".into(),
-            terminal_id: "term-1".into(),
-            before_seq: 0,
-            before_completion: None,
-            submitted: true,
-            verified: true,
-            expects_pr: true,
-        },
-    );
-    lock.save_state(&state)?;
-    lock.release()?;
-    let plan = h.pass(3, &source, &dispatcher)?.plan.ok_or("plan")?;
-    assert_eq!(plan.capacity.active.used, 1);
-    source.edit("closedByPullRequestsReferences", json!({"pageInfo":{"hasNextPage":false},"nodes":[{"state":"OPEN","number":3,"repository":{"nameWithOwner":"acme-corp/service"}}]}))?;
-    h.pass(14, &source, &dispatcher)?;
-    let state = h.store.load_state()?.ok_or("state")?;
-    assert!(state.planning().reservations.is_empty());
-    assert!(state.planning().executions.is_empty());
-    h.pass(26, &source, &dispatcher)?;
-    assert!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .is_empty()
-    );
-    assert_eq!(dispatcher.calls.get(), 1);
     Ok(())
 }
 

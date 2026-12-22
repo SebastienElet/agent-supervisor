@@ -46,9 +46,11 @@ pub(super) fn collect_inputs(
     for adapter in adapters {
         let expected = adapter.adapter_id();
         let previous = previous_state
-            .as_ref()
-            .and_then(|state| state.adapter(expected));
-        let result = adapter.collect_with_previous(previous, now.clone())?;
+            .and_then(|state| state.adapter_memory(expected))
+            .map(|memory| memory.polling_result(expected))
+            .transpose()
+            .map_err(RunError::Validation)?;
+        let result = adapter.collect_with_previous(previous.as_ref(), now.clone())?;
         if result.adapter() != expected {
             return Err(RunError::AdapterMismatch {
                 expected,

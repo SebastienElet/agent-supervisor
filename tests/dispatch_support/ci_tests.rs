@@ -106,6 +106,11 @@ fn deduplicates_failure_per_pr_and_commit_and_caps_fixes_at_two_across_restart()
             .0,
         WakeupOutcome::Skipped
     );
+    let observed = h
+        .state
+        .adapter(agent_supervisor::state::AdapterId::Github)
+        .ok_or("adapter")?
+        .clone();
     for check in [11, 12] {
         let mut events = h
             .batch
@@ -128,6 +133,7 @@ fn deduplicates_failure_per_pr_and_commit_and_caps_fixes_at_two_across_restart()
         )?;
         h.batch.decisions = vec![decision];
         h.state = lock.load_state()?.ok_or("state")?;
+        h.state.upsert_adapter(observed.clone());
         h.state
             .insert_pending_decision(h.batch.decisions.first().ok_or("decision")?.clone())?;
         let result = dispatcher

@@ -51,6 +51,55 @@ fn run_counts_manual_unknown_and_blocked_sessions_as_active() -> Result<(), Box<
     Ok(())
 }
 
+#[test]
+fn repository_capacity_tracks_live_agent_repository_and_releases_when_closed()
+-> Result<(), Box<dyn Error>> {
+    let h = Harness::new()?;
+    let source = Source::new();
+    let dispatcher = agent_supervisor::run::DisabledWakeupDispatcher;
+    let herdr = Herdr(serde_json::from_value(json!({
+        "schema_version":1,"herdr_version":"0.9.5","protocol":22,
+        "counters":{"workspaces":1,"tabs":1,"panes":1,"agents":1,"idle":0,"working":1,"blocked":0,"done":0,"unknown":0},
+        "agents":[{"terminal_id":"manual-terminal","workspace_id":"workspace","tab_id":"tab","pane_id":"pane","agent":"codex","status":"working","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null,"issue_key":null,"repository":"acme-corp/service"}],"active_issue_sessions":[]
+    }))?);
+    let report = run_pass_with_planning(
+        &h.store,
+        Timestamp::parse("2026-12-15T14:00:00Z")?,
+        &herdr,
+        &[&source],
+        &Quota,
+        &dispatcher,
+        &h.policies,
+    )?;
+    let plan = report.plan.ok_or("plan")?;
+    assert_eq!(
+        plan.capacity
+            .repositories
+            .get(&RepositoryId::parse("acme-corp/service")?)
+            .ok_or("repository")?
+            .used,
+        1
+    );
+    assert_eq!(
+        plan.items.first().ok_or("candidate")?.reason,
+        Reason::RepositoryCapacity
+    );
+    let plan = h.pass(2, &source, &dispatcher)?.plan.ok_or("plan")?;
+    assert_eq!(
+        plan.capacity
+            .repositories
+            .get(&RepositoryId::parse("acme-corp/service")?)
+            .ok_or("repository")?
+            .used,
+        0
+    );
+    assert_eq!(
+        plan.items.first().ok_or("candidate")?.reason,
+        Reason::Selected
+    );
+    Ok(())
+}
+
 struct Linear;
 impl AdapterSource for Linear {
     fn adapter_id(&self) -> AdapterId {

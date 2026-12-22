@@ -345,8 +345,17 @@ fn assert_replayed_events(
     assert_eq!(report.pending_decisions.len(), RESTARTED.len());
     let recovered = store.load_state()?.ok_or("missing recovered state")?;
     assert_eq!(
-        recovered.adapter(AdapterId::Github),
-        Some(&snapshot(RESTART_AT, RESTARTED)?)
+        recovered
+            .adapter_memory(AdapterId::Github)
+            .ok_or("memory")?
+            .events
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        snapshot(RESTART_AT, RESTARTED)?
+            .event_ids()
+            .into_iter()
+            .collect::<BTreeSet<_>>()
     );
     assert_eq!(recovered.decisions().len(), RESTARTED.len());
     assert!(recovered.history().is_empty());
@@ -391,7 +400,7 @@ fn assert_recovery(phase: &str) -> Result<(), Box<dyn Error>> {
     )?;
     assert_eq!(candidate_report.counters.events_detected, 2);
     assert_eq!(candidate_report.counters.decisions_created, 2);
-    reserve_committed_reference(phase, &reference)?;
+    recovery::reserve_committed_reference(phase, &reference)?;
     let candidate_bytes = fs::read(reference.paths().state_file())?;
     fs::write(
         store.paths().root().join("candidate.json"),
@@ -472,27 +481,3 @@ fn assert_recovery(phase: &str) -> Result<(), Box<dyn Error>> {
 
 #[path = "issue-017/recovery.rs"]
 mod recovery;
-
-fn reserve_committed_reference(phase: &str, reference: &StateStore) -> Result<(), Box<dyn Error>> {
-    if phase == "committed" {
-        assert!(
-            pass(
-                reference,
-                INTERRUPTED_AT,
-                INTERRUPTED,
-                &DisconnectedDispatch
-            )
-            .is_err()
-        );
-        assert_eq!(
-            reference
-                .load_state()?
-                .ok_or("state")?
-                .planning()
-                .reservations
-                .len(),
-            1
-        );
-    }
-    Ok(())
-}

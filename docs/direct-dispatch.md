@@ -46,22 +46,21 @@ GitHub origin. Multiple matching panes require human selection. A busy, blocked
 or unknown session is retained without sending another prompt. Blocked input
 must be resolved by a human before a controlled resume.
 
-Reservations are saved as `Starting` before external effects. Submission intent,
-terminal identity and lifecycle counters are persisted before sending the prompt.
-The executor confirms `Dispatched` only after observing new working/blocked
-activity or a new completion counter. A disconnected or stalled submission stays
-reserved; recovery observes the existing session and never repeats that prompt.
-An interruption before submission releases the reservation for a new session
-search. Finished work releases compute capacity. A completed ticket step without
-its expected PR (declared by a `pr_opened` transition) creates a
-`finished_without_pr` decision; incomplete forge data
-defers that conclusion.
+After a terminal is observed and ready, the executor saves the workflow step
+binding and submission counters before sending the prompt. Recovery confirms a
+start after observing new working/blocked activity or a new completion counter.
+An uncertain submission holds capacity only while its terminal exists. Closing
+the workspace releases the binding and its active decisions on the next
+successful Herdr observation. An interrupted launch before prompt submission
+can safely search for a session again.
 
-An unchanged issue retains its completed reservation to prevent automatic restart
-loops. An issue update strictly after `reserved_at` releases that reservation once
-the work is inactive. Completed PR reservations, including issues with an open
-linked PR, are retired. Retirement also removes the old execution record and
-archives its decision and obsolete `finished_without_pr` alert.
+Finished work releases compute capacity. A completed ticket step without its
+expected PR (declared by a `pr_opened` transition) creates a `finished_without_pr`
+decision when the live forge observation confirms the absence. An unchanged
+issue with a live completed binding keeps its step context. A new ticket update
+can trigger another step. Closing the workspace removes the binding; completed
+step results and attempt counters survive. Legacy reservations are read for
+migration and omitted from subsequent state writes.
 
 For red CI, both the check's `head_sha` and the live PR head must match the
 normalized PR head. The head is checked again before prompt submission. The

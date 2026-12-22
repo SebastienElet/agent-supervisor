@@ -53,15 +53,15 @@ not load files, render prompts or interpret workflow conditions.
 A review uses `StepTrigger::ReviewRequested` with its own forge request reference.
 A completed review, approval or CI event alone is not a request to review.
 `Readiness::WaitingForCi` returns `WAITING_FOR_CI` and selects no compute action.
-Waiting work remains open with zero active slots; its dispatched reservation is
-inactive. Actual working, unknown, blocked and starting agents retain their slots.
+Waiting work remains open with zero active slots. Live working, unknown, blocked
+and unverified submitted sessions retain their slots.
 `Readiness::Blocked` returns `BLOCKED`.
 
 Linear targets are explicit policy input keyed by the ticket identifier. Exactly
 one distinct target repository must resolve. Missing, empty or multiple targets
 produce `NEEDS_TRIAGE`, requesting human arbitration; no repository is chosen by
 availability or list order. The resolved repository still needs an eligible
-repository policy. Linear sessions and reservations count against that target's
+repository policy. Linear sessions count against that target's
 capacity. `run` retains unresolved Linear items in its plan rather than dropping
 them.
 
@@ -70,9 +70,8 @@ per repository and one workflow launch per pass. Resumes of existing tasks are
 allowed at six open tasks. Several events for the same work item may share one
 launch; they do not create extra compute slots. Cleanup consumes no compute.
 The weekday window, 85% usage guard, unknown-quota suspension, ten-minute debounce
-and four wake-ups per hour also apply to human and P0 requests. Uncertain starting
-reservations are retained until a controlled resume; planning itself never frees
-or mutates reservations.
+and four wake-ups per hour also apply to human and P0 requests. An uncertain start consumes a slot while the observed terminal exists. Planning
+uses the live workload and selects within the pass without persisting capacity.
 
 This is the planning boundary for #89. Review-request collection and forge actions
 belong to #91; resolved-step dispatch and controlled execution belong to #84.

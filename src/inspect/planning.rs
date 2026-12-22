@@ -27,7 +27,25 @@ pub(super) fn evaluate(
     );
     let policy = input.map_or_else(PlanPolicy::default, |input| input.policy.clone());
     let mut planning = state.map_or_else(PlanState::default, |state| state.planning().clone());
+    if let Some(input) = input {
+        planning
+            .handled_events
+            .extend(input.state.handled_events.iter().cloned());
+    }
     if let Some(state) = state {
+        for candidate in &snapshot.candidates {
+            if state.decisions().iter().any(|decision| {
+                decision.id().as_str() == candidate.id
+                    && matches!(
+                        decision.status(),
+                        crate::store::DecisionStatus::Sent
+                            | crate::store::DecisionStatus::Claimed
+                            | crate::store::DecisionStatus::AwaitingHuman
+                    )
+            }) {
+                planning.handled_events.insert(candidate.id.clone());
+            }
+        }
         planning.wakeups = extract_wakeup_timestamps(state).map_err(|error| error.to_string())?;
     }
     let paused = crate::control::is_paused(store.paths()).map_err(|error| error.to_string())?;
@@ -46,6 +64,7 @@ pub(super) fn evaluate(
             candidate.available = false;
         }
     }
+    planning.ignored_work.clear();
     let ignored = crate::control::ignored(store.paths()).map_err(|error| error.to_string())?;
     if let Some(state) = state {
         for ticket in state

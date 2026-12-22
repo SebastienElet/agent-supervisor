@@ -94,7 +94,22 @@ fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_path
             .success()
     );
     let unlinked = reader.read_snapshot()?;
+    assert_unlinked_repository(&unlinked)?;
+    Ok(())
+}
+
+fn assert_unlinked_repository(
+    unlinked: &agent_supervisor::herdr::HerdrSnapshot,
+) -> Result<(), Box<dyn Error>> {
     assert!(unlinked.active_issue_sessions().is_empty());
+    assert_eq!(
+        unlinked
+            .agent_by_terminal(&HerdrId::parse("term_0001")?)
+            .and_then(|agent| agent.repository())
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("acme-corp/service")
+    );
     assert!(
         unlinked
             .agents()

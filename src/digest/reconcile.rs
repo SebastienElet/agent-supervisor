@@ -108,14 +108,23 @@ impl DegradedScopes {
         id: &ExternalId,
         ticket: Option<&Ticket>,
     ) -> bool {
+        self.covers_ticket_key(tracker, id, ticket.map(Ticket::key))
+    }
+
+    pub(crate) fn covers_ticket_key(
+        &self,
+        tracker: Tracker,
+        id: &ExternalId,
+        key: Option<&crate::state::TicketKey>,
+    ) -> bool {
         if self.all_tickets || self.tickets.contains(&(tracker, id.clone())) {
             return true;
         }
-        if tracker == Tracker::GithubIssues
-            && let Some(ticket) = ticket
-        {
-            return ticket
-                .key()
+        if tracker == Tracker::GithubIssues {
+            let Some(key) = key else {
+                return !self.issue_repos.is_empty();
+            };
+            return key
                 .as_str()
                 .rsplit_once('#')
                 .is_some_and(|(repo, _)| self.issue_repos.contains(repo));

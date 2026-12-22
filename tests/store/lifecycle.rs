@@ -321,3 +321,23 @@ fn machine_state_deserialization_rejects_corrupt_or_inconsistent_json() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn adapter_event_memory_rejects_mismatched_forge_scope() -> Result<(), Box<dyn Error>> {
+    let mut state = MachineState::empty(RunMode::Live, ts("2026-12-15T14:00:00Z")?);
+    state.upsert_adapter(sample_adapter_result("2026-12-15T14:00:00Z")?);
+    let mut value = serde_json::to_value(state)?;
+    let memory = value
+        .get_mut("adapter_memory")
+        .and_then(Value::as_object_mut)
+        .ok_or("adapter memory")?;
+    let mut github = memory.remove("github").ok_or("github memory")?;
+    github
+        .get_mut("events")
+        .and_then(Value::as_object_mut)
+        .ok_or("events")?
+        .insert(sample_event("foreign-event")?.to_string(), Value::Null);
+    memory.insert("linear".into(), github);
+    assert!(serde_json::from_value::<MachineState>(value).is_err());
+    Ok(())
+}

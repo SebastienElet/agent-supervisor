@@ -1,8 +1,7 @@
 use super::*;
 
 #[test]
-fn completed_work_releases_capacity_only_after_a_complete_read_of_the_same_scope()
--> Result<(), Box<dyn Error>> {
+fn delivery_dedup_survives_partial_forge_observations() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     let mut source = Source {
         scope: vec![GithubRepo::parse("acme-corp/service")?],
@@ -37,7 +36,7 @@ fn completed_work_releases_capacity_only_after_a_complete_read_of_the_same_scope
             .planning()
             .reservations
             .len(),
-        1
+        0
     );
     source
         .body
@@ -54,7 +53,7 @@ fn completed_work_releases_capacity_only_after_a_complete_read_of_the_same_scope
             .planning()
             .reservations
             .len(),
-        1
+        0
     );
     source.include_issues = true;
     h.pass(18, &source, &dispatcher)?;
@@ -109,7 +108,7 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
             .ok_or("state")?
             .planning()
             .reservations
-            .contains_key("acme-corp/service#2")
+            .is_empty()
     );
     Ok(())
 }
@@ -201,18 +200,13 @@ fn an_incomplete_repository_does_not_suspend_another_issue_or_allow_a_duplicate_
     let state = h.store.load_state()?.ok_or("state")?;
     assert_eq!(
         state
-            .adapter(AdapterId::Github)
+            .adapter_memory(AdapterId::Github)
             .ok_or("adapter")?
             .tickets()
-            .len(),
+            .count(),
         2
     );
-    assert!(
-        state
-            .planning()
-            .reservations
-            .contains_key("acme-corp/docs#1")
-    );
+    assert!(state.planning().reservations.is_empty());
     assert!(h.pass(14, &source, &dispatcher)?.sent_decisions.is_empty());
     assert_eq!(dispatcher.calls.get(), 1);
     Ok(())

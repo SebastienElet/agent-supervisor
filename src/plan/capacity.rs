@@ -1,4 +1,4 @@
-use super::{Candidate, CandidateKind, PlanPolicy, PlanSnapshot, PlanState, Workload};
+use super::{Candidate, CandidateKind, PlanPolicy, PlanSnapshot, Workload};
 use crate::state::RepositoryId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +13,7 @@ pub(super) struct Capacity {
 }
 
 impl Capacity {
-    pub(super) fn read(snapshot: &PlanSnapshot, policy: &PlanPolicy, state: &PlanState) -> Self {
+    pub(super) fn read(snapshot: &PlanSnapshot, policy: &PlanPolicy) -> Self {
         let mut capacity = Self::default();
         let mut work: BTreeMap<String, Workload> = BTreeMap::new();
         for item in &snapshot.workload {
@@ -30,20 +30,6 @@ impl Capacity {
                 });
             entry.active_slots = entry.active_slots.saturating_add(item.active_slots);
             entry.manual_slots = entry.manual_slots.saturating_add(item.manual_slots);
-        }
-        for reservation in state.reservations.values() {
-            let entry = work
-                .entry(reservation.work_id.clone())
-                .or_insert_with(|| Workload {
-                    work_id: reservation.work_id.clone(),
-                    repository: Some(reservation.repository.clone()),
-                    active_slots: 0,
-                    manual_slots: 0,
-                });
-            if entry.repository.is_none() {
-                entry.repository = Some(reservation.repository.clone());
-            }
-            entry.active_slots = entry.active_slots.max(usize::from(reservation.active));
         }
         let mut manual_total: usize = 0;
         let mut manual_repos: BTreeMap<RepositoryId, usize> = BTreeMap::new();

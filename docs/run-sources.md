@@ -111,7 +111,7 @@ Handled filenames are `handled/<decision-id>`, without a `.json` extension.
 Every pass archives PR-scoped decisions as `obsolete` when a complete source
 refresh shows their PR merged, closed or absent from the open snapshot. This
 applies to pending, sent, claimed and awaiting-human decisions, independent of
-the alert kind, and releases their planning reservations before selecting work.
+the alert kind. Compute capacity comes from observed Herdr sessions.
 Incomplete reads preserve affected decisions until a complete refresh.
 
 `status --json` exposes decision status, `sent_count`, `retry_limit` and
@@ -186,22 +186,27 @@ Running dependency conflicts are surfaced without interrupting agents.
 The pure `plan(snapshot, policy, state, now)` orders P0 work, relevant CI fixes,
 resumes, then new P1/P2/P3 issues, oldest first within each rank. Busy repositories
 do not stop the scan. Manual sessions count toward capacity; manual overflow suspends
-dispatch. Starting, working, unknown and blocked work reserve active slots. Waiting
-PRs consume task capacity; cleanup consumes no slots. Idle/done alone does not release
-an unchanged issue reservation. Completed issue reservations retire after an issue
-update strictly after `reserved_at`; completed PR reservations retire once inactive.
-A complete read of the same configured scope also releases missing work; partial
-reads and removed source selections retain that work. P0 respects the 85% usage
+dispatch. Working, unknown,
+blocked and unverified submitted sessions consume active slots as long as their
+terminals exist. Open PRs consume task capacity; cleanup consumes no slots.
+Repository identity comes from the live worktree origin or a live workflow
+binding, and Linear targets resolve through the configured policy. P0 respects the 85% usage
 threshold, unknown-quota suspension,
 10-minute debounce, four wake-ups per rolling hour and weekday window.
 
-Each mode holds its existing OS pass lock across collection, verification, reservation
-and delivery. Planning state shares the atomic `state.json` replacement with decisions:
-reservations, cooldowns, retry deadlines, repository pauses, ignored work and handled-event identities.
-A skipped or explicitly rejected delivery restores prior reservations. Webhook delivery
-markers prevent duplicate sends without using an active agent slot. A failed agent start
-before prompt submission releases the slot. An uncertain prompt submission keeps it
-until recovery or controlled relaunch. The reservation does not expire merely because
-time passed. Delivery IDs and the existing claim protocol provide the downstream
-idempotence boundary. Dry runs use the same planner in their isolated state directory.
+Each mode holds its existing OS pass lock across collection, verification and
+delivery. The atomic `state.json` replacement retains notification event identities,
+API polling metadata, decision and delivery history, cooldowns, retry deadlines,
+attempt counters and workflow result memory. Workflow bindings are kept only
+while their terminals exist. Legacy adapter snapshots migrate into event memory;
+legacy reservations are discarded. The inspection file retains timestamped
+observations. Forge status and active compute are evaluated from fresh results.
+
+Webhook delivery checkpoints an acknowledgement deadline before submission; a
+skipped or explicitly rejected delivery restores the previous guard. Uncertain
+transport outcomes may retry after the configured acknowledgement deadline or
+through an explicit guarded relaunch. A failed agent start before prompt
+submission consumes no slot. Delivery IDs and the existing claim protocol provide
+the downstream idempotence boundary. Dry runs use the same planner in their
+isolated state directory.
 `run --json` and `status --json` expose the plan from the latest pass.

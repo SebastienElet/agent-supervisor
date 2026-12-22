@@ -77,9 +77,9 @@ fn linear_keeps_polling_while_bitbucket_waits_until_its_exact_interval()
     let state = store.load_state()?.ok_or("state")?;
     assert_eq!(
         state
-            .adapter(AdapterId::Bitbucket)
+            .adapter_memory(AdapterId::Bitbucket)
             .ok_or("Bitbucket")?
-            .collected_at()
+            .collected_at
             .as_str(),
         "2026-12-15T14:00:00Z"
     );

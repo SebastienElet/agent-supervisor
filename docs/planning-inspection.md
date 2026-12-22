@@ -11,7 +11,7 @@ used for evaluation. No additional scheduling order is introduced by inspection.
 agent-supervisor tick --dry-run --config /path/to/sources.json --json
 ```
 
-This collects sources and Herdr, reconciles observations, decisions, reservations,
+This collects sources and Herdr, reconciles observations, decisions, live workflow bindings,
 claims and pending operator controls in memory, and computes the queue against the
 live state. It creates no state directory or lock, acknowledges no control request,
 performs no cleanup, and sends no webhook or agent launch. The report retains the
@@ -32,15 +32,16 @@ agent-supervisor explain --json --at 2026-12-15T14:00:00Z
 ```
 
 Inspection recomputes from the last successful pass's saved source snapshot and
-policy, current reservations, delivery history, pause and ignore controls, and the
-inspection time. It does not collect sources. `source_observed_at` identifies the
+policy, live workload as observed at that pass, delivery history, pause and ignore controls, and the
+inspection time. It does not collect sources. The last observed forge and Herdr facts are stored
+in `observations.json` for display; scheduling verifies fresh source results. `source_observed_at` identifies the
 saved snapshot; the plan input's `evaluated_at` identifies this evaluation. A
 failed pass or mismatched state revision makes saved candidates degraded. Old
 installations without saved planning inputs report `planning_inputs_available:
 false`; run a successful pass to populate them. The legacy pipeline remains
 available without inventing planning inputs.
 
-`status --json` exposes `planned_queue`, `capacity`, `reservations`, decision
+`status --json` exposes `planned_queue`, `capacity`, decision
 reasons and `metrics`. The queue view follows the planner's order, including
 excluded candidates. Its header shows current `ACTIVE`, `OPEN`, hourly `WAKEUPS`,
 and `NEXT MM:SS` until the nominal two-minute polling interval has elapsed.

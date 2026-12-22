@@ -33,7 +33,7 @@ pub fn preview_pass(
     state.set_updated_at(now.clone()).map_err(RunError::Store)?;
     let mut policy = policies.planning.clone();
     policy.wakeup = policies.wakeup;
-    let prepared = super::prepare_pass(&mut state, &inputs, adapters, store.paths(), &policy)?;
+    let prepared = super::prepare_pass(&mut state, &inputs, store.paths(), &policy)?;
     let (justified, deferred) = super::classify_pending_decisions(&state, &inputs.degraded);
     let gate = super::delivery_gate(
         &state,
@@ -66,7 +66,7 @@ pub fn preview_pass(
             &now,
             store.paths(),
         )?
-        .0
+        .plan
     } else {
         prepared.planned
     };
@@ -95,6 +95,7 @@ pub fn preview_pass(
     report.herdr = Some(inputs.herdr_snapshot.counters());
     report.active_issue_sessions = inputs.herdr_snapshot.active_issue_sessions().to_vec();
     report.observed_agents = inputs.herdr_snapshot.agents().to_vec();
+    report.observed_adapters.clone_from(&inputs.adapter_results);
     report.partial_errors = inputs.partial_errors();
     report.rate_limit_skipped = inputs.rate_limit_skipped();
     report.event_reasons = prepared.event_reasons;

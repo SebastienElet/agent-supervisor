@@ -92,7 +92,7 @@ fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
             .planning()
             .reservations
             .len(),
-        1
+        0
     );
     Ok(())
 }
@@ -146,7 +146,7 @@ impl HerdrSource for SessionHerdr {
 }
 
 #[test]
-fn killed_sender_keeps_starting_reservation_and_existing_session_blocks_relaunch()
+fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
 -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     h.pass(
@@ -173,14 +173,8 @@ fn killed_sender_keeps_starting_reservation_and_existing_session_blocks_relaunch
     assert!(accepted, "delivery was not accepted before the deadline");
     let restart = StateStore::new(&h.root, RunMode::Live);
     let state = restart.load_state()?.ok_or("state")?;
-    assert_eq!(state.planning().reservations.len(), 1);
-    assert!(
-        state
-            .planning()
-            .reservations
-            .values()
-            .all(|reservation| reservation.delivery == ReservationDelivery::Starting)
-    );
+    assert!(state.planning().reservations.is_empty());
+    assert_eq!(state.planning().retry_after.len(), 1);
     let dispatcher = Dispatcher {
         store: &restart,
         calls: Cell::new(0),
@@ -231,7 +225,7 @@ fn killed_sender_keeps_starting_reservation_and_existing_session_blocks_relaunch
             .planning()
             .reservations
             .len(),
-        1
+        0
     );
     Ok(())
 }
@@ -262,8 +256,7 @@ impl AdapterSource for OfflineForge {
 }
 
 #[test]
-fn transient_disconnects_preserve_state_and_reservations_then_recover() -> Result<(), Box<dyn Error>>
-{
+fn transient_disconnects_preserve_state_then_recover() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     let dispatcher = Dispatcher {
         store: &h.store,
@@ -298,7 +291,7 @@ fn transient_disconnects_preserve_state_and_reservations_then_recover() -> Resul
                 .planning()
                 .reservations
                 .len(),
-            1
+            0
         );
     }
     h.pass(16, &Source::new(), &dispatcher)?;

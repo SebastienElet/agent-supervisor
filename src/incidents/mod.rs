@@ -167,7 +167,7 @@ impl IncidentState {
         Ok(())
     }
 
-    fn resolve(&mut self, task: &str, now: &Timestamp) {
+    pub(crate) fn resolve(&mut self, task: &str, now: &Timestamp) {
         if let Some(id) = self.active.remove(task)
             && let Some(incident) = self.incidents.get_mut(&id)
         {
