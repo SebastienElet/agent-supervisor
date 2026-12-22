@@ -399,3 +399,6 @@ mod session_tests;
 
 #[path = "dispatch_support/reservation_tests.rs"]
 mod reservation_tests;
+
+#[path = "dispatch_support/budget_tests.rs"]
+mod budget_tests;

@@ -1,0 +1,108 @@
+use super::*;
+use crate::{
+    budget::{BudgetBlockReason, BudgetPolicy},
+    route::{CommandOutput, GuardWindow, Provider, RunnerError},
+    run::{BlockedConfig, WakeupPolicy},
+    store::StatePaths,
+};
+use std::error::Error;
+
+struct Quota(Option<f64>);
+
+impl CodexbarRunner for Quota {
+    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
+        let percent = self
+            .0
+            .filter(|_| provider == Provider::Cursor)
+            .ok_or_else(|| RunnerError::SpawnFailed("usage unavailable".to_owned()))?;
+        Ok(CommandOutput {
+            exit_code: Some(0),
+            stdout: serde_json::json!([{"provider":"cursor","usage":{"extraRateWindows":[
+                {"id":"cursor-grok-bot","window":{"usedPercent":percent}}
+            ]}}])
+            .to_string(),
+            stderr: String::new(),
+        })
+    }
+
+    fn run_guard(
+        &self,
+        _provider: Provider,
+        _window: GuardWindow,
+    ) -> Result<CommandOutput, RunnerError> {
+        Err(RunnerError::SpawnFailed("guard unavailable".to_owned()))
+    }
+}
+
+#[test]
+fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<(), Box<dyn Error>> {
+    let now = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let state = MachineState::empty(RunMode::Live, now.clone());
+    let budget = BudgetPolicy::default();
+    let wakeup = WakeupPolicy::default();
+    let planning = crate::plan::PlanPolicy::default();
+    let paths = StatePaths::new(
+        std::env::temp_dir().join(format!("local-budget-gate-{}", std::process::id())),
+        RunMode::Live,
+    );
+    let inputs = PassInputs {
+        mode: RunMode::Live,
+        now: now.clone(),
+        state_path: paths.state_file().display().to_string(),
+        herdr_snapshot: crate::herdr::parse_snapshot_str(include_str!(
+            "../../../tests/fixtures/herdr/snapshot_no_agents.json"
+        ))?,
+        adapter_results: Vec::new(),
+        degraded: BTreeMap::new(),
+        route_decision: RouteDecision {
+            agent: Agent::Codex,
+            provider: Some(Provider::Codex),
+            command: Some(vec!["codex".to_owned()]),
+            evaluations: Vec::new(),
+        },
+        blocked_config: BlockedConfig::default(),
+    };
+    for (usage, reason) in [
+        (Some(85.0), BudgetBlockReason::GrokBotUsageExceeded),
+        (None, BudgetBlockReason::GrokBotUsageUnknown),
+    ] {
+        let deferral = webhook_budget_deferral(&state, &now, &Quota(usage), Some(&budget))?
+            .ok_or("webhook deferral")?;
+        assert_eq!(deferral.reason, reason);
+        assert!(
+            delivery_gate(
+                &state,
+                &inputs,
+                true,
+                &paths,
+                RunPassOptions {
+                    planning: &planning,
+                    cleanup: None,
+                    incidents: None,
+                    policy: &wakeup,
+                    blocked_config: BlockedConfig::default(),
+                    budget_policy: Some(&budget),
+                },
+            )?
+            .is_none()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn webhook_budget_allows_low_usage_and_can_be_disabled() -> Result<(), Box<dyn Error>> {
+    let now = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let state = MachineState::empty(RunMode::Live, now.clone());
+    assert!(
+        webhook_budget_deferral(
+            &state,
+            &now,
+            &Quota(Some(84.9)),
+            Some(&BudgetPolicy::default())
+        )?
+        .is_none()
+    );
+    assert!(webhook_budget_deferral(&state, &now, &Quota(None), None)?.is_none());
+    Ok(())
+}
