@@ -6,13 +6,13 @@ use agent_supervisor::{
     state::{AdapterId, AdapterResult, ApiConsumption, Timestamp},
 };
 
-struct Herdr;
+pub struct Herdr;
 impl HerdrSource for Herdr {
     fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
         parse_snapshot_str(include_str!("../fixtures/herdr/snapshot_no_agents.json"))
     }
 }
-struct Source(AdapterResult);
+pub struct Source(pub AdapterResult);
 impl AdapterSource for Source {
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Github

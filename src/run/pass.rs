@@ -1,7 +1,7 @@
 use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, PreparedPass, RunCounters, RunError,
     RunPassOptions, RunReport, RunStatus, WakeupDispatcher, blocked, build_reconciled_adapter,
-    classify_pending_decisions, collect_inputs, dispatch, dispatch_wakeups_if_allowed,
+    classify_pending_decisions, collect_inputs, dispatch, dispatch_deliveries,
     pending_decision_ids, personal, planning, prepare_pass, queue_new_decisions,
 };
 use crate::route::CodexbarRunner;
@@ -276,16 +276,7 @@ pub(super) fn evaluate_diff_pass(
         crate::cleanup::run(lock, &mut state, cleanup)?;
     }
 
-    let mut notifications = dispatch::notify(
-        lock,
-        &mut state,
-        dispatcher,
-        &inputs.route_decision,
-        &inputs.now,
-        options.policy,
-        &justified_pending,
-    )?;
-    let dispatch = dispatch_wakeups_if_allowed(
+    let dispatch = dispatch_deliveries(
         lock,
         &mut state,
         &inputs,
@@ -294,8 +285,7 @@ pub(super) fn evaluate_diff_pass(
         dispatcher,
         options,
     )?;
-    counters.wakeups =
-        usize::from(!dispatch.sent_decisions.is_empty()) + usize::from(!notifications.is_empty());
+    counters.wakeups = dispatch.wakeups;
 
     let pending_decisions = pending_decision_ids(&state);
 
@@ -315,10 +305,7 @@ pub(super) fn evaluate_diff_pass(
         created_decisions,
         obsoleted_decisions,
         pending_decisions,
-        sent_decisions: {
-            notifications.extend(dispatch.sent_decisions);
-            notifications
-        },
+        sent_decisions: dispatch.sent_decisions,
         active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
         observed_agents: inputs.herdr_snapshot.agents().to_vec(),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),

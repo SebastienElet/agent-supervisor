@@ -140,6 +140,10 @@ pub enum WakeupOutcome {
 }
 
 pub trait WakeupDispatcher {
+    fn uses_webhook_for_planned_dispatch(&self) -> bool {
+        true
+    }
+
     fn batch_limit(&self) -> usize {
         usize::MAX
     }

@@ -316,6 +316,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
 }
 
 impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
+    fn uses_webhook_for_planned_dispatch(&self) -> bool {
+        false
+    }
+
     fn batch_limit(&self) -> usize {
         1
     }

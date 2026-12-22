@@ -3,13 +3,65 @@ use super::{
     WakeupBatch, WakeupDispatcher, WakeupGate, WakeupOutcome, debounce, extract_wakeup_timestamps,
     planning, reconcile_into_state,
 };
-use crate::budget::{BudgetGate, evaluate_state_budget_gate};
+use crate::budget::{BudgetDeferral, BudgetGate, evaluate_state_budget_gate};
 use crate::route::{Agent, CodexbarRunner, RouteDecision, route_with_runner};
 use crate::state::Timestamp;
 use crate::store::{DecisionRecord, MachineState, RunMode};
 use std::collections::BTreeMap;
 
-pub(super) fn dispatch_wakeups_if_allowed(
+#[cfg(test)]
+mod tests;
+
+pub(super) fn dispatch_deliveries(
+    lock: &crate::store::RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    justified_pending: &[DecisionRecord],
+    sources: DispatchSources<'_>,
+    dispatcher: &dyn WakeupDispatcher,
+    options: RunPassOptions<'_>,
+) -> Result<DispatchResult, RunError> {
+    let budget_deferral = if justified_pending.is_empty() {
+        None
+    } else {
+        webhook_budget_deferral(state, &inputs.now, sources.codexbar, options.budget_policy)?
+    };
+    let mut notifications = if budget_deferral.is_none() {
+        super::dispatch::notify(
+            lock,
+            state,
+            dispatcher,
+            &inputs.route_decision,
+            &inputs.now,
+            options.policy,
+            justified_pending,
+        )?
+    } else {
+        Vec::new()
+    };
+    let mut result = if budget_deferral.is_some() && dispatcher.uses_webhook_for_planned_dispatch()
+    {
+        DispatchResult::default()
+    } else {
+        dispatch_wakeups_if_allowed(
+            lock,
+            state,
+            inputs,
+            justified_pending,
+            sources,
+            dispatcher,
+            options,
+        )?
+    };
+    result.wakeups =
+        usize::from(!result.sent_decisions.is_empty()) + usize::from(!notifications.is_empty());
+    notifications.extend(result.sent_decisions);
+    result.sent_decisions = notifications;
+    result.budget_deferral = budget_deferral;
+    Ok(result)
+}
+
+fn dispatch_wakeups_if_allowed(
     lock: &crate::store::RunLock,
     state: &mut MachineState,
     inputs: &PassInputs,
@@ -22,20 +74,12 @@ pub(super) fn dispatch_wakeups_if_allowed(
         state,
         inputs,
         !justified_pending.is_empty(),
-        sources.codexbar,
         lock.paths(),
         options,
     )? {
         return Ok(result);
     }
-    let mut result = DispatchResult {
-        plan: None,
-        skipped: false,
-        webhook_delivery: None,
-        sent_decisions: Vec::new(),
-        wakeup_deferral: None,
-        budget_deferral: None,
-    };
+    let mut result = DispatchResult::default();
     let (planned, route) =
         verify_dispatch(state, sources, options.planning, &inputs.now, lock.paths())?;
     if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
@@ -126,18 +170,10 @@ pub(super) fn delivery_gate(
     state: &MachineState,
     inputs: &PassInputs,
     has_pending: bool,
-    codexbar: &dyn CodexbarRunner,
     paths: &crate::store::StatePaths,
     options: RunPassOptions<'_>,
 ) -> Result<Option<DispatchResult>, RunError> {
-    let mut result = DispatchResult {
-        plan: None,
-        skipped: false,
-        webhook_delivery: None,
-        sent_decisions: Vec::new(),
-        wakeup_deferral: None,
-        budget_deferral: None,
-    };
+    let mut result = DispatchResult::default();
     if !has_pending || inputs.route_decision.agent == Agent::None {
         return Ok(Some(result));
     }
@@ -153,19 +189,22 @@ pub(super) fn delivery_gate(
         }
     }
 
-    if let Some(budget_policy) = options.budget_policy {
-        match evaluate_state_budget_gate(state, &inputs.now, codexbar, budget_policy)
-            .map_err(RunError::Budget)?
-        {
-            BudgetGate::Allow { .. } => {}
-            BudgetGate::Block(deferral) => {
-                result.budget_deferral = Some(deferral);
-                return Ok(Some(result));
-            }
-        }
-    }
-
     Ok(None)
+}
+
+pub(super) fn webhook_budget_deferral(
+    state: &MachineState,
+    now: &Timestamp,
+    codexbar: &dyn CodexbarRunner,
+    policy: Option<&crate::budget::BudgetPolicy>,
+) -> Result<Option<BudgetDeferral>, RunError> {
+    let Some(policy) = policy else {
+        return Ok(None);
+    };
+    match evaluate_state_budget_gate(state, now, codexbar, policy).map_err(RunError::Budget)? {
+        BudgetGate::Allow { .. } => Ok(None),
+        BudgetGate::Block(deferral) => Ok(Some(deferral)),
+    }
 }
 
 pub(super) fn verify_dispatch(

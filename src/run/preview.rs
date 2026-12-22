@@ -39,7 +39,6 @@ pub fn preview_pass(
         &state,
         &inputs,
         !justified.is_empty(),
-        codexbar,
         store.paths(),
         super::RunPassOptions {
             planning: &policy,
@@ -50,6 +49,11 @@ pub fn preview_pass(
             budget_policy: Some(&policies.budget),
         },
     )?;
+    let budget_deferral = if justified.is_empty() {
+        None
+    } else {
+        super::delivery::webhook_budget_deferral(&state, &now, codexbar, Some(&policies.budget))?
+    };
     let planned = if gate.is_none() {
         super::verify_dispatch(
             &state,
@@ -85,9 +89,9 @@ pub fn preview_pass(
         .map(|decision| decision.id().clone())
         .collect();
     if let Some(gate) = gate {
-        report.budget_deferral = gate.budget_deferral;
         report.wakeup_deferral = gate.wakeup_deferral;
     }
+    report.budget_deferral = budget_deferral;
     report.herdr = Some(inputs.herdr_snapshot.counters());
     report.active_issue_sessions = inputs.herdr_snapshot.active_issue_sessions().to_vec();
     report.observed_agents = inputs.herdr_snapshot.agents().to_vec();

@@ -16,7 +16,7 @@ use reconcile::{
     should_reevaluate_decision,
 };
 mod delivery;
-use delivery::{delivery_gate, dispatch_wakeups_if_allowed, verify_dispatch};
+use delivery::{delivery_gate, dispatch_deliveries, verify_dispatch};
 
 mod blocked;
 mod cli;
@@ -98,11 +98,13 @@ struct DispatchSources<'a> {
     codexbar: &'a dyn CodexbarRunner,
 }
 
+#[derive(Default)]
 struct DispatchResult {
     plan: Option<crate::plan::Plan>,
     skipped: bool,
     webhook_delivery: Option<crate::webhook::WebhookDelivery>,
     sent_decisions: Vec<DecisionId>,
+    wakeups: usize,
     wakeup_deferral: Option<WakeupDeferral>,
     budget_deferral: Option<BudgetDeferral>,
 }
