@@ -1,4 +1,5 @@
 mod candidates;
+mod reservations;
 
 use candidates::decision_candidate;
 pub(super) use candidates::{issue_candidate, pr_work_id};
@@ -187,7 +188,7 @@ pub(super) fn reconcile_reservations(
     state: &mut MachineState,
     herdr: &HerdrSnapshot,
     sources: &[&dyn super::AdapterSource],
-) {
+) -> Result<(), RunError> {
     backfill_submitted_reservations(state, herdr);
     retire_closed_work(state, herdr, sources);
     let retired: Vec<_> = state
@@ -240,6 +241,7 @@ pub(super) fn reconcile_reservations(
             reservation.active = false;
         }
     }
+    reservations::retire_completed(state, herdr)
 }
 
 fn backfill_submitted_reservations(state: &mut MachineState, herdr: &HerdrSnapshot) {

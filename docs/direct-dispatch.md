@@ -57,6 +57,12 @@ its expected PR (declared by a `pr_opened` transition) creates a
 `finished_without_pr` decision; incomplete forge data
 defers that conclusion.
 
+An unchanged issue retains its completed reservation to prevent automatic restart
+loops. An issue update strictly after `reserved_at` releases that reservation once
+the work is inactive. Completed PR reservations, including issues with an open
+linked PR, are retired. Retirement also removes the old execution record and
+archives its decision and obsolete `finished_without_pr` alert.
+
 For red CI, both the check's `head_sha` and the live PR head must match the
 normalized PR head. The head is checked again before prompt submission. The
 executor classifies check output, and GitHub Actions job logs when available,

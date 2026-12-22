@@ -445,36 +445,18 @@ fn a_submitted_execution_recovers_its_slot_until_a_pr_is_linked() -> Result<(), 
     source.edit("closedByPullRequestsReferences", json!({"pageInfo":{"hasNextPage":false},"nodes":[{"state":"OPEN","number":3,"repository":{"nameWithOwner":"acme-corp/service"}}]}))?;
     h.pass(14, &source, &dispatcher)?;
     let state = h.store.load_state()?.ok_or("state")?;
-    assert_eq!(state.planning().reservations.len(), 1);
+    assert!(state.planning().reservations.is_empty());
+    assert!(state.planning().executions.is_empty());
+    h.pass(26, &source, &dispatcher)?;
     assert!(
-        state
+        h.store
+            .load_state()?
+            .ok_or("state")?
             .planning()
             .reservations
-            .values()
-            .all(|reservation| !reservation.active)
+            .is_empty()
     );
     assert_eq!(dispatcher.calls.get(), 1);
-    Ok(())
-}
-
-#[test]
-fn malformed_persisted_reservations_fail_closed() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    h.pass(0, &source, &dispatcher)?;
-    h.pass(2, &source, &dispatcher)?;
-    let state = h.store.load_state()?.ok_or("state")?;
-    let mut invalid = serde_json::to_value(state)?;
-    let reservation = invalid
-        .pointer_mut("/planning/reservations/acme-corp~1service#1")
-        .ok_or("reservation")?;
-    reservation["work_id"] = json!("acme-corp/service#2");
-    assert!(serde_json::from_value::<agent_supervisor::store::MachineState>(invalid).is_err());
     Ok(())
 }
 
@@ -495,3 +477,6 @@ mod metrics;
 
 #[path = "plan_run/inspection_controls.rs"]
 mod inspection_controls;
+
+#[path = "plan_run/reservations.rs"]
+mod reservations;
