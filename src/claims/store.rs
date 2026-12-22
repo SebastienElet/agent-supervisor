@@ -176,7 +176,7 @@ impl ClaimStore {
         clock: &impl Clock,
     ) -> Result<ClaimAcquisition, ClaimError> {
         match decision.status() {
-            DecisionStatus::Sent => {
+            DecisionStatus::Sent | DecisionStatus::AwaitingHuman => {
                 let next_claim = ClaimNumber::next_after(decision.last_claim_number())?;
                 self.try_acquire(decision.id(), next_claim, execution_id, clock)
             }

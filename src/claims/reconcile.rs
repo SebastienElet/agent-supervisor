@@ -130,12 +130,6 @@ fn complete_from_handled_record(
     now: Timestamp,
 ) -> Result<ReconcileOutcome, ClaimError> {
     let decision_id = decision.id();
-    if decision.status() == DecisionStatus::Pending {
-        return Err(ClaimError::LeaseIntegrityMismatch {
-            decision_id: decision_id.clone(),
-            reason: "handled record exists for a pending decision",
-        });
-    }
     let mut next_state = state.clone();
     next_state.mark_decision_handled(
         decision_id,
@@ -181,7 +175,10 @@ fn sync_active_lease(
     lease: ClaimLease,
     sync_at: Timestamp,
 ) -> Result<ReconcileOutcome, ClaimError> {
-    if decision.status() == DecisionStatus::Sent {
+    if matches!(
+        decision.status(),
+        DecisionStatus::Sent | DecisionStatus::AwaitingHuman
+    ) {
         let mut next_state = state.clone();
         next_state.mark_decision_claimed(
             decision.id(),
@@ -247,7 +244,10 @@ fn reconcile_expired_lease(
     })?;
 
     let mut next_state = state.clone();
-    if decision.status() == DecisionStatus::Sent {
+    if matches!(
+        decision.status(),
+        DecisionStatus::Sent | DecisionStatus::AwaitingHuman
+    ) {
         next_state.mark_decision_claimed(
             decision_id,
             lease.claim_number().as_non_zero(),
@@ -278,7 +278,7 @@ fn validate_lease_against_decision(
                 });
             }
         }
-        DecisionStatus::Sent => {
+        DecisionStatus::Sent | DecisionStatus::AwaitingHuman => {
             if let Some(prev) = decision.last_claim_number()
                 && lease.claim_number().as_non_zero() <= prev
             {

@@ -1,12 +1,12 @@
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 use crate::{
-    claims::{ClaimStore, add_duration},
+    claims::ClaimStore,
     state::{NonEmptyText, Timestamp},
-    store::{DecisionId, DecisionRecord, DecisionStatus, MachineState, StatePaths, StateStore},
+    store::{DecisionId, DecisionStatus, MachineState, StatePaths, StateStore},
 };
 
-use super::WebhookError;
+use super::{DecisionRetryPolicy, WebhookError};
 
 pub const DEFAULT_SENT_ACK_TIMEOUT_SECS: u64 = 30 * 60;
 pub const DEFAULT_SENT_ACK_TIMEOUT: Duration = Duration::from_secs(DEFAULT_SENT_ACK_TIMEOUT_SECS);
@@ -20,54 +20,60 @@ pub struct SentReconcileSummary {
     pub requeued_decisions: Vec<DecisionId>,
     pub claimed_decisions: Vec<DecisionId>,
     pub waiting_decisions: Vec<DecisionId>,
+    pub exhausted_decisions: Vec<DecisionId>,
 }
 
-/// Reconciles active `sent` decisions against `handled/` and `claims/`.
-///
-/// - If `handled/<id>` exists, marks the decision `handled` and archives it into `history`.
-/// - If `claims/<id>` exists (active, renewed, or expired awaiting trace-checked recovery), leaves
-///   the decision untouched so no duplicate wake-up is sent.
-/// - If neither `handled/<id>` nor `claims/<id>` exists and at least `timeout` (default 30 min)
-///   has elapsed since the latest `sent` transition, requeues the decision back to `pending` so
-///   the caller re-evaluates it against current state before resending.
-///
-/// Fails closed if `handled/` or `claims/` records are unreadable or corrupt, or if `now`
-/// precedes a `sent` decision's timestamp.
+/// Reconciles acknowledgements and retries using the default delivery limit.
 ///
 /// # Errors
-/// Returns [`WebhookError`] on invalid timeout, clock regression, corrupt claim/handled files, or
-/// state transition failure.
+/// Returns an error on invalid timeout, clock regression, corrupt records or invalid transitions.
 pub fn reconcile_unacknowledged_sent(
     state: &mut MachineState,
     paths: &StatePaths,
     now: &Timestamp,
     timeout: Duration,
 ) -> Result<SentReconcileSummary, WebhookError> {
-    if timeout.is_zero() {
-        return Err(WebhookError::InvalidConfig {
+    let ack_timeout_secs = u32::try_from(timeout.as_secs())
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or(WebhookError::InvalidConfig {
             field: "sent_ack_timeout",
-            reason: "sent acknowledgement timeout must be > 0",
-        });
-    }
+            reason: "timeout must be positive and fit in u32 seconds",
+        })?;
+    reconcile_decisions(
+        state,
+        paths,
+        now,
+        DecisionRetryPolicy {
+            ack_timeout_secs,
+            ..DecisionRetryPolicy::default()
+        },
+    )
+}
 
+/// Reconciles handled records for all active decisions and bounds unclaimed webhook retries.
+///
+/// Claims, including expired leases, prevent automatic retries. Exhausted decisions wait for
+/// human input and remain eligible for acknowledgement and PR-lifecycle obsoletion.
+///
+/// # Errors
+/// Returns an error on corrupt records, clock regression or invalid state transitions.
+pub fn reconcile_decisions(
+    state: &mut MachineState,
+    paths: &StatePaths,
+    now: &Timestamp,
+    policy: DecisionRetryPolicy,
+) -> Result<SentReconcileSummary, WebhookError> {
     let store = StateStore::new(paths.root(), paths.mode());
     let claims = ClaimStore::new(paths.clone());
-
-    let sent_ids: Vec<DecisionId> = state
+    let ids: Vec<_> = state
         .decisions()
         .iter()
-        .filter(|decision| decision.status() == DecisionStatus::Sent)
-        .filter(|decision| {
-            !state.planning().executions.values().any(|execution| {
-                execution.submitted && execution.decision_id == decision.id().as_str()
-            })
-        })
         .map(|decision| decision.id().clone())
         .collect();
-
     let mut summary = SentReconcileSummary::default();
 
-    for id in sent_ids {
+    for id in ids {
         let Some(decision) = state.active_decision(&id).cloned() else {
             continue;
         };
@@ -77,7 +83,6 @@ pub fn reconcile_unacknowledged_sent(
                 current: now.clone(),
             });
         }
-
         if let Some(handled) = store.read_handled_record(&id)? {
             state.mark_decision_handled(
                 &id,
@@ -88,36 +93,47 @@ pub fn reconcile_unacknowledged_sent(
             summary.handled_decisions.push(id);
             continue;
         }
-
         if claims.read_lease(&id)?.is_some() {
             summary.claimed_decisions.push(id);
             continue;
         }
-
-        let sent_at = latest_sent_timestamp(&decision);
-        let deadline = add_duration(sent_at, timeout)?;
-        if now >= &deadline {
-            let reason = NonEmptyText::parse(REQUEUE_REASON_UNACKNOWLEDGED).map_err(|_| {
-                WebhookError::InvalidConfig {
-                    field: "requeue_reason",
-                    reason: "requeue reason failed text validation",
-                }
-            })?;
-            state.requeue_decision_pending(&id, now.clone(), reason)?;
-            summary.requeued_decisions.push(id);
-        } else {
-            summary.waiting_decisions.push(id);
+        if state
+            .planning()
+            .executions
+            .values()
+            .any(|execution| execution.submitted && execution.decision_id == id.as_str())
+            || decision.status() == DecisionStatus::Claimed
+        {
+            continue;
+        }
+        if decision.status() == DecisionStatus::AwaitingHuman {
+            summary.exhausted_decisions.push(id);
+        } else if policy.exhausted(&decision) {
+            state.await_decision_human(
+                &id,
+                now.clone(),
+                text("Webhook delivery limit reached; awaiting human input")?,
+            )?;
+            summary.exhausted_decisions.push(id);
+        } else if let Some(deadline) = policy.retry_at(&decision)? {
+            if now >= &deadline {
+                state.requeue_decision_pending(
+                    &id,
+                    now.clone(),
+                    text(REQUEUE_REASON_UNACKNOWLEDGED)?,
+                )?;
+                summary.requeued_decisions.push(id);
+            } else {
+                summary.waiting_decisions.push(id);
+            }
         }
     }
-
     Ok(summary)
 }
 
-fn latest_sent_timestamp(decision: &DecisionRecord) -> &Timestamp {
-    decision
-        .transitions()
-        .iter()
-        .rev()
-        .find(|transition| transition.to() == DecisionStatus::Sent)
-        .map_or_else(|| decision.updated_at(), |transition| transition.at())
+fn text(value: &str) -> Result<NonEmptyText, WebhookError> {
+    NonEmptyText::parse(value).map_err(|_| WebhookError::InvalidConfig {
+        field: "retry_reason",
+        reason: "retry reason failed text validation",
+    })
 }

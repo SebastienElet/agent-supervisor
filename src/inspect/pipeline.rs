@@ -154,6 +154,7 @@ fn decision_row(
         (RunMode::DryRun, _, 1..) => "Dry-run · simulated",
         (_, "pending", _) => row.pending_blocker.unwrap_or("Awaiting eligibility"),
         (_, "sent", _) => "Grok Bot · sent",
+        (_, "awaiting_human", _) => "Retry limit reached · awaiting human input",
         (_, "claimed", _) => "Bot · claim acquired",
         (_, "handled", _) => "Bot · handled",
         (_, "expired", _) => "Claim expired · inspect",
@@ -182,12 +183,16 @@ fn decision_row(
         )
     });
     let detail = format!(
-        "Decision      {} ({})\nEvaluation    {}{}\nRecorded sent {}\nLast sent     {}{receipt_detail}\nUpdated       {}\nEvents        {}",
+        "Decision      {} ({})\nEvaluation    {}{}\nRecorded sent {} / {}\nNext retry    {}\nLast sent     {}{receipt_detail}\nUpdated       {}\nEvents        {}",
         row.id,
         row.kind,
         row.summary,
         transition_reason,
         row.sent_count,
+        row.retry_limit,
+        row.next_retry_at
+            .as_ref()
+            .map_or("None", crate::state::Timestamp::as_str),
         row.last_sent
             .as_ref()
             .map_or("—", crate::state::Timestamp::as_str),

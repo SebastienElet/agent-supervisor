@@ -2,6 +2,8 @@ mod config;
 mod error;
 mod payload;
 mod recovery;
+mod retry;
+pub use retry::{DEFAULT_MAX_DELIVERY_ATTEMPTS, DecisionRetryPolicy};
 mod sign;
 mod transport;
 
@@ -22,7 +24,7 @@ pub use error::WebhookError;
 pub use payload::{WEBHOOK_SCHEMA_VERSION, WebhookDecisionMeta, WebhookPayload};
 pub use recovery::{
     DEFAULT_SENT_ACK_TIMEOUT, DEFAULT_SENT_ACK_TIMEOUT_SECS, SentReconcileSummary,
-    reconcile_unacknowledged_sent,
+    reconcile_decisions, reconcile_unacknowledged_sent,
 };
 pub use sign::{
     HEADER_SIGNATURE, SIGNATURE_PREFIX, derive_delivery_id, hmac_sha256, sign_payload,

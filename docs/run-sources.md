@@ -83,6 +83,43 @@ complete scopes and other adapters can still progress. A new adapter's first rea
 establishes its baseline without emitting historical events. Wake-ups remain grouped
 across sources under the existing lock and delivery policies.
 
+## Webhook decision retries
+
+Configure acknowledgement timing and the delivery limit in `sources.json`:
+
+```json
+{
+  "planning": {
+    "webhook_retry": {
+      "ack_timeout_secs": 1800,
+      "max_attempts": 3
+    }
+  }
+}
+```
+
+Both values must be positive integers fitting in `u32`. Omitted values use the
+shown defaults. `max_attempts` counts accepted deliveries, including the first;
+existing `sent` transitions count toward the limit after an upgrade. Failed or
+skipped deliveries retain their existing pending behavior. A decision without a
+claim or handled record may retry after `ack_timeout_secs`, subject to all normal
+planning, budget and wake-up guards. At the limit it becomes `awaiting_human`
+and receives no further automatic deliveries. Late claims and handled records
+remain valid, including handled records written while a decision is pending.
+Handled filenames are `handled/<decision-id>`, without a `.json` extension.
+
+Every pass archives PR-scoped decisions as `obsolete` when a complete source
+refresh shows their PR merged, closed or absent from the open snapshot. This
+applies to pending, sent, claimed and awaiting-human decisions, independent of
+the alert kind, and releases their planning reservations before selecting work.
+Incomplete reads preserve affected decisions until a complete refresh.
+
+`status --json` exposes decision status, `sent_count`, `retry_limit` and
+`next_retry_at` (null when no automatic retry is scheduled). `top` shows the retry
+count, next deadline and the awaiting-human state. This waiting state remains
+active until acknowledged or obsolete; reaching the delivery limit does not
+assert that the underlying work is complete.
+
 ## Merged GitHub PR cleanup
 
 For repositories in the file's `github_repos`, live passes check previously tracked

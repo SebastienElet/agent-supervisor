@@ -297,7 +297,7 @@ impl MachineState {
         Ok(())
     }
 
-    /// Marks an active `sent` decision as `claimed` with a strictly increasing claim number.
+    /// Claims an active delivered decision with a strictly increasing claim number.
     ///
     /// # Errors
     /// Returns [`StoreError`] if the decision is absent or the transition is invalid.
@@ -357,6 +357,23 @@ impl MachineState {
         decision.mark_handled(at.clone(), claim_number, note)?;
         let archived = self.decisions.remove(index);
         self.history.push(archived);
+        if at > self.updated_at {
+            self.updated_at = at;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn await_decision_human(
+        &mut self,
+        id: &DecisionId,
+        at: Timestamp,
+        reason: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.await_human(at.clone(), reason)?;
         if at > self.updated_at {
             self.updated_at = at;
         }

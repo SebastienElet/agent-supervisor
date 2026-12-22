@@ -26,10 +26,10 @@ pub(super) fn prepare_pass(
         .map_err(RunError::Store)?;
 
     let new_events = collect_new_events(state, &inputs.adapter_results)?;
+    let mut obsoleted_decisions = obsolete_closed_pr_decisions(state, inputs)?;
     if inputs.mode == RunMode::Live {
-        reconcile_sent_decisions(state, paths, &inputs.now)?;
+        reconcile_sent_decisions(state, paths, &inputs.now, policy.webhook_retry)?;
     }
-    let mut obsoleted_decisions = Vec::new();
     let evaluate::DecisionDerivation {
         decisions: mut candidates,
         reasons: mut event_reasons,
@@ -134,17 +134,13 @@ fn reconcile_sent_decisions(
     state: &mut MachineState,
     paths: &crate::store::StatePaths,
     now: &Timestamp,
+    policy: crate::webhook::DecisionRetryPolicy,
 ) -> Result<(), RunError> {
-    crate::webhook::reconcile_unacknowledged_sent(
-        state,
-        paths,
-        now,
-        crate::webhook::DEFAULT_SENT_ACK_TIMEOUT,
-    )
-    .map(|_| ())
-    .map_err(|err| RunError::WakeupDispatch {
-        message: err.to_string(),
-    })
+    crate::webhook::reconcile_decisions(state, paths, now, policy)
+        .map(|_| ())
+        .map_err(|err| RunError::WakeupDispatch {
+            message: err.to_string(),
+        })
 }
 
 pub(super) fn reconcile_into_state(
@@ -259,4 +255,40 @@ pub(super) fn classify_pending_decisions(
     }
 
     (justified, deferred)
+}
+
+fn obsolete_closed_pr_decisions(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+) -> Result<Vec<DecisionId>, RunError> {
+    let obsolete: Vec<_> = state
+        .decisions()
+        .iter()
+        .filter_map(|decision| {
+            inputs.degraded.iter().find_map(|(adapter, degraded)| {
+                evaluate::closed_pr_reason(decision, *adapter, degraded, state.adapters())
+                    .map(|reason| (decision.id().clone(), reason))
+            })
+        })
+        .collect();
+    let mut ids = Vec::new();
+    for (id, reason) in obsolete {
+        state
+            .mark_decision_obsolete(
+                &id,
+                inputs.now.clone(),
+                NonEmptyText::parse(reason).map_err(RunError::Validation)?,
+            )
+            .map_err(RunError::Store)?;
+        state
+            .planning_mut()
+            .reservations
+            .retain(|_, reservation| reservation.candidate_id != id.as_str());
+        state
+            .planning_mut()
+            .executions
+            .retain(|_, execution| execution.decision_id != id.as_str());
+        ids.push(id);
+    }
+    Ok(ids)
 }

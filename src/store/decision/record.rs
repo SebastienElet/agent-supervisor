@@ -83,6 +83,7 @@ impl DecisionRecord {
         }
 
         let mut current_status = DecisionStatus::Pending;
+        let mut sent = false;
         let mut last_ts = &input.created_at;
         let mut highest_claim: Option<NonZeroU64> = None;
 
@@ -97,6 +98,8 @@ impl DecisionRecord {
                     reason: "decision transition timestamps must be non-decreasing",
                 });
             }
+            validate_handled_transition(current_status, transition.to(), sent)?;
+            sent |= transition.to() == DecisionStatus::Sent;
             if transition.to() == DecisionStatus::Claimed {
                 let Some(claim_number) = transition.claim_number() else {
                     return Err(StoreError::InvalidCombination {
@@ -170,6 +173,13 @@ impl DecisionRecord {
                 reason: "transition timestamp cannot precede decision updated_at",
             });
         }
+        validate_handled_transition(
+            self.status,
+            to,
+            self.transitions
+                .iter()
+                .any(|entry| entry.to() == DecisionStatus::Sent),
+        )?;
         let transition =
             DecisionTransition::new(self.status, to, at.clone(), claim_number, reason)?;
         let next_claim = match to {
@@ -199,9 +209,10 @@ impl DecisionRecord {
                 (_, Some(next)) => Some(next),
                 (prev, None) => prev,
             },
-            DecisionStatus::Pending | DecisionStatus::Sent | DecisionStatus::Obsolete => {
-                self.last_claim_number
-            }
+            DecisionStatus::Pending
+            | DecisionStatus::Sent
+            | DecisionStatus::AwaitingHuman
+            | DecisionStatus::Obsolete => self.last_claim_number,
         };
 
         self.status = to;
@@ -219,7 +230,7 @@ impl DecisionRecord {
         self.apply_transition(DecisionStatus::Sent, at, None, None)
     }
 
-    /// Transitions a `sent` decision to `claimed` with a strictly increasing claim number.
+    /// Claims a delivered decision, including one awaiting human input.
     ///
     /// # Errors
     /// Returns [`StoreError`] if the transition is invalid, `at` regresses, or `claim_number` does
@@ -244,7 +255,7 @@ impl DecisionRecord {
         self.apply_transition(DecisionStatus::Pending, at, None, Some(reason))
     }
 
-    /// Marks a `sent` or `claimed` decision as `handled`.
+    /// Marks a delivered decision as `handled`, including one requeued or awaiting human input.
     ///
     /// # Errors
     /// Returns [`StoreError`] if the transition is invalid, `at` regresses, or `claim_number` is
@@ -258,7 +269,15 @@ impl DecisionRecord {
         self.apply_transition(DecisionStatus::Handled, at, claim_number, note)
     }
 
-    /// Marks an active decision (`pending`, `sent`, or `claimed`) as `obsolete`.
+    pub(crate) fn await_human(
+        &mut self,
+        at: Timestamp,
+        reason: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        self.apply_transition(DecisionStatus::AwaitingHuman, at, None, Some(reason))
+    }
+
+    /// Marks an active decision (`pending`, `sent`, `claimed`, or `awaiting_human`) as `obsolete`.
     ///
     /// # Errors
     /// Returns [`StoreError`] if the decision is already terminal or `at` regresses.
@@ -318,4 +337,18 @@ impl TryFrom<DecisionRecordInput> for DecisionRecord {
     fn try_from(input: DecisionRecordInput) -> Result<Self, Self::Error> {
         Self::from_input(input)
     }
+}
+
+fn validate_handled_transition(
+    from: DecisionStatus,
+    to: DecisionStatus,
+    sent: bool,
+) -> Result<(), StoreError> {
+    if from == DecisionStatus::Pending && to == DecisionStatus::Handled && !sent {
+        return Err(StoreError::InvalidTransition {
+            from: from.as_str(),
+            to: to.as_str(),
+        });
+    }
+    Ok(())
 }
