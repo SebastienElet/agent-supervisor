@@ -10,7 +10,7 @@ pub(super) fn rows(state: Option<&MachineState>) -> Vec<PipelineRow> {
     state
         .into_iter()
         .flat_map(|state| state.planning().incidents.incidents.values())
-        .filter(|incident| !incident.resolved || incident.publication != Publication::Published)
+        .filter(|incident| !incident.resolved)
         .map(row)
         .collect()
 }

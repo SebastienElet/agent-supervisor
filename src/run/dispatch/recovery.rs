@@ -1,5 +1,4 @@
 use crate::{
-    plan::ReservationDelivery,
     run::RunError,
     state::{NonEmptyText, Timestamp},
     store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLock},
@@ -42,42 +41,16 @@ pub(super) fn recover(
     state: &mut MachineState,
     now: &Timestamp,
 ) -> Result<(), RunError> {
-    if state.planning().executions.is_empty()
-        && !state
-            .planning()
-            .reservations
-            .values()
-            .any(|reservation| reservation.delivery == ReservationDelivery::Starting)
-    {
+    if state.planning().executions.is_empty() && state.planning().reservations.is_empty() {
         return Ok(());
     }
     let snapshot = herdr::snapshot(commands)?;
-    let incomplete: Vec<_> = state
-        .planning()
-        .reservations
-        .values()
-        .filter(|reservation| reservation.delivery == ReservationDelivery::Starting)
-        .map(|reservation| {
-            (
-                reservation.work_id.clone(),
-                reservation.candidate_id.clone(),
-            )
-        })
-        .collect();
-    for (key, candidate_id) in incomplete {
-        let Some(execution) = state
-            .planning()
-            .executions
-            .get(&key)
-            .filter(|execution| execution.decision_id == candidate_id)
-            .cloned()
-        else {
-            state.planning_mut().reservations.remove(&key);
-            continue;
-        };
-        if !execution.submitted {
-            state.planning_mut().executions.remove(&key);
-            state.planning_mut().reservations.remove(&key);
+    prune(state, now, |terminal| {
+        herdr::session(&snapshot, terminal).is_some()
+    })?;
+    let incomplete = state.planning().executions.clone();
+    for (key, execution) in incomplete {
+        if execution.verified {
             continue;
         }
         let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
@@ -91,9 +64,6 @@ pub(super) fn recover(
                 state
                     .mark_decision_sent(&id, now.clone())
                     .map_err(RunError::Store)?;
-            }
-            if let Some(reservation) = state.planning_mut().reservations.get_mut(&key) {
-                reservation.delivery = ReservationDelivery::Dispatched;
             }
             if let Some(execution) = state.planning_mut().executions.get_mut(&key) {
                 execution.verified = true;
@@ -109,6 +79,9 @@ pub(super) fn recover(
         }
     }
     observe_finishes(&snapshot, state, now)?;
+    prune(state, now, |terminal| {
+        herdr::session(&snapshot, terminal).is_some()
+    })?;
     lock.save_state(state).map_err(RunError::Store)
 }
 
@@ -139,8 +112,15 @@ fn observe_finishes(
                 format!("steps.{}.{}.result", execution.workflow, execution.step),
                 "completed".to_owned(),
             );
-        if let Some(reservation) = state.planning_mut().reservations.get_mut(&work) {
-            reservation.active = false;
+        let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
+        if state.active_decision(&id).is_some() {
+            state
+                .mark_decision_obsolete(
+                    &id,
+                    now.clone(),
+                    NonEmptyText::parse("Workflow step completed").map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
         }
         if execution.expects_pr
             && state
@@ -154,7 +134,8 @@ fn observe_finishes(
                 .flat_map(crate::state::AdapterResult::tickets)
                 .find(|ticket| ticket.key().as_str() == work);
             let Some(ticket) = ticket else { continue };
-            if ticket.has_open_pull_request()
+            if !matches!(ticket.state().as_str(), "open" | "todo" | "in_progress")
+                || ticket.has_open_pull_request()
                 || !ticket.scheduling().linked_pull_requests.is_empty()
             {
                 continue;
@@ -174,4 +155,104 @@ fn observe_finishes(
         }
     }
     Ok(())
+}
+
+pub(in crate::run) fn prune_bindings(
+    state: &mut MachineState,
+    snapshot: &crate::herdr::HerdrSnapshot,
+    now: &Timestamp,
+) -> Result<Vec<DecisionId>, RunError> {
+    prune(state, now, |terminal| {
+        snapshot
+            .agents()
+            .iter()
+            .any(|agent| agent.terminal_id().as_str() == terminal)
+    })
+}
+
+pub(super) fn prune(
+    state: &mut MachineState,
+    now: &Timestamp,
+    terminal_exists: impl Fn(&str) -> bool,
+) -> Result<Vec<DecisionId>, RunError> {
+    let dead: Vec<_> = state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| !execution.submitted || !terminal_exists(&execution.terminal_id))
+        .map(|(work, execution)| (work.clone(), execution.clone()))
+        .collect();
+    let mut retired = Vec::new();
+    for (work, execution) in dead {
+        state.planning_mut().executions.remove(&work);
+        if let Some(origin) = state
+            .decisions()
+            .iter()
+            .find(|decision| decision.id().as_str() == execution.decision_id)
+            && origin.status() != DecisionStatus::Pending
+        {
+            retired.push(origin.id().clone());
+        }
+    }
+    let legacy = std::mem::take(&mut state.planning_mut().reservations);
+    for reservation in legacy.values().filter(|reservation| reservation.active) {
+        if !state
+            .planning()
+            .executions
+            .contains_key(&reservation.work_id)
+            && let Ok(id) = DecisionId::parse(&reservation.candidate_id)
+            && state
+                .active_decision(&id)
+                .is_some_and(|decision| decision.status() != DecisionStatus::Pending)
+            && !retired.contains(&id)
+        {
+            retired.push(id);
+        }
+    }
+    for decision in state.decisions().iter().filter(|decision| {
+        matches!(
+            decision.kind().as_str(),
+            "dispatch_start_unverified" | "finished_without_pr"
+        )
+    }) {
+        let live = state.planning().executions.iter().any(|(work, execution)| {
+            DecisionId::parse(&execution.decision_id)
+                .ok()
+                .and_then(|id| state.find_decision(&id))
+                .is_some_and(|origin| origin.event_ids() == decision.event_ids())
+                && match decision.kind().as_str() {
+                    "dispatch_start_unverified" => !execution.verified,
+                    "finished_without_pr" => {
+                        execution.verified
+                            && state
+                                .adapters()
+                                .values()
+                                .flat_map(crate::state::AdapterResult::tickets)
+                                .all(|ticket| {
+                                    ticket.key().as_str() != work
+                                        || matches!(
+                                            ticket.state().as_str(),
+                                            "open" | "todo" | "in_progress"
+                                        ) && !ticket.has_open_pull_request()
+                                            && ticket.scheduling().linked_pull_requests.is_empty()
+                                })
+                    }
+                    _ => false,
+                }
+        });
+        if !live {
+            retired.push(decision.id().clone());
+        }
+    }
+    for id in &retired {
+        state
+            .mark_decision_obsolete(
+                id,
+                now.clone(),
+                NonEmptyText::parse("Workflow session is no longer active")
+                    .map_err(RunError::Validation)?,
+            )
+            .map_err(RunError::Store)?;
+    }
+    Ok(retired)
 }

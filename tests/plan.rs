@@ -319,8 +319,7 @@ fn rank_is_p0_then_ci_then_resume_then_new_priority_and_age() -> Result<(), Box<
 }
 
 #[test]
-fn capacity_counts_reservations_manual_agents_and_existing_tasks() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::Reservation;
+fn capacity_counts_live_workloads_manual_agents_and_existing_tasks() -> Result<(), Box<dyn Error>> {
     let mut snapshot = snapshot(vec![candidate("1")?, candidate("2")?]);
     assert_eq!(
         plan(&snapshot, &policy()?, &PlanState::default(), &now()?)?.items[1].reason,
@@ -376,19 +375,13 @@ fn capacity_counts_reservations_manual_agents_and_existing_tasks() -> Result<(),
         plan(&snapshot, &policy, &PlanState::default(), &now()?)?.items[0].reason,
         Reason::ActiveCapacity
     );
-    let mut state = PlanState::default();
-    snapshot.workload.clear();
-    state.reservations.insert(
-        "blocked".into(),
-        Reservation {
-            delivery: agent_supervisor::plan::ReservationDelivery::Dispatched,
-            candidate_id: "old".into(),
-            work_id: "acme-corp/service#9".into(),
-            repository: RepositoryId::parse("acme-corp/service")?,
-            reserved_at: now()?,
-            active: true,
-        },
-    );
+    let state = PlanState::default();
+    snapshot.workload = vec![Workload {
+        work_id: "acme-corp/service#9".into(),
+        repository: Some(RepositoryId::parse("acme-corp/service")?),
+        active_slots: 1,
+        manual_slots: 0,
+    }];
     policy
         .repositories
         .values_mut()

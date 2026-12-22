@@ -15,15 +15,17 @@ fn discovery_and_repository_reads_share_budget_and_preserve_facts_on_exhaustion(
         assert_eq!(exhausted.counters.events_detected, 0);
         assert!(!exhausted.partial_errors.is_empty());
         let after = store.load_state()?.ok_or("after")?;
-        let bitbucket = after.adapter(AdapterId::Bitbucket).ok_or("Bitbucket")?;
+        let bitbucket = after
+            .adapter_memory(AdapterId::Bitbucket)
+            .ok_or("Bitbucket")?;
         assert_eq!(
-            bitbucket.pull_requests(),
+            bitbucket.events,
             before
-                .adapter(AdapterId::Bitbucket)
+                .adapter_memory(AdapterId::Bitbucket)
                 .ok_or("Bitbucket")?
-                .pull_requests()
+                .events
         );
-        assert_eq!(bitbucket.api_consumption().consumed().to_string(), budget);
+        assert_eq!(bitbucket.api_consumption.consumed().to_string(), budget);
         assert_eq!(
             fs::read_to_string(harness.0.join("calls"))?
                 .lines()
@@ -87,18 +89,18 @@ fn incomplete_discovery_preserves_previous_facts_and_ignores_non_authored_or_clo
             .ok_or("state")?;
         assert_eq!(
             state
-                .adapter(AdapterId::Bitbucket)
+                .adapter_memory(AdapterId::Bitbucket)
                 .ok_or("Bitbucket")?
                 .pull_requests()
-                .len(),
+                .count(),
             2
         );
         assert_eq!(
             state
-                .adapter(AdapterId::Linear)
+                .adapter_memory(AdapterId::Linear)
                 .ok_or("Linear")?
                 .tickets()
-                .len(),
+                .count(),
             1
         );
     }
@@ -120,10 +122,11 @@ fn incomplete_discovery_preserves_previous_facts_and_ignores_non_authored_or_clo
         .ok_or("state")?;
     assert!(
         state
-            .adapter(AdapterId::Bitbucket)
+            .adapter_memory(AdapterId::Bitbucket)
             .ok_or("Bitbucket")?
             .pull_requests()
-            .is_empty()
+            .next()
+            .is_none()
     );
     Ok(())
 }

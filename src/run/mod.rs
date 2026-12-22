@@ -11,9 +11,8 @@ mod pass;
 use pass::{execute_run_pass, locked_busy_report};
 mod reconcile;
 use reconcile::{
-    build_reconciled_adapter, classify_pending_decisions, obsolete_unjustified_decisions,
-    pending_decision_ids, prepare_pass, queue_new_decisions, reconcile_into_state,
-    should_reevaluate_decision,
+    classify_pending_decisions, obsolete_unjustified_decisions, pending_decision_ids, prepare_pass,
+    queue_new_decisions, should_reevaluate_decision,
 };
 mod delivery;
 use delivery::{delivery_gate, dispatch_deliveries, verify_dispatch};
@@ -101,6 +100,8 @@ struct DispatchSources<'a> {
 #[derive(Default)]
 struct DispatchResult {
     plan: Option<crate::plan::Plan>,
+    herdr: Option<HerdrSnapshot>,
+    adapters: Option<Vec<AdapterResult>>,
     skipped: bool,
     webhook_delivery: Option<crate::webhook::WebhookDelivery>,
     sent_decisions: Vec<DecisionId>,

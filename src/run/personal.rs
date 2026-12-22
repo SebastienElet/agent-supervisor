@@ -40,7 +40,12 @@ pub(super) fn enqueue_open_issues(
         if crate::plan::eligibility(&candidate, policy).is_some() {
             continue;
         }
-        if sessions.contains(ticket.key()) {
+        if sessions.contains(ticket.key())
+            || state
+                .planning()
+                .executions
+                .contains_key(ticket.key().as_str())
+        {
             continue;
         }
         let event = ticket.event_id();
@@ -63,7 +68,9 @@ pub(super) fn enqueue_open_issues(
                     .any(|event| crate::control::work_key(event) == key)
             })
             .collect();
-        if related.iter().any(|decision| decision.status().is_active()) {
+        if related.iter().any(|decision| {
+            decision.status().is_active() && !super::dispatch::is_notification(decision)
+        }) {
             continue;
         }
         let mut leased = false;
@@ -113,7 +120,7 @@ pub fn is_personal(decision: &DecisionRecord, state: &MachineState) -> bool {
         EventId::Ticket { tracker, .. } | EventId::TicketComment { tracker, .. } => {
             *tracker == Tracker::GithubIssues
         }
-        EventId::Herdr { .. } => state.adapters().contains_key(&AdapterId::Github),
+        EventId::Herdr { .. } => state.adapter_memory(AdapterId::Github).is_some(),
     })
 }
 
@@ -122,6 +129,7 @@ pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> bool {
         && (decision.kind().as_str() != KIND_ISSUE_START
             || !state.decisions().iter().any(|other| {
                 other.id() != decision.id()
+                    && !super::dispatch::is_notification(other)
                     && matches!(
                         other.status(),
                         DecisionStatus::Sent | DecisionStatus::Claimed

@@ -193,6 +193,7 @@ pub struct PlanState {
     pub ci_failures: BTreeSet<String>,
     pub step_visits: BTreeMap<String, u32>,
     pub step_results: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(skip_serializing)]
     pub reservations: BTreeMap<String, Reservation>,
     pub cooldowns: BTreeMap<String, Timestamp>,
     pub retry_after: BTreeMap<String, Timestamp>,

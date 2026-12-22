@@ -270,6 +270,7 @@ fn validate_agents(
         agents.push(AgentSnapshot::new(AgentSnapshotInput {
             terminal_id,
             issue_key: None,
+            repository: None,
             workspace_id,
             tab_id,
             pane_id,

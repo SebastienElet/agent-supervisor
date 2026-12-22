@@ -104,11 +104,16 @@ struct Snapshot {
 
 impl Snapshot {
     fn read_at(store: &StateStore, at: Option<&str>) -> Result<Self, String> {
-        let state = store
+        let mut state = store
             .load_state()
             .map_err(|_| "cannot read state.json (I/O, schema or mode mismatch)")?;
         let observations =
             Observations::load(store.paths()).map_err(|_| "cannot read observations.json")?;
+        if let Some(state) = &mut state
+            && !observations.adapters.is_empty()
+        {
+            state.set_live_adapters(&observations.adapters);
+        }
         let now = at
             .map_or_else(now_utc_timestamp, |at| {
                 crate::state::Timestamp::parse(at).map_err(crate::digest::DigestError::Validation)
@@ -159,7 +164,6 @@ impl Snapshot {
             "plan": planned,
             "planned_queue": planned.items,
             "capacity": planned.capacity,
-            "reservations": state.as_ref().map(|state| &state.planning().reservations),
             "source_observed_at": observations.plan.as_ref().and_then(|plan| plan.input.as_ref()).map(|input| &input.evaluated_at),
             "planning_inputs_available": observations.plan.as_ref().is_some_and(|plan| plan.input.is_some()),
             "next_pass_in": planning::countdown(observations.passes.last().map(|pass| &pass.at), &now),

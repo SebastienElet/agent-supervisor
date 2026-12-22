@@ -4,7 +4,7 @@
 reports an unverified start or completion without an expected PR. The incident
 retains the local task, step, supervisor version, attempts, timestamps and filtered
 error facts. Re-observation, changing the observation sequence while still blocked,
-and restarting reuse the active incident. Observing progress closes that episode.
+and restarting reuse the active incident. Observing progress or the disappearance of a session closes that episode.
 The no-progress fallback also records a still-working agent after its blocked
 threshold. CI, quota and review scheduling waits alone do not create incidents.
 

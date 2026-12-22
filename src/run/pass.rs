@@ -1,8 +1,8 @@
 use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, PreparedPass, RunCounters, RunError,
-    RunPassOptions, RunReport, RunStatus, WakeupDispatcher, blocked, build_reconciled_adapter,
-    classify_pending_decisions, collect_inputs, dispatch, dispatch_deliveries,
-    pending_decision_ids, personal, planning, prepare_pass, queue_new_decisions,
+    RunPassOptions, RunReport, RunStatus, WakeupDispatcher, blocked, classify_pending_decisions,
+    collect_inputs, dispatch, dispatch_deliveries, pending_decision_ids, personal, planning,
+    prepare_pass, queue_new_decisions,
 };
 use crate::route::CodexbarRunner;
 use crate::state::Timestamp;
@@ -131,6 +131,7 @@ pub(super) const fn locked_busy_report(
         sent_decisions: Vec::new(),
         active_issue_sessions: Vec::new(),
         observed_agents: Vec::new(),
+        observed_adapters: Vec::new(),
         blocked_threshold_secs: None,
         webhook_delivery: None,
         eligible_decisions: Vec::new(),
@@ -151,11 +152,11 @@ pub(super) fn initialize_baseline_pass(
     let herdr_counters = inputs.herdr_snapshot.counters();
     let mut baseline = MachineState::empty(inputs.mode, inputs.now.clone());
     for result in &inputs.adapter_results {
-        baseline.upsert_adapter(build_reconciled_adapter(
-            result,
-            result.pull_requests().to_vec(),
-            result.tickets().to_vec(),
-        )?);
+        baseline.upsert_adapter(result.clone());
+    }
+    baseline.set_live_adapters(&inputs.adapter_results);
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::track(&mut baseline, cleanup);
     }
     let blocked_ctx = inputs.blocked_context();
     let mut created_decisions = personal::enqueue_open_issues(
@@ -211,6 +212,7 @@ pub(super) fn initialize_baseline_pass(
         sent_decisions: Vec::new(),
         active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
         observed_agents: inputs.herdr_snapshot.agents().to_vec(),
+        observed_adapters: inputs.adapter_results.clone(),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
         webhook_delivery: None,
         eligible_decisions: Vec::new(),
@@ -246,13 +248,10 @@ pub(super) fn evaluate_diff_pass(
         event_reasons,
         applied_controls,
         mut planned,
-    } = prepare_pass(
-        &mut state,
-        &inputs,
-        sources.adapters,
-        lock.paths(),
-        options.planning,
-    )?;
+    } = prepare_pass(&mut state, &inputs, lock.paths(), options.planning)?;
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::track(&mut state, cleanup);
+    }
     if inputs.mode == RunMode::Live {
         dispatcher.recover(lock, &mut state, &inputs.now)?;
         planned = inputs.plan(&state, options.planning)?;
@@ -288,6 +287,7 @@ pub(super) fn evaluate_diff_pass(
     counters.wakeups = dispatch.wakeups;
 
     let pending_decisions = pending_decision_ids(&state);
+    let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
 
     Ok(RunReport {
         preview: false,
@@ -306,8 +306,9 @@ pub(super) fn evaluate_diff_pass(
         obsoleted_decisions,
         pending_decisions,
         sent_decisions: dispatch.sent_decisions,
-        active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
-        observed_agents: inputs.herdr_snapshot.agents().to_vec(),
+        active_issue_sessions: observed_herdr.active_issue_sessions().to_vec(),
+        observed_agents: observed_herdr.agents().to_vec(),
+        observed_adapters: dispatch.adapters.unwrap_or(inputs.adapter_results),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
         webhook_delivery: dispatch.webhook_delivery,
         eligible_decisions: justified_pending

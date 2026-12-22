@@ -199,6 +199,24 @@ impl Default for Commands {
         }
     }
 }
+impl agent_supervisor::run::HerdrSource for Commands {
+    fn read_snapshot(
+        &self,
+    ) -> Result<agent_supervisor::herdr::HerdrSnapshot, agent_supervisor::herdr::HerdrError> {
+        let present = self.exists.get() && self.has_agent.get();
+        let status = self.status.borrow();
+        let agents = if present {
+            vec![
+                json!({"terminal_id":"term-1","workspace_id":"w1","tab_id":"tab-1","pane_id":"pane-1","agent":*self.agent.borrow(),"status":*status,"focused":false,"revision":1,"state_change_seq":self.seq.get(),"completion_seq":self.completion.get(),"issue_key":WORK,"repository":REPO}),
+            ]
+        } else {
+            vec![]
+        };
+        let active = present && matches!(status.as_str(), "working" | "blocked" | "unknown");
+        serde_json::from_value(json!({"schema_version":1,"herdr_version":"0.9.5","protocol":22,"counters":{"workspaces":usize::from(present),"tabs":usize::from(present),"panes":usize::from(present),"agents":usize::from(present),"idle":usize::from(present && *status == "idle"),"working":usize::from(present && *status == "working"),"blocked":usize::from(present && *status == "blocked"),"done":usize::from(present && *status == "done"),"unknown":usize::from(present && *status == "unknown")},"agents":agents,"active_issue_sessions":if active {vec![WORK]} else {vec![]}})).map_err(agent_supervisor::herdr::HerdrError::InvalidJson)
+    }
+}
+
 impl DispatchCommand for Commands {
     fn run(&self, program: &str, args: &[String]) -> Result<Value, RunError> {
         self.calls

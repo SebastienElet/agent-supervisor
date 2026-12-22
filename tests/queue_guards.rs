@@ -233,23 +233,18 @@ fn even_human_review_requests_respect_quota_and_time_guards() -> Result<(), Box<
 
 #[test]
 fn starting_and_blocked_slots_are_held_until_a_controlled_resume() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::{Reservation, ReservationDelivery};
     let mut resume = candidate("resume")?;
     resume.kind = CandidateKind::Resume;
     let mut input = snapshot(vec![resume, candidate("ticket")?]);
     let repository = RepositoryId::parse("acme-corp/service")?;
-    let mut state = PlanState::default();
-    state.reservations.insert(
-        "held".into(),
-        Reservation {
-            delivery: ReservationDelivery::Starting,
-            candidate_id: "old".into(),
-            work_id: input.candidates.first().ok_or("resume")?.work_id.clone(),
-            repository,
-            reserved_at: now()?,
-            active: true,
-        },
-    );
+    let state = PlanState::default();
+    input.candidates.first_mut().ok_or("resume")?.active_session = true;
+    input.workload.push(Workload {
+        work_id: input.candidates.first().ok_or("resume")?.work_id.clone(),
+        repository: Some(repository),
+        active_slots: 1,
+        manual_slots: 0,
+    });
     input.workload.push(Workload {
         work_id: "unknown-1".into(),
         repository: None,
@@ -267,7 +262,7 @@ fn starting_and_blocked_slots_are_held_until_a_controlled_resume() -> Result<(),
     let first = plan(&input, &policy, &state, &now()?)?;
     assert_eq!(
         first.items.first().ok_or("resume")?.reason,
-        Reason::Reserved
+        Reason::ActiveSession
     );
     assert_eq!(
         first.items.last().ok_or("ticket")?.reason,
@@ -276,6 +271,7 @@ fn starting_and_blocked_slots_are_held_until_a_controlled_resume() -> Result<(),
     assert_eq!(state, held);
     let resume = input.candidates.first_mut().ok_or("resume")?;
     resume.resume_authorized = true;
+    resume.active_session = false;
     resume.readiness = Readiness::Blocked;
     assert_eq!(
         plan(&input, &policy, &state, &now()?)?
@@ -301,22 +297,16 @@ fn starting_and_blocked_slots_are_held_until_a_controlled_resume() -> Result<(),
 #[test]
 fn a_waiting_review_keeps_its_open_task_and_can_start_when_ci_finishes()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::{Reservation, ReservationDelivery};
     let mut review = review("review")?;
     review.readiness = Readiness::WaitingForCi;
-    let mut state = PlanState::default();
-    state.reservations.insert(
-        review.work_id.clone(),
-        Reservation {
-            delivery: ReservationDelivery::Dispatched,
-            candidate_id: "previous-step".into(),
-            work_id: review.work_id.clone(),
-            repository: review.repository.clone().ok_or("repo")?,
-            reserved_at: now()?,
-            active: false,
-        },
-    );
-    let mut input = snapshot(vec![review, candidate("ticket")?]);
+    let state = PlanState::default();
+    let mut input = snapshot(vec![review.clone(), candidate("ticket")?]);
+    input.workload.push(Workload {
+        work_id: review.work_id,
+        repository: review.repository,
+        active_slots: 0,
+        manual_slots: 0,
+    });
     let policy = policy()?;
     let waiting = plan(&input, &policy, &state, &now()?)?;
     assert_eq!(
@@ -337,8 +327,7 @@ fn a_waiting_review_keeps_its_open_task_and_can_start_when_ci_finishes()
 }
 
 #[test]
-fn linear_sessions_and_reservations_hold_the_target_repository() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::{Reservation, ReservationDelivery};
+fn linear_sessions_hold_the_target_repository() -> Result<(), Box<dyn Error>> {
     let mut policy = policy()?;
     let repository = RepositoryId::parse("acme-corp/service")?;
     policy
@@ -351,7 +340,7 @@ fn linear_sessions_and_reservations_hold_the_target_repository() -> Result<(), B
         active_slots: 1,
         manual_slots: 1,
     });
-    let mut state = PlanState::default();
+    let state = PlanState::default();
     assert_eq!(
         plan(&input, &policy, &state, &now()?)?
             .items
@@ -361,17 +350,7 @@ fn linear_sessions_and_reservations_hold_the_target_repository() -> Result<(), B
         Reason::RepositoryCapacity
     );
     policy.linear_targets.clear();
-    state.reservations.insert(
-        "ACME-1".into(),
-        Reservation {
-            delivery: ReservationDelivery::Starting,
-            candidate_id: "linear".into(),
-            work_id: "ACME-1".into(),
-            repository,
-            reserved_at: now()?,
-            active: true,
-        },
-    );
+    input.workload.first_mut().ok_or("workload")?.repository = Some(repository);
     assert_eq!(
         plan(&input, &policy, &state, &now()?)?
             .items

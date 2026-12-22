@@ -1,20 +1,14 @@
 use super::{
-    AdapterSource, BlockedTrackerState, DegradedScopes, PassInputs, PreparedPass,
-    ReevaluationOutcome, RunError, blocked, evaluate, evaluate_pending_decision, personal,
-    planning,
+    BlockedTrackerState, DegradedScopes, PassInputs, PreparedPass, ReevaluationOutcome, RunError,
+    blocked, evaluate, evaluate_pending_decision, personal, planning,
 };
-use crate::digest::{DigestSnapshot, reconcile_snapshot};
-use crate::state::{
-    AdapterId, AdapterResult, AdapterResultInput, EventId, NonEmptyText, PullRequest,
-    SCHEMA_VERSION, Ticket, Timestamp,
-};
+use crate::state::{AdapterId, AdapterResult, EventId, NonEmptyText, Timestamp};
 use crate::store::{DecisionId, DecisionRecord, DecisionStatus, MachineState, RunMode};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn prepare_pass(
     state: &mut MachineState,
     inputs: &PassInputs,
-    adapters: &[&dyn AdapterSource],
     paths: &crate::store::StatePaths,
     policy: &crate::plan::PlanPolicy,
 ) -> Result<PreparedPass, RunError> {
@@ -25,8 +19,14 @@ pub(super) fn prepare_pass(
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
 
-    let new_events = collect_new_events(state, &inputs.adapter_results)?;
+    let new_events = collect_new_events(state, &inputs.adapter_results);
+    state.set_live_adapters(&inputs.adapter_results);
     let mut obsoleted_decisions = obsolete_closed_pr_decisions(state, inputs)?;
+    obsoleted_decisions.extend(super::dispatch::prune_bindings(
+        state,
+        &inputs.herdr_snapshot,
+        &inputs.now,
+    )?);
     if inputs.mode == RunMode::Live {
         reconcile_sent_decisions(state, paths, &inputs.now, policy.webhook_retry)?;
     }
@@ -44,7 +44,6 @@ pub(super) fn prepare_pass(
 
     let mut created_decisions = queue_new_decisions(state, candidates, paths, &mut event_reasons)?;
 
-    planning::reconcile_reservations(state, &inputs.herdr_snapshot, adapters)?;
     let applied_controls =
         crate::control::apply(state, paths, &inputs.now).map_err(RunError::Store)?;
     obsoleted_decisions.extend(planning::discard_ineligible_pending(
@@ -80,14 +79,14 @@ pub(super) fn prepare_pass(
 pub(super) fn collect_new_events(
     state: &mut MachineState,
     results: &[AdapterResult],
-) -> Result<Vec<EventId>, RunError> {
+) -> Vec<EventId> {
     let mut new_events = Vec::new();
     for result in results {
-        new_events.extend(reconcile_into_state(state, result.adapter(), result)?);
+        new_events.extend(state.collect_events(result));
     }
     let mut seen = BTreeSet::new();
     new_events.retain(|event| seen.insert(event.clone()));
-    Ok(new_events)
+    new_events
 }
 
 pub(super) fn pending_decision_ids(state: &MachineState) -> Vec<DecisionId> {
@@ -141,53 +140,6 @@ fn reconcile_sent_decisions(
         .map_err(|err| RunError::WakeupDispatch {
             message: err.to_string(),
         })
-}
-
-pub(super) fn reconcile_into_state(
-    state: &mut MachineState,
-    expected_adapter: AdapterId,
-    adapter_result: &AdapterResult,
-) -> Result<Vec<EventId>, RunError> {
-    if let Some(prev_adapter) = state.adapter(expected_adapter) {
-        let previous_snapshot = DigestSnapshot {
-            pull_requests: prev_adapter.pull_requests().to_vec(),
-            tickets: prev_adapter.tickets().to_vec(),
-            api_consumption: Some(prev_adapter.api_consumption().clone()),
-        };
-        let reconciled = reconcile_snapshot(&previous_snapshot, adapter_result);
-        let stored_adapter = build_reconciled_adapter(
-            adapter_result,
-            reconciled.snapshot.pull_requests,
-            reconciled.snapshot.tickets,
-        )?;
-        state.upsert_adapter(stored_adapter);
-        Ok(reconciled.new_events)
-    } else {
-        let stored_adapter = build_reconciled_adapter(
-            adapter_result,
-            adapter_result.pull_requests().to_vec(),
-            adapter_result.tickets().to_vec(),
-        )?;
-        state.upsert_adapter(stored_adapter);
-        Ok(Vec::new())
-    }
-}
-
-pub(super) fn build_reconciled_adapter(
-    source: &AdapterResult,
-    pull_requests: Vec<PullRequest>,
-    tickets: Vec<Ticket>,
-) -> Result<AdapterResult, RunError> {
-    AdapterResult::new(AdapterResultInput {
-        schema_version: SCHEMA_VERSION,
-        adapter: source.adapter(),
-        collected_at: source.collected_at().clone(),
-        api_consumption: source.api_consumption().clone(),
-        pull_requests,
-        tickets,
-        partial_errors: Vec::new(),
-    })
-    .map_err(RunError::Validation)
 }
 
 pub(super) fn should_reevaluate_decision(status: DecisionStatus, mode: RunMode) -> bool {
@@ -280,10 +232,6 @@ fn obsolete_closed_pr_decisions(
                 NonEmptyText::parse(reason).map_err(RunError::Validation)?,
             )
             .map_err(RunError::Store)?;
-        state
-            .planning_mut()
-            .reservations
-            .retain(|_, reservation| reservation.candidate_id != id.as_str());
         state
             .planning_mut()
             .executions

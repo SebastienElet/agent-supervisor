@@ -1,6 +1,6 @@
 use super::{
     Candidate, CandidateKind, DependencyResolution, PlanPolicy, PlanSnapshot, PlanState, Reason,
-    RepositoryPolicy, ReservationDelivery,
+    RepositoryPolicy,
     capacity::{Capacity, repo_cap},
 };
 use crate::run::WakeupGate;
@@ -128,14 +128,6 @@ pub(super) fn candidate_reason(
     if state.handled_events.contains(&candidate.id) {
         return Reason::Handled;
     }
-    if state.reservations.values().any(|reservation| {
-        reservation.work_id == candidate.work_id
-            && (candidate.is_ticket_start()
-                || reservation.delivery == ReservationDelivery::Starting
-                    && !candidate.resume_authorized)
-    }) {
-        return Reason::Reserved;
-    }
     if state
         .cooldowns
         .get(&candidate.work_id)
@@ -146,7 +138,9 @@ pub(super) fn candidate_reason(
     if state
         .retry_after
         .get(&candidate.work_id)
-        .is_some_and(|until| until > now)
+        .into_iter()
+        .chain(state.retry_after.get(&candidate.id))
+        .any(|until| until > now)
     {
         return Reason::Retry;
     }

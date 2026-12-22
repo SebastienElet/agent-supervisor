@@ -268,9 +268,12 @@ fn dry_run_then_switch_to_live_starts_from_current_snapshot_with_zero_simulated_
     assert!(live_store.list_handled_ids()?.is_empty());
     assert_eq!(
         live_state
-            .adapter(AdapterId::Github)
-            .and_then(|a| a.pull_requests().first())
-            .map(|pr| pr.comments().len()),
+            .adapter_memory(AdapterId::Github)
+            .map(|memory| memory
+                .events
+                .keys()
+                .filter(|event| matches!(event, agent_supervisor::state::EventId::Comment { .. }))
+                .count()),
         Some(1)
     );
     assert_eq!(dry_store.load_state()?, Some(dry_before_switch));

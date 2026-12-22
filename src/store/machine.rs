@@ -45,12 +45,15 @@ pub struct MachineStateInput {
     pub schema_version: u32,
     pub mode: RunMode,
     pub updated_at: Timestamp,
+    #[serde(default)]
     pub adapters: BTreeMap<AdapterId, AdapterResult>,
+    #[serde(default)]
+    pub adapter_memory: BTreeMap<AdapterId, super::AdapterMemory>,
     pub decisions: Vec<DecisionRecord>,
     pub history: Vec<DecisionRecord>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "MachineStateInput")]
 pub struct MachineState {
     planning: crate::plan::PlanState,
@@ -58,7 +61,9 @@ pub struct MachineState {
     schema_version: u32,
     mode: RunMode,
     updated_at: Timestamp,
+    #[serde(skip)]
     adapters: BTreeMap<AdapterId, AdapterResult>,
+    adapter_memory: BTreeMap<AdapterId, super::AdapterMemory>,
     decisions: Vec<DecisionRecord>,
     history: Vec<DecisionRecord>,
 }
@@ -98,6 +103,7 @@ impl MachineState {
             mode,
             updated_at,
             adapters: BTreeMap::new(),
+            adapter_memory: BTreeMap::new(),
             decisions: Vec::new(),
             history: Vec::new(),
         }
@@ -160,6 +166,15 @@ impl MachineState {
         }
 
         validate_planning(&input.planning, &input.updated_at)?;
+        let mut adapter_memory = input.adapter_memory;
+        for (id, result) in &input.adapters {
+            adapter_memory
+                .entry(*id)
+                .or_insert_with(|| super::AdapterMemory::from_result(result));
+        }
+        for (adapter, memory) in &adapter_memory {
+            memory.validate(*adapter)?;
+        }
         Ok(Self {
             planning: input.planning,
             cleanups: input.cleanups,
@@ -167,6 +182,7 @@ impl MachineState {
             mode: input.mode,
             updated_at: input.updated_at,
             adapters: input.adapters,
+            adapter_memory,
             decisions: input.decisions,
             history: input.history,
         })
@@ -201,9 +217,30 @@ impl MachineState {
         &self.adapters
     }
 
+    pub(crate) fn set_live_adapters(&mut self, results: &[AdapterResult]) {
+        self.adapters = results
+            .iter()
+            .map(|result| (result.adapter(), result.clone()))
+            .collect();
+    }
+
+    #[must_use]
+    pub fn adapter_memory(&self, id: AdapterId) -> Option<&super::AdapterMemory> {
+        self.adapter_memory.get(&id)
+    }
+
+    pub(crate) fn collect_events(&mut self, result: &AdapterResult) -> Vec<crate::state::EventId> {
+        let (memory, events) = self.adapter_memory.get(&result.adapter()).map_or_else(
+            || (super::AdapterMemory::from_result(result), Vec::new()),
+            |previous| previous.reconcile(result),
+        );
+        self.adapter_memory.insert(result.adapter(), memory);
+        events
+    }
+
     #[must_use]
     pub fn adapter(&self, id: AdapterId) -> Option<&AdapterResult> {
-        self.adapters.get(&id)
+        self.adapters().get(&id)
     }
 
     #[must_use]
@@ -248,6 +285,10 @@ impl MachineState {
 
     /// Stores or replaces the latest normalized snapshot for its adapter.
     pub fn upsert_adapter(&mut self, snapshot: AdapterResult) {
+        self.adapter_memory.insert(
+            snapshot.adapter(),
+            super::AdapterMemory::from_result(&snapshot),
+        );
         self.adapters.insert(snapshot.adapter(), snapshot);
     }
 
@@ -434,16 +475,6 @@ fn validate_planning(
             });
         }
     }
-    for (key, reservation) in &planning.reservations {
-        if key != &reservation.work_id
-            || reservation.reserved_at > *updated_at
-            || super::DecisionId::parse(&reservation.candidate_id).is_err()
-        {
-            return Err(StoreError::InvalidCombination {
-                reason: "invalid reservation identity or timestamp",
-            });
-        }
-    }
     if planning.wakeups.iter().any(|at| at > updated_at) {
         return Err(StoreError::InvalidCombination {
             reason: "planning wake-up cannot exceed machine state timestamp",
@@ -451,3 +482,17 @@ fn validate_planning(
     }
     Ok(())
 }
+
+impl PartialEq for MachineState {
+    fn eq(&self, other: &Self) -> bool {
+        self.planning == other.planning
+            && self.cleanups == other.cleanups
+            && self.schema_version == other.schema_version
+            && self.mode == other.mode
+            && self.updated_at == other.updated_at
+            && self.adapter_memory == other.adapter_memory
+            && self.decisions == other.decisions
+            && self.history == other.history
+    }
+}
+impl Eq for MachineState {}

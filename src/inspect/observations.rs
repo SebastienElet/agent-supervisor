@@ -28,6 +28,8 @@ pub(super) struct Observations {
     #[serde(default)]
     pub agents: Vec<crate::herdr::AgentSnapshot>,
     #[serde(default)]
+    pub adapters: Vec<crate::state::AdapterResult>,
+    #[serde(default)]
     pub blocked_threshold_secs: Option<u64>,
 }
 
@@ -135,6 +137,7 @@ pub fn record_pass(
         }
         if report.blocked_threshold_secs.is_some() {
             observations.agents.clone_from(&report.observed_agents);
+            observations.adapters.clone_from(&report.observed_adapters);
             observations.blocked_threshold_secs = report.blocked_threshold_secs;
         }
         observations
@@ -144,7 +147,10 @@ pub fn record_pass(
     if observations.passes.len() > 20 {
         observations.passes.remove(0);
     }
-    if let Some(state) = store.load_state()? {
+    if let Some(mut state) = store.load_state()? {
+        if !observations.adapters.is_empty() {
+            state.set_live_adapters(&observations.adapters);
+        }
         record_merges(&mut observations, &state);
         for decision in state.decisions().iter().chain(state.history()) {
             let source = sources(decision, &state);

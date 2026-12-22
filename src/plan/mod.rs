@@ -74,7 +74,7 @@ pub fn plan(
         }
     }
     candidates.sort_by(|a, b| queue::compare(a, b, &policy.step_scores));
-    let mut capacity = Capacity::read(snapshot, policy, state);
+    let mut capacity = Capacity::read(snapshot, policy);
     let counters = inspection::counters(&capacity, policy, &gate);
     let mut selected_work = BTreeSet::new();
     let mut items = Vec::new();

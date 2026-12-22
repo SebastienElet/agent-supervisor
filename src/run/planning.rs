@@ -1,5 +1,4 @@
 mod candidates;
-mod reservations;
 
 use candidates::decision_candidate;
 pub(super) use candidates::{issue_candidate, pr_work_id};
@@ -8,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     herdr::{AgentStatus, HerdrSnapshot},
-    plan::{Candidate, CandidateKind, Plan, PlanPolicy, PlanSnapshot, Reservation, Workload, plan},
+    plan::{CandidateKind, Plan, PlanPolicy, PlanSnapshot, Workload, plan},
     route::RouteDecision,
     state::{RepositoryId, Timestamp},
     store::{DecisionStatus, MachineState},
@@ -65,6 +64,19 @@ pub(super) fn snapshot(
                 super::evaluate_pending_decision(decision, *adapter, degraded, state.adapters())
                     == super::ReevaluationOutcome::Justified
             });
+            if let Some(execution) = state.planning().executions.get(&candidate.work_id)
+                && !candidate.resume_authorized
+                && herdr.agents().iter().any(|agent| {
+                    agent.terminal_id().as_str() == execution.terminal_id
+                        && (!execution.verified
+                            || matches!(
+                                agent.status(),
+                                AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown
+                            ))
+                })
+            {
+                candidate.active_session = true;
+            }
             Some(candidate)
         })
         .collect();
@@ -82,6 +94,16 @@ pub(super) fn snapshot(
                     herdr.active_issue_sessions(),
                     state.updated_at(),
                 );
+                candidate.active_session |= state
+                    .planning()
+                    .executions
+                    .get(&candidate.work_id)
+                    .is_some_and(|execution| {
+                        herdr
+                            .agents()
+                            .iter()
+                            .any(|agent| agent.terminal_id().as_str() == execution.terminal_id)
+                    });
                 candidate.available = refreshed.get(&adapter.adapter()).is_some_and(|degraded| {
                     !degraded.covers_ticket(ticket.tracker(), ticket.id(), Some(ticket))
                 });
@@ -89,13 +111,26 @@ pub(super) fn snapshot(
             }
         }
     }
+    PlanSnapshot {
+        candidates,
+        workload: live_workload(state, herdr, refreshed),
+        quota_used_percent: quota(route),
+    }
+}
+
+fn live_workload(
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    refreshed: &BTreeMap<crate::state::AdapterId, DegradedScopes>,
+) -> Vec<Workload> {
     let mut workload = Vec::new();
     for adapter in state.adapters().values() {
-        for pr in adapter
-            .pull_requests()
-            .iter()
-            .filter(|pr| pr.state() == crate::state::PullRequestState::Open)
-        {
+        for pr in adapter.pull_requests().iter().filter(|pr| {
+            pr.state() == crate::state::PullRequestState::Open
+                && refreshed
+                    .get(&adapter.adapter())
+                    .is_some_and(|scope| !scope.covers_pr(&pr.key()))
+        }) {
             workload.push(Workload {
                 work_id: pr_work_id(&pr.key().to_string(), state),
                 repository: Some(pr.repository().clone()),
@@ -105,26 +140,36 @@ pub(super) fn snapshot(
         }
     }
     for agent in herdr.agents() {
+        let binding = state
+            .planning()
+            .executions
+            .iter()
+            .find(|(_, execution)| execution.terminal_id == agent.terminal_id().as_str());
         let active = matches!(
             agent.status(),
             AgentStatus::Working | AgentStatus::Unknown | AgentStatus::Blocked
-        );
-        if !active && agent.issue_key().is_none() {
+        ) || binding
+            .is_some_and(|(_, execution)| execution.submitted && !execution.verified);
+        if !active && agent.issue_key().is_none() && binding.is_none() {
             continue;
         }
-        let work_id = agent.issue_key().map_or_else(
-            || format!("session:{}", agent.terminal_id()),
-            ToString::to_string,
+        let work_id = binding.map_or_else(
+            || {
+                agent.issue_key().map_or_else(
+                    || format!("session:{}", agent.terminal_id()),
+                    ToString::to_string,
+                )
+            },
+            |(work, _)| work.clone(),
         );
-        let repository = agent
-            .issue_key()
-            .and_then(|key| key.as_str().rsplit_once('#'))
-            .and_then(|(repo, _)| RepositoryId::parse(repo).ok());
-        let managed = state
-            .planning()
-            .reservations
-            .values()
-            .any(|reservation| reservation.work_id == work_id);
+        let repository = agent.repository().cloned().or_else(|| {
+            work_id
+                .strip_prefix("pr:github:")
+                .unwrap_or(&work_id)
+                .rsplit_once('#')
+                .and_then(|(repo, _)| RepositoryId::parse(repo).ok())
+        });
+        let managed = binding.is_some();
         workload.push(Workload {
             work_id,
             repository,
@@ -132,11 +177,7 @@ pub(super) fn snapshot(
             manual_slots: usize::from(active && !managed),
         });
     }
-    PlanSnapshot {
-        candidates,
-        workload,
-        quota_used_percent: quota(route),
-    }
+    workload
 }
 
 pub(super) fn evaluate(
@@ -149,154 +190,24 @@ pub(super) fn evaluate(
 ) -> Result<Plan, RunError> {
     let mut planning = state.planning().clone();
     planning.wakeups = super::extract_wakeup_timestamps(state)?;
+    for decision in state.decisions().iter().filter(|decision| {
+        matches!(
+            decision.status(),
+            DecisionStatus::Sent | DecisionStatus::Claimed | DecisionStatus::AwaitingHuman
+        )
+    }) {
+        if let Some(candidate) = decision_candidate(decision, state, herdr) {
+            planning
+                .handled_events
+                .insert(format!("issue:{}", candidate.work_id));
+        }
+    }
     plan(
         &snapshot(state, herdr, route, refreshed),
         policy,
         &planning,
         now,
     )
-}
-
-pub(super) fn reserve(
-    state: &mut MachineState,
-    candidates: &[Candidate],
-    now: &Timestamp,
-    active: bool,
-) {
-    for candidate in candidates
-        .iter()
-        .filter(|candidate| candidate.kind != CandidateKind::Cleanup)
-    {
-        let Some(repository) = &candidate.repository else {
-            continue;
-        };
-        state.planning_mut().reservations.insert(
-            candidate.work_id.clone(),
-            Reservation {
-                delivery: crate::plan::ReservationDelivery::Starting,
-                candidate_id: candidate.id.clone(),
-                work_id: candidate.work_id.clone(),
-                repository: repository.clone(),
-                reserved_at: now.clone(),
-                active,
-            },
-        );
-    }
-}
-
-pub(super) fn reconcile_reservations(
-    state: &mut MachineState,
-    herdr: &HerdrSnapshot,
-    sources: &[&dyn super::AdapterSource],
-) -> Result<(), RunError> {
-    backfill_submitted_reservations(state, herdr);
-    retire_closed_work(state, herdr, sources);
-    let retired: Vec<_> = state
-        .planning()
-        .reservations
-        .values()
-        .filter_map(|reservation| {
-            state
-                .adapters()
-                .values()
-                .flat_map(crate::state::AdapterResult::tickets)
-                .find(|ticket| ticket.key().as_str() == reservation.work_id)
-                .and_then(|ticket| {
-                    (ticket.state().as_str() == "closed"
-                        && !herdr.active_issue_sessions().contains(ticket.key()))
-                    .then_some(reservation.work_id.clone())
-                })
-        })
-        .collect();
-    for key in retired {
-        state.planning_mut().reservations.remove(&key);
-    }
-    let active_work: BTreeSet<_> = herdr
-        .agents()
-        .iter()
-        .filter(|agent| {
-            matches!(
-                agent.status(),
-                AgentStatus::Working | AgentStatus::Unknown | AgentStatus::Blocked
-            )
-        })
-        .filter_map(|agent| agent.issue_key().map(crate::state::TicketKey::as_str))
-        .collect();
-    let linked: BTreeSet<_> = state
-        .adapters()
-        .values()
-        .flat_map(crate::state::AdapterResult::tickets)
-        .filter(|ticket| ticket.has_open_pull_request())
-        .map(|ticket| ticket.key().to_string())
-        .collect();
-    let planning = state.planning_mut();
-    for (work, reservation) in &mut planning.reservations {
-        if active_work.contains(work.as_str()) {
-            continue;
-        }
-        let submitted = planning.executions.get(work).is_some_and(|execution| {
-            execution.decision_id == reservation.candidate_id && execution.submitted
-        });
-        if !submitted || linked.contains(work) {
-            reservation.active = false;
-        }
-    }
-    reservations::retire_completed(state, herdr)
-}
-
-fn backfill_submitted_reservations(state: &mut MachineState, herdr: &HerdrSnapshot) {
-    if state.planning().executions.is_empty() {
-        return;
-    }
-    let legacy: Vec<_> = state
-        .decisions()
-        .iter()
-        .filter(|decision| {
-            matches!(
-                decision.status(),
-                DecisionStatus::Sent | DecisionStatus::Claimed
-            )
-        })
-        .filter_map(|decision| decision_candidate(decision, state, herdr))
-        .filter(|candidate| {
-            state
-                .planning()
-                .executions
-                .get(&candidate.work_id)
-                .is_some_and(|execution| {
-                    execution.decision_id == candidate.id && execution.submitted
-                })
-        })
-        .filter(|candidate| {
-            state.adapters().values().any(|adapter| {
-                adapter
-                    .tickets()
-                    .iter()
-                    .any(|ticket| ticket.key().as_str() == candidate.work_id)
-                    || adapter
-                        .pull_requests()
-                        .iter()
-                        .any(|pr| pr_work_id(&pr.key().to_string(), state) == candidate.work_id)
-            })
-        })
-        .collect();
-    for candidate in legacy {
-        if !state
-            .planning()
-            .reservations
-            .contains_key(&candidate.work_id)
-        {
-            let now = state.updated_at().clone();
-            reserve(state, std::slice::from_ref(&candidate), &now, true);
-            if let Some(reservation) = state
-                .planning_mut()
-                .reservations
-                .get_mut(&candidate.work_id)
-            {
-                reservation.delivery = crate::plan::ReservationDelivery::Dispatched;
-            }
-        }
-    }
 }
 
 pub(super) fn discard_ineligible_pending(
@@ -346,53 +257,6 @@ pub(super) fn discard_ineligible_pending(
         ids.push(id);
     }
     Ok(ids)
-}
-
-fn retire_closed_work(
-    state: &mut MachineState,
-    herdr: &HerdrSnapshot,
-    sources: &[&dyn super::AdapterSource],
-) {
-    let retired: Vec<_> = state
-        .planning()
-        .reservations
-        .values()
-        .filter(|reservation| {
-            if reservation.delivery == crate::plan::ReservationDelivery::Starting
-                || herdr
-                    .active_issue_sessions()
-                    .iter()
-                    .any(|key| key.as_str() == reservation.work_id)
-            {
-                return false;
-            }
-            let pr_work = reservation.work_id.starts_with("pr:");
-            let covered = sources
-                .iter()
-                .filter_map(|source| source.github_scope())
-                .any(|(repositories, issues)| {
-                    (pr_work || issues)
-                        && repositories
-                            .iter()
-                            .any(|repo| repo.repository_id() == &reservation.repository)
-                });
-            let present = state.adapters().values().any(|adapter| {
-                adapter
-                    .tickets()
-                    .iter()
-                    .any(|ticket| ticket.key().as_str() == reservation.work_id)
-                    || adapter
-                        .pull_requests()
-                        .iter()
-                        .any(|pr| pr_work_id(&pr.key().to_string(), state) == reservation.work_id)
-            });
-            covered && !present
-        })
-        .map(|reservation| reservation.work_id.clone())
-        .collect();
-    for key in retired {
-        state.planning_mut().reservations.remove(&key);
-    }
 }
 
 pub(super) fn refresh_ignored(

@@ -135,15 +135,17 @@ fn run_collects_explicit_and_discovered_repositories_once_with_linear() -> Resul
     let state = StateStore::new(harness.0.join("state"), RunMode::DryRun)
         .load_state()?
         .ok_or("state")?;
-    let bitbucket = state.adapter(AdapterId::Bitbucket).ok_or("Bitbucket")?;
-    assert_eq!(bitbucket.pull_requests().len(), 2);
-    assert_eq!(bitbucket.api_consumption().consumed(), 15);
+    let bitbucket = state
+        .adapter_memory(AdapterId::Bitbucket)
+        .ok_or("Bitbucket")?;
+    assert_eq!(bitbucket.pull_requests().count(), 2);
+    assert_eq!(bitbucket.api_consumption.consumed(), 15);
     assert_eq!(
         state
-            .adapter(AdapterId::Linear)
+            .adapter_memory(AdapterId::Linear)
             .ok_or("Linear")?
             .tickets()
-            .len(),
+            .count(),
         1
     );
     let calls = fs::read_to_string(harness.0.join("calls"))?;
@@ -177,7 +179,7 @@ impl Harness {
         let path = self.0.join("state/dry-run/state.json");
         let mut state: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
         for adapter in state
-            .get_mut("adapters")
+            .get_mut("adapter_memory")
             .ok_or("adapters")?
             .as_object_mut()
             .ok_or("adapters")?
@@ -244,10 +246,10 @@ fn overlap_emits_each_new_event_once_and_preserves_partial_repository_facts()
         .ok_or("state")?;
     assert_eq!(
         state
-            .adapter(AdapterId::Bitbucket)
+            .adapter_memory(AdapterId::Bitbucket)
             .ok_or("Bitbucket")?
             .pull_requests()
-            .len(),
+            .count(),
         2
     );
     let skipped = harness.report(&args)?;

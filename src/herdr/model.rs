@@ -206,6 +206,8 @@ pub struct AgentSnapshotInput {
     pub completion_seq: Option<u64>,
     #[serde(default)]
     pub issue_key: Option<crate::state::TicketKey>,
+    #[serde(default)]
+    pub repository: Option<crate::state::RepositoryId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +224,7 @@ pub struct AgentSnapshot {
     state_change_seq: u64,
     completion_seq: Option<u64>,
     issue_key: Option<crate::state::TicketKey>,
+    repository: Option<crate::state::RepositoryId>,
 }
 
 impl AgentSnapshot {
@@ -239,6 +242,7 @@ impl AgentSnapshot {
             state_change_seq: input.state_change_seq,
             completion_seq: input.completion_seq,
             issue_key: input.issue_key,
+            repository: input.repository,
         }
     }
 
@@ -293,6 +297,11 @@ impl AgentSnapshot {
     }
 
     #[must_use]
+    pub const fn repository(&self) -> Option<&crate::state::RepositoryId> {
+        self.repository.as_ref()
+    }
+
+    #[must_use]
     pub const fn issue_key(&self) -> Option<&crate::state::TicketKey> {
         self.issue_key.as_ref()
     }
@@ -331,7 +340,6 @@ pub struct HerdrSnapshot {
 
 impl HerdrSnapshot {
     /// Creates a validated normalized Herdr snapshot.
-    ///
     /// # Errors
     /// Returns [`ValidationError`] if `schema_version` is unsupported, agent identifiers collide,
     /// or `counters` contradict `agents`.
@@ -434,15 +442,19 @@ impl HerdrSnapshot {
         &self.active_issue_sessions
     }
 
-    pub(crate) fn set_active_issue_sessions(
+    pub(super) fn set_active_issue_sessions(
         &mut self,
-        issues: BTreeMap<HerdrId, crate::state::TicketKey>,
+        identities: BTreeMap<HerdrId, super::sessions::WorkspaceIdentity>,
     ) {
         for agent in &mut self.agents {
-            agent.issue_key = issues.get(&agent.workspace_id).cloned();
+            if let Some(identity) = identities.get(&agent.workspace_id) {
+                agent.issue_key.clone_from(&identity.issue);
+                agent.repository = Some(identity.repository.clone());
+            }
         }
-        self.active_issue_sessions = issues
+        self.active_issue_sessions = identities
             .into_values()
+            .filter_map(|identity| identity.active.then_some(identity.issue).flatten())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();

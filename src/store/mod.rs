@@ -1,9 +1,10 @@
+mod adapter_memory;
 mod decision;
 mod error;
 mod fs;
 mod machine;
-mod reservations;
 
+pub use adapter_memory::AdapterMemory;
 pub use decision::{
     DecisionId, DecisionKind, DecisionRecord, DecisionRecordInput, DecisionStatus,
     DecisionTransition, HandledRecord,

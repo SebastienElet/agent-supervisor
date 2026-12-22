@@ -2,7 +2,6 @@ use super::*;
 
 use agent_supervisor::{
     budget::BudgetBlockReason,
-    plan::ReservationDelivery,
     run::{RunPolicies, WakeupBatch, run_pass_with_sources},
     state::{AdapterId, Timestamp},
     store::{DecisionId, DecisionKind, DecisionRecord},
@@ -100,7 +99,7 @@ fn assert_local_dispatch(
             &h.store,
             Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
                 .map_err(agent_supervisor::run::RunError::Validation)?,
-            &run_tests::Herdr,
+            &dispatcher.commands,
             &[&source],
             &GrokQuota(usage),
             &dispatcher,
@@ -151,15 +150,7 @@ fn assert_local_dispatch(
             .get(WORK)
             .is_some_and(|run| run.verified)
     );
-    assert_eq!(
-        state
-            .planning()
-            .reservations
-            .get(WORK)
-            .ok_or("reservation")?
-            .delivery,
-        ReservationDelivery::Dispatched
-    );
+    assert!(state.planning().reservations.is_empty());
     assert!(
         dispatcher
             .commands

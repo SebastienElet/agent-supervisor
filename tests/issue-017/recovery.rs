@@ -16,3 +16,30 @@ fn killed_run_after_commit_keeps_pending_decisions_without_duplicates() -> Resul
 {
     assert_recovery("committed")
 }
+
+pub fn reserve_committed_reference(
+    phase: &str,
+    reference: &StateStore,
+) -> Result<(), Box<dyn Error>> {
+    if phase == "committed" {
+        assert!(
+            pass(
+                reference,
+                INTERRUPTED_AT,
+                INTERRUPTED,
+                &DisconnectedDispatch
+            )
+            .is_err()
+        );
+        assert_eq!(
+            reference
+                .load_state()?
+                .ok_or("state")?
+                .planning()
+                .retry_after
+                .len(),
+            INTERRUPTED.len()
+        );
+    }
+    Ok(())
+}
