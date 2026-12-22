@@ -175,6 +175,7 @@ pub enum DecisionStatus {
     Pending,
     Sent,
     Claimed,
+    AwaitingHuman,
     Handled,
     Obsolete,
 }
@@ -186,6 +187,7 @@ impl DecisionStatus {
             Self::Pending => "pending",
             Self::Sent => "sent",
             Self::Claimed => "claimed",
+            Self::AwaitingHuman => "awaiting_human",
             Self::Handled => "handled",
             Self::Obsolete => "obsolete",
         }
@@ -193,7 +195,10 @@ impl DecisionStatus {
 
     #[must_use]
     pub const fn is_active(self) -> bool {
-        matches!(self, Self::Pending | Self::Sent | Self::Claimed)
+        matches!(
+            self,
+            Self::Pending | Self::Sent | Self::Claimed | Self::AwaitingHuman
+        )
     }
 
     #[must_use]
@@ -205,15 +210,23 @@ impl DecisionStatus {
     pub const fn can_transition_to(self, next: Self) -> bool {
         matches!(
             (self, next),
-            (Self::Pending, Self::Sent | Self::Obsolete)
-                | (
-                    Self::Sent,
-                    Self::Pending | Self::Claimed | Self::Handled | Self::Obsolete
-                )
-                | (
-                    Self::Claimed,
-                    Self::Pending | Self::Handled | Self::Obsolete
-                )
+            (
+                Self::Pending,
+                Self::Sent | Self::Handled | Self::AwaitingHuman | Self::Obsolete
+            ) | (
+                Self::Sent,
+                Self::Pending
+                    | Self::Claimed
+                    | Self::Handled
+                    | Self::AwaitingHuman
+                    | Self::Obsolete
+            ) | (
+                Self::AwaitingHuman,
+                Self::Claimed | Self::Handled | Self::Obsolete
+            ) | (
+                Self::Claimed,
+                Self::Pending | Self::Handled | Self::Obsolete
+            )
         )
     }
 }
@@ -291,15 +304,15 @@ impl DecisionTransition {
                 }
             }
             DecisionStatus::Handled => {}
-            DecisionStatus::Obsolete => {
+            DecisionStatus::AwaitingHuman | DecisionStatus::Obsolete => {
                 if claim_number.is_some() {
                     return Err(StoreError::InvalidCombination {
-                        reason: "transition to `obsolete` must not carry claim_number",
+                        reason: "transition to waiting or obsolete must not carry claim_number",
                     });
                 }
                 if reason.is_none() {
                     return Err(StoreError::InvalidCombination {
-                        reason: "transition to `obsolete` requires a reason",
+                        reason: "transition to waiting or obsolete requires a reason",
                     });
                 }
             }

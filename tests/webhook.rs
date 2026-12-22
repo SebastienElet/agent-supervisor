@@ -481,3 +481,9 @@ use support::write_executable;
 #[path = "webhook/cli.rs"]
 mod cli;
 use http::{assert_single_decision_status, run_pr_pass};
+
+#[path = "webhook/lifecycle.rs"]
+mod lifecycle;
+
+#[path = "webhook/retry_limits.rs"]
+mod retry_limits;

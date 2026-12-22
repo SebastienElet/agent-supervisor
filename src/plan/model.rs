@@ -94,6 +94,7 @@ pub struct PlanPolicy {
     pub linear_targets: BTreeMap<String, Vec<RepositoryId>>,
     #[serde(default)]
     pub wakeup: WakeupPolicy,
+    pub webhook_retry: crate::webhook::DecisionRetryPolicy,
 }
 
 impl PlanPolicy {

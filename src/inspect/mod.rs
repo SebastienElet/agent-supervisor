@@ -120,17 +120,7 @@ impl Snapshot {
             .transpose()?
             .unwrap_or_default();
         let planned = planning::evaluate(state.as_ref(), &observations, store, &now)?;
-        let counts = [
-            "pending", "sent", "claimed", "handled", "expired", "obsolete",
-        ]
-        .into_iter()
-        .map(|status| {
-            (
-                status.to_owned(),
-                json!(decisions.iter().filter(|row| row.status == status).count()),
-            )
-        })
-        .collect::<serde_json::Map<_, _>>();
+        let counts = decision_counts(&decisions);
         let errors: Vec<_> = observations
             .passes
             .iter()
@@ -164,6 +154,7 @@ impl Snapshot {
         events.truncate(100);
 
         let status = json!({
+            "decisions": decisions,
             "incidents": state.as_ref().map(|state| &state.planning().incidents),
             "plan": planned,
             "planned_queue": planned.items,
@@ -227,4 +218,24 @@ fn cleanup_events(state: Option<&MachineState>, events: &mut Vec<String>) -> Vec
         }
     }
     rows
+}
+
+fn decision_counts(decisions: &[projection::DecisionRow]) -> serde_json::Map<String, Value> {
+    [
+        "pending",
+        "sent",
+        "claimed",
+        "awaiting_human",
+        "handled",
+        "expired",
+        "obsolete",
+    ]
+    .into_iter()
+    .map(|status| {
+        (
+            status.to_owned(),
+            json!(decisions.iter().filter(|row| row.status == status).count()),
+        )
+    })
+    .collect::<serde_json::Map<_, _>>()
 }

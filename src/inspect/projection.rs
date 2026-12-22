@@ -130,6 +130,8 @@ pub(super) struct DecisionRow {
     pub updated_at: Timestamp,
     pub event_ids: Vec<EventId>,
     pub sent_count: usize,
+    pub next_retry_at: Option<Timestamp>,
+    pub retry_limit: u32,
     pub last_sent: Option<Timestamp>,
     pub summary: String,
     pub pending_blocker: Option<&'static str>,
@@ -143,6 +145,13 @@ pub(super) fn decision_rows(
     observations: &Observations,
 ) -> Result<Vec<DecisionRow>, String> {
     let claims = ClaimStore::new(store.paths().clone());
+    let retry = observations
+        .plan
+        .as_ref()
+        .and_then(|plan| plan.input.as_ref())
+        .map_or_else(crate::webhook::DecisionRetryPolicy::default, |input| {
+            input.policy.webhook_retry
+        });
     let mut rows = Vec::new();
     for decision in state.decisions().iter().chain(state.history()) {
         let mut status = decision.status().as_str().to_owned();
@@ -191,6 +200,7 @@ pub(super) fn decision_rows(
         } else {
             None
         };
+        let next_retry_at = webhook_retry_at(decision, state, retry, &status)?;
         rows.push(DecisionRow {
             id: decision.id().to_string(),
             status,
@@ -204,6 +214,8 @@ pub(super) fn decision_rows(
             sources: source,
             updated_at: decision.updated_at().clone(),
             event_ids: decision.event_ids().to_vec(),
+            next_retry_at,
+            retry_limit: retry.max_attempts.get(),
             sent_count: decision
                 .transitions()
                 .iter()
@@ -402,6 +414,7 @@ pub(super) fn history_rows(
             let event = match transition.to() {
                 DecisionStatus::Sent => "sent",
                 DecisionStatus::Claimed => "claimed",
+                DecisionStatus::AwaitingHuman => "awaiting_human",
                 DecisionStatus::Handled => "acknowledged",
                 DecisionStatus::Pending | DecisionStatus::Obsolete => continue,
             };
@@ -430,4 +443,22 @@ pub(super) fn history_rows(
             .then_with(|| a.event.cmp(b.event))
     });
     Ok(rows)
+}
+
+fn webhook_retry_at(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    policy: crate::webhook::DecisionRetryPolicy,
+    status: &str,
+) -> Result<Option<Timestamp>, String> {
+    if status != "sent"
+        || state
+            .planning()
+            .executions
+            .values()
+            .any(|execution| execution.submitted && execution.decision_id == decision.id().as_str())
+    {
+        return Ok(None);
+    }
+    policy.retry_at(decision).map_err(|error| error.to_string())
 }

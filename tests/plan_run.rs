@@ -480,3 +480,6 @@ mod inspection_controls;
 
 #[path = "plan_run/reservations.rs"]
 mod reservations;
+
+#[path = "plan_run/pr_lifecycle.rs"]
+mod pr_lifecycle;

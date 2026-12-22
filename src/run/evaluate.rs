@@ -1,3 +1,5 @@
+mod lifecycle;
+pub(in crate::run) use lifecycle::closed_pr_reason;
 mod ci;
 use ci::{evaluate_ci_failure, evaluate_ci_passed};
 mod pull_request;
@@ -49,6 +51,10 @@ pub fn evaluate_pending_decision(
         .any(|event| degraded.covers_event(event, refreshed_adapter, adapters))
     {
         return ReevaluationOutcome::DeferredDegraded;
+    }
+
+    if let Some(reason) = closed_pr_reason(decision, refreshed_adapter, degraded, adapters) {
+        return ReevaluationOutcome::Obsolete { reason };
     }
 
     match decision.kind().as_str() {
