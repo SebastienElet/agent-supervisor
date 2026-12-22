@@ -3,8 +3,13 @@ use serde_json::Value;
 use super::{DispatchCommand, Session, command::args, error};
 use crate::{herdr::HerdrId, plan::Candidate, run::RunError};
 
-pub(super) fn created_workspace(created: &Value) -> Result<HerdrId, RunError> {
-    if created.pointer("/result/type").and_then(Value::as_str) != Some("worktree_created") {
+pub(super) fn prepared_workspace(created: &Value, open: bool) -> Result<HerdrId, RunError> {
+    let expected = if open {
+        "worktree_opened"
+    } else {
+        "worktree_created"
+    };
+    if created.pointer("/result/type").and_then(Value::as_str) != Some(expected) {
         return Err(error("missing confirmation of a new Herdr workspace"));
     }
     created
@@ -15,7 +20,31 @@ pub(super) fn created_workspace(created: &Value) -> Result<HerdrId, RunError> {
         .ok_or_else(|| error("missing or invalid created workspace ID"))
 }
 
-pub(super) fn created_session(
+pub(super) fn worktree_exists(
+    commands: &dyn DispatchCommand,
+    cwd: &std::path::Path,
+    branch: &str,
+) -> Result<bool, RunError> {
+    let output = commands.run(
+        "git",
+        &args(&[
+            "-C",
+            &cwd.to_string_lossy(),
+            "worktree",
+            "list",
+            "--porcelain",
+            "-z",
+        ]),
+    )?;
+    let listing = output
+        .as_str()
+        .filter(|listing| listing.starts_with("worktree ") && listing.ends_with("\0\0"))
+        .ok_or_else(|| error("invalid Git worktree listing"))?;
+    let expected = format!("branch refs/heads/{branch}");
+    Ok(listing.split('\0').any(|field| field == expected))
+}
+
+pub(super) fn prepared_session(
     commands: &dyn DispatchCommand,
     created: &Value,
     candidate: &Candidate,
@@ -26,7 +55,7 @@ pub(super) fn created_session(
         .and_then(Value::as_str);
     find(commands, &snapshot(commands)?, candidate, branch)?
         .filter(|session| pane == Some(&session.pane_id))
-        .ok_or_else(|| error("created worktree has no observable session"))
+        .ok_or_else(|| error("prepared worktree has no observable session"))
 }
 
 pub(super) fn remove_workspace(
@@ -211,4 +240,34 @@ pub(super) fn repository_matches(
         .or_else(|| remote.strip_prefix("https://github.com/"))
         .or_else(|| remote.strip_prefix("ssh://git@github.com/"));
     Ok(remote.map(|remote| remote.strip_suffix(".git").unwrap_or(remote)) == Some(repository))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Listing(Value);
+
+    impl DispatchCommand for Listing {
+        fn run(&self, _: &str, _: &[String]) -> Result<Value, RunError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn worktree_detection_matches_exact_branch_fields() -> Result<(), RunError> {
+        let listing = Listing(json!(
+            "worktree /tmp/checkout\0HEAD abc\0branch refs/heads/task-long\0\0worktree /tmp/line\nbreak\0HEAD def\0branch refs/heads/task\0\0worktree /tmp/detached\0HEAD abc\0detached\0\0"
+        ));
+        let cwd = std::path::Path::new("/tmp/checkout");
+        assert!(worktree_exists(&listing, cwd, "task")?);
+        assert!(worktree_exists(&listing, cwd, "task-long")?);
+        assert!(!worktree_exists(&listing, cwd, "tas")?);
+        assert!(!worktree_exists(&listing, cwd, "detached")?);
+        for invalid in [Value::Null, json!(""), json!("worktree /tmp/checkout")] {
+            assert!(worktree_exists(&Listing(invalid), cwd, "task").is_err());
+        }
+        Ok(())
+    }
 }

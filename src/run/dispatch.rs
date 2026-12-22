@@ -122,9 +122,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         if let Some(session) = existing {
             return self.start_agent(candidate, batch, &session);
         }
-        let mut creation = args(&[
+        let open = herdr::worktree_exists(&self.commands, cwd, branch)?;
+        let mut operation = args(&[
             "worktree",
-            "create",
+            if open { "open" } else { "create" },
             "--cwd",
             &cwd.to_string_lossy(),
             "--branch",
@@ -133,21 +134,24 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             herdr::workspace_label(&candidate.work_id),
             "--no-focus",
         ]);
-        if let Some(base) = base {
-            creation.extend(args(&["--base", base]));
+        if let Some(base) = base.filter(|_| !open) {
+            operation.extend(args(&["--base", base]));
         }
-        let created = self.commands.run("herdr", &creation)?;
-        let workspace = herdr::created_workspace(&created)?;
-        herdr::created_session(&self.commands, &created, candidate, branch)
-            .and_then(|session| self.start_agent(candidate, batch, &session))
-            .map_err(
-                |failure| match herdr::remove_workspace(&self.commands, &workspace) {
-                    Ok(()) => failure,
-                    Err(cleanup) => error(format!(
-                        "{failure}. Cleanup of {workspace} failed: {cleanup}"
-                    )),
-                },
-            )
+        let prepared = self.commands.run("herdr", &operation)?;
+        let workspace = herdr::prepared_workspace(&prepared, open)?;
+        let session = herdr::prepared_session(&self.commands, &prepared, candidate, branch)
+            .and_then(|session| self.start_agent(candidate, batch, &session));
+        if open {
+            return session;
+        }
+        session.map_err(
+            |failure| match herdr::remove_workspace(&self.commands, &workspace) {
+                Ok(()) => failure,
+                Err(cleanup) => error(format!(
+                    "{failure}. Cleanup of {workspace} failed: {cleanup}"
+                )),
+            },
+        )
     }
 
     fn start_agent(
@@ -231,7 +235,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             &args(&[
                 "agent",
                 "prompt",
-                &session.terminal_id,
+                &session.pane_id,
                 prompt,
                 "--wait",
                 "--until",
