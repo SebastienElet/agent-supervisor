@@ -343,6 +343,7 @@ pub(super) fn rows(
         result.push(row);
     }
     result.extend(super::overlaps::rows(observations));
+    result.extend(super::loops::rows(observations));
     for row in decisions {
         result.push(decision_row(
             row,
@@ -366,7 +367,7 @@ fn row_sort_rank(row: &PipelineRow) -> u8 {
         }
         "WATCHING" => 1,
         "ERROR" => 2,
-        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED" | "OVERLAP" => 3,
+        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED" | "OVERLAP" | "WARNING" => 3,
         "DEFERRED" | "ADVISORY" => 4,
         _ => 5,
     }

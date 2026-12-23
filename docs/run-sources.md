@@ -290,3 +290,55 @@ incomplete coverage rather than failing the pass. Advisories never place an
 automatic hold on planning, work equally with `observe` repositories and
 `--observation-only`, and omit patch contents and local checkout paths from
 cache, `observations.json`, `status --json` and `top`.
+
+## Loop detection warnings (opt-in)
+
+Observation-mode loop detection is disabled by default so existing configurations
+and observe-only setups incur no extra Git reads or state writes. Enable it
+explicitly in `sources.json`:
+
+```json
+{
+  "github_repos": ["acme-corp/service"],
+  "loop_detection": {
+    "enabled": true,
+    "repeated_failure_threshold": 3,
+    "oscillation_cycles": 2,
+    "max_history_per_attempt": 32,
+    "max_tracked_attempts": 64
+  }
+}
+```
+
+All fields under `loop_detection` are optional when omitted (`enabled` defaults
+to `false`). `repeated_failure_threshold` must be between `2` and `64`,
+`oscillation_cycles` between `2` and `16`, `max_history_per_attempt` between `4`
+and `256` (and at least `max(repeated_failure_threshold, 2 * oscillation_cycles)`),
+and `max_tracked_attempts` between `1` and `512`. Unknown fields fail
+configuration validation.
+
+When enabled, each pass tracks bounded per-attempt history in `state.json` under
+`planning.loop_detection` (omitted when empty; `tick --dry-run` evaluates in
+memory without modifying `state.json` or spool files):
+
+- **Repeated normalized tool failures**: counts reconciled `tool_failure`
+  [native session events](session-events.md) per safe `error_class` without
+  intervening progress. Once an error class reaches `repeated_failure_threshold`,
+  one warning episode is emitted; subsequent occurrences update the existing
+  episode count without duplicating warnings.
+- **Oscillating diffs**: hashes each active worktree's `HEAD`, Git status,
+  staged diff summary and bounded working-tree contents into a redacted SHA-256
+  fingerprint using read-only Git commands (`--no-optional-locks`). Consecutive
+  identical snapshots collapse; alternating `A/B/A/B` fingerprints reaching
+  `oscillation_cycles` emit one warning episode for that pair.
+- **Resets and quiet paths**: forward progress (a new unseen `HEAD` commit, a
+  new unseen diff fingerprint, advancing Herdr `completion_seq`, `AgentStatus::Done`,
+  a new PR head SHA or a newly passing CI run) or a new attempt resets the window
+  and clears active warnings. Passing test loops, `permission_wait`, CI/quota/review
+  waits, `api_error` events, and `provider_outage` / `rate_limit` errors stay quiet.
+- **Observation only & incident correlation**: a warning never kills, relaunches,
+  publishes an issue, or wakes a bot. When a true blockage is confirmed by the
+  [blocked incident loop](incidents.md), the warning attaches the existing
+  incident ID, fingerprint, publication state and any matching validated fix leads
+  without creating duplicate incidents. Checkout paths, file names, patch text,
+  prompts, raw arguments and command output are never persisted or displayed.

@@ -110,6 +110,7 @@ pub fn read_snapshot_at(
         "observations_available": !observations.passes.is_empty(),
         "active_issue_sessions": observations.active_issue_sessions,
         "worktree_overlaps": observations.worktree_overlaps,
+        "loop_warnings": observations.loop_warnings,
         "failed_wakeups": (!observations.passes.is_empty()).then(|| observations.passes.iter().filter(|pass| pass.failed_wakeup).count()),
         "recent_errors": errors,
         "counters": {
@@ -314,6 +315,7 @@ fn collect_events(
             .map(move |event| format!("{} detected {event}", pass.at))
     }));
     let cleanups = cleanup_events(state, &mut events);
+    append_loop_warnings(observations, &mut events);
     events.extend(
         observations
             .last_self_update
@@ -345,6 +347,39 @@ fn append_session_events(state: &MachineState, events: &mut Vec<String>) {
                 )
             }),
     );
+}
+
+fn append_loop_warnings(observations: &Observations, events: &mut Vec<String>) {
+    let Some(report) = observations
+        .loop_warnings
+        .as_ref()
+        .filter(|report| report.enabled)
+    else {
+        return;
+    };
+    events.extend(report.active_warnings.iter().map(|warning| {
+        let target = warning
+            .task
+            .as_deref()
+            .unwrap_or(warning.subject_key.as_str());
+        let detail = warning.error_class.map_or_else(
+            || format!("cycles={}/{}", warning.count, warning.threshold),
+            |class| {
+                format!(
+                    "error={} count={}/{}",
+                    class, warning.count, warning.threshold
+                )
+            },
+        );
+        format!(
+            "{} loop_warning {} attempt={} {} {}",
+            warning.last_seen,
+            target,
+            warning.attempt,
+            warning.kind.as_str(),
+            detail
+        )
+    }));
 }
 
 fn self_update_event_line(update: &SelfUpdateObservation) -> String {

@@ -369,12 +369,7 @@ fn render_pipeline(
         Layout::vertical([Constraint::Length(table_height), Constraint::Min(0)]).areas(area);
     let cyan = Style::default().fg(Color::Cyan);
     let items = rows.iter().map(|row| {
-        let status_color = match row.status.as_str() {
-            "EXPIRED" | "ERROR" => Color::Red,
-            "WATCHING" | "PENDING" | "DEFERRED" | "OVERLAP" | "ADVISORY" => Color::Yellow,
-            "SENT" | "CLAIMED" | "HANDLED" => Color::Green,
-            _ => Color::Gray,
-        };
+        let status_color = super::header::status_color(&row.status);
         Row::new([
             Cell::from(vec![
                 Line::styled(

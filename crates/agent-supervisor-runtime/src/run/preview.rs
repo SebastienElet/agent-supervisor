@@ -77,6 +77,7 @@ pub fn preview_pass_with_session_events(
             incidents: None,
             self_update: None,
             worktree_overlaps: policies.worktree_overlaps.as_ref(),
+            loop_detection: policies.loop_detection,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -122,9 +123,7 @@ pub fn preview_pass_with_session_events(
         .iter()
         .map(|decision| decision.id().clone())
         .collect();
-    if let Some(gate) = gate {
-        report.wakeup_deferral = gate.wakeup_deferral;
-    }
+    report.wakeup_deferral = gate.and_then(|g| g.wakeup_deferral);
     report.budget_deferral = budget_deferral;
     report.session_events = prepared.session_events_report;
     report.herdr = Some(inputs.herdr_snapshot.counters());
@@ -135,6 +134,13 @@ pub fn preview_pass_with_session_events(
     report.rate_limit_skipped = inputs.rate_limit_skipped();
     report.event_reasons = prepared.event_reasons;
     report.worktree_overlaps = preview_worktree_overlaps(store, &inputs, policies);
+    report.loop_warnings = preview_loop_detection(
+        &mut state,
+        &inputs,
+        report.plan.as_ref(),
+        report.session_events.as_ref(),
+        policies,
+    )?;
     report.route = Some(inputs.route_decision);
     report.delivery_skipped = true;
     if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
@@ -160,4 +166,31 @@ fn preview_worktree_overlaps(
         &inputs.now,
         Duration::from_secs(15),
     ))
+}
+
+fn preview_loop_detection(
+    state: &mut MachineState,
+    inputs: &super::PassInputs,
+    planned: Option<&crate::plan::Plan>,
+    session_events: Option<&super::SessionEventsPassReport>,
+    policies: &RunPolicies,
+) -> Result<Option<crate::loop_detection::LoopDetectionReport>, RunError> {
+    let Some(config) = policies.loop_detection.filter(|config| config.enabled) else {
+        return Ok(None);
+    };
+    let Some(planned) = planned else {
+        return Ok(None);
+    };
+    let reconciled = session_events.map_or(&[][..], |report| report.reconciled.as_slice());
+    crate::loop_detection::evaluate_pass(
+        state,
+        &inputs.herdr_snapshot,
+        &inputs.active_worktrees,
+        planned,
+        reconciled,
+        config,
+        &inputs.now,
+        Duration::from_secs(15),
+    )
+    .map(Some)
 }

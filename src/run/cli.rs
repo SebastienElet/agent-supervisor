@@ -230,6 +230,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         budget: budget_policy,
         blocked: blocked_config,
         worktree_overlaps: sources.worktree_overlaps,
+        loop_detection: sources.loop_detection,
     };
     let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
     let cleanup = CleanupConfig {
@@ -263,6 +264,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
                 .filter(|_| !args.delivery.observation_only),
             self_update: self_update.as_ref(),
             worktree_overlaps: policies.worktree_overlaps.as_ref(),
+            loop_detection: policies.loop_detection,
             session_events: sources.session_events,
         };
         execute_run_pass(

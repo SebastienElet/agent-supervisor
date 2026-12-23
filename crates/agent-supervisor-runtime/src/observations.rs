@@ -16,6 +16,7 @@ use agent_supervisor_store::{
 use agent_supervisor_webhook::WebhookDelivery;
 
 use crate::{
+    loop_detection::LoopDetectionReport,
     plan::Plan,
     projection::{QueueRow, Source, decision_rows, queue_rows, sources},
     run::{RunCounters, RunError, RunReport, RunStatus},
@@ -54,6 +55,8 @@ pub struct Observations {
     pub last_self_update: Option<SelfUpdateObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_overlaps: Option<WorktreeOverlapReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_warnings: Option<LoopDetectionReport>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -246,6 +249,7 @@ fn apply_report_observations(observations: &mut Observations, report: &RunReport
         observations
             .worktree_overlaps
             .clone_from(&report.worktree_overlaps);
+        observations.loop_warnings.clone_from(&report.loop_warnings);
     }
 }
 

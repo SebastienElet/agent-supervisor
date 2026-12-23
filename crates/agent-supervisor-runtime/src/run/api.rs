@@ -6,7 +6,9 @@ use crate::{plan::PlanPolicy, worktree_overlaps::WorktreeOverlapConfig};
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::{budget::BudgetPolicy, wakeup::WakeupPolicy};
 use agent_supervisor_process::route::CodexbarRunner;
-use agent_supervisor_store::{session_events::SessionEventConfig, store::StateStore};
+use agent_supervisor_store::{
+    loop_detection::LoopDetectionConfig, session_events::SessionEventConfig, store::StateStore,
+};
 
 /// Executes a single deterministic supervisor pass.
 ///
@@ -40,6 +42,7 @@ pub fn run_pass(
             incidents: None,
             self_update: None,
             worktree_overlaps: None,
+            loop_detection: None,
             policy: &policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -78,6 +81,7 @@ pub fn run_pass_with_policy(
             incidents: None,
             self_update: None,
             worktree_overlaps: None,
+            loop_detection: None,
             policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -114,6 +118,7 @@ pub fn run_pass_with_blocked_config(
             incidents: None,
             self_update: None,
             worktree_overlaps: None,
+            loop_detection: None,
             policy: &policy,
             blocked_config,
             budget_policy: None,
@@ -130,6 +135,7 @@ pub struct RunPolicies {
     pub budget: BudgetPolicy,
     pub blocked: BlockedConfig,
     pub worktree_overlaps: Option<WorktreeOverlapConfig>,
+    pub loop_detection: Option<LoopDetectionConfig>,
 }
 
 /// Executes a single deterministic supervisor pass with explicit debounce, budget, and blocked
@@ -159,6 +165,7 @@ pub fn run_pass_with_budget(
             incidents: None,
             self_update: None,
             worktree_overlaps: policies.worktree_overlaps.as_ref(),
+            loop_detection: policies.loop_detection,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -193,6 +200,7 @@ pub fn run_pass_with_sources(
             incidents: None,
             self_update: None,
             worktree_overlaps: policies.worktree_overlaps.as_ref(),
+            loop_detection: policies.loop_detection,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -227,6 +235,7 @@ pub fn run_pass_with_planning(
             incidents: None,
             self_update: None,
             worktree_overlaps: policies.worktree_overlaps.as_ref(),
+            loop_detection: policies.loop_detection,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: None,
