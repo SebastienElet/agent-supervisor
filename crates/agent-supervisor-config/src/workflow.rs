@@ -5,7 +5,7 @@ use super::{
     validation::unique,
 };
 
-pub(super) fn validate(
+pub fn validate(
     config: &WorkflowConfig,
     name: &str,
     workflow: &Workflow,
@@ -62,7 +62,7 @@ pub(super) fn validate(
     validate_cycles(name, workflow)
 }
 
-pub(super) fn validate_step_profiles(
+pub fn validate_step_profiles(
     config: &WorkflowConfig,
     label: &str,
     step: &Step,

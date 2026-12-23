@@ -4,7 +4,10 @@ use crate::{
     run::dispatch::SystemDispatchCommand,
     store::{MachineState, RunLockAcquisition, RunMode, StateStore},
 };
-use clap::Args;
+use clap::{
+    Args,
+    builder::{PossibleValuesParser, TypedValueParser as _},
+};
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -12,13 +15,25 @@ use std::{
     time::Duration,
 };
 
+fn parse_forge(value: &str) -> Result<Forge> {
+    match value {
+        "github" => Ok(Forge::Github),
+        "bitbucket" => Ok(Forge::Bitbucket),
+        _ => Err(format!("unsupported forge {value:?}")),
+    }
+}
+
 #[derive(Debug, Clone, Args)]
 pub struct PrFixArgs {
     #[arg(long)]
     pub config_dir: PathBuf,
     #[arg(long)]
     pub context: String,
-    #[arg(long, value_enum, default_value = "github")]
+    #[arg(
+        long,
+        default_value = "github",
+        value_parser = PossibleValuesParser::new(["github", "bitbucket"]).try_map(|value| parse_forge(&value))
+    )]
     pub forge: Forge,
     #[arg(long)]
     pub repo: String,

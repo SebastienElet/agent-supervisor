@@ -2,7 +2,7 @@ mod workflow_support;
 
 use std::{collections::BTreeMap, error::Error, fs};
 
-use agent_supervisor::config::{Forge, Permission, PromptPart, PromptRequest, render_prompt};
+use agent_supervisor_config::{Forge, Permission, PromptPart, PromptRequest, render_prompt};
 use workflow_support::{BASE, Harness};
 
 const fn request<'a>(repository: &'a str, workflow: &'a str, step: &'a str) -> PromptRequest<'a> {
@@ -124,7 +124,7 @@ required_variables = ["repo", "ticket.title"]
         render_prompt(&harness.0, web_review, &BTreeMap::new())?,
         baseline_web_review
     );
-    assert!(harness.cli()?.status.success());
+    assert!(harness.load().is_ok());
     Ok(())
 }
 

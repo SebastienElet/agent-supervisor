@@ -5,7 +5,7 @@ use std::{
 
 use super::{ConfigError, SourceContexts, fail};
 
-pub(super) struct TrustedDirectory {
+pub struct TrustedDirectory {
     root: PathBuf,
     worktrees: Vec<PathBuf>,
 }

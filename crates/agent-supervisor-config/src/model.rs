@@ -1,19 +1,16 @@
 use std::collections::BTreeMap;
 
+use agent_supervisor_planning::CapacityCaps;
 use serde::{Deserialize, Serialize};
 
-use crate::plan::CapacityCaps;
+pub use agent_supervisor_domain::Permission;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, clap::ValueEnum,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Forge {
     Github,
     Bitbucket,
 }
-
-pub use agent_supervisor_store::planning::Permission;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,7 +113,7 @@ pub struct Workflow {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Settings {
+pub struct Settings {
     pub caps: CapOverrides,
     pub workflows: Option<Vec<String>>,
     pub permissions: Option<Vec<Permission>>,
@@ -142,7 +139,7 @@ pub struct BudgetConfig {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Global {
+pub struct Global {
     pub caps: CapacityCaps,
     pub budget: BudgetConfig,
     pub prohibited: Vec<Permission>,
@@ -151,7 +148,7 @@ pub(super) struct Global {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Rule {
+pub struct Rule {
     pub context: String,
     pub forge: Forge,
     pub repo: String,
@@ -162,7 +159,7 @@ pub(super) struct Rule {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Document {
+pub struct Document {
     pub version: u32,
     #[serde(default)]
     pub global: Global,

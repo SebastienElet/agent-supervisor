@@ -2,11 +2,10 @@ use std::{
     error::Error,
     fs,
     path::PathBuf,
-    process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use agent_supervisor::config::{Forge, ResolvedWorkflowConfig, WorkflowConfig};
+use agent_supervisor_config::{ConfigError, Forge, ResolvedWorkflowConfig, WorkflowConfig};
 
 pub const SOURCES: &str = r#"{
   "github_repos": ["acme-corp/api", "acme-corp/web"],
@@ -84,20 +83,13 @@ impl Harness {
         Ok(())
     }
 
-    pub fn load(&self) -> Result<WorkflowConfig, agent_supervisor::config::ConfigError> {
+    pub fn load(&self) -> Result<WorkflowConfig, ConfigError> {
         WorkflowConfig::load(&self.0)
     }
 
-    pub fn resolve(&self) -> Result<ResolvedWorkflowConfig, agent_supervisor::config::ConfigError> {
+    pub fn resolve(&self) -> Result<ResolvedWorkflowConfig, ConfigError> {
         self.load()?
             .resolve("work", Forge::Github, "acme-corp/api", Some("work-bot"))
-    }
-
-    pub fn cli(&self) -> Result<Output, Box<dyn Error>> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-            .args(["validate", "--config-dir"])
-            .arg(&self.0)
-            .output()?)
     }
 
     pub fn rejects(&self, diagnostic: &str) -> Result<(), Box<dyn Error>> {
@@ -108,17 +100,6 @@ impl Harness {
             message.contains(diagnostic),
             "expected {diagnostic:?}: {message}"
         );
-        let output = self.cli()?;
-        assert!(
-            !output.status.success(),
-            "validate accepted invalid configuration"
-        );
-        let message = String::from_utf8(output.stderr)?;
-        assert!(
-            message.contains(diagnostic),
-            "expected {diagnostic:?}: {message}"
-        );
-        assert!(output.stdout.is_empty());
         Ok(())
     }
 }

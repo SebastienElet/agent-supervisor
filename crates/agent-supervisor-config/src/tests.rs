@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, error::Error};
 
+use agent_supervisor_planning::CapacityCaps;
+
 use super::{Step, model::CapOverrides, resolve::matches_repo};
-use crate::plan::CapacityCaps;
 
 #[test]
 fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()

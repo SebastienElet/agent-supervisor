@@ -86,7 +86,7 @@ fn resolves_config_symlink_before_checking_worktree_boundary() -> Result<(), Box
     )?;
     let link = harness.0.join("linked-config");
     symlink(&worktree.0, &link)?;
-    assert!(agent_supervisor::config::WorkflowConfig::load(&link).is_err());
+    assert!(agent_supervisor_config::WorkflowConfig::load(&link).is_err());
     Ok(())
 }
 

@@ -6,7 +6,7 @@ use std::{
 
 use clap::Args;
 
-use super::{ConfigError, WorkflowConfig};
+use super::WorkflowConfig;
 
 #[derive(Debug, Clone, Args)]
 pub struct ValidateArgs {
@@ -27,13 +27,11 @@ pub fn run_validate(args: &ValidateArgs) -> ExitCode {
             || {
                 std::env::var_os("HOME")
                     .map(|home| PathBuf::from(home).join(".config/agent-supervisor"))
-                    .ok_or_else(|| {
-                        ConfigError("HOME is unavailable; supply --config-dir PATH".to_owned())
-                    })
+                    .ok_or_else(|| "HOME is unavailable; supply --config-dir PATH".to_owned())
             },
             Ok,
         )
-        .and_then(|path| WorkflowConfig::load(&path));
+        .and_then(|path| WorkflowConfig::load(&path).map_err(|error| error.to_string()));
     match result {
         Ok(_) => match writeln!(io::stdout().lock(), "Workflow configuration is valid") {
             Ok(()) => ExitCode::SUCCESS,

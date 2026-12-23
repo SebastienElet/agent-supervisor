@@ -91,7 +91,7 @@ impl WorkflowConfig {
     }
 }
 
-pub(super) fn rank(selector: &str) -> u8 {
+pub fn rank(selector: &str) -> u8 {
     if selector == "*" {
         1
     } else if selector.ends_with("/*") {
@@ -101,7 +101,7 @@ pub(super) fn rank(selector: &str) -> u8 {
     }
 }
 
-pub(super) fn matches_repo(selector: &str, repo: &str) -> bool {
+pub fn matches_repo(selector: &str, repo: &str) -> bool {
     selector == "*"
         || selector == repo
         || selector.strip_suffix("/*").is_some_and(|owner| {
@@ -110,7 +110,7 @@ pub(super) fn matches_repo(selector: &str, repo: &str) -> bool {
         })
 }
 
-pub(super) fn apply(
+pub fn apply(
     resolved: &mut ResolvedWorkflowConfig,
     selected: &mut Vec<String>,
     settings: &Settings,
