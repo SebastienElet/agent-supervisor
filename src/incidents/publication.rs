@@ -87,7 +87,7 @@ fn body(incident: &Incident, frequency: usize, seconds: u64, target: &Repository
         if &lead.fix.repository == target
             && lead.assessment == super::FixAssessment::PossibleRecurrence
             && lead.fix.pull_request > 0
-            && super::memory::version(&lead.fix.fixed_version).is_some()
+            && super::version(&lead.fix.fixed_version).is_some()
         {
             let _ = writeln!(
                 history,

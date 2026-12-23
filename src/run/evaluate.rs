@@ -1,3 +1,5 @@
+pub use agent_supervisor_domain::DegradedScopes;
+use agent_supervisor_domain::find_ticket;
 mod lifecycle;
 pub(in crate::run) use lifecycle::closed_pr_reason;
 mod ci;
@@ -14,7 +16,7 @@ use std::collections::BTreeMap;
 use crate::{
     state::{
         AdapterId, AdapterResult, CiConclusion, EventId, ExternalId, NonEmptyText, PullRequest,
-        PullRequestKey, ReviewDecision, TaskState, ThreadStatus, Ticket, Timestamp, Tracker,
+        PullRequestKey, ReviewDecision, TaskState, ThreadStatus, Timestamp, Tracker,
     },
     store::{DecisionKind, DecisionRecord, StoreError},
 };
@@ -379,22 +381,3 @@ fn find_pr<'a>(
         })
     })
 }
-
-fn find_ticket<'a>(
-    adapters: &'a BTreeMap<AdapterId, AdapterResult>,
-    tracker: Tracker,
-    ticket_id: &ExternalId,
-) -> Option<&'a Ticket> {
-    adapters.values().find_map(|adapter| {
-        if !adapter.adapter().supports_tracker(tracker) {
-            return None;
-        }
-        adapter
-            .tickets()
-            .iter()
-            .find(|ticket| ticket.tracker() == tracker && ticket.id() == ticket_id)
-    })
-}
-
-mod degraded;
-pub use degraded::DegradedScopes;

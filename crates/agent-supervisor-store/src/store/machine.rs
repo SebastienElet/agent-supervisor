@@ -39,7 +39,7 @@ impl fmt::Display for RunMode {
 #[serde(deny_unknown_fields)]
 pub struct MachineStateInput {
     #[serde(default)]
-    pub planning: crate::plan::PlanState,
+    pub planning: crate::planning::PlanState,
     #[serde(default)]
     pub cleanups: Vec<crate::cleanup::CleanupRecord>,
     pub schema_version: u32,
@@ -56,7 +56,7 @@ pub struct MachineStateInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "MachineStateInput")]
 pub struct MachineState {
-    planning: crate::plan::PlanState,
+    planning: crate::planning::PlanState,
     cleanups: Vec<crate::cleanup::CleanupRecord>,
     schema_version: u32,
     mode: RunMode,
@@ -70,11 +70,11 @@ pub struct MachineState {
 
 impl MachineState {
     #[must_use]
-    pub const fn planning(&self) -> &crate::plan::PlanState {
+    pub const fn planning(&self) -> &crate::planning::PlanState {
         &self.planning
     }
 
-    pub const fn planning_mut(&mut self) -> &mut crate::plan::PlanState {
+    pub const fn planning_mut(&mut self) -> &mut crate::planning::PlanState {
         &mut self.planning
     }
 
@@ -82,7 +82,7 @@ impl MachineState {
     #[must_use]
     pub const fn empty(mode: RunMode, updated_at: Timestamp) -> Self {
         Self {
-            planning: crate::plan::PlanState {
+            planning: crate::planning::PlanState {
                 incidents: crate::incidents::IncidentState::empty(),
                 pr_fixes: std::collections::BTreeMap::new(),
                 executions: BTreeMap::new(),
@@ -194,7 +194,7 @@ impl MachineState {
         &self.cleanups
     }
 
-    pub(crate) const fn cleanups_mut(&mut self) -> &mut Vec<crate::cleanup::CleanupRecord> {
+    pub const fn cleanups_mut(&mut self) -> &mut Vec<crate::cleanup::CleanupRecord> {
         &mut self.cleanups
     }
 
@@ -218,7 +218,7 @@ impl MachineState {
         &self.adapters
     }
 
-    pub(crate) fn set_live_adapters(&mut self, results: &[AdapterResult]) {
+    pub fn set_live_adapters(&mut self, results: &[AdapterResult]) {
         self.adapters = results
             .iter()
             .map(|result| (result.adapter(), result.clone()))
@@ -230,7 +230,7 @@ impl MachineState {
         self.adapter_memory.get(&id)
     }
 
-    pub(crate) fn collect_events(&mut self, result: &AdapterResult) -> Vec<crate::state::EventId> {
+    pub fn collect_events(&mut self, result: &AdapterResult) -> Vec<crate::state::EventId> {
         let (memory, events) = self.adapter_memory.get(&result.adapter()).map_or_else(
             || (super::AdapterMemory::from_result(result), Vec::new()),
             |previous| previous.reconcile(result),
@@ -405,7 +405,9 @@ impl MachineState {
         Ok(())
     }
 
-    pub(crate) fn await_decision_human(
+    /// # Errors
+    /// Returns a store error for an unknown decision, invalid transition or regressing timestamp.
+    pub fn await_decision_human(
         &mut self,
         id: &DecisionId,
         at: Timestamp,
@@ -455,7 +457,7 @@ impl TryFrom<MachineStateInput> for MachineState {
 }
 
 fn validate_planning(
-    planning: &crate::plan::PlanState,
+    planning: &crate::planning::PlanState,
     updated_at: &Timestamp,
 ) -> Result<(), StoreError> {
     if planning.ci_attempts.values().any(|attempts| *attempts > 2) {

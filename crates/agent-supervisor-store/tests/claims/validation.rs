@@ -210,7 +210,7 @@ fn validation_and_corrupt_lease_files_are_rejected_strictly() -> Result<(), Box<
     assert!(ActionTrace::detect_merged_pr(&merged_pr, Some(&other_sha), None).is_none());
     assert!(ActionTrace::detect_merged_pr(&merged_pr, None, None).is_some());
 
-    let _now = agent_supervisor::claims::SystemClock.now()?;
+    let _now = agent_supervisor_store::claims::SystemClock.now()?;
     Ok(())
 }
 
@@ -328,7 +328,7 @@ fn expired_holder_clock_regression_and_mode_mismatch_are_refused() -> Result<(),
     assert!(matches!(
         reconcile_decision(&lock, &mut dry_state, &id, &clock, &StubProbe::empty()),
         Err(ClaimError::Store(
-            agent_supervisor::store::StoreError::ModeMismatch { .. }
+            agent_supervisor_store::store::StoreError::ModeMismatch { .. }
         ))
     ));
     Ok(())

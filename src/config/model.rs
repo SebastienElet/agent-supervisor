@@ -13,13 +13,7 @@ pub enum Forge {
     Bitbucket,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Permission {
-    Publish,
-    Approve,
-    Merge,
-}
+pub use agent_supervisor_store::planning::Permission;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

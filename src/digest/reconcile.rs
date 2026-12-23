@@ -3,14 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    AdapterResult, ApiConsumption, ErrorCode, EventId, ExternalId, Forge, PartialErrorScope,
-    PullRequest, PullRequestKey, RepositoryId, Ticket, Tracker,
+    AdapterResult, ApiConsumption, EventId, PartialErrorScope, PullRequest, PullRequestKey, Ticket,
+    Tracker,
 };
 
-use super::{
-    GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, POLL_INTERVAL_CODE,
-    is_rate_limit_skipped,
-};
+use super::{POLL_INTERVAL_CODE, is_rate_limit_skipped};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DigestSnapshot {
@@ -37,101 +34,7 @@ pub struct ReconciledDigest {
     pub skipped: bool,
 }
 
-#[derive(Debug, Default)]
-pub struct DegradedScopes {
-    all_prs: bool,
-    all_tickets: bool,
-    prs: BTreeSet<PullRequestKey>,
-    repos: BTreeSet<(Forge, RepositoryId)>,
-    issue_repos: BTreeSet<String>,
-    tickets: BTreeSet<(Tracker, ExternalId)>,
-}
-
-impl DegradedScopes {
-    #[must_use]
-    pub fn from_adapter_result(result: &AdapterResult) -> Self {
-        let mut degraded = Self::default();
-        for err in result.partial_errors() {
-            match err.scope() {
-                PartialErrorScope::PullRequest {
-                    forge,
-                    repository,
-                    number,
-                } => {
-                    degraded
-                        .prs
-                        .insert(PullRequestKey::new(*forge, repository.clone(), *number));
-                }
-                PartialErrorScope::Repository { forge, repository } => {
-                    degraded.repos.insert((*forge, repository.clone()));
-                    if *forge == Forge::Github {
-                        degraded.issue_repos.insert(repository.to_string());
-                    }
-                }
-                PartialErrorScope::GithubPullRequests { repository } => {
-                    degraded.repos.insert((Forge::Github, repository.clone()));
-                }
-                PartialErrorScope::GithubIssues { repository } => {
-                    degraded.issue_repos.insert(repository.to_string());
-                }
-                PartialErrorScope::Ticket { tracker, id } => {
-                    degraded.tickets.insert((*tracker, id.clone()));
-                }
-                PartialErrorScope::Adapter => {
-                    let code = err.code().map(ErrorCode::as_str);
-                    degraded.all_tickets = true;
-                    if !matches!(
-                        code,
-                        Some(GRAPHQL_ISSUES_PARTIAL_CODE | GRAPHQL_ISSUES_TRUNCATED_CODE)
-                    ) {
-                        degraded.all_prs = true;
-                    }
-                }
-            }
-        }
-        degraded
-    }
-
-    #[must_use]
-    pub fn covers_pr(&self, key: &PullRequestKey) -> bool {
-        self.all_prs
-            || self.prs.contains(key)
-            || self
-                .repos
-                .contains(&(key.forge(), key.repository().clone()))
-    }
-
-    #[must_use]
-    pub fn covers_ticket(
-        &self,
-        tracker: Tracker,
-        id: &ExternalId,
-        ticket: Option<&Ticket>,
-    ) -> bool {
-        self.covers_ticket_key(tracker, id, ticket.map(Ticket::key))
-    }
-
-    pub(crate) fn covers_ticket_key(
-        &self,
-        tracker: Tracker,
-        id: &ExternalId,
-        key: Option<&crate::state::TicketKey>,
-    ) -> bool {
-        if self.all_tickets || self.tickets.contains(&(tracker, id.clone())) {
-            return true;
-        }
-        if tracker == Tracker::GithubIssues {
-            let Some(key) = key else {
-                return !self.issue_repos.is_empty();
-            };
-            return key
-                .as_str()
-                .rsplit_once('#')
-                .is_some_and(|(repo, _)| self.issue_repos.contains(repo));
-        }
-        false
-    }
-}
+pub use agent_supervisor_domain::DegradedScopes;
 
 /// Reconciles a previous [`DigestSnapshot`] with a fresh [`AdapterResult`].
 ///

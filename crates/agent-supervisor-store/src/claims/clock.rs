@@ -125,6 +125,7 @@ pub fn add_duration(timestamp: &Timestamp, delta: Duration) -> Result<Timestamp,
     timestamp_from_unix(final_secs, final_nanos)
 }
 
+#[must_use]
 pub fn elapsed_seconds(start: &Timestamp, end: &Timestamp) -> Option<u64> {
     let (start_secs, start_nanos) = timestamp_to_unix(start).ok()?;
     let (end_secs, end_nanos) = timestamp_to_unix(end).ok()?;

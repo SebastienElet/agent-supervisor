@@ -5,7 +5,10 @@ use std::{
     time::Duration,
 };
 
-use clap::{Args, Parser, Subcommand};
+use clap::{
+    Args, Parser, Subcommand, ValueEnum,
+    builder::{EnumValueParser, TypedValueParser},
+};
 
 use super::{Evidence, GithubIssues, collect::checkpoint};
 use crate::{
@@ -30,7 +33,7 @@ pub enum IncidentCommand {
     List,
     Qualify {
         id: String,
-        #[arg(value_enum)]
+        #[arg(value_parser = EnumValueParser::<EvidenceArg>::new().map(Evidence::from))]
         evidence: Evidence,
     },
     BindFix {
@@ -47,7 +50,7 @@ pub struct FixArgs {
     pull_request: String,
     #[arg(long)]
     regression_test: String,
-    #[arg(long, value_enum)]
+    #[arg(long, value_parser = EnumValueParser::<ScopeArg>::new().map(super::FixScope::from))]
     scope: super::FixScope,
     #[arg(long)]
     fixed_version: String,
@@ -188,6 +191,44 @@ pub fn run_cli(args: &IncidentArgs) -> ExitCode {
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "incidents: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[derive(Clone, ValueEnum)]
+enum EvidenceArg {
+    Unknown,
+    StartUnverified,
+    MissingPullRequest,
+    FixBlocked,
+    InfrastructureUnavailable,
+    RegressionFailed,
+}
+
+impl From<EvidenceArg> for Evidence {
+    fn from(value: EvidenceArg) -> Self {
+        match value {
+            EvidenceArg::Unknown => Self::Unknown,
+            EvidenceArg::StartUnverified => Self::StartUnverified,
+            EvidenceArg::MissingPullRequest => Self::MissingPullRequest,
+            EvidenceArg::FixBlocked => Self::FixBlocked,
+            EvidenceArg::InfrastructureUnavailable => Self::InfrastructureUnavailable,
+            EvidenceArg::RegressionFailed => Self::RegressionFailed,
+        }
+    }
+}
+
+#[derive(Clone, ValueEnum)]
+enum ScopeArg {
+    Harness,
+    Repository,
+}
+
+impl From<ScopeArg> for super::FixScope {
+    fn from(value: ScopeArg) -> Self {
+        match value {
+            ScopeArg::Harness => Self::Harness,
+            ScopeArg::Repository => Self::Repository,
         }
     }
 }

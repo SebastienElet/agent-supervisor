@@ -54,15 +54,7 @@ impl SourceCatalog {
     }
 }
 
-pub(super) fn identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 255
-        && value != "."
-        && value != ".."
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-}
+pub(super) use agent_supervisor_store::profile::identifier;
 
 pub(super) fn exact_repo(value: &str) -> bool {
     value.split('/').count() == 2 && crate::state::RepositoryId::parse(value).is_ok()

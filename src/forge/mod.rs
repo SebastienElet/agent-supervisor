@@ -8,7 +8,7 @@ pub use cli::{PrFixArgs, run_cli};
 pub use coding::CodexAgent;
 pub use github::Github;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{
     config::{Forge, Permission, WorkflowConfig},
@@ -47,24 +47,7 @@ pub struct Snapshot {
     pub branch: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Evaluation {
-    pub head: CommitSha,
-    pub needs_fix: bool,
-    pub changes: String,
-    pub tests: String,
-    pub caveats: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Progress {
-    pub started: bool,
-    pub evaluation: Option<Evaluation>,
-    pub completed: Vec<Permission>,
-    pub intent: Option<String>,
-}
+pub use agent_supervisor_store::planning::{Evaluation, Progress};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", content = "reason", rename_all = "snake_case")]

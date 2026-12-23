@@ -3,7 +3,6 @@ mod model;
 mod paths;
 mod profile;
 mod prompt;
-pub(crate) use profile::validate_definition as validate_profile_definition;
 pub use profile::{Harness, Profile, ResolvedProfile};
 mod provenance;
 mod resolve;
