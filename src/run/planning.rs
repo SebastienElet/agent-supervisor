@@ -15,6 +15,8 @@ use crate::{
 
 use super::{DegradedScopes, RunError};
 
+const PLANNING_MAX_QUOTA_USED_EXCLUSIVE: f64 = 85.0;
+
 pub(super) fn quota(route: &RouteDecision) -> Option<f64> {
     let evaluation = route
         .evaluations
@@ -34,6 +36,94 @@ pub(super) fn profile_quota(
     evaluation_quota(evaluation)
 }
 
+pub(super) fn resolve_profile_route(
+    route: &RouteDecision,
+    selection: crate::config::StepProfileSelection,
+) -> crate::plan::ProfileRoute {
+    match selection {
+        crate::config::StepProfileSelection::Single(profile) => crate::plan::ProfileRoute {
+            quota_used_percent: profile_quota(route, &profile),
+            profile: Some(profile),
+            selected_name: None,
+            skipped: Vec::new(),
+        },
+        crate::config::StepProfileSelection::Ordered(profiles) => {
+            let mut skipped = Vec::new();
+            let mut max_exceeded: Option<f64> = None;
+            let mut any_unknown = false;
+            for profile in profiles {
+                let evaluation = route.evaluations.iter().find(|evaluation| {
+                    evaluation.provider.as_str() == profile.definition.provider_pool
+                });
+                let quota = evaluation.and_then(evaluation_quota);
+                match quota {
+                    Some(used)
+                        if used.is_finite()
+                            && (0.0..PLANNING_MAX_QUOTA_USED_EXCLUSIVE).contains(&used) =>
+                    {
+                        return crate::plan::ProfileRoute {
+                            selected_name: Some(profile.name.clone()),
+                            profile: Some(profile),
+                            quota_used_percent: Some(used),
+                            skipped,
+                        };
+                    }
+                    Some(used)
+                        if used.is_finite()
+                            && (PLANNING_MAX_QUOTA_USED_EXCLUSIVE..=100.0).contains(&used) =>
+                    {
+                        let detail = evaluation
+                            .and_then(|evaluation| evaluation.reason.clone())
+                            .or_else(|| {
+                                Some(format!(
+                                    "quota usage {used}% (limit < {PLANNING_MAX_QUOTA_USED_EXCLUSIVE}%)"
+                                ))
+                            });
+                        max_exceeded = Some(max_exceeded.map_or(used, |current| current.max(used)));
+                        skipped.push(crate::plan::SkippedProfile {
+                            name: profile.name,
+                            provider_pool: profile.definition.provider_pool,
+                            reason: crate::plan::Reason::QuotaExceeded,
+                            detail,
+                        });
+                    }
+                    _ => {
+                        let detail = evaluation.map_or_else(
+                            || {
+                                format!(
+                                    "no quota measurement for provider pool `{}`",
+                                    profile.definition.provider_pool
+                                )
+                            },
+                            |evaluation| {
+                                evaluation.reason.clone().unwrap_or_else(|| {
+                                    format!(
+                                        "quota unavailable for provider pool `{}`",
+                                        profile.definition.provider_pool
+                                    )
+                                })
+                            },
+                        );
+                        any_unknown = true;
+                        skipped.push(crate::plan::SkippedProfile {
+                            name: profile.name,
+                            provider_pool: profile.definition.provider_pool,
+                            reason: crate::plan::Reason::QuotaUnknown,
+                            detail: Some(detail),
+                        });
+                    }
+                }
+            }
+            crate::plan::ProfileRoute {
+                profile: None,
+                selected_name: None,
+                quota_used_percent: if any_unknown { None } else { max_exceeded },
+                skipped,
+            }
+        }
+    }
+}
+
 fn evaluation_quota(evaluation: &crate::route::CandidateEvaluation) -> Option<f64> {
     if evaluation.windows.is_empty() {
         return None;
@@ -44,6 +134,22 @@ fn evaluation_quota(evaluation: &crate::route::CandidateEvaluation) -> Option<f6
             return None;
         }
         used = used.max(window.used_percent);
+    }
+    match evaluation.status {
+        crate::route::CandidateStatus::QuotaExceeded => {
+            if let Some(guard) = &evaluation.guard {
+                for check in &guard.checks {
+                    if let Some(remaining) = check.remaining_percent.filter(|remaining| {
+                        remaining.is_finite() && (0.0..=100.0).contains(remaining)
+                    }) {
+                        used = used.max(100.0 - remaining);
+                    }
+                }
+            }
+            return Some(used.max(crate::route::MAX_USED_PERCENT_EXCLUSIVE));
+        }
+        crate::route::CandidateStatus::Unavailable => return None,
+        crate::route::CandidateStatus::Eligible => {}
     }
     {
         let guard = evaluation.guard.as_ref()?;
@@ -234,14 +340,13 @@ pub(super) fn evaluate(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == candidate.id);
-        match super::dispatch::profile_for_candidate(resolution, candidate, decision, state) {
-            Ok(Some(profile)) => {
+        match super::dispatch::profile_selection_for_candidate(
+            resolution, candidate, decision, state,
+        ) {
+            Ok(Some(selection)) => {
                 snapshot.profile_routes.insert(
                     candidate.id.clone(),
-                    crate::plan::ProfileRoute {
-                        quota_used_percent: profile_quota(route, &profile),
-                        profile,
-                    },
+                    resolve_profile_route(route, selection),
                 );
             }
             Ok(None) => {}

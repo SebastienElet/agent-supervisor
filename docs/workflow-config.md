@@ -269,21 +269,25 @@ settings = "/opt/work-bot/claude-settings.json"
 profile = "qwen"
 ```
 
-A repository or bot override can select `profile = "oss"`. Profile names,
-models, harnesses and pools are distinct. Model IDs are passed to the harness as
-configured. The available harnesses are `claude`, `codex`, `agy` and `cursor`.
-Codex requires the `codex` pool, Agy requires `antigravity`, and Cursor requires
-`cursor`. Claude supports an operator-configured backend. The pool must identify
-the actual quota source used by that backend. Settings files are supported only
-by Claude. Unknown profile references, invalid model identifiers, unsupported
-harness/pool combinations and profiles on wait or human steps fail validation.
+A repository or bot override can select `profile = "oss"`, or declare an ordered
+fallback list with `profiles = ["agy", "codex", "cursor"]`. When `profiles` is
+configured on an agent step, the supervisor evaluates each named profile in the
+declared order using its own provider pool quota guard and launches the first
+eligible profile, skipping earlier unavailable or exhausted profiles. If none is
+available, nothing is launched and `explain`, `top` and the pass report show why
+each profile was skipped. Setting `profile` and `profiles` in the same step
+definition or override is rejected; an override setting one replaces the other.
+An empty `profiles = []` list, duplicate entries, invalid identifiers, unknown
+profile references, invalid model identifiers, unsupported harness/pool
+combinations and profiles on wait or human steps fail validation.
 
 Profiles are opt-in. The existing route and launch arguments apply to steps
-without a profile. `explain --config-dir … --context … --repo …` shows the named
-profile definition and winning step rule. Run and tick dry runs show the selected
-profile, origin and planning decision. Profile definitions store identifiers and
-settings paths only. Keep credentials and endpoint configuration in local files
-or the harness environment.
+without `profile` or `profiles`. `explain --config-dir … --context … --repo …`
+shows the named profile definition, ordered fallback list and winning step rule.
+Run and tick dry runs show the selected profile, skipped profiles, origin and
+planning decision. Profile definitions store identifiers and settings paths only.
+Keep credentials and endpoint configuration in local files or the harness
+environment.
 
 The existing quota guard recognizes pools `codex`, `antigravity` and `cursor`.
 A pool without a known measurement, such as `local` above, produces

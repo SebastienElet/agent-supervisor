@@ -16,7 +16,7 @@ pub use error::PlanningError;
 pub use inspection::{CapacityCounters, Counter};
 pub use model::{
     Candidate, CandidateKind, CapacityCaps, Plan, PlanPolicy, PlanSnapshot, PlanState, PlannedItem,
-    ProfileRoute, Reason, RepositoryPolicy, RepositoryRule, Workload,
+    ProfileRoute, Reason, RepositoryPolicy, RepositoryRule, SkippedProfile, Workload,
 };
 pub use queue::{ForgeRequest, Readiness, StepScores, StepTrigger};
 use std::collections::BTreeSet;
@@ -81,12 +81,15 @@ pub fn plan<P: Clone>(
         } else {
             candidate_reason(&candidate, snapshot, policy, state, now, &gate, &capacity)
         };
-        let profile = snapshot
+        let (profile, skipped_profiles) = snapshot
             .profile_routes
             .get(&candidate.id)
-            .map(|route| route.profile.clone());
+            .map_or((None, Vec::new()), |route| {
+                (route.profile.clone(), route.skipped.clone())
+            });
         let mut item = PlannedItem {
             profile,
+            skipped_profiles,
             candidate,
             reason,
             explanation: String::new(),

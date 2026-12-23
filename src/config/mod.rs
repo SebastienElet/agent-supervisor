@@ -3,7 +3,7 @@ mod model;
 mod paths;
 mod profile;
 mod prompt;
-pub use profile::{Harness, Profile, ResolvedProfile};
+pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 mod provenance;
 mod resolve;
 pub use provenance::{FieldResolution, WorkflowResolution};

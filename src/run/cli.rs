@@ -393,15 +393,28 @@ fn format_human_summary(report: &RunReport) -> String {
     );
     if let Some(plan) = &report.plan {
         for item in &plan.items {
-            if let Some(profile) = &item.profile {
+            if item.profile.is_some() || !item.skipped_profiles.is_empty() {
                 use std::fmt::Write as _;
+                let selected = item
+                    .profile
+                    .as_ref()
+                    .map_or_else(|| "no agent available".to_owned(), ToString::to_string);
                 let _ = write!(
                     summary,
                     "\n{}: {} · {}",
                     item.candidate.work_id,
-                    profile,
+                    selected,
                     item.reason.as_str()
                 );
+                if !item.skipped_profiles.is_empty() {
+                    let skipped = item
+                        .skipped_profiles
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = write!(summary, " · skipped {skipped}");
+                }
             }
         }
     }
@@ -414,3 +427,6 @@ fn state_store(args: &RunArgs, mode: RunMode) -> Result<StateStore, RunError> {
         |root| Ok(StateStore::new(root, mode)),
     )
 }
+
+#[cfg(test)]
+mod tests;

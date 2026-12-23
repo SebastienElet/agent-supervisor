@@ -42,7 +42,11 @@ pub(super) fn resolve(
         )
         .map_err(|failure| error(failure.to_string()))?;
     let (name, id, step) = select(&resolution.resolved, config, batch, candidate, state)?;
-    let profile = resolution.profile(&name, &id);
+    let profile = resolution
+        .profile_selection(&name, &id)
+        .and_then(|selection| {
+            crate::run::planning::resolve_profile_route(&batch.route, selection).profile
+        });
     if profile.as_ref() != planned {
         return Err(error(
             "workflow profile changed after planning; review required",
@@ -159,14 +163,14 @@ fn select(
     Ok(((*name).clone(), (*id).clone(), (*step).clone()))
 }
 
-pub(in crate::run) fn profile_for_candidate(
+pub(in crate::run) fn profile_selection_for_candidate(
     resolution: &crate::config::WorkflowResolution,
     candidate: &Candidate,
     decision: Option<&crate::store::DecisionRecord>,
     state: &MachineState,
-) -> Result<Option<crate::config::ResolvedProfile>, &'static str> {
+) -> Result<Option<crate::config::StepProfileSelection>, &'static str> {
     let (name, id, _) = selected_step(&resolution.resolved, candidate, decision, state)?;
-    Ok(resolution.profile(name, id))
+    Ok(resolution.profile_selection(name, id))
 }
 
 fn selected_step<'a>(
