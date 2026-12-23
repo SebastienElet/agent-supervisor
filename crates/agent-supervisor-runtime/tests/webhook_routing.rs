@@ -318,6 +318,7 @@ fn run_test_pass(
             incidents: None,
             self_update: None,
             worktree_overlaps: None,
+            loop_detection: None,
             policy: &wakeup,
             blocked_config: agent_supervisor_runtime::run::BlockedConfig::default(),
             budget_policy: None,

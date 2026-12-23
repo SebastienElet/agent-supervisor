@@ -237,6 +237,7 @@ fn run_with_config(
             incidents: None,
             self_update: None,
             worktree_overlaps: None,
+            loop_detection: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,

@@ -465,6 +465,7 @@ fn validate_planning(
         });
     }
     planning.session_events.validate(updated_at)?;
+    planning.loop_detection.validate(updated_at)?;
     Ok(())
 }
 
