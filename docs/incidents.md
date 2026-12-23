@@ -162,3 +162,6 @@ A task observed on two supervisor versions belongs to each version's denominator
 Unknown versions are excluded from version rates but retained in overall totals.
 Historical incidents remain visible; rates only include incidents whose tasks have
 been observed by the census, and a missing denominator is `null`, never zero.
+For opt-in task-level and attempt-level autonomous outcome aggregates across
+profiles, versions, workflow steps and task classes, see
+[autonomous outcome metrics](outcome-metrics.md).

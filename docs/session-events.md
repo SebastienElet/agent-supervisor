@@ -90,6 +90,10 @@ atomically publishes a bounded local JSON record (at most 2048 bytes) under
 
 Use `--source record` to ingest a pre-normalized local record directly; unknown
 fields (such as `prompt`, `arguments`, or `command_output`) are strictly rejected.
+Optional `token_usage` (`input_tokens`, `output_tokens`, optional
+`cache_read_tokens`, `cache_write_tokens`, `total_tokens`) is accepted on local
+records and extracted from Claude Code hook `usage` / `token_usage` objects when
+valid; absent or partial usage remains unknown (`None`).
 Optional `terminal_id` defaults to `HERDR_TERMINAL_ID` when set; `attempt`
 defaults to `AGENT_SUPERVISOR_ATTEMPT` or `1`.
 

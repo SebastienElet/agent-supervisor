@@ -78,6 +78,7 @@ pub fn preview_pass_with_session_events(
             self_update: None,
             worktree_overlaps: policies.worktree_overlaps.as_ref(),
             loop_detection: policies.loop_detection,
+            outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -133,20 +134,33 @@ pub fn preview_pass_with_session_events(
     report.partial_errors = inputs.partial_errors();
     report.rate_limit_skipped = inputs.rate_limit_skipped();
     report.event_reasons = prepared.event_reasons;
-    report.worktree_overlaps = preview_worktree_overlaps(store, &inputs, policies);
-    report.loop_warnings = preview_loop_detection(
-        &mut state,
-        &inputs,
-        report.plan.as_ref(),
-        report.session_events.as_ref(),
-        policies,
-    )?;
+    attach_preview_advisories(&mut report, store, &mut state, &inputs, &policy, policies)?;
     report.route = Some(inputs.route_decision);
     report.delivery_skipped = true;
     if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
         report.status = RunStatus::Paused;
     }
     Ok(report)
+}
+
+fn attach_preview_advisories(
+    report: &mut RunReport,
+    store: &StateStore,
+    state: &mut MachineState,
+    inputs: &super::PassInputs,
+    policy: &crate::plan::PlanPolicy,
+    policies: &RunPolicies,
+) -> Result<(), RunError> {
+    report.worktree_overlaps = preview_worktree_overlaps(store, inputs, policies);
+    report.loop_warnings = preview_loop_detection(
+        state,
+        inputs,
+        report.plan.as_ref(),
+        report.session_events.as_ref(),
+        policies,
+    )?;
+    report.outcome_metrics = preview_outcome_metrics(state, inputs, report, policy, policies);
+    Ok(())
 }
 
 fn preview_worktree_overlaps(
@@ -193,4 +207,23 @@ fn preview_loop_detection(
         Duration::from_secs(15),
     )
     .map(Some)
+}
+
+fn preview_outcome_metrics(
+    state: &mut MachineState,
+    inputs: &super::PassInputs,
+    report: &RunReport,
+    policy: &crate::plan::PlanPolicy,
+    policies: &RunPolicies,
+) -> Option<agent_supervisor_store::outcome_metrics::AutonomousOutcomeMetrics> {
+    let planned = report.plan.as_ref()?;
+    crate::outcome_metrics::evaluate_pass(
+        state,
+        &inputs.herdr_snapshot,
+        &inputs.now,
+        planned,
+        policy,
+        !report.partial_errors.is_empty(),
+        policies.outcome_metrics,
+    )
 }

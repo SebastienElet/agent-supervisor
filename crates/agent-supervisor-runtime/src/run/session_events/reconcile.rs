@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
 
 use agent_supervisor_domain::{
-    AdapterResult, AgentStatus, HerdrId, SessionEventKind, SessionEventRecord, Timestamp,
+    AgentStatus, HerdrId, SessionEventKind, SessionEventRecord, Timestamp,
 };
 use agent_supervisor_process::herdr::{AgentSnapshot, HerdrSnapshot};
 use agent_supervisor_store::{
@@ -12,6 +12,7 @@ use agent_supervisor_store::{
 
 use crate::plan::PlanPolicy;
 
+use super::classify::{classify_reconciliation, forge_pr_present};
 use super::{RunError, SessionEventsPassReport};
 use crate::run::provider_circuits;
 
@@ -67,6 +68,7 @@ pub(super) fn reconcile_record(
         error_class: record.error_class(),
         reconciliation,
         herdr_status,
+        token_usage: record.token_usage(),
     };
     update_session_observation(
         state,
@@ -334,6 +336,7 @@ fn update_session_observation(
             obs.reconciliation = reconciliation;
             obs.authoritative_pr_present = authoritative_pr_present;
             apply_kind_counters(obs, record.kind());
+            merge_token_usage(&mut obs.reported_token_usage, record.token_usage());
         }
         _ => {
             let mut obs = SessionObservation {
@@ -358,11 +361,23 @@ fn update_session_observation(
                 tool_failures: 0,
                 api_errors: 0,
                 stops: 0,
+                reported_token_usage: record.token_usage(),
             };
             apply_kind_counters(&mut obs, record.kind());
             sessions.insert(record.session().clone(), obs);
         }
     }
+}
+
+const fn merge_token_usage(
+    target: &mut Option<agent_supervisor_domain::ReportedTokenUsage>,
+    incoming: Option<agent_supervisor_domain::ReportedTokenUsage>,
+) {
+    let Some(usage) = incoming else { return };
+    *target = Some(match *target {
+        Some(existing) => existing.saturating_add(usage),
+        None => usage,
+    });
 }
 
 const fn apply_kind_counters(obs: &mut SessionObservation, kind: SessionEventKind) {
@@ -376,12 +391,8 @@ const fn apply_kind_counters(obs: &mut SessionObservation, kind: SessionEventKin
             obs.permission_waits = obs.permission_waits.saturating_add(1);
             obs.permission_wait_observed = true;
         }
-        SessionEventKind::ToolFailure => {
-            obs.tool_failures = obs.tool_failures.saturating_add(1);
-        }
-        SessionEventKind::ApiError => {
-            obs.api_errors = obs.api_errors.saturating_add(1);
-        }
+        SessionEventKind::ToolFailure => obs.tool_failures = obs.tool_failures.saturating_add(1),
+        SessionEventKind::ApiError => obs.api_errors = obs.api_errors.saturating_add(1),
         SessionEventKind::Stop => {
             obs.stops = obs.stops.saturating_add(1);
             obs.stop_observed = true;
@@ -437,62 +448,5 @@ fn max_attempt(a: Option<NonZeroU32>, b: Option<NonZeroU32>) -> Option<NonZeroU3
         (Some(x), Some(y)) => Some(x.max(y)),
         (Some(x), None) | (None, Some(x)) => Some(x),
         (None, None) => None,
-    }
-}
-
-fn forge_pr_present(state: &MachineState, work_id: &str) -> Option<bool> {
-    let ticket = state
-        .adapters()
-        .values()
-        .filter(|adapter| adapter.partial_errors().is_empty())
-        .flat_map(AdapterResult::tickets)
-        .find(|ticket| ticket.key().as_str() == work_id)?;
-    Some(ticket.has_open_pull_request() || !ticket.scheduling().linked_pull_requests.is_empty())
-}
-
-const fn classify_reconciliation(
-    kind: SessionEventKind,
-    herdr_status: Option<AgentStatus>,
-    expects_pr: bool,
-    authoritative_pr_present: Option<bool>,
-) -> ReconciliationStatus {
-    let Some(status) = herdr_status else {
-        return ReconciliationStatus::UnmatchedSession;
-    };
-    match (kind, status) {
-        (
-            SessionEventKind::Start,
-            AgentStatus::Working | AgentStatus::Idle | AgentStatus::Blocked,
-        )
-        | (SessionEventKind::PermissionWait, AgentStatus::Blocked) => {
-            ReconciliationStatus::Corroborated
-        }
-        (SessionEventKind::Stop, AgentStatus::Done | AgentStatus::Idle) => {
-            if expects_pr && !matches!(authoritative_pr_present, Some(true)) {
-                ReconciliationStatus::AwaitingAuthoritativeConfirmation
-            } else {
-                ReconciliationStatus::Corroborated
-            }
-        }
-        (
-            SessionEventKind::Start
-            | SessionEventKind::PermissionWait
-            | SessionEventKind::ToolFailure
-            | SessionEventKind::ApiError,
-            AgentStatus::Done,
-        ) => ReconciliationStatus::SupersededByAuthoritative,
-        (
-            SessionEventKind::PermissionWait,
-            AgentStatus::Working | AgentStatus::Idle | AgentStatus::Unknown,
-        )
-        | (
-            SessionEventKind::Stop,
-            AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown,
-        ) => ReconciliationStatus::AwaitingAuthoritativeConfirmation,
-        (SessionEventKind::Start, AgentStatus::Unknown)
-        | (
-            SessionEventKind::ToolFailure | SessionEventKind::ApiError,
-            AgentStatus::Idle | AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown,
-        ) => ReconciliationStatus::Observed,
     }
 }

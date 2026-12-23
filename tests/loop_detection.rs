@@ -393,6 +393,7 @@ fn run_reopened_pass_with_incidents(
             self_update: None,
             worktree_overlaps: None,
             loop_detection: policies.loop_detection,
+            outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
             budget_policy: Some(&budget),

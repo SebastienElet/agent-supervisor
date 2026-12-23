@@ -373,6 +373,19 @@ fn interactive_rules_subtab_live_filter_and_activity_toggle_have_no_collisions()
     assert!(!send(&mut ui, KeyCode::Char('t')));
     assert_eq!(ui.view, View::Attention);
 
+    assert!(!send(&mut ui, KeyCode::Char('m')));
+    assert_eq!(ui.view, View::Metrics);
+    assert!(!send(&mut ui, KeyCode::Char('j')));
+    assert_eq!(ui.scroll, 1);
+    assert!(!send(&mut ui, KeyCode::Char('k')));
+    assert_eq!(ui.scroll, 0);
+    assert!(!send(&mut ui, KeyCode::Esc));
+    assert_eq!(ui.view, View::Attention);
+    assert!(!send(&mut ui, KeyCode::Char('7')));
+    assert_eq!(ui.view, View::Metrics);
+    assert!(!send(&mut ui, KeyCode::Char('m')));
+    assert_eq!(ui.view, View::Attention);
+
     assert!(send(&mut ui, KeyCode::Char('q')));
     fs::remove_dir_all(root)?;
     Ok(())

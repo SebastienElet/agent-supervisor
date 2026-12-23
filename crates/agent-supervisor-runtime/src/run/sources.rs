@@ -7,7 +7,7 @@ use agent_supervisor_config::{SelfUpdateConfig, SourceContexts, WorkflowConfig};
 use agent_supervisor_planning::{RepositoryPolicy, budget::BudgetPolicy};
 use agent_supervisor_store::{
     incidents::PublicationConfig, loop_detection::LoopDetectionConfig,
-    session_events::SessionEventConfig,
+    outcome_metrics::OutcomeMetricsConfig, session_events::SessionEventConfig,
 };
 use serde::Deserialize;
 
@@ -36,6 +36,7 @@ pub struct RunSources {
     pub session_events: SessionEventConfig,
     pub worktree_overlaps: Option<WorktreeOverlapConfig>,
     pub loop_detection: Option<LoopDetectionConfig>,
+    pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub github_repos: Vec<String>,
     #[serde(skip)]
     pub cleanup_repos: Vec<String>,
@@ -178,6 +179,13 @@ impl RunSources {
         }
         if let Some(loop_detection) = self.loop_detection {
             loop_detection
+                .validate()
+                .map_err(|error| RunError::SourceConfig {
+                    message: error.to_string(),
+                })?;
+        }
+        if let Some(outcome_metrics) = self.outcome_metrics {
+            outcome_metrics
                 .validate()
                 .map_err(|error| RunError::SourceConfig {
                     message: error.to_string(),

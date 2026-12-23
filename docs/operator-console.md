@@ -37,6 +37,7 @@ threshold defaults to three hours of unchanged progress signals.
 | `4` | Queue: planned work in scheduler order with decision reasons and correlated inspector |
 | `5` / `t` | Global Activity / Pass timeline: color-coded stream with collapsed quiet passes and category filters (`c` / `Tab`: `All`, `Urgent`, `Hooks`, `Webhooks`) |
 | `6` | Webhooks: grouped sends and delivery/recovery failures |
+| `7` / `m` | Metrics: autonomous outcome aggregates (sample size, observation window, pending work, missing coverage, comparable workloads, workflow steps) and incident metrics |
 | `/` | Live filter on visible items or global activity (`Enter` applies, `Esc` clears) |
 
 Use `j`/`k` or the arrow keys to select an item and `PgUp`/`PgDn` to scroll the
@@ -204,6 +205,15 @@ the same task, the warning links that incident ID, fingerprint and any matching
 validated fix leads. `status --json` exposes the same data under `loop_warnings`.
 Warnings are observation-only and never kill, relaunch, publish an issue or wake
 a bot.
+
+When opt-in [autonomous outcome metrics](outcome-metrics.md) are enabled in
+`sources.json`, `top` adds a compact header summary line and exposes the
+`Metrics` view (`7` / `m`, or `top --snapshot --view metrics`) showing sample
+size, observation window, pending work, missing coverage, comparable workloads
+and workflow step attempts. `status --json` exposes the full structure under
+`metrics.autonomous_outcomes`, keeping unknown token usage explicitly `unknown`
+/ `null`. Metrics are observation-only and never alter routing or send external
+telemetry.
 
 Observe repositories visibly disable `p`, `P`, `n`, `i`, `r` and `f`. Execution
 checks reload source policy before accepting a mutation, including after a

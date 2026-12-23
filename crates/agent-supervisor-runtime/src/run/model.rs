@@ -12,7 +12,10 @@ use agent_supervisor_process::{
     herdr::{AgentSnapshot, HerdrError, SnapshotCounters},
     route::RouteDecision,
 };
-use agent_supervisor_store::store::{DecisionId, RunMode, StoreError};
+use agent_supervisor_store::{
+    outcome_metrics::AutonomousOutcomeMetrics,
+    store::{DecisionId, RunMode, StoreError},
+};
 use agent_supervisor_webhook::WebhookDelivery;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -210,4 +213,50 @@ pub struct RunReport {
     pub worktree_overlaps: Option<WorktreeOverlapReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_warnings: Option<LoopDetectionReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_metrics: Option<AutonomousOutcomeMetrics>,
+}
+
+#[must_use]
+pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -> RunReport {
+    RunReport {
+        preview: false,
+        plan: None,
+        mode,
+        status: RunStatus::LockedBusy,
+        evaluated_at: now,
+        state_path,
+        counters: RunCounters {
+            events_detected: 0,
+            decisions_needed: 0,
+            decisions_created: 0,
+            decisions_obsoleted: 0,
+            decisions_deferred: 0,
+            wakeups: 0,
+        },
+        herdr: None,
+        route: None,
+        rate_limit_skipped: false,
+        partial_errors: Vec::new(),
+        new_events: Vec::new(),
+        created_decisions: Vec::new(),
+        obsoleted_decisions: Vec::new(),
+        pending_decisions: Vec::new(),
+        sent_decisions: Vec::new(),
+        active_issue_sessions: Vec::new(),
+        observed_agents: Vec::new(),
+        observed_adapters: Vec::new(),
+        blocked_threshold_secs: None,
+        webhook_deliveries: Vec::new(),
+        eligible_decisions: Vec::new(),
+        delivery_skipped: false,
+        event_reasons: BTreeMap::new(),
+        wakeup_deferral: None,
+        budget_deferral: None,
+        self_update: None,
+        session_events: None,
+        worktree_overlaps: None,
+        loop_warnings: None,
+        outcome_metrics: None,
+    }
 }

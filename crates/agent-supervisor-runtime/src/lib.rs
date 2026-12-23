@@ -5,6 +5,7 @@ pub mod incidents;
 pub mod inspection;
 pub mod loop_detection;
 pub mod observations;
+pub mod outcome_metrics;
 pub mod plan;
 pub mod projection;
 pub mod review;

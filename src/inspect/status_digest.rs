@@ -20,6 +20,7 @@ pub(super) fn render(snapshot: &Snapshot) -> String {
     render_items_table(&mut out, snapshot);
     out.push('\n');
     render_event_summary(&mut out, snapshot);
+    super::metrics::render_status_section(&mut out, snapshot);
     out.trim_end().to_owned()
 }
 

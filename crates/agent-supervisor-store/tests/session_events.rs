@@ -198,6 +198,7 @@ fn spool_isolates_malformed_oversized_symlinks_and_stale_temps() -> Result<(), B
         timestamp: Timestamp::parse("2026-12-23T10:00:00Z")?,
         kind: SessionEventKind::Start,
         error_class: SafeErrorClass::None,
+        token_usage: None,
     })?;
     write_record(&paths, &valid)?;
 
@@ -211,6 +212,7 @@ fn spool_isolates_malformed_oversized_symlinks_and_stale_temps() -> Result<(), B
         timestamp: Timestamp::parse("2026-12-23T10:00:01Z")?,
         kind: SessionEventKind::Stop,
         error_class: SafeErrorClass::None,
+        token_usage: None,
     })?;
     assert!(write_record(&paths, &conflicting).is_err());
 
@@ -290,6 +292,7 @@ fn retention_enforces_bounds_and_advances_watermark() -> Result<(), Box<dyn Erro
             error_class: SafeErrorClass::None,
             reconciliation: ReconciliationStatus::Observed,
             herdr_status: None,
+            token_usage: None,
         });
         state.sessions.insert(
             sid.clone(),
@@ -315,6 +318,7 @@ fn retention_enforces_bounds_and_advances_watermark() -> Result<(), Box<dyn Erro
                 tool_failures: 0,
                 api_errors: 0,
                 stops: 0,
+                reported_token_usage: None,
             },
         );
     }
@@ -337,5 +341,53 @@ fn retention_enforces_bounds_and_advances_watermark() -> Result<(), Box<dyn Erro
         .map(|event| event.event_id.as_str())
         .collect();
     assert_eq!(recent_ids, vec!["e4", "e5"]);
+    Ok(())
+}
+
+#[test]
+fn claude_hook_extracts_valid_token_usage_and_leaves_absent_or_partial_usage_unknown()
+-> Result<(), Box<dyn Error>> {
+    let ctx = ClaudeHookContext {
+        event_id: None,
+        session: None,
+        terminal_id: None,
+        attempt: non_zero(1)?,
+        now: Timestamp::parse("2026-12-23T10:00:00Z")?,
+    };
+    let with_usage = br#"{
+        "hook_event_name": "Stop",
+        "session_id": "sess-usage",
+        "usage": {
+            "input_tokens": 2500,
+            "output_tokens": 750,
+            "cache_read_input_tokens": 1000,
+            "prompt": "must be ignored"
+        }
+    }"#;
+    let HookParseOutcome::Record(record) = parse_claude_hook_bytes(with_usage, &ctx)? else {
+        return Err("expected record".into());
+    };
+    let usage = record.token_usage().ok_or("expected reported usage")?;
+    assert_eq!(usage.input_tokens, 2500);
+    assert_eq!(usage.output_tokens, 750);
+    assert_eq!(usage.cache_read_tokens, Some(1000));
+    assert_eq!(usage.effective_total_tokens(), 4250);
+
+    let partial_usage = br#"{
+        "hook_event_name": "Stop",
+        "session_id": "sess-partial",
+        "usage": { "input_tokens": 2500 }
+    }"#;
+    let HookParseOutcome::Record(partial_record) = parse_claude_hook_bytes(partial_usage, &ctx)?
+    else {
+        return Err("expected record".into());
+    };
+    assert_eq!(partial_record.token_usage(), None);
+
+    let no_usage = br#"{"hook_event_name": "Stop", "session_id": "sess-none"}"#;
+    let HookParseOutcome::Record(no_usage_record) = parse_claude_hook_bytes(no_usage, &ctx)? else {
+        return Err("expected record".into());
+    };
+    assert_eq!(no_usage_record.token_usage(), None);
     Ok(())
 }

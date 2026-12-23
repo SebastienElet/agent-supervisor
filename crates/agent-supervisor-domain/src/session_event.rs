@@ -2,7 +2,7 @@ use std::{fmt, num::NonZeroU32, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{HerdrId, Timestamp, ValidationError};
+use crate::{HerdrId, ReportedTokenUsage, Timestamp, ValidationError};
 
 pub const SESSION_EVENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_SESSION_EVENT_BYTES: usize = 2048;
@@ -290,6 +290,8 @@ pub struct SessionEventRecordInput {
     pub kind: SessionEventKind,
     #[serde(default)]
     pub error_class: SafeErrorClass,
+    #[serde(default)]
+    pub token_usage: Option<ReportedTokenUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +307,8 @@ pub struct SessionEventRecord {
     timestamp: Timestamp,
     kind: SessionEventKind,
     error_class: SafeErrorClass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_usage: Option<ReportedTokenUsage>,
 }
 
 impl SessionEventRecord {
@@ -330,6 +334,9 @@ impl SessionEventRecord {
                 reason: "start, permission_wait and stop events must use error_class `none`",
             });
         }
+        if let Some(usage) = input.token_usage {
+            usage.validate()?;
+        }
         Ok(Self {
             schema_version: input.schema_version,
             event_id: input.event_id,
@@ -340,6 +347,7 @@ impl SessionEventRecord {
             timestamp: input.timestamp,
             kind: input.kind,
             error_class: input.error_class,
+            token_usage: input.token_usage,
         })
     }
 
@@ -386,6 +394,11 @@ impl SessionEventRecord {
     #[must_use]
     pub const fn error_class(&self) -> SafeErrorClass {
         self.error_class
+    }
+
+    #[must_use]
+    pub const fn token_usage(&self) -> Option<ReportedTokenUsage> {
+        self.token_usage
     }
 }
 
