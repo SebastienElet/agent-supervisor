@@ -97,7 +97,7 @@ fn adapter_result_supports_partial_errors_and_multi_adapter_consumption()
         )?,
         pull_requests: vec![],
         tickets: vec![Ticket::new(TicketInput {
-            scheduling: agent_supervisor::plan::SchedulingMetadata::default(),
+            scheduling: agent_supervisor_domain::SchedulingMetadata::default(),
             has_open_pull_request: false,
             tracker: Tracker::Linear,
             id: ExternalId::parse("a1b2c3d4-e5f6-7890-abcd-ef1234567890")?,

@@ -9,17 +9,16 @@ use crate::{
     run::{RunError, evaluate_wakeup_gate},
     state::Timestamp,
 };
+pub use agent_supervisor_domain::{Dependency, DependencyResolution, Priority, SchedulingMetadata};
 use capacity::Capacity;
 use eligibility::candidate_reason;
 pub(crate) use eligibility::eligibility;
 pub use inspection::{CapacityCounters, Counter, PlanInput};
-pub use metadata::{
-    Dependency, DependencyResolution, SchedulingMetadata, github_metadata, linear_metadata,
-};
+pub use metadata::{github_metadata, linear_metadata};
 pub use model::{
     Candidate, CandidateKind, CapacityCaps, Plan, PlanPolicy, PlanSnapshot, PlanState, PlannedItem,
-    Priority, ProfileRoute, Reason, RepositoryPolicy, RepositoryRule, Reservation,
-    ReservationDelivery, Workload,
+    ProfileRoute, Reason, RepositoryPolicy, RepositoryRule, Reservation, ReservationDelivery,
+    Workload,
 };
 pub use queue::{ForgeRequest, Readiness, StepScores, StepTrigger};
 use std::collections::BTreeSet;

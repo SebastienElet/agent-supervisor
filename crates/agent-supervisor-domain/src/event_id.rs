@@ -2,7 +2,7 @@ use std::{fmt, num::NonZeroU32, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::herdr::{AgentStatus, HerdrId};
+use crate::{AgentStatus, HerdrId};
 
 use super::{
     CiConclusion, CommitSha, ExternalId, Forge, PullRequestKey, PullRequestNumber, RepositoryId,

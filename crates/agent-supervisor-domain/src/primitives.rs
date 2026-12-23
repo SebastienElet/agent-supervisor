@@ -3,7 +3,7 @@ pub use identifiers::{ActorId, CommitSha, ExternalId, PullRequestNumber, Reposit
 mod text;
 pub use text::{CoordinatorId, ErrorCode, NonEmptyText, TicketState};
 mod timestamp;
-pub use timestamp::Timestamp;
+pub use timestamp::{Timestamp, UtcInstant};
 
 use std::{fmt, str::FromStr};
 
