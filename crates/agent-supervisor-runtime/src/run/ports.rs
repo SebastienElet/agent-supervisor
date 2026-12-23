@@ -208,6 +208,13 @@ pub enum WakeupOutcome {
     Skipped,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CiInterventionAction {
+    Deliver,
+    SuppressLocallyHandled,
+    Obsolete { reason: String },
+}
+
 pub trait WakeupDispatcher {
     fn uses_webhook_for_planned_dispatch(&self) -> bool {
         true
@@ -288,6 +295,22 @@ pub trait WakeupDispatcher {
                 message: format!("unknown webhook destination `{destination}`"),
             }),
         }
+    }
+
+    /// Evaluates whether a pending `ci_intervention` decision should be delivered via webhook,
+    /// suppressed because local CI repair can handle it, or marked obsolete.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if live forge or workflow verification fails.
+    fn evaluate_ci_intervention(
+        &self,
+        _decision: &DecisionRecord,
+        _state: &MachineState,
+        _herdr: &HerdrSnapshot,
+        _policy: &PlanPolicy,
+        _eligible: &[DecisionRecord],
+    ) -> Result<CiInterventionAction, RunError> {
+        Ok(CiInterventionAction::Deliver)
     }
 }
 

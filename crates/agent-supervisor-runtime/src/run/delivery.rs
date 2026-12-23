@@ -48,6 +48,7 @@ pub(super) fn dispatch_deliveries(
             inputs,
             dispatcher,
             options.policy,
+            options.planning,
             justified_pending,
         )?
     } else {
@@ -70,6 +71,7 @@ pub(super) fn dispatch_deliveries(
     result.wakeups += notifications.wakeups;
     notifications.sent_decisions.extend(result.sent_decisions);
     result.sent_decisions = notifications.sent_decisions;
+    result.obsoleted_decisions = notifications.obsoleted_decisions;
     notifications
         .webhook_deliveries
         .extend(result.webhook_deliveries);

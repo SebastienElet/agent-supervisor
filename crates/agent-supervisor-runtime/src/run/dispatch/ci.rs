@@ -1,10 +1,16 @@
-use agent_supervisor_domain::{AdapterResult, EventId, NonEmptyText, PullRequest};
-use agent_supervisor_forge::dispatch::DispatchForgePort;
+use agent_supervisor_domain::{AdapterResult, EventId, ExternalId, NonEmptyText, PullRequest};
+use agent_supervisor_forge::dispatch::{CheckRunEvidence, DispatchForgePort};
 use agent_supervisor_planning::{Candidate, CandidateKind};
+use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
 use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState};
 
-use super::{error, recovery};
-use crate::run::{RunError, WakeupBatch};
+use super::{DispatchConfig, error, recovery};
+use crate::{
+    plan::PlanPolicy,
+    run::{CiInterventionAction, KIND_CI_FAILURE, KIND_CI_INTERVENTION, RunError, WakeupBatch},
+};
+
+const MAX_CI_FIX_ATTEMPTS: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureClass {
@@ -84,43 +90,39 @@ pub(super) fn decision_pull_request<'a>(
         .find(|pr| &pr.key() == key)
 }
 
-pub(super) fn inspect(
-    forge: &dyn DispatchForgePort,
-    batch: &WakeupBatch,
-    state: &MachineState,
-) -> Result<(String, String, FailureClass), RunError> {
-    let pr = pull_request(batch, state).ok_or_else(|| error("CI failure has no current PR"))?;
-    let event = batch
-        .decisions
-        .first()
-        .and_then(|decision| {
-            decision.event_ids().iter().find_map(|event| {
-                if let EventId::CiRun { ci_id, .. } = event {
-                    Some(ci_id)
-                } else {
-                    None
-                }
-            })
-        })
-        .ok_or_else(|| error("CI failure has no check ID"))?;
-    let check = forge
-        .view_check_run(pr.repository(), event.as_str())
-        .map_err(error)?;
-    let current_head = forge
-        .view_pull_request_head(pr.repository(), pr.number().get())
-        .map_err(error)?;
-    if check.head_sha.as_deref() != Some(pr.head_sha().as_str())
-        || current_head.as_deref() != Some(pr.head_sha().as_str())
-        || check.status.as_deref() != Some("completed")
-        || !matches!(
+fn decision_check_id(decision: &DecisionRecord) -> Option<&ExternalId> {
+    decision.event_ids().iter().find_map(|event| {
+        if let EventId::CiRun { ci_id, .. } = event {
+            Some(ci_id)
+        } else {
+            None
+        }
+    })
+}
+
+fn decision_recorded_head(decision: &DecisionRecord) -> Option<&str> {
+    decision.event_ids().iter().find_map(|event| {
+        if let EventId::PullRequestHead { head_sha, .. } = event {
+            Some(head_sha.as_str())
+        } else {
+            None
+        }
+    })
+}
+
+fn is_failing_check(check: &CheckRunEvidence) -> bool {
+    check.status.as_deref() == Some("completed")
+        && matches!(
             check.conclusion.as_deref(),
             Some("failure" | "timed_out" | "action_required")
         )
-    {
-        return Err(error(
-            "CI failure does not belong to the current failing PR head",
-        ));
-    }
+}
+
+fn classify_check_run(
+    forge: &dyn DispatchForgePort,
+    pr: &PullRequest,
+    check: &CheckRunEvidence,
+) -> Result<FailureClass, RunError> {
     let mut class = classify_failure(&check.evidence);
     if class == FailureClass::Unknown {
         let prefix = format!("https://github.com/{}/actions/runs/", pr.repository());
@@ -129,7 +131,8 @@ pub(super) fn inspect(
             .as_deref()
             .and_then(|url| url.strip_prefix(&prefix))
             .and_then(|suffix| suffix.split_once("/job/"))
-            .and_then(|(_, job)| job.parse::<u64>().ok())
+            .and_then(|(_, job)| job.split(['?', '#', '/']).next())
+            .and_then(|job| job.parse::<u64>().ok())
         {
             let logs = forge
                 .view_failed_job_logs(pr.repository(), job)
@@ -137,8 +140,122 @@ pub(super) fn inspect(
             class = classify_failure(&logs);
         }
     }
+    Ok(class)
+}
+
+pub(super) fn inspect(
+    forge: &dyn DispatchForgePort,
+    batch: &WakeupBatch,
+    state: &MachineState,
+) -> Result<(String, String, FailureClass), RunError> {
+    let pr = pull_request(batch, state).ok_or_else(|| error("CI failure has no current PR"))?;
+    let decision = batch
+        .decisions
+        .first()
+        .ok_or_else(|| error("CI failure has no decision"))?;
+    let event = decision_check_id(decision).ok_or_else(|| error("CI failure has no check ID"))?;
+    let recorded_head = decision_recorded_head(decision);
+    let check = forge
+        .view_check_run(pr.repository(), event.as_str())
+        .map_err(error)?;
+    let current_head = forge
+        .view_pull_request_head(pr.repository(), pr.number().get())
+        .map_err(error)?;
+    if recorded_head.is_some_and(|head| head != pr.head_sha().as_str())
+        || check.head_sha.as_deref() != Some(pr.head_sha().as_str())
+        || current_head.as_deref() != Some(pr.head_sha().as_str())
+        || !is_failing_check(&check)
+    {
+        return Err(error(
+            "CI failure does not belong to the current failing PR head",
+        ));
+    }
+    let class = classify_check_run(forge, pr, &check)?;
     let fingerprint = format!("{}:{}:{}", pr.key(), pr.head_sha(), event);
     Ok((pr.key().to_string(), fingerprint, class))
+}
+
+pub(super) fn evaluate_intervention(
+    config: &DispatchConfig,
+    forge: &dyn DispatchForgePort,
+    decision: &DecisionRecord,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    policy: &PlanPolicy,
+    eligible: &[DecisionRecord],
+) -> Result<CiInterventionAction, RunError> {
+    let Some(pr) = decision_pull_request(decision, state) else {
+        return Ok(CiInterventionAction::Obsolete {
+            reason: "pull request is no longer open".to_owned(),
+        });
+    };
+    let Some(ci_id) = decision_check_id(decision) else {
+        return Ok(CiInterventionAction::Obsolete {
+            reason: "ci_intervention decision lacks a CI run event".to_owned(),
+        });
+    };
+    let check = forge
+        .view_check_run(pr.repository(), ci_id.as_str())
+        .map_err(error)?;
+    let current_head = forge
+        .view_pull_request_head(pr.repository(), pr.number().get())
+        .map_err(error)?;
+    let expected_head = pr.head_sha().as_str();
+    if decision_recorded_head(decision).is_some_and(|head| head != expected_head)
+        || current_head.as_deref() != Some(expected_head)
+        || check.head_sha.as_deref() != Some(expected_head)
+    {
+        return Ok(CiInterventionAction::Obsolete {
+            reason: "CI failure belongs to an earlier PR head".to_owned(),
+        });
+    }
+    if !is_failing_check(&check) {
+        return Ok(CiInterventionAction::Obsolete {
+            reason: "CI failure is no longer failing on the current PR head".to_owned(),
+        });
+    }
+    let attempts = state
+        .planning()
+        .ci_attempts
+        .get(&pr.key().to_string())
+        .copied()
+        .unwrap_or(0);
+    if attempts >= MAX_CI_FIX_ATTEMPTS {
+        return Ok(CiInterventionAction::Deliver);
+    }
+    if !super::workflow::can_locally_handle_ci_failed(config, policy, pr, state)? {
+        return Ok(CiInterventionAction::Deliver);
+    }
+    let work_id = crate::run::planning::pr_work_id(&pr.key().to_string(), state);
+    let active_local_execution =
+        state
+            .planning()
+            .executions
+            .get(&work_id)
+            .is_some_and(|execution| {
+                herdr.agents().iter().any(|agent| {
+                    agent.terminal_id().as_str() == execution.terminal_id
+                        && (!execution.verified
+                            || matches!(
+                                agent.status(),
+                                AgentStatus::Working | AgentStatus::Unknown
+                            ))
+                })
+            });
+    let pending_local_ci_failure = eligible.iter().any(|other| {
+        other.id() != decision.id()
+            && other.status() == DecisionStatus::Pending
+            && other.kind().as_str() == KIND_CI_FAILURE
+            && decision_pull_request(other, state)
+                .is_some_and(|other_pr| other_pr.key() == pr.key())
+    });
+    if active_local_execution || pending_local_ci_failure {
+        return Ok(CiInterventionAction::SuppressLocallyHandled);
+    }
+    match classify_check_run(forge, pr, &check)? {
+        FailureClass::Code => Ok(CiInterventionAction::SuppressLocallyHandled),
+        FailureClass::Infrastructure | FailureClass::Unknown => Ok(CiInterventionAction::Deliver),
+    }
 }
 
 pub(super) enum CiGate {
@@ -165,7 +282,7 @@ pub(super) fn gate(
             Some("External outage or transient infrastructure failure; no code fix launched")
         }
         FailureClass::Unknown => Some("CI failure cause is unknown; human diagnosis required"),
-        FailureClass::Code if attempts >= 2 => {
+        FailureClass::Code if attempts >= MAX_CI_FIX_ATTEMPTS => {
             Some("Two CI fix attempts exhausted; human intervention required")
         }
         FailureClass::Code => None,
@@ -174,7 +291,7 @@ pub(super) fn gate(
         recovery::alert(
             state,
             &batch.decisions,
-            "ci_intervention",
+            KIND_CI_INTERVENTION,
             message,
             &batch.evaluated_at,
         )?;
