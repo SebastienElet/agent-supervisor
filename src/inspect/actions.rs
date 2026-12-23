@@ -182,6 +182,9 @@ fn explain(store: &StateStore, args: &TopArgs, target: &Target) -> Result<String
         return target.detail.as_ref().map(|detail| format!("{detail}\nArbitration: Enter joins the agent; i ignores; r requests a guarded relaunch. Unknown repository identities remain read-only. Inspect ? on a queue item for the winning config rule.")).ok_or_else(|| "Select a planned item or blocked incident first".to_owned());
     };
     let mut text = format!("{}\n{}\n", item.candidate.work_id, item.explanation);
+    if let Some(next_retry) = &item.next_retry_at {
+        let _ = writeln!(text, "Next retry: {next_retry}");
+    }
     if matches!(
         item.reason,
         Reason::NeedsTriage | Reason::Blocked | Reason::RunningDependencyConflict

@@ -114,6 +114,16 @@ fn observe_finishes(
                 format!("steps.{}.{}.result", execution.workflow, execution.step),
                 "completed".to_owned(),
             );
+        if let Some(pool) = execution
+            .profile
+            .as_ref()
+            .map(|profile| profile.definition.provider_pool.clone())
+            .or_else(|| {
+                crate::run::provider_circuits::infer_pool_from_agent_kind(session.agent.as_deref())
+            })
+        {
+            crate::run::provider_circuits::record_completed_execution(state, &pool, &work);
+        }
         let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
         if state.active_decision(&id).is_some() {
             state

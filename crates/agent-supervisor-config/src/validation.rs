@@ -46,6 +46,14 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
     for (name, profile) in &document.profiles {
         super::profile::validate(config, name, profile)?;
     }
+    for (name, pool_policy) in &document.provider_pools {
+        agent_supervisor_domain::validate_pool_policy(
+            name,
+            pool_policy,
+            Some(document.global.caps.active_agents),
+        )
+        .map_err(ConfigError)?;
+    }
     super::webhook::validate(config)?;
     for (name, workflow) in &document.workflows {
         if !identifier(name) {
@@ -184,6 +192,7 @@ fn validate_settings(
     }
     let mut resolved = ResolvedWorkflowConfig {
         profiles: config.document.profiles.clone(),
+        provider_pools: config.document.provider_pools.clone(),
         webhook: None,
         caps: config.document.global.caps,
         workflows: config.document.workflows.clone(),

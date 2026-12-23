@@ -93,6 +93,7 @@ fn wakeup_counter_uses_the_same_distinct_rolling_window_as_the_guard() -> Result
             candidates: Vec::new(),
             workload: Vec::new(),
             quota_used_percent: Some(20.0),
+            default_provider_pool: None,
         },
         &PlanPolicy::default(),
         &state,

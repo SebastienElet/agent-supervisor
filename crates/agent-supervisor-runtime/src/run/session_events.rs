@@ -1,6 +1,6 @@
 mod reconcile;
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_process::herdr::HerdrSnapshot;
@@ -11,6 +11,8 @@ use agent_supervisor_store::{
     store::{MachineState, StatePaths},
 };
 use serde::{Deserialize, Serialize};
+
+use crate::plan::PlanPolicy;
 
 use super::RunError;
 use reconcile::{reconcile_record, refresh_existing_sessions};
@@ -38,6 +40,8 @@ pub(super) fn ingest_and_reconcile(
     paths: &StatePaths,
     now: &Timestamp,
     config: SessionEventConfig,
+    policy: &PlanPolicy,
+    pre_prune_pools: &BTreeMap<String, (String, String)>,
 ) -> Result<PreparedSessionEvents, RunError> {
     config.validate().map_err(RunError::Store)?;
     if !config.enabled {
@@ -78,7 +82,15 @@ pub(super) fn ingest_and_reconcile(
         .saturating_add(u64::try_from(malformed).unwrap_or(u64::MAX));
 
     for record in &valid_records {
-        reconcile_record(state, herdr, record, now, &mut report);
+        reconcile_record(
+            state,
+            herdr,
+            record,
+            now,
+            policy,
+            pre_prune_pools,
+            &mut report,
+        )?;
     }
 
     refresh_existing_sessions(state, herdr);

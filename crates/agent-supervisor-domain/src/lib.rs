@@ -5,6 +5,7 @@ mod event_id;
 mod herdr;
 mod primitives;
 pub mod profile;
+pub mod provider_pool;
 mod scheduling;
 mod session_event;
 mod sha256;
@@ -27,6 +28,11 @@ pub use primitives::{
     NonEmptyText, Permission, PullRequestKey, PullRequestNumber, RepositoryId, TicketKey,
     TicketState, Timestamp, Tracker, UtcInstant, add_duration, elapsed_seconds, now_utc_timestamp,
     now_utc_timestamp_precise, timestamp_from_unix, timestamp_from_unix_secs,
+};
+pub use provider_pool::{
+    CircuitStatus, MAX_COOLDOWN_SECS, MEASURED_PROVIDER_POOLS, ProviderCircuit, ProviderPoolPolicy,
+    ProviderPoolQuota, is_measured_provider_pool, is_provider_infrastructure_failure,
+    validate_pool_policy,
 };
 pub use scheduling::{Dependency, DependencyResolution, Priority, SchedulingMetadata};
 pub use session_event::{

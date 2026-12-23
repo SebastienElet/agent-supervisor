@@ -1,6 +1,6 @@
 use super::{Dependency, ForgeRequest, Priority, Readiness, StepScores, StepTrigger};
 use crate::wakeup::WakeupPolicy;
-use agent_supervisor_domain::{RepositoryId, Timestamp};
+use agent_supervisor_domain::{ProviderCircuit, ProviderPoolPolicy, RepositoryId, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +45,7 @@ pub struct PlanPolicy<'a> {
     pub only_work: Option<&'a str>,
     pub repositories: &'a BTreeMap<RepositoryId, RepositoryRule>,
     pub caps: CapacityCaps,
+    pub provider_pools: &'a BTreeMap<String, ProviderPoolPolicy>,
     pub step_scores: StepScores,
     pub workflow_priorities: &'a BTreeMap<RepositoryId, BTreeMap<String, i64>>,
     pub linear_targets: &'a BTreeMap<String, Vec<RepositoryId>>,
@@ -120,6 +121,8 @@ pub struct Workload {
     pub repository: Option<RepositoryId>,
     pub active_slots: usize,
     pub manual_slots: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_pool: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,6 +131,8 @@ pub struct PlanSnapshot<P> {
     pub candidates: Vec<Candidate>,
     pub workload: Vec<Workload>,
     pub quota_used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider_pool: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profile_routes: BTreeMap<String, ProfileRoute<P>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -141,6 +146,8 @@ pub struct SkippedProfile {
     pub reason: Reason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at: Option<Timestamp>,
 }
 
 impl std::fmt::Display for SkippedProfile {
@@ -161,19 +168,37 @@ impl std::fmt::Display for SkippedProfile {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "P: Deserialize<'de>"))]
+pub struct ProfileOption<P> {
+    pub name: String,
+    pub provider_pool: String,
+    pub profile: P,
+    pub quota_used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "P: Deserialize<'de>"))]
 pub struct ProfileRoute<P> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<P>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_pool: Option<String>,
     pub quota_used_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ProfileOption<P>>,
+    #[serde(default)]
+    pub ordered_fallback: bool,
 }
 
 pub struct PlanState<'a> {
     pub cooldowns: &'a BTreeMap<String, Timestamp>,
     pub retry_after: &'a BTreeMap<String, Timestamp>,
+    pub provider_circuits: &'a BTreeMap<String, ProviderCircuit>,
     pub paused_repositories: &'a BTreeSet<RepositoryId>,
     pub handled_events: &'a BTreeSet<String>,
     pub ignored_work: &'a BTreeSet<String>,
@@ -216,6 +241,8 @@ pub enum Reason {
     ActiveCapacity,
     OpenTaskCapacity,
     RepositoryCapacity,
+    ProviderCapacity,
+    ProviderOutage,
     PassCapacity,
 }
 
@@ -256,6 +283,8 @@ impl Reason {
             Self::ActiveCapacity => "ACTIVE_CAPACITY",
             Self::OpenTaskCapacity => "OPEN_TASK_CAPACITY",
             Self::RepositoryCapacity => "REPOSITORY_CAPACITY",
+            Self::ProviderCapacity => "PROVIDER_CAPACITY",
+            Self::ProviderOutage => "PROVIDER_OUTAGE",
             Self::PassCapacity => "PASS_CAPACITY",
         }
     }
@@ -268,6 +297,10 @@ pub struct PlannedItem<P> {
     pub reason: Reason,
     #[serde(default)]
     pub explanation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_pool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<P>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

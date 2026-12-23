@@ -102,38 +102,47 @@ impl ClaimStore {
             return Ok(ClaimAcquisition::AlreadyHandled(handled));
         }
 
-        atomic_fs::create_dir_all(self.paths.claims_dir())?;
         let claim_path = self.paths.claim_path(decision_id);
+        let now = clock.now()?;
+        let expires_at = add_duration(&now, ttl)?;
+        let lease = ClaimLease::new(ClaimLeaseInput {
+            decision_id: decision_id.clone(),
+            claim_number,
+            execution_id: execution_id.clone(),
+            claimed_at: now.clone(),
+            expires_at,
+        })?;
+        let payload = serialize_pretty_json(&lease, &claim_path)?;
 
+        let _ops_lock = acquire_ops_lock(&self.paths)?;
         for _ in 0..MAX_ACQUIRE_RACE_RETRIES {
-            let now = clock.now()?;
-            let expires_at = add_duration(&now, ttl)?;
-            let lease = ClaimLease::new(ClaimLeaseInput {
-                decision_id: decision_id.clone(),
-                claim_number,
-                execution_id: execution_id.clone(),
-                claimed_at: now.clone(),
-                expires_at,
-            })?;
-
-            let payload = serialize_pretty_json(&lease, &claim_path)?;
+            if let Some(handled) = read_handled_record(&self.paths, decision_id)? {
+                return Ok(ClaimAcquisition::AlreadyHandled(handled));
+            }
             match atomic_fs::publish_exclusive(
                 self.paths.claims_dir(),
                 CLAIM_TEMP_PREFIX,
                 &claim_path,
                 &payload,
             )? {
-                ExclusivePublish::Published => return Ok(ClaimAcquisition::Acquired(lease)),
+                ExclusivePublish::Published => {
+                    if let Some(handled) = read_handled_record(&self.paths, decision_id)? {
+                        atomic_fs::remove_file_if_present(&claim_path)?;
+                        atomic_fs::sync_dir(self.paths.claims_dir())?;
+                        return Ok(ClaimAcquisition::AlreadyHandled(handled));
+                    }
+                    return Ok(ClaimAcquisition::Acquired(lease));
+                }
                 ExclusivePublish::AlreadyExists => {
+                    if let Some(handled) = read_handled_record(&self.paths, decision_id)? {
+                        return Ok(ClaimAcquisition::AlreadyHandled(handled));
+                    }
                     if let Some(existing) = self.read_lease(decision_id)? {
                         let is_expired = existing.is_expired_at(&now);
                         return Ok(ClaimAcquisition::AlreadyClaimed {
                             existing,
                             is_expired,
                         });
-                    }
-                    if let Some(handled) = read_handled_record(&self.paths, decision_id)? {
-                        return Ok(ClaimAcquisition::AlreadyHandled(handled));
                     }
                 }
             }

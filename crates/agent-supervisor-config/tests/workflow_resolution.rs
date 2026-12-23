@@ -569,3 +569,53 @@ fn global_self_update_is_optional_validates_checkout_and_records_provenance()
 
     Ok(())
 }
+
+#[test]
+fn provider_pools_resolve_with_provenance_and_remain_opt_in() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    harness.write(BASE)?;
+    let default_config = harness.load()?;
+    assert!(default_config.provider_pools().is_empty());
+
+    harness.write(&format!(
+        r#"{BASE}
+[provider_pools.local]
+active_agents = 1
+failure_threshold = 3
+cooldown_secs = 300
+quota = "none"
+
+[provider_pools.codex]
+active_agents = 2
+"#
+    ))?;
+    let config = harness.load()?;
+    let local = config
+        .provider_pools()
+        .get("local")
+        .ok_or("missing local pool")?;
+    assert_eq!(local.active_agents, Some(1));
+    assert_eq!(local.failure_threshold, Some(3));
+    assert_eq!(local.cooldown_secs, Some(300));
+    assert_eq!(
+        local.quota,
+        agent_supervisor_config::ProviderPoolQuota::None
+    );
+
+    let resolved =
+        config.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/api", None)?;
+    assert_eq!(resolved.resolved.provider_pools.len(), 2);
+    let cap = resolved
+        .fields
+        .get("provider_pools.local.active_agents")
+        .ok_or("expected provider_pools.local.active_agents provenance")?;
+    assert_eq!(cap.winner, "global.provider_pool");
+    assert_eq!(cap.value.as_u64(), Some(1));
+    let cooldown = resolved
+        .fields
+        .get("provider_pools.local.cooldown_secs")
+        .ok_or("expected provider_pools.local.cooldown_secs provenance")?;
+    assert_eq!(cooldown.winner, "global.provider_pool");
+    assert_eq!(cooldown.value.as_u64(), Some(300));
+    Ok(())
+}

@@ -44,16 +44,22 @@ pub(super) fn resolve(
         )
         .map_err(|failure| error(failure.to_string()))?;
     let (name, id, step) = select(&resolution.resolved, config, batch, candidate, state)?;
-    let profile = resolution
-        .profile_selection(&name, &id)
-        .and_then(|selection| {
-            crate::run::planning::resolve_profile_route(&batch.route, selection).profile
-        });
-    if profile.as_ref() != planned {
-        return Err(error(
-            "workflow profile changed after planning; review required",
-        ));
-    }
+    let profile = match (resolution.profile_selection(&name, &id), planned) {
+        (None, None) => None,
+        (Some(StepProfileSelection::Single(resolved)), Some(chosen)) if resolved == *chosen => {
+            Some(resolved)
+        }
+        (Some(StepProfileSelection::Ordered(list)), Some(chosen))
+            if list.iter().any(|entry| entry == chosen) =>
+        {
+            Some(chosen.clone())
+        }
+        _ => {
+            return Err(error(
+                "workflow profile changed after planning; review required",
+            ));
+        }
+    };
     if resolution
         .resolved
         .review

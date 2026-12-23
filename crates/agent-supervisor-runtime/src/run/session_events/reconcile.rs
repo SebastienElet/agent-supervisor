@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 use agent_supervisor_domain::{
     AdapterResult, AgentStatus, HerdrId, SessionEventKind, SessionEventRecord, Timestamp,
@@ -10,7 +10,10 @@ use agent_supervisor_store::{
     store::MachineState,
 };
 
-use super::SessionEventsPassReport;
+use crate::plan::PlanPolicy;
+
+use super::{RunError, SessionEventsPassReport};
+use crate::run::provider_circuits;
 
 struct SessionMatch<'a> {
     agent: Option<&'a AgentSnapshot>,
@@ -24,64 +27,21 @@ pub(super) fn reconcile_record(
     herdr: &HerdrSnapshot,
     record: &SessionEventRecord,
     now: &Timestamp,
+    policy: &PlanPolicy,
+    pre_prune_pools: &BTreeMap<String, (String, String)>,
     report: &mut SessionEventsPassReport,
-) {
-    if state
-        .planning()
-        .session_events
-        .seen_ids
-        .contains_key(record.event_id())
-    {
-        report.duplicate = report.duplicate.saturating_add(1);
-        state.planning_mut().session_events.counters.duplicate = state
-            .planning()
-            .session_events
-            .counters
-            .duplicate
-            .saturating_add(1);
-        return;
+) -> Result<(), RunError> {
+    if reject_duplicate_or_watermark(state, record, report) {
+        return Ok(());
     }
-
-    if state
-        .planning()
-        .session_events
-        .retention_watermark
-        .as_ref()
-        .is_some_and(|watermark| record.timestamp() <= watermark)
-    {
-        record_late(state, record, report);
-        return;
+    let active_attempt = resolve_session_match(state, herdr, record).active_attempt;
+    if reject_stale_or_late(state, record, active_attempt, report) {
+        return Ok(());
     }
-
     let matched = resolve_session_match(state, herdr, record);
-    if matched
-        .active_attempt
-        .is_some_and(|current| record.attempt() < current)
-    {
-        report.stale_attempt = report.stale_attempt.saturating_add(1);
-        let events = &mut state.planning_mut().session_events;
-        events.counters.stale_attempt = events.counters.stale_attempt.saturating_add(1);
-        events
-            .seen_ids
-            .insert(record.event_id().clone(), record.timestamp().clone());
-        return;
-    }
-
-    let is_out_of_order_late = state
-        .planning()
-        .session_events
-        .sessions
-        .get(record.session())
-        .is_some_and(|obs| {
-            obs.current_attempt == record.attempt() && record.timestamp() < &obs.last_event_at
-        });
-    if is_out_of_order_late {
-        record_late(state, record, report);
-        return;
-    }
 
     let herdr_status = matched.agent.map(AgentSnapshot::status);
-    let work_id = matched.execution.map(|(work, _)| work.to_owned());
+    let (work_id, provider_pool) = resolve_work_and_pool(state, record, &matched, pre_prune_pools);
     let expects_pr = matched
         .execution
         .is_some_and(|(_, execution)| execution.expects_pr);
@@ -95,7 +55,6 @@ pub(super) fn reconcile_record(
         expects_pr,
         authoritative_pr_present,
     );
-
     let stored = StoredSessionEvent {
         event_id: record.event_id().clone(),
         source: record.source(),
@@ -109,18 +68,17 @@ pub(super) fn reconcile_record(
         reconciliation,
         herdr_status,
     };
-
     update_session_observation(
         state,
         record,
         matched.terminal_id,
         work_id,
+        provider_pool.clone(),
         now,
         herdr_status,
         reconciliation,
         authoritative_pr_present,
     );
-
     let events = &mut state.planning_mut().session_events;
     events
         .seen_ids
@@ -129,6 +87,121 @@ pub(super) fn reconcile_record(
     events.counters.accepted = events.counters.accepted.saturating_add(1);
     report.ingested = report.ingested.saturating_add(1);
     report.reconciled.push(stored);
+    provider_circuits::record_accepted_session_event(
+        state,
+        policy,
+        now,
+        provider_pool.as_deref(),
+        record,
+    )
+}
+
+fn reject_duplicate_or_watermark(
+    state: &mut MachineState,
+    record: &SessionEventRecord,
+    report: &mut SessionEventsPassReport,
+) -> bool {
+    if state
+        .planning()
+        .session_events
+        .seen_ids
+        .contains_key(record.event_id())
+    {
+        report.duplicate = report.duplicate.saturating_add(1);
+        state.planning_mut().session_events.counters.duplicate = state
+            .planning()
+            .session_events
+            .counters
+            .duplicate
+            .saturating_add(1);
+        return true;
+    }
+    if state
+        .planning()
+        .session_events
+        .retention_watermark
+        .as_ref()
+        .is_some_and(|watermark| record.timestamp() <= watermark)
+    {
+        record_late(state, record, report);
+        return true;
+    }
+    false
+}
+
+fn reject_stale_or_late(
+    state: &mut MachineState,
+    record: &SessionEventRecord,
+    active_attempt: Option<NonZeroU32>,
+    report: &mut SessionEventsPassReport,
+) -> bool {
+    if active_attempt.is_some_and(|current| record.attempt() < current) {
+        report.stale_attempt = report.stale_attempt.saturating_add(1);
+        let events = &mut state.planning_mut().session_events;
+        events.counters.stale_attempt = events.counters.stale_attempt.saturating_add(1);
+        events
+            .seen_ids
+            .insert(record.event_id().clone(), record.timestamp().clone());
+        return true;
+    }
+    let is_out_of_order_late = state
+        .planning()
+        .session_events
+        .sessions
+        .get(record.session())
+        .is_some_and(|obs| {
+            obs.current_attempt == record.attempt() && record.timestamp() < &obs.last_event_at
+        });
+    if is_out_of_order_late {
+        record_late(state, record, report);
+        return true;
+    }
+    false
+}
+
+fn resolve_work_and_pool(
+    state: &MachineState,
+    record: &SessionEventRecord,
+    matched: &SessionMatch<'_>,
+    pre_prune_pools: &BTreeMap<String, (String, String)>,
+) -> (Option<String>, Option<String>) {
+    let pre_prune = matched
+        .terminal_id
+        .as_ref()
+        .and_then(|tid| pre_prune_pools.get(tid.as_str()));
+    let existing_obs = state
+        .planning()
+        .session_events
+        .sessions
+        .get(record.session());
+    let work_id = matched
+        .execution
+        .map(|(work, _)| work.to_owned())
+        .or_else(|| pre_prune.map(|(work, _)| work.clone()))
+        .or_else(|| {
+            matched
+                .agent
+                .and_then(AgentSnapshot::issue_key)
+                .map(ToString::to_string)
+        })
+        .or_else(|| existing_obs.and_then(|obs| obs.work_id.clone()));
+    let provider_pool = matched
+        .execution
+        .and_then(|(_, exec)| {
+            provider_circuits::execution_pool(exec, matched.agent.and_then(AgentSnapshot::agent))
+        })
+        .or_else(|| pre_prune.map(|(_, pool)| pool.clone()))
+        .or_else(|| existing_obs.and_then(|obs| obs.provider_pool.clone()))
+        .or_else(|| {
+            matched.agent.and_then(|agent| {
+                provider_circuits::infer_pool_from_agent_kind(
+                    agent
+                        .agent()
+                        .map(agent_supervisor_domain::NonEmptyText::as_str),
+                )
+            })
+        });
+    (work_id, provider_pool)
 }
 
 pub(super) fn refresh_existing_sessions(state: &mut MachineState, herdr: &HerdrSnapshot) {
@@ -234,6 +307,7 @@ fn update_session_observation(
     record: &SessionEventRecord,
     terminal_id: Option<HerdrId>,
     work_id: Option<String>,
+    provider_pool: Option<String>,
     now: &Timestamp,
     herdr_status: Option<AgentStatus>,
     reconciliation: ReconciliationStatus,
@@ -247,6 +321,9 @@ fn update_session_observation(
             }
             if work_id.is_some() {
                 obs.work_id = work_id;
+            }
+            if provider_pool.is_some() {
+                obs.provider_pool = provider_pool;
             }
             obs.last_event_id = record.event_id().clone();
             obs.last_kind = record.kind();
@@ -264,6 +341,7 @@ fn update_session_observation(
                 source: record.source(),
                 terminal_id,
                 work_id,
+                provider_pool,
                 current_attempt: record.attempt(),
                 last_event_id: record.event_id().clone(),
                 last_kind: record.kind(),

@@ -11,6 +11,7 @@ use crate::run::RunError;
 pub use model::{Plan, PlanPolicy};
 
 pub type PlanSnapshot = agent_supervisor_planning::PlanSnapshot<ResolvedProfile>;
+pub type ProfileOption = agent_supervisor_planning::ProfileOption<ResolvedProfile>;
 pub type ProfileRoute = agent_supervisor_planning::ProfileRoute<ResolvedProfile>;
 pub type PlannedItem = agent_supervisor_planning::PlannedItem<ResolvedProfile>;
 
@@ -30,6 +31,7 @@ fn project_plan_state(state: &PlanState) -> agent_supervisor_planning::PlanState
     agent_supervisor_planning::PlanState {
         cooldowns: &state.cooldowns,
         retry_after: &state.retry_after,
+        provider_circuits: &state.provider_circuits,
         paused_repositories: &state.paused_repositories,
         handled_events: &state.handled_events,
         ignored_work: &state.ignored_work,
@@ -56,12 +58,20 @@ pub fn plan(
     let mut recorded_snapshot = snapshot.clone();
     recorded_snapshot.candidates.sort_by(|a, b| a.id.cmp(&b.id));
     recorded_snapshot.workload.sort_by(|a, b| {
-        (&a.work_id, &a.repository, a.active_slots, a.manual_slots).cmp(&(
-            &b.work_id,
-            &b.repository,
-            b.active_slots,
-            b.manual_slots,
-        ))
+        (
+            &a.work_id,
+            &a.repository,
+            a.active_slots,
+            a.manual_slots,
+            &a.provider_pool,
+        )
+            .cmp(&(
+                &b.work_id,
+                &b.repository,
+                b.active_slots,
+                b.manual_slots,
+                &b.provider_pool,
+            ))
     });
     Ok(Plan {
         items: computed.items,

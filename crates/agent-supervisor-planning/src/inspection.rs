@@ -1,14 +1,31 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{PlanPolicy, PlanSnapshot, PlannedItem, Reason, capacity::Capacity};
-use agent_supervisor_domain::RepositoryId;
+use super::{PlanPolicy, PlanSnapshot, PlanState, PlannedItem, Reason, capacity::Capacity};
+use agent_supervisor_domain::{CircuitStatus, RepositoryId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Counter {
     pub used: usize,
     pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderPoolStatus {
+    pub used: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    pub circuit: CircuitStatus,
+    #[serde(default)]
+    pub probe_ready: bool,
+    pub consecutive_failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_work_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -19,11 +36,15 @@ pub struct CapacityCounters {
     pub open: Counter,
     pub wakeups: Counter,
     pub repositories: BTreeMap<RepositoryId, Counter>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_pools: BTreeMap<String, ProviderPoolStatus>,
 }
 
 pub fn counters(
     capacity: &Capacity,
     policy: &PlanPolicy,
+    state: &PlanState,
+    now: &Timestamp,
     gate: &crate::wakeup::WakeupGate,
 ) -> CapacityCounters {
     let (wakeups, hourly_cap) = match gate {
@@ -36,6 +57,56 @@ pub fn counters(
             (deferral.wakeups_in_last_hour, deferral.hourly_cap)
         }
     };
+    let pool_names: BTreeSet<&String> = policy
+        .provider_pools
+        .keys()
+        .chain(
+            state
+                .provider_circuits
+                .iter()
+                .filter(|(_, circuit)| !circuit.is_clean())
+                .map(|(name, _)| name),
+        )
+        .collect();
+    let provider_pools = pool_names
+        .into_iter()
+        .map(|pool| {
+            let circuit = state.provider_circuits.get(pool);
+            let status = circuit.map_or(CircuitStatus::Closed, |entry| entry.status);
+            let probe_ready = circuit.is_some_and(|entry| entry.is_probe_ready(now));
+            let next_retry_at = circuit
+                .filter(|entry| entry.is_in_cooldown(now))
+                .and_then(|entry| entry.cooldown_until.clone());
+            let reason = circuit.and_then(|entry| {
+                if entry.status == CircuitStatus::Closed {
+                    None
+                } else {
+                    Some(
+                        entry
+                            .last_failure_class
+                            .map_or("provider_outage", |class| class.as_str())
+                            .to_owned(),
+                    )
+                }
+            });
+            (
+                pool.clone(),
+                ProviderPoolStatus {
+                    used: capacity.per_pool.get(pool).copied().unwrap_or_default(),
+                    limit: policy
+                        .provider_pools
+                        .get(pool)
+                        .and_then(|entry| entry.active_agents),
+                    circuit: status,
+                    probe_ready,
+                    consecutive_failures: circuit.map_or(0, |entry| entry.consecutive_failures),
+                    reason,
+                    next_retry_at,
+                    probe_work_id: circuit.and_then(|entry| entry.probe_work_id.clone()),
+                },
+            )
+        })
+        .collect();
     CapacityCounters {
         active: Counter {
             used: capacity.active,
@@ -64,6 +135,7 @@ pub fn counters(
                 )
             })
             .collect(),
+        provider_pools,
     }
 }
 
@@ -71,22 +143,22 @@ pub fn explanation<P>(
     item: &PlannedItem<P>,
     snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy,
+    state: &PlanState,
     capacity: &Capacity,
+    selected_name: Option<&str>,
+    is_recovery_probe: bool,
 ) -> String {
-    let base = base_explanation(item, snapshot, policy, capacity);
+    let base = base_explanation(item, snapshot, policy, state, capacity, is_recovery_probe);
     if item.excluded() && item.reason != Reason::Handled {
         return base;
     }
-    let Some(route) = snapshot.profile_routes.get(&item.candidate.id) else {
-        return base;
-    };
-    let skipped = route
-        .skipped
+    let skipped = item
+        .skipped_profiles
         .iter()
         .map(|entry| format!("{}: {}", entry.name, entry.reason.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
-    match (&route.selected_name, skipped.is_empty()) {
+    match (selected_name, skipped.is_empty()) {
         (Some(selected), true) => format!("{base} (agent {selected})"),
         (Some(selected), false) => format!("{base} (agent {selected}; skipped {skipped})"),
         (None, false) => format!("{base} (no agent available; skipped {skipped})"),
@@ -98,10 +170,18 @@ fn base_explanation<P>(
     item: &PlannedItem<P>,
     snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy,
+    state: &PlanState,
     capacity: &Capacity,
+    is_recovery_probe: bool,
 ) -> String {
     match item.reason {
-        Reason::Selected => "READY".to_owned(),
+        Reason::Selected => {
+            if is_recovery_probe && let Some(pool) = item.provider_pool.as_deref() {
+                format!("READY (recovery probe for pool {pool})")
+            } else {
+                "READY".to_owned()
+            }
+        }
         Reason::UnresolvedWorkflowStep => snapshot
             .unresolved_workflow_events
             .get(&item.candidate.id)
@@ -134,6 +214,21 @@ fn base_explanation<P>(
                 )
             },
         ),
+        Reason::ProviderCapacity => item.provider_pool.as_deref().map_or_else(
+            || "WAIT provider pool busy".to_owned(),
+            |pool| {
+                let used = capacity.per_pool.get(pool).copied().unwrap_or_default();
+                policy
+                    .provider_pools
+                    .get(pool)
+                    .and_then(|entry| entry.active_agents)
+                    .map_or_else(
+                        || format!("WAIT provider pool {pool} busy"),
+                        |limit| format!("WAIT provider pool {pool} busy ({used}/{limit})"),
+                    )
+            },
+        ),
+        Reason::ProviderOutage => provider_outage_explanation(item, state, capacity),
         Reason::Blocked => "BLOCKED".to_owned(),
         Reason::NeedsTriage => "NEEDS_TRIAGE".to_owned(),
         Reason::WaitingForCi => "REVIEW · WAIT CI".to_owned(),
@@ -167,6 +262,33 @@ fn base_explanation<P>(
             reason.as_str()
         ),
     }
+}
+
+fn provider_outage_explanation<P>(
+    item: &PlannedItem<P>,
+    state: &PlanState,
+    capacity: &Capacity,
+) -> String {
+    let Some(pool) = item.provider_pool.as_deref() else {
+        return "WAIT PROVIDER_OUTAGE".to_owned();
+    };
+    let circuit = state.provider_circuits.get(pool);
+    if let Some(next_retry) = &item.next_retry_at {
+        let cause = circuit
+            .and_then(|entry| entry.last_failure_class)
+            .map_or("provider_outage", |class| class.as_str());
+        return format!("WAIT PROVIDER_OUTAGE (pool {pool}: {cause}; next retry {next_retry})");
+    }
+    if let Some(work) = circuit
+        .filter(|entry| entry.status == CircuitStatus::HalfOpen)
+        .and_then(|entry| entry.probe_work_id.as_deref())
+    {
+        return format!("WAIT PROVIDER_OUTAGE (pool {pool}: recovery probe in flight for {work})");
+    }
+    if capacity.probe_selected.contains(pool) {
+        return format!("WAIT PROVIDER_OUTAGE (pool {pool}: recovery probe already selected)");
+    }
+    format!("WAIT PROVIDER_OUTAGE (pool {pool})")
 }
 
 impl<P> PlannedItem<P> {

@@ -114,12 +114,14 @@ fn mixed_workloads(repo: Option<&RepositoryId>) -> Vec<agent_supervisor_planning
             repository: (index == 0).then(|| repo.cloned()).flatten(),
             active_slots: usize::from(index < 2),
             manual_slots: 0,
+            provider_pool: None,
         })
         .chain((0..4).map(|index| agent_supervisor_planning::Workload {
             work_id: format!("manual-{index}"),
             repository: None,
             active_slots: 0,
             manual_slots: 1,
+            provider_pool: None,
         }))
         .collect()
 }
