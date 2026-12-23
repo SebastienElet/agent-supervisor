@@ -478,10 +478,10 @@ profiles = ["cursor", "codex"]
 }
 
 #[test]
-fn pr_fix_cli_help_lists_supported_forges_and_rejects_unknown_forge() -> Result<(), Box<dyn Error>>
-{
+fn pr_review_cli_help_lists_supported_forges_and_rejects_unknown_forge()
+-> Result<(), Box<dyn Error>> {
     let help = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["pr-fix", "--help"])
+        .args(["pr-review", "--help"])
         .output()?;
     assert!(help.status.success());
     let stdout = String::from_utf8(help.stdout)?;
@@ -490,7 +490,7 @@ fn pr_fix_cli_help_lists_supported_forges_and_rejects_unknown_forge() -> Result<
 
     let rejected = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args([
-            "pr-fix",
+            "pr-review",
             "--config-dir",
             "/tmp",
             "--context",

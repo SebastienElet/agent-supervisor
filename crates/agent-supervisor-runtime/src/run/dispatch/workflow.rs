@@ -54,9 +54,14 @@ pub(super) fn resolve(
             "workflow profile changed after planning; review required",
         ));
     }
-    if name == "pr-fix" {
+    if resolution
+        .resolved
+        .pr_review
+        .as_ref()
+        .is_some_and(|settings| settings.workflow == name)
+    {
         return Err(error(
-            "pr-fix is owned by the engine; use the pr-fix command",
+            "configured pr-review workflow is owned by the engine; use the pr-review command",
         ));
     }
     if step.action != Some(Action::Agent) {

@@ -37,8 +37,8 @@ enum SupervisorCommand {
     Top(TopArgs),
     #[command(about = "Validate trusted TOML workflows, prompts and repository rules")]
     Validate(agent_supervisor::config::ValidateArgs),
-    #[command(about = "Run an opted-in review/fix workflow with revision-bound forge gates")]
-    PrFix(agent_supervisor::forge::PrFixArgs),
+    #[command(about = "Run an opted-in PR review workflow with revision-bound forge gates")]
+    PrReview(agent_supervisor::forge::PrReviewArgs),
     #[command(about = "Diagnose blocked incidents and publish sanitized harness evidence")]
     Incidents(agent_supervisor::incidents::IncidentArgs),
     #[command(about = "Ingest optional native coding-agent session events")]
@@ -56,7 +56,7 @@ fn main() -> ExitCode {
         SupervisorCommand::Status(args) => run_status(&args),
         SupervisorCommand::Top(args) => run_top(&args),
         SupervisorCommand::Validate(args) => agent_supervisor::config::run_validate(&args),
-        SupervisorCommand::PrFix(args) => agent_supervisor::forge::run_cli(&args),
+        SupervisorCommand::PrReview(args) => agent_supervisor::forge::run_cli(&args),
         SupervisorCommand::Incidents(args) => agent_supervisor::incidents::run_cli(&args),
         SupervisorCommand::Events(args) => agent_supervisor::events::run_cli(&args),
     }

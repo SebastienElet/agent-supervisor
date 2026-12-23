@@ -5,7 +5,7 @@ pub mod incidents;
 pub mod inspection;
 pub mod observations;
 pub mod plan;
-pub mod pr_fix;
+pub mod pr_review;
 pub mod projection;
 pub mod route;
 pub mod run;

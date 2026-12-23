@@ -15,7 +15,7 @@ mod workflow;
 use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use model::{
-    Action, BudgetConfig, CapOverrides, Permission, PrFix, ResolvedWorkflowConfig,
+    Action, BudgetConfig, CapOverrides, Permission, PrReview, ResolvedWorkflowConfig,
     SelfUpdateConfig, Step, Workflow, WorkflowForge,
 };
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};

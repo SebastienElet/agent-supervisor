@@ -47,7 +47,7 @@ impl WorkflowConfig {
             caps: self.document.global.caps,
             workflows: self.document.workflows.clone(),
             permissions: Vec::new(),
-            pr_fix: None,
+            pr_review: None,
         };
         let mut fields = super::provenance::initial(
             &resolved,
@@ -140,8 +140,8 @@ pub fn apply(
     if let Some(permissions) = &settings.permissions {
         resolved.permissions.clone_from(permissions);
     }
-    if let Some(pr_fix) = &settings.pr_fix {
-        resolved.pr_fix = Some(pr_fix.clone());
+    if let Some(pr_review) = &settings.pr_review {
+        resolved.pr_review = Some(pr_review.clone());
     }
     for (workflow_name, steps) in &settings.steps {
         let workflow = resolved

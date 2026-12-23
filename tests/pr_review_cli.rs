@@ -33,7 +33,7 @@ impl Harness {
     fn new(needs_fix: bool) -> Result<Self, Box<dyn Error>> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "pr-fix-cli-{}-{}",
+            "pr-review-cli-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -86,25 +86,25 @@ impl Harness {
         )?;
         fs::write(
             self.root.join("trusted/fix.md"),
-            "Fix {{pr.head}} in {{repo}} using {{steps.pr-fix.review.result}}.",
+            "Fix {{pr.head}} in {{repo}} using {{steps.review-loop.review.result}}.",
         )?;
         fs::write(
             self.root.join("trusted/workflows.toml"),
             format!(
                 r#"
 version = 1
-[workflows.pr-fix.steps.review]
+[workflows.review-loop.steps.review]
 on = ["review_requested"]
 action = "agent"
 priority = 100
 prompt = "review.md"
 variables = ["repo","pr.head","pr.description"]
-[workflows.pr-fix.steps.fix]
+[workflows.review-loop.steps.fix]
 on = ["changes_requested"]
 action = "agent"
 priority = 90
 prompt = "fix.md"
-variables = ["repo","pr.head","steps.pr-fix.review.result"]
+variables = ["repo","pr.head","steps.review-loop.review.result"]
 [[rules]]
 context = "work"
 forge = "github"
@@ -112,8 +112,9 @@ repo = "acme-corp/service"
 bot = "1001"
 [rules.config]
 permissions = ["publish","approve","merge"]
-workflows = ["pr-fix"]
-[rules.config.pr_fix]
+workflows = ["review-loop"]
+[rules.config.pr_review]
+workflow = "review-loop"
 reviewer = "2001"
 checkout = "{}/checkout"
 agent_home = "{}/agent"
@@ -201,7 +202,7 @@ esac
             std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH")?),
         ))?;
         Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-            .args(["pr-fix", "--config-dir"])
+            .args(["pr-review", "--config-dir"])
             .arg(self.root.join("trusted"))
             .args([
                 "--context",

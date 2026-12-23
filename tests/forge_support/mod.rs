@@ -33,7 +33,7 @@ impl Harness {
         )?;
         fs::write(
             root.join("fix.md"),
-            "Fix {{pr.head}} in {{repo}}: {{steps.pr-fix.review.result}}",
+            "Fix {{pr.head}} in {{repo}}: {{steps.review-loop.review.result}}",
         )?;
         Ok(Self(root))
     }
@@ -51,7 +51,7 @@ impl Harness {
             .collect::<Vec<_>>()
             .join(",");
         let opt_in = if opt_in {
-            "[rules.config.pr_fix]\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
+            "[rules.config.pr_review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
         } else {
             ""
         };
@@ -60,18 +60,18 @@ impl Harness {
             format!(
                 r#"
 version = 1
-[workflows.pr-fix.steps.review]
+[workflows.review-loop.steps.review]
 on = ["review_requested"]
 priority = 100
 action = "agent"
 prompt = "review.md"
 variables = ["repo", "pr.head", "pr.description"]
-[workflows.pr-fix.steps.fix]
+[workflows.review-loop.steps.fix]
 on = ["changes_requested"]
 priority = 90
 action = "agent"
 prompt = "fix.md"
-variables = ["repo", "pr.head", "steps.pr-fix.review.result"]
+variables = ["repo", "pr.head", "steps.review-loop.review.result"]
 [[rules]]
 context = "{context}"
 forge = "github"
@@ -79,7 +79,7 @@ repo = "{selector}"
 bot = "{bot}"
 [rules.config]
 permissions = [{grants}]
-workflows = ["pr-fix"]
+workflows = ["review-loop"]
 {opt_in}
 "#
             ),

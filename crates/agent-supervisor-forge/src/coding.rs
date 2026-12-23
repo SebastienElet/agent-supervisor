@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, process::Command, time::Duration};
 
-use agent_supervisor_config::{Action, PrFix, PromptRequest, WorkflowConfig, WorkflowForge};
+use agent_supervisor_config::{Action, PrReview, PromptRequest, WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::CommitSha;
 use agent_supervisor_process::command::execute_command;
 use serde::Deserialize;
@@ -20,7 +20,7 @@ struct Report {
     caveats: String,
 }
 
-fn command(settings: &PrFix, program: &str) -> Command {
+fn command(settings: &PrReview, program: &str) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -43,13 +43,13 @@ impl CodexAgent {
         Ok(output.stdout)
     }
 
-    fn git(&self, settings: &PrFix, args: &[&str]) -> Result<String> {
+    fn git(&self, settings: &PrReview, args: &[&str]) -> Result<String> {
         let mut process = command(settings, "git");
         process.args(args);
         self.run(process).map(|s| s.trim().to_owned())
     }
 
-    fn validate_checkout(&self, settings: &PrFix, target: &Target) -> Result<()> {
+    fn validate_checkout(&self, settings: &PrReview, target: &Target) -> Result<()> {
         let checkout = settings
             .checkout
             .canonicalize()
@@ -87,7 +87,7 @@ impl CodexAgent {
 
     fn prepare_checkout(
         &self,
-        settings: &PrFix,
+        settings: &PrReview,
         target: &Target,
         snapshot: &Snapshot,
     ) -> Result<()> {
@@ -120,7 +120,7 @@ impl CodexAgent {
         Ok(())
     }
 
-    fn review(&self, settings: &PrFix, prompt: &str, fix: bool) -> Result<Report> {
+    fn review(&self, settings: &PrReview, prompt: &str, fix: bool) -> Result<Report> {
         let mut process = command(settings, "codex");
         process.args([
             "exec",
@@ -175,8 +175,8 @@ impl CodingAgent for CodexAgent {
                 Some(&target.bot),
             )
             .map_err(|e| e.to_string())?
-            .pr_fix
-            .ok_or("Repository has not opted into pr-fix")?;
+            .pr_review
+            .ok_or("Repository has not opted into pr-review")?;
         self.prepare_checkout(&settings, target, snapshot)?;
         let verify = || -> Result<()> {
             if self.git(&settings, &["rev-parse", "HEAD"])? != snapshot.head.as_str()
@@ -189,7 +189,7 @@ impl CodingAgent for CodexAgent {
         verify()?;
         let report = self.review(
             &settings,
-            &render(config, target, snapshot, "review", None)?,
+            &render(config, target, snapshot, &settings.workflow, "review", None)?,
             false,
         )?;
         verify()?;
@@ -201,6 +201,7 @@ impl CodingAgent for CodexAgent {
                     config,
                     target,
                     snapshot,
+                    &settings.workflow,
                     "fix",
                     Some(&format!("{}\n{}", report.changes, report.caveats)),
                 )?,
@@ -262,6 +263,7 @@ fn render(
     config: &WorkflowConfig,
     target: &Target,
     snapshot: &Snapshot,
+    workflow: &str,
     step: &str,
     previous: Option<&str>,
 ) -> Result<String> {
@@ -275,9 +277,9 @@ fn render(
         .map_err(|e| e.to_string())?;
     let definition = resolved
         .workflows
-        .get("pr-fix")
+        .get(workflow)
         .and_then(|w| w.steps.get(step))
-        .ok_or_else(|| format!("Missing pr-fix {step} step"))?;
+        .ok_or_else(|| format!("Missing workflow {workflow} {step} step"))?;
     if definition.action != Some(Action::Agent)
         || definition
             .when
@@ -285,7 +287,7 @@ fn render(
             .flatten()
             .any(|condition| condition != "open" || !snapshot.open)
     {
-        return Err("pr-fix requires an eligible agent step".into());
+        return Err("pr-review requires an eligible agent step".into());
     }
     let mut values = BTreeMap::from([
         ("pr.id".into(), target.number.to_string()),
@@ -294,7 +296,7 @@ fn render(
         ("pr.description".into(), snapshot.description.clone()),
     ]);
     if let Some(previous) = previous {
-        values.insert("steps.pr-fix.review.result".into(), previous.into());
+        values.insert(format!("steps.{workflow}.review.result"), previous.into());
     }
     values.retain(|key, _| {
         definition
@@ -309,7 +311,7 @@ fn render(
                 forge: target.forge,
                 repository: &target.repository,
                 bot: Some(&target.bot),
-                workflow: "pr-fix",
+                workflow,
                 step,
             },
             &values,

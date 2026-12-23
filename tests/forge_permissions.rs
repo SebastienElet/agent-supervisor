@@ -1,6 +1,6 @@
 mod forge_support;
 use agent_supervisor_config::Permission;
-use agent_supervisor_runtime::pr_fix::{Outcome, Progress, advance};
+use agent_supervisor_runtime::pr_review::{Outcome, Progress, advance};
 use forge_support::{AgentStub, ForgeStub, Harness, NEXT, SHA, TestResult, target};
 
 #[test]
@@ -45,6 +45,14 @@ fn generic_grants_and_opt_ins_are_rejected() -> TestResult {
         );
         assert!(harness.config("work", selector, "1001", &[], true).is_err());
     }
+    let path = harness.0.join("workflows.toml");
+    harness.config("work", "acme-corp/service", "1001", &["publish"], true)?;
+    let unknown = std::fs::read_to_string(&path)?.replace(
+        "workflow = \"review-loop\"",
+        "workflow = \"missing-workflow\"",
+    );
+    std::fs::write(&path, unknown)?;
+    assert!(agent_supervisor_config::WorkflowConfig::load(&harness.0).is_err());
     Ok(())
 }
 
@@ -406,9 +414,9 @@ fn historical_machine_state_defaults_to_no_forge_progress() -> TestResult {
         .get_mut("planning")
         .and_then(serde_json::Value::as_object_mut)
         .ok_or("planning")?
-        .remove("pr_fixes");
+        .remove("pr_reviews");
     let decoded: MachineState = serde_json::from_value(historical)?;
-    assert!(decoded.planning().pr_fixes.is_empty());
+    assert!(decoded.planning().pr_reviews.is_empty());
     Ok(())
 }
 

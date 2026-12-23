@@ -28,7 +28,7 @@ pub struct PlanState {
         skip_serializing_if = "crate::session_events::SessionEventState::is_empty"
     )]
     pub session_events: crate::session_events::SessionEventState,
-    pub pr_fixes: BTreeMap<String, Progress>,
+    pub pr_reviews: BTreeMap<String, Progress>,
     pub executions: BTreeMap<String, Execution>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub profiled_work: BTreeSet<String>,
@@ -52,7 +52,7 @@ impl PlanState {
         Self {
             incidents: crate::incidents::IncidentState::empty(),
             session_events: crate::session_events::SessionEventState::empty(),
-            pr_fixes: BTreeMap::new(),
+            pr_reviews: BTreeMap::new(),
             executions: BTreeMap::new(),
             profiled_work: BTreeSet::new(),
             ci_attempts: BTreeMap::new(),

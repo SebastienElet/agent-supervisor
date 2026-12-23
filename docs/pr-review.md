@@ -1,19 +1,20 @@
-# Scoped forge actions and pr-fix
+# Scoped forge actions and pr-review
 
-`agent-supervisor pr-fix` polls one pull request and advances its review workflow.
+`agent-supervisor pr-review` polls one pull request and advances the review workflow
+configured in `[rules.config.pr_review]`.
 It starts only when the configured user's stable account ID has a review request
 on that PR. Invoke it again to resume waiting work, for example from the same
 local scheduler that invokes `run`. It uses the supervisor's existing state root
 and exclusive run lock. It does not launch a web UI or require an agent ledger.
 
-Configure the workflow and Markdown prompts in the trusted directory outside
-analyzed worktrees. Only an exact repository/bot rule can opt in. Selecting
-`pr-fix` through `*` or `acme-corp/*` alone never enables execution.
+Configure the workflow (under any chosen name, such as `review-loop`) and Markdown prompts
+in the trusted directory outside analyzed worktrees. Only an exact repository/bot rule can
+opt in. Selecting the workflow through `*` or `acme-corp/*` alone never enables execution.
 
 ```toml
 version = 1
 
-[workflows.pr-fix.steps.review]
+[workflows.review-loop.steps.review]
 on = ["review_requested"]
 priority = 100
 action = "agent"
@@ -21,13 +22,13 @@ prompt = "prompts/review.md"
 variables = ["repo", "pr.head", "pr.description"]
 required_variables = ["pr.head"]
 
-[workflows.pr-fix.steps.fix]
+[workflows.review-loop.steps.fix]
 on = ["changes_requested"]
 priority = 90
 action = "agent"
 prompt = "prompts/fix.md"
-variables = ["repo", "pr.head", "steps.pr-fix.review.result"]
-required_variables = ["pr.head", "steps.pr-fix.review.result"]
+variables = ["repo", "pr.head", "steps.review-loop.review.result"]
+required_variables = ["pr.head", "steps.review-loop.review.result"]
 
 [[rules]]
 context = "work"
@@ -35,9 +36,10 @@ forge = "github"
 repo = "acme-corp/service"
 bot = "1001"
 [rules.config]
-workflows = ["pr-fix"]
+workflows = ["review-loop"]
 permissions = ["publish", "approve", "merge"]
-[rules.config.pr_fix]
+[rules.config.pr_review]
+workflow = "review-loop"
 reviewer = "2001"
 checkout = "/opt/work-bot/checkouts/service"
 agent_home = "/opt/work-bot/coding-home"
@@ -53,7 +55,7 @@ existing `bkt` context matching `context`.
 
 ```sh
 agent-supervisor validate --config-dir /opt/work-bot/supervisor-config
-agent-supervisor pr-fix --config-dir /opt/work-bot/supervisor-config \
+agent-supervisor pr-review --config-dir /opt/work-bot/supervisor-config \
   --context work --forge github --repo acme-corp/service --bot 1001 --pr 7
 ```
 
@@ -107,11 +109,11 @@ skip confirmed actions. An interrupted, timed-out, rejected or unconfirmed write
 retains its intent and returns `human`; it is never blindly retried. Reconcile
 the exact repository, PR, action and commit with the forge before clearing an
 intent in machine state while the supervisor is stopped. Old machine states
-without `pr_fixes` load with an empty map. Work waiting for CI or a human retains
+without `pr_reviews` load with an empty map. Work waiting for CI or a human retains
 no coding process or compute reservation.
 
 The JSON result is `disabled`, `waiting_for_request`, `waiting_for_ci`,
 `reverify`, `human` with a reason, or `done`. Successful execution of the command
 can report a waiting state; malformed configuration or failed state persistence
 returns a nonzero exit status. Generic `run` dispatch refuses to delegate
-`pr-fix` to a coding agent: its forge effects belong to this engine runner.
+the configured `pr_review.workflow` to a coding agent: its forge effects belong to this engine runner.
