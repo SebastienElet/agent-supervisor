@@ -33,7 +33,7 @@ impl Harness {
     fn new(needs_fix: bool) -> Result<Self, Box<dyn Error>> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "pr-review-cli-{}-{}",
+            "review-cli-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -113,7 +113,7 @@ bot = "1001"
 [rules.config]
 permissions = ["publish","approve","merge"]
 workflows = ["review-loop"]
-[rules.config.pr_review]
+[rules.config.review]
 workflow = "review-loop"
 reviewer = "2001"
 checkout = "{}/checkout"
@@ -202,7 +202,7 @@ esac
             std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH")?),
         ))?;
         Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-            .args(["pr-review", "--config-dir"])
+            .args(["review", "--config-dir"])
             .arg(self.root.join("trusted"))
             .args([
                 "--context",

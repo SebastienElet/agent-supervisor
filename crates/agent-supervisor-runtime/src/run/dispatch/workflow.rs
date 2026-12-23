@@ -56,12 +56,12 @@ pub(super) fn resolve(
     }
     if resolution
         .resolved
-        .pr_review
+        .review
         .as_ref()
         .is_some_and(|settings| settings.workflow == name)
     {
         return Err(error(
-            "configured pr-review workflow is owned by the engine; use the pr-review command",
+            "configured review workflow is owned by the engine; use the review command",
         ));
     }
     if step.action != Some(Action::Agent) {

@@ -140,13 +140,13 @@ pub struct Settings {
     pub caps: CapOverrides,
     pub workflows: Option<Vec<String>>,
     pub permissions: Option<Vec<Permission>>,
-    pub pr_review: Option<PrReview>,
+    pub review: Option<ReviewConfig>,
     pub steps: BTreeMap<String, BTreeMap<String, Step>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct PrReview {
+pub struct ReviewConfig {
     pub workflow: String,
     pub reviewer: String,
     pub checkout: std::path::PathBuf,
@@ -228,5 +228,5 @@ pub struct ResolvedWorkflowConfig {
     pub caps: CapacityCaps,
     pub workflows: BTreeMap<String, Workflow>,
     pub permissions: Vec<Permission>,
-    pub pr_review: Option<PrReview>,
+    pub review: Option<ReviewConfig>,
 }

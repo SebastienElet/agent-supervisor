@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, process::Command, time::Duration};
 
-use agent_supervisor_config::{Action, PrReview, PromptRequest, WorkflowConfig, WorkflowForge};
+use agent_supervisor_config::{Action, PromptRequest, ReviewConfig, WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::CommitSha;
 use agent_supervisor_process::command::execute_command;
 use serde::Deserialize;
@@ -20,7 +20,7 @@ struct Report {
     caveats: String,
 }
 
-fn command(settings: &PrReview, program: &str) -> Command {
+fn command(settings: &ReviewConfig, program: &str) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -43,13 +43,13 @@ impl CodexAgent {
         Ok(output.stdout)
     }
 
-    fn git(&self, settings: &PrReview, args: &[&str]) -> Result<String> {
+    fn git(&self, settings: &ReviewConfig, args: &[&str]) -> Result<String> {
         let mut process = command(settings, "git");
         process.args(args);
         self.run(process).map(|s| s.trim().to_owned())
     }
 
-    fn validate_checkout(&self, settings: &PrReview, target: &Target) -> Result<()> {
+    fn validate_checkout(&self, settings: &ReviewConfig, target: &Target) -> Result<()> {
         let checkout = settings
             .checkout
             .canonicalize()
@@ -87,7 +87,7 @@ impl CodexAgent {
 
     fn prepare_checkout(
         &self,
-        settings: &PrReview,
+        settings: &ReviewConfig,
         target: &Target,
         snapshot: &Snapshot,
     ) -> Result<()> {
@@ -120,7 +120,7 @@ impl CodexAgent {
         Ok(())
     }
 
-    fn review(&self, settings: &PrReview, prompt: &str, fix: bool) -> Result<Report> {
+    fn review(&self, settings: &ReviewConfig, prompt: &str, fix: bool) -> Result<Report> {
         let mut process = command(settings, "codex");
         process.args([
             "exec",
@@ -175,8 +175,8 @@ impl CodingAgent for CodexAgent {
                 Some(&target.bot),
             )
             .map_err(|e| e.to_string())?
-            .pr_review
-            .ok_or("Repository has not opted into pr-review")?;
+            .review
+            .ok_or("Repository has not opted into review")?;
         self.prepare_checkout(&settings, target, snapshot)?;
         let verify = || -> Result<()> {
             if self.git(&settings, &["rev-parse", "HEAD"])? != snapshot.head.as_str()
@@ -287,7 +287,7 @@ fn render(
             .flatten()
             .any(|condition| condition != "open" || !snapshot.open)
     {
-        return Err("pr-review requires an eligible agent step".into());
+        return Err("review requires an eligible agent step".into());
     }
     let mut values = BTreeMap::from([
         ("pr.id".into(), target.number.to_string()),

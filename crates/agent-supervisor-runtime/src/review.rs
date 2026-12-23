@@ -33,7 +33,7 @@ pub fn advance(
             Some(&target.bot),
         )
         .map_err(|e| e.to_string())?;
-    let Some(settings) = resolved.pr_review else {
+    let Some(settings) = resolved.review else {
         return Ok(Outcome::Disabled);
     };
     if !resolved.workflows.contains_key(&settings.workflow) {

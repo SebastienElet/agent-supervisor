@@ -51,7 +51,7 @@ impl Harness {
             .collect::<Vec<_>>()
             .join(",");
         let opt_in = if opt_in {
-            "[rules.config.pr_review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
+            "[rules.config.review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
         } else {
             ""
         };

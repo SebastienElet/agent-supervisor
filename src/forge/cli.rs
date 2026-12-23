@@ -2,7 +2,7 @@ use agent_supervisor_collect::github::now_utc_timestamp;
 use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
 use agent_supervisor_forge::{Bitbucket, CodexAgent, ForgePort, Github, Result, Target};
 use agent_supervisor_process::command::SystemJsonCommandRunner;
-use agent_supervisor_runtime::pr_review::{Outcome, advance};
+use agent_supervisor_runtime::review::{Outcome, advance};
 use agent_supervisor_store::store::{
     MachineState, RunLockAcquisition, RunMode, StateStore, default_state_root,
 };
@@ -26,7 +26,7 @@ fn parse_forge(value: &str) -> Result<WorkflowForge> {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct PrReviewArgs {
+pub struct ReviewArgs {
     #[arg(long)]
     pub config_dir: PathBuf,
     #[arg(long)]
@@ -49,7 +49,7 @@ pub struct PrReviewArgs {
     pub timeout_secs: u64,
 }
 
-fn run(args: &PrReviewArgs) -> Result<Outcome> {
+fn run(args: &ReviewArgs) -> Result<Outcome> {
     let root = args
         .state_dir
         .clone()
@@ -87,7 +87,7 @@ fn run(args: &PrReviewArgs) -> Result<Outcome> {
     );
     let mut progress = state
         .planning()
-        .pr_reviews
+        .reviews
         .get(&key)
         .cloned()
         .unwrap_or_default();
@@ -119,7 +119,7 @@ fn run(args: &PrReviewArgs) -> Result<Outcome> {
             &mut |progress| {
                 state
                     .planning_mut()
-                    .pr_reviews
+                    .reviews
                     .insert(key.clone(), progress.clone());
                 lock.save_state(&state).map_err(|e| e.to_string())
             },
@@ -132,14 +132,14 @@ fn run(args: &PrReviewArgs) -> Result<Outcome> {
 }
 
 #[must_use]
-pub fn run_cli(args: &PrReviewArgs) -> ExitCode {
+pub fn run_cli(args: &ReviewArgs) -> ExitCode {
     match run(args) {
         Ok(outcome) => match serde_json::to_writer(io::stdout().lock(), &outcome) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         },
         Err(failure) => {
-            let _ = writeln!(io::stderr().lock(), "pr-review: {failure}");
+            let _ = writeln!(io::stderr().lock(), "review: {failure}");
             ExitCode::FAILURE
         }
     }

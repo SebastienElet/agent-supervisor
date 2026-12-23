@@ -1,7 +1,7 @@
-# Scoped forge actions and pr-review
+# Scoped forge actions and review
 
-`agent-supervisor pr-review` polls one pull request and advances the review workflow
-configured in `[rules.config.pr_review]`.
+`agent-supervisor review` polls one pull request and advances the review workflow
+configured in `[rules.config.review]`.
 It starts only when the configured user's stable account ID has a review request
 on that PR. Invoke it again to resume waiting work, for example from the same
 local scheduler that invokes `run`. It uses the supervisor's existing state root
@@ -38,7 +38,7 @@ bot = "1001"
 [rules.config]
 workflows = ["review-loop"]
 permissions = ["publish", "approve", "merge"]
-[rules.config.pr_review]
+[rules.config.review]
 workflow = "review-loop"
 reviewer = "2001"
 checkout = "/opt/work-bot/checkouts/service"
@@ -55,7 +55,7 @@ existing `bkt` context matching `context`.
 
 ```sh
 agent-supervisor validate --config-dir /opt/work-bot/supervisor-config
-agent-supervisor pr-review --config-dir /opt/work-bot/supervisor-config \
+agent-supervisor review --config-dir /opt/work-bot/supervisor-config \
   --context work --forge github --repo acme-corp/service --bot 1001 --pr 7
 ```
 
@@ -109,11 +109,11 @@ skip confirmed actions. An interrupted, timed-out, rejected or unconfirmed write
 retains its intent and returns `human`; it is never blindly retried. Reconcile
 the exact repository, PR, action and commit with the forge before clearing an
 intent in machine state while the supervisor is stopped. Old machine states
-without `pr_reviews` load with an empty map. Work waiting for CI or a human retains
+without `reviews` load with an empty map. Work waiting for CI or a human retains
 no coding process or compute reservation.
 
 The JSON result is `disabled`, `waiting_for_request`, `waiting_for_ci`,
 `reverify`, `human` with a reason, or `done`. Successful execution of the command
 can report a waiting state; malformed configuration or failed state persistence
 returns a nonzero exit status. Generic `run` dispatch refuses to delegate
-the configured `pr_review.workflow` to a coding agent: its forge effects belong to this engine runner.
+the configured `review.workflow` to a coding agent: its forge effects belong to this engine runner.

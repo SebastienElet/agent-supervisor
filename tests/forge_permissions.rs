@@ -1,6 +1,6 @@
 mod forge_support;
 use agent_supervisor_config::Permission;
-use agent_supervisor_runtime::pr_review::{Outcome, Progress, advance};
+use agent_supervisor_runtime::review::{Outcome, Progress, advance};
 use forge_support::{AgentStub, ForgeStub, Harness, NEXT, SHA, TestResult, target};
 
 #[test]
@@ -414,9 +414,9 @@ fn historical_machine_state_defaults_to_no_forge_progress() -> TestResult {
         .get_mut("planning")
         .and_then(serde_json::Value::as_object_mut)
         .ok_or("planning")?
-        .remove("pr_reviews");
+        .remove("reviews");
     let decoded: MachineState = serde_json::from_value(historical)?;
-    assert!(decoded.planning().pr_reviews.is_empty());
+    assert!(decoded.planning().reviews.is_empty());
     Ok(())
 }
 
