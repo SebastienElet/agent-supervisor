@@ -108,7 +108,7 @@ fn deduplicates_failure_per_pr_and_commit_and_caps_fixes_at_two_across_restart()
     );
     let observed = h
         .state
-        .adapter(agent_supervisor::state::AdapterId::Github)
+        .adapter(agent_supervisor_domain::AdapterId::Github)
         .ok_or("adapter")?
         .clone();
     for check in [11, 12] {
@@ -120,15 +120,15 @@ fn deduplicates_failure_per_pr_and_commit_and_caps_fixes_at_two_across_restart()
             .event_ids()
             .to_vec();
         for event in &mut events {
-            if let agent_supervisor::state::EventId::CiRun { ci_id, .. } = event {
-                *ci_id = agent_supervisor::state::ExternalId::parse(check.to_string())?;
+            if let agent_supervisor_domain::EventId::CiRun { ci_id, .. } = event {
+                *ci_id = agent_supervisor_domain::ExternalId::parse(check.to_string())?;
             }
         }
-        let decision = agent_supervisor::store::DecisionRecord::new_pending(
-            agent_supervisor::store::DecisionId::parse(format!("fix-{check}"))?,
-            agent_supervisor::store::DecisionKind::parse("ci_failure")?,
+        let decision = agent_supervisor_store::store::DecisionRecord::new_pending(
+            agent_supervisor_store::store::DecisionId::parse(format!("fix-{check}"))?,
+            agent_supervisor_store::store::DecisionKind::parse("ci_failure")?,
             events,
-            agent_supervisor::state::NonEmptyText::parse("New failure")?,
+            agent_supervisor_domain::NonEmptyText::parse("New failure")?,
             now()?,
         )?;
         h.batch.decisions = vec![decision];
@@ -182,7 +182,7 @@ fn a_new_head_is_a_distinct_failure_but_does_not_reset_the_pr_attempt_limit() ->
         let head = letter.to_string().repeat(40);
         let mut adapter = serde_json::to_value(
             h.state
-                .adapter(agent_supervisor::state::AdapterId::Github)
+                .adapter(agent_supervisor_domain::AdapterId::Github)
                 .ok_or("adapter")?,
         )?;
         *adapter
@@ -197,15 +197,15 @@ fn a_new_head_is_a_distinct_failure_but_does_not_reset_the_pr_attempt_limit() ->
             .event_ids()
             .to_vec();
         for event in &mut events {
-            if let agent_supervisor::state::EventId::PullRequestHead { head_sha, .. } = event {
-                *head_sha = agent_supervisor::state::CommitSha::parse(&head)?;
+            if let agent_supervisor_domain::EventId::PullRequestHead { head_sha, .. } = event {
+                *head_sha = agent_supervisor_domain::CommitSha::parse(&head)?;
             }
         }
-        let decision = agent_supervisor::store::DecisionRecord::new_pending(
-            agent_supervisor::store::DecisionId::parse(format!("head-fix-{index}"))?,
-            agent_supervisor::store::DecisionKind::parse("ci_failure")?,
+        let decision = agent_supervisor_store::store::DecisionRecord::new_pending(
+            agent_supervisor_store::store::DecisionId::parse(format!("head-fix-{index}"))?,
+            agent_supervisor_store::store::DecisionKind::parse("ci_failure")?,
             events,
-            agent_supervisor::state::NonEmptyText::parse("Current-head failure")?,
+            agent_supervisor_domain::NonEmptyText::parse("Current-head failure")?,
             now()?,
         )?;
         h.candidate.id = decision.id().to_string();

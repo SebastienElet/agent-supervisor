@@ -1,0 +1,22 @@
+[package]
+name = "agent-supervisor-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Deterministic supervisor orchestration, dispatch, recovery, cleanup and incident runtime for agent-supervisor."
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-supervisor-collect.workspace = true
+agent-supervisor-config.workspace = true
+agent-supervisor-domain.workspace = true
+agent-supervisor-planning.workspace = true
+agent-supervisor-process.workspace = true
+agent-supervisor-store.workspace = true
+agent-supervisor-webhook.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

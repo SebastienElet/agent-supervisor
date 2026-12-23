@@ -1,0 +1,189 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use agent_supervisor_config::{SourceContexts, WorkflowConfig};
+use agent_supervisor_planning::{RepositoryPolicy, budget::BudgetPolicy};
+use agent_supervisor_store::incidents::PublicationConfig;
+use serde::Deserialize;
+
+use super::{RunError, dispatch::DispatchConfig};
+use crate::plan::PlanPolicy;
+
+#[derive(Debug, Clone, Default)]
+pub struct SourceOverrides {
+    pub config: Option<PathBuf>,
+    pub repos: Vec<String>,
+    pub bitbucket_repos: Vec<String>,
+    pub bitbucket_discover: bool,
+    pub linear_team: Option<String>,
+    pub linear_workspace: Option<String>,
+    pub linear_assignee_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RunSources {
+    pub planning: PlanPolicy,
+    pub dispatch: Option<DispatchConfig>,
+    pub incidents: Option<PublicationConfig>,
+    pub github_repos: Vec<String>,
+    #[serde(skip)]
+    pub cleanup_repos: Vec<String>,
+    #[serde(skip)]
+    pub config_dir: Option<PathBuf>,
+    pub bitbucket_repos: Vec<String>,
+    pub bitbucket_discover: bool,
+    pub linear_team: Option<String>,
+    pub linear_workspace: Option<String>,
+    pub linear_assignee_id: Option<String>,
+    #[serde(rename = "contexts")]
+    _workflow_contexts: SourceContexts,
+}
+
+impl RunSources {
+    /// Loads source configuration and applies explicit CLI/caller overrides.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if configuration files cannot be read or fail validation.
+    pub fn load(overrides: &SourceOverrides) -> Result<Self, RunError> {
+        let path = overrides.config.clone().map_or_else(
+            || {
+                std::env::var_os("HOME")
+                    .map(|home| PathBuf::from(home).join(".config/agent-supervisor/sources.json"))
+                    .ok_or_else(|| RunError::SourceConfig {
+                        message: "HOME is unavailable; supply --config PATH".to_owned(),
+                    })
+            },
+            Ok,
+        )?;
+        let mut sources: Self = match fs::read_to_string(&path) {
+            Ok(body) => serde_json::from_str(&body).map_err(|error| RunError::SourceConfig {
+                message: format!("{}: {error}", path.display()),
+            })?,
+            Err(error) if overrides.config.is_none() && error.kind() == io::ErrorKind::NotFound => {
+                Self::default()
+            }
+            Err(error) => {
+                return Err(RunError::SourceConfig {
+                    message: format!("cannot read {}: {error}", path.display()),
+                });
+            }
+        };
+        let config_dir = path.parent().map(|parent| {
+            if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_path_buf()
+            }
+        });
+        sources.config_dir = config_dir;
+        sources.cleanup_repos.clone_from(&sources.github_repos);
+        sources.github_repos.extend(overrides.repos.iter().cloned());
+        sources
+            .bitbucket_repos
+            .extend(overrides.bitbucket_repos.iter().cloned());
+        sources.bitbucket_discover |= overrides.bitbucket_discover;
+        sources.linear_team = overrides.linear_team.clone().or(sources.linear_team);
+        sources.linear_workspace = overrides
+            .linear_workspace
+            .clone()
+            .or(sources.linear_workspace);
+        sources.linear_assignee_id = overrides
+            .linear_assignee_id
+            .clone()
+            .or(sources.linear_assignee_id);
+        if sources.github_repos.is_empty()
+            && sources.bitbucket_repos.is_empty()
+            && !sources.bitbucket_discover
+            && sources.linear_team.is_none()
+        {
+            return Err(RunError::InvalidConfig {
+                reason: "select --repo, --bitbucket-repo, --bitbucket-discover or --linear-team, or configure sources",
+            });
+        }
+        if !sources.github_repos.is_empty() && sources.linear_team.is_some() {
+            return Err(RunError::InvalidConfig {
+                reason: "GitHub repositories and a Linear team cannot be combined",
+            });
+        }
+        if sources.linear_team.is_none()
+            && (sources.linear_workspace.is_some() || sources.linear_assignee_id.is_some())
+        {
+            return Err(RunError::InvalidConfig {
+                reason: "Linear workspace and assignee require a Linear team",
+            });
+        }
+        let caps = sources.planning.caps;
+        if [
+            caps.active_agents,
+            caps.open_tasks,
+            caps.active_per_repo,
+            caps.new_starts_per_pass,
+        ]
+        .contains(&0)
+            || sources.planning.repositories.values().any(|rule| {
+                rule.active_cap == Some(0)
+                    || rule.policy != RepositoryPolicy::Observe
+                        && rule.user.as_ref().is_none_or(|user| user.trim().is_empty())
+            })
+        {
+            return Err(RunError::SourceConfig {
+                message: "planning caps must be positive and dispatch policies require a user"
+                    .to_owned(),
+            });
+        }
+        sources.cleanup_repos.retain(|repo| {
+            sources
+                .planning
+                .repositories
+                .iter()
+                .any(|(id, rule)| id.as_str() == repo && rule.policy != RepositoryPolicy::Observe)
+        });
+        Ok(sources)
+    }
+
+    /// Resolves trusted workflow policies and optional Grok Bot budget limits into `self.planning`
+    /// and `budget`.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if `workflows.toml` cannot be read or fails validation.
+    pub fn configure_workflow_policies(
+        &mut self,
+        budget: &mut BudgetPolicy,
+    ) -> Result<(), RunError> {
+        if let Some(config) = &self.dispatch {
+            config.configure_policies(&mut self.planning, budget)
+        } else if let Some(config_dir) = self.config_dir.as_deref() {
+            load_optional_workflow_budget(config_dir, budget)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn load_optional_workflow_budget(
+    config_dir: &Path,
+    budget: &mut BudgetPolicy,
+) -> Result<(), RunError> {
+    let workflow_path = config_dir.join("workflows.toml");
+    match fs::symlink_metadata(&workflow_path) {
+        Ok(_) => {
+            let loaded =
+                WorkflowConfig::load(config_dir).map_err(|failure| RunError::SourceConfig {
+                    message: failure.to_string(),
+                })?;
+            if let Some(limit) = loaded.max_grok_bot_usage_percent() {
+                *budget = budget
+                    .with_max_grok_bot_usage_percent(limit)
+                    .map_err(RunError::Budget)?;
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(RunError::SourceConfig {
+            message: format!("cannot inspect {}: {error}", workflow_path.display()),
+        }),
+    }
+}

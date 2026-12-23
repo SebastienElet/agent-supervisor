@@ -1,5 +1,5 @@
 use super::*;
-use agent_supervisor::store::{DecisionId, DecisionKind, DecisionRecord};
+use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
 
 #[test]
 fn restart_on_legacy_dead_reservation_and_execution_can_dispatch() -> Result<(), Box<dyn Error>> {
@@ -18,7 +18,7 @@ fn restart_on_legacy_dead_reservation_and_execution_can_dispatch() -> Result<(),
         DecisionId::parse("old-start-alert")?,
         DecisionKind::parse("dispatch_start_unverified")?,
         origin.event_ids().to_vec(),
-        agent_supervisor::state::NonEmptyText::parse("Unverified start")?,
+        agent_supervisor_domain::NonEmptyText::parse("Unverified start")?,
         state.updated_at().clone(),
     )?)?;
     let mut legacy = serde_json::to_value(state)?;

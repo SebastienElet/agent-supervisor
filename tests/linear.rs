@@ -1,9 +1,7 @@
 use std::error::Error;
 
-use agent_supervisor::{
-    linear::parse_response,
-    state::{AdapterId, Timestamp, Tracker},
-};
+use agent_supervisor_collect::linear::parse_response;
+use agent_supervisor_domain::{AdapterId, Timestamp, Tracker};
 
 const COMPLETE: &str = include_str!("fixtures/linear/complete.json");
 
@@ -19,7 +17,7 @@ fn normalizes_tickets_and_excludes_dot() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         ticket
             .coordinator()
-            .map(agent_supervisor::state::CoordinatorId::as_str),
+            .map(agent_supervisor_domain::CoordinatorId::as_str),
         Some("supervisor")
     );
     assert_eq!(ticket.comments().len(), 1);
@@ -33,7 +31,7 @@ fn normalizes_tickets_and_excludes_dot() -> Result<(), Box<dyn Error>> {
 #[test]
 fn compares_comments_by_id_even_when_count_and_ticket_timestamp_are_unchanged()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::digest::{DigestSnapshot, reconcile_snapshot};
+    use agent_supervisor_collect::github::{DigestSnapshot, reconcile_snapshot};
     let now = Timestamp::parse("2026-12-01T10:01:00Z")?;
     let previous = parse_response(COMPLETE, now.clone())?;
     let mut body: serde_json::Value = serde_json::from_str(COMPLETE)?;
@@ -56,7 +54,7 @@ fn compares_comments_by_id_even_when_count_and_ticket_timestamp_are_unchanged()
     Ok(())
 }
 
-use agent_supervisor::linear::{
+use agent_supervisor_collect::linear::{
     LinearConfig, LinearError, LinearRequest, LinearResponse, LinearTransport, digest_linear,
 };
 use std::{cell::RefCell, collections::BTreeMap};
@@ -104,7 +102,7 @@ impl LinearTransport for RecordingTransport {
 #[path = "linear/collection.rs"]
 mod collection;
 
-use agent_supervisor::linear::LinearCliTransport;
+use agent_supervisor_collect::linear::LinearCliTransport;
 use std::{
     fs,
     path::PathBuf,
@@ -263,7 +261,8 @@ fn standalone_command_and_run_flags_are_usable() -> Result<(), Box<dyn Error>> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let pass: agent_supervisor::linear::LinearPass = serde_json::from_slice(&output.stdout)?;
+    let pass: agent_supervisor_collect::linear::LinearPass =
+        serde_json::from_slice(&output.stdout)?;
     assert_eq!(pass.result.tickets().len(), 1);
     let _ = dir.script(
         "herdr",
@@ -291,10 +290,10 @@ fn standalone_command_and_run_flags_are_usable() -> Result<(), Box<dyn Error>> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: agent_supervisor::run::RunReport = serde_json::from_slice(&output.stdout)?;
+    let report: agent_supervisor_runtime::run::RunReport = serde_json::from_slice(&output.stdout)?;
     assert_eq!(
         report.status,
-        agent_supervisor::run::RunStatus::BaselineInitialized
+        agent_supervisor_runtime::run::RunStatus::BaselineInitialized
     );
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args([

@@ -23,7 +23,7 @@ fn one_filtered_query_records_requests_and_complexity() -> Result<(), Box<dyn Er
     assert_eq!(
         pass.complexity
             .as_ref()
-            .map(agent_supervisor::state::ApiConsumption::consumed),
+            .map(agent_supervisor_domain::ApiConsumption::consumed),
         Some(850)
     );
     Ok(())
@@ -31,7 +31,7 @@ fn one_filtered_query_records_requests_and_complexity() -> Result<(), Box<dyn Er
 
 #[test]
 fn malformed_and_incomplete_tickets_retain_previous_state() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::digest::{DigestSnapshot, reconcile_snapshot};
+    use agent_supervisor_collect::github::{DigestSnapshot, reconcile_snapshot};
     let now = Timestamp::parse("2026-12-01T10:01:00Z")?;
     let previous = parse_response(COMPLETE, now.clone())?;
     let snapshot = DigestSnapshot {
@@ -164,7 +164,7 @@ fn duplicate_ids_are_rejected_and_states_are_explicit() -> Result<(), Box<dyn Er
 
 #[test]
 fn edits_and_reordering_do_not_create_comment_events() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::digest::{DigestSnapshot, reconcile_snapshot};
+    use agent_supervisor_collect::github::{DigestSnapshot, reconcile_snapshot};
     let now = Timestamp::parse("2026-12-01T10:01:00Z")?;
     let previous = parse_response(COMPLETE, now.clone())?;
     let mut body: serde_json::Value = serde_json::from_str(COMPLETE)?;
@@ -182,14 +182,14 @@ fn edits_and_reordering_do_not_create_comment_events() -> Result<(), Box<dyn Err
             .is_empty()
     );
     let event = "linear:b6bfed59-57c4-458d-b954-5326e41066f2:comment=new-comment";
-    let parsed: agent_supervisor::state::EventId = event.parse()?;
+    let parsed: agent_supervisor_domain::EventId = event.parse()?;
     assert_eq!(parsed.to_string(), event);
     for invalid in [
         "linear:id:comment=",
         "linear:id:comment=x:extra",
         "linear::comment=x",
     ] {
-        assert!(invalid.parse::<agent_supervisor::state::EventId>().is_err());
+        assert!(invalid.parse::<agent_supervisor_domain::EventId>().is_err());
     }
     Ok(())
 }
@@ -208,7 +208,7 @@ fn polling_and_all_observed_budgets_are_honored() -> Result<(), Box<dyn Error>> 
     )?;
     assert_eq!(transport.calls.borrow().len(), 1);
     assert_eq!(skipped.result.api_consumption().consumed(), 0);
-    let skipped: agent_supervisor::linear::LinearPass =
+    let skipped: agent_supervisor_collect::linear::LinearPass =
         serde_json::from_str(&serde_json::to_string(&skipped)?)?;
     let _ = digest_linear(
         &config,
@@ -238,7 +238,7 @@ fn polling_and_all_observed_budgets_are_honored() -> Result<(), Box<dyn Error>> 
             &limited,
         )?;
         assert!(
-            agent_supervisor::digest::is_rate_limit_skipped(&previous.result),
+            agent_supervisor_collect::github::is_rate_limit_skipped(&previous.result),
             "{name}"
         );
         let skipped = digest_linear(

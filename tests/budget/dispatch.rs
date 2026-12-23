@@ -220,7 +220,7 @@ fn assert_dispatch_exceeds_former_count_caps(mode: RunMode) -> Result<(), Box<dy
             .wakeup_deferral
             .as_ref()
             .map(|deferral| deferral.reason),
-        Some(agent_supervisor::run::WakeupBlockReason::Debounce)
+        Some(agent_supervisor_planning::wakeup::WakeupBlockReason::Debounce)
     );
     assert_eq!(
         h.dispatcher.batches().len(),

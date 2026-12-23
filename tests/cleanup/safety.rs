@@ -75,11 +75,11 @@ fn dry_run_pause_and_cli_only_sources_never_clean_up() -> Result<(), Box<dyn Err
         assert!(fixture.command(&args)?.status.success());
         fixture.hide_pr()?;
         if mode == "paused" {
-            let store = agent_supervisor::store::StateStore::new(
+            let store = agent_supervisor_store::store::StateStore::new(
                 fixture.root.join("state"),
-                agent_supervisor::store::RunMode::Live,
+                agent_supervisor_store::store::RunMode::Live,
             );
-            agent_supervisor::control::set_paused(store.paths(), true)?;
+            agent_supervisor_runtime::control::set_paused(store.paths(), true)?;
         }
         assert!(fixture.command(&args)?.status.success());
         assert!(fixture.checkout.exists());
@@ -235,9 +235,9 @@ fn substituted_git_directory_is_refused_after_a_partial_attempt() -> Result<(), 
 fn existing_state_without_cleanup_records_can_observe_a_merge() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::new(false)?;
     fixture.run()?;
-    let store = agent_supervisor::store::StateStore::new(
+    let store = agent_supervisor_store::store::StateStore::new(
         fixture.root.join("state"),
-        agent_supervisor::store::RunMode::Live,
+        agent_supervisor_store::store::RunMode::Live,
     );
     let path = store.paths().state_file();
     let mut previous: Value = serde_json::from_slice(&fs::read(path)?)?;

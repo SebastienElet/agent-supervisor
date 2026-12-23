@@ -1,9 +1,7 @@
 mod incidents_support;
 
-use agent_supervisor::{
-    incidents::publish,
-    store::{MachineState, RunLockAcquisition, RunMode, StateStore},
-};
+use agent_supervisor_runtime::incidents::publish;
+use agent_supervisor_store::store::{MachineState, RunLockAcquisition, RunMode, StateStore};
 use incidents_support::{MemoryForge, TestResult, observation, setup, time};
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};

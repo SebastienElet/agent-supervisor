@@ -3,10 +3,10 @@ use super::*;
 #[path = "run_tests/planning.rs"]
 mod planning;
 
-use agent_supervisor::{
-    herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
-    run::{AdapterSource, HerdrSource, RunError, RunPolicies, run_pass_with_planning},
-    state::{AdapterId, AdapterResult, ApiConsumption, Timestamp},
+use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
+use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
+use agent_supervisor_runtime::run::{
+    AdapterSource, HerdrSource, RunError, RunPolicies, run_pass_with_planning,
 };
 
 pub struct Herdr;
@@ -148,15 +148,15 @@ fn green_ci_with_a_human_review_step_is_retired_without_a_prompt_or_notification
     let original = h.batch.decisions.first().ok_or("decision")?;
     let mut events = original.event_ids().to_vec();
     for event in &mut events {
-        if let agent_supervisor::state::EventId::CiRun { conclusion, .. } = event {
-            *conclusion = agent_supervisor::state::CiConclusion::Success;
+        if let agent_supervisor_domain::EventId::CiRun { conclusion, .. } = event {
+            *conclusion = agent_supervisor_domain::CiConclusion::Success;
         }
     }
-    let green = agent_supervisor::store::DecisionRecord::new_pending(
-        agent_supervisor::store::DecisionId::parse("green-ci")?,
-        agent_supervisor::store::DecisionKind::parse("ci_passed")?,
+    let green = agent_supervisor_store::store::DecisionRecord::new_pending(
+        agent_supervisor_store::store::DecisionId::parse("green-ci")?,
+        agent_supervisor_store::store::DecisionKind::parse("ci_passed")?,
         events,
-        agent_supervisor::state::NonEmptyText::parse("All checks passed; human review expected")?,
+        agent_supervisor_domain::NonEmptyText::parse("All checks passed; human review expected")?,
         now()?,
     )?;
     let id = green.id().clone();
@@ -203,15 +203,15 @@ fn persisted_execution_rejects_an_invalid_submission_or_attempt_count() -> TestR
     *value
         .pointer_mut("/planning/executions/acme-corp~1service#1/submitted")
         .ok_or("execution")? = serde_json::json!(false);
-    assert!(serde_json::from_value::<agent_supervisor::store::MachineState>(value).is_err());
+    assert!(serde_json::from_value::<agent_supervisor_store::store::MachineState>(value).is_err());
     h.state
         .planning_mut()
         .ci_attempts
         .insert("github:acme-corp/service#7".to_owned(), 3);
     assert!(
-        serde_json::from_value::<agent_supervisor::store::MachineState>(serde_json::to_value(
-            &h.state
-        )?)
+        serde_json::from_value::<agent_supervisor_store::store::MachineState>(
+            serde_json::to_value(&h.state)?
+        )
         .is_err()
     );
     Ok(())
@@ -267,7 +267,7 @@ fn a_ci_failure_follows_the_documented_pr_opened_wait_transition() -> TestResult
     fs::write(h.root.join("workflows.toml"), workflow)?;
     h.state.planning_mut().executions.insert(
         WORK.to_owned(),
-        agent_supervisor::run::dispatch::Execution {
+        agent_supervisor_runtime::run::dispatch::Execution {
             profile: None,
             decision_id: "launch-1".to_owned(),
             workflow: "ticket".to_owned(),

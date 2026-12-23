@@ -2,14 +2,14 @@ mod dispatch_support;
 
 use std::fs;
 
-use agent_supervisor::{
-    route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RouteDecision, RunnerError},
-    run::{
-        DisabledWakeupDispatcher, WakeupDispatcher, WakeupOutcome,
-        dispatch::{FailureClass, WorkflowDispatcher, classify_failure},
-    },
-    store::DecisionStatus,
+use agent_supervisor_process::route::{
+    CodexbarRunner, CommandOutput, GuardWindow, Provider, RouteDecision, RunnerError,
 };
+use agent_supervisor_runtime::run::{
+    DisabledWakeupDispatcher, WakeupDispatcher, WakeupOutcome, dispatch::FailureClass,
+    dispatch::WorkflowDispatcher, dispatch::classify_failure,
+};
+use agent_supervisor_store::store::DecisionStatus;
 use dispatch_support::{Commands, Harness, TestResult, WORK, now};
 
 struct Quota;
@@ -37,7 +37,7 @@ impl CodexbarRunner for Quota {
     }
 }
 fn quota_route() -> RouteDecision {
-    agent_supervisor::route::route_with_runner(&Quota)
+    agent_supervisor_process::route::route_with_runner(&Quota)
 }
 
 #[test]
@@ -106,9 +106,9 @@ fn reuses_existing_session_and_sends_rendered_markdown_and_resolved_skills() -> 
 #[test]
 fn creates_a_worktree_and_starts_each_supported_agent_only_after_searching() -> TestResult {
     for (agent, expected) in [
-        (agent_supervisor::route::Agent::Codex, "codex"),
-        (agent_supervisor::route::Agent::Agy, "agy"),
-        (agent_supervisor::route::Agent::Grok, "cursor"),
+        (agent_supervisor_process::route::Agent::Codex, "codex"),
+        (agent_supervisor_process::route::Agent::Agy, "agy"),
+        (agent_supervisor_process::route::Agent::Grok, "cursor"),
     ] {
         let mut h = Harness::new(false)?;
         let dispatcher = WorkflowDispatcher {
@@ -127,7 +127,7 @@ fn creates_a_worktree_and_starts_each_supported_agent_only_after_searching() -> 
             .ok_or("evaluation")?
             .clone();
         quota.agent = agent;
-        quota.windows = vec![agent_supervisor::route::WindowUsage {
+        quota.windows = vec![agent_supervisor_process::route::WindowUsage {
             name: "weekly".to_owned(),
             used_percent: 10.0,
         }];
@@ -182,7 +182,7 @@ fn unknown_or_exhausted_quota_and_observe_policy_have_no_external_effects() -> T
         let mut h = Harness::new(false)?;
         if mode == "observe" {
             for rule in h.policy.repositories.values_mut() {
-                rule.policy = agent_supervisor::plan::RepositoryPolicy::Observe;
+                rule.policy = agent_supervisor_planning::RepositoryPolicy::Observe;
             }
         } else if matches!(mode, "unknown" | "85") {
             for evaluation in &mut h.batch.route.evaluations {
@@ -275,7 +275,7 @@ fn a_sent_prompt_does_not_confirm_a_start_and_restart_never_replays_it() -> Test
             .reservations
             .values()
             .all(|reservation| reservation.delivery
-                == agent_supervisor::plan::ReservationDelivery::Starting)
+                == agent_supervisor_store::planning::ReservationDelivery::Starting)
     );
     dispatcher.commands.seq.set(2);
     *dispatcher.commands.status.borrow_mut() = "working".to_owned();
@@ -515,7 +515,8 @@ fn named_models_use_the_same_measured_pool_and_preserve_launch_arguments() -> Te
             .ok_or("persisted model")?;
         *definition = serde_json::json!("--dangerously-skip-permissions");
         assert!(
-            serde_json::from_value::<agent_supervisor::store::MachineState>(malformed).is_err()
+            serde_json::from_value::<agent_supervisor_store::store::MachineState>(malformed)
+                .is_err()
         );
     }
     Ok(())
@@ -528,7 +529,7 @@ fn unknown_profile_pool_and_observe_policy_refuse_launch_despite_legacy_quota() 
         configure_profile(&mut h, "qwen3-coder", pool)?;
         if observe {
             for rule in h.policy.repositories.values_mut() {
-                rule.policy = agent_supervisor::plan::RepositoryPolicy::Observe;
+                rule.policy = agent_supervisor_planning::RepositoryPolicy::Observe;
             }
         }
         let dispatcher = WorkflowDispatcher {
@@ -578,7 +579,7 @@ fn incompatible_profile_changes_require_review_before_reusing_a_session() -> Tes
         WakeupOutcome::Sent
     );
     dispatcher.commands.status.replace("idle".into());
-    h.candidate.kind = agent_supervisor::plan::CandidateKind::Resume;
+    h.candidate.kind = agent_supervisor_planning::CandidateKind::Resume;
     lock.save_state(&h.state)?;
     h.state = lock.load_state()?.ok_or("persisted execution")?;
     dispatcher.commands.calls.borrow_mut().clear();

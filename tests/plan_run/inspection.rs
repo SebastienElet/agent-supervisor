@@ -71,7 +71,7 @@ fn top_snapshot_omits_exclusions_from_attention_and_its_badge() -> Result<(), Bo
     let report = h.pass(
         0,
         &Source::new(),
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
     )?;
     let mut input = report.plan.and_then(|plan| plan.input).ok_or("input")?;
     let original = input.snapshot.candidates.first_mut().ok_or("candidate")?;
@@ -79,7 +79,7 @@ fn top_snapshot_omits_exclusions_from_attention_and_its_badge() -> Result<(), Bo
     original.labels.push("no-agent".into());
     blocked.id = "managed".into();
     blocked.work_id = "acme-corp/service#2".into();
-    blocked.readiness = agent_supervisor::plan::Readiness::Blocked;
+    blocked.readiness = agent_supervisor_planning::Readiness::Blocked;
     input.snapshot.candidates.push(blocked);
     let path = h.root.join("observations.json");
     let mut observations: Value = serde_json::from_slice(&fs::read(&path)?)?;
@@ -136,7 +136,7 @@ fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
         })
         .collect::<Result<_, std::io::Error>>()?;
     let now = Timestamp::parse("2026-12-15T14:02:00Z")?;
-    let first = agent_supervisor::run::preview_pass(
+    let first = agent_supervisor_runtime::run::preview_pass(
         &h.store,
         now.clone(),
         &EmptyHerdr,
@@ -144,7 +144,7 @@ fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
         &Quota,
         &h.policies,
     )?;
-    let second = agent_supervisor::run::preview_pass(
+    let second = agent_supervisor_runtime::run::preview_pass(
         &h.store,
         now,
         &EmptyHerdr,
@@ -157,7 +157,7 @@ fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
     assert_eq!(planned.selected().count(), 1);
     assert_eq!(
         planned.items.first().ok_or("item")?.candidate.priority,
-        agent_supervisor::plan::Priority::P0
+        agent_supervisor_planning::Priority::P0
     );
     for entry in fs::read_dir(&h.root)? {
         let entry = entry?;
@@ -178,7 +178,7 @@ fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
 fn preview_of_a_new_installation_creates_no_state_or_lock() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     fs::remove_dir(&h.root)?;
-    let report = agent_supervisor::run::preview_pass(
+    let report = agent_supervisor_runtime::run::preview_pass(
         &h.store,
         Timestamp::parse("2026-12-15T14:00:00Z")?,
         &EmptyHerdr,
@@ -191,15 +191,15 @@ fn preview_of_a_new_installation_creates_no_state_or_lock() -> Result<(), Box<dy
     Ok(())
 }
 
-fn mixed_workloads(repo: Option<&RepositoryId>) -> Vec<agent_supervisor::plan::Workload> {
+fn mixed_workloads(repo: Option<&RepositoryId>) -> Vec<agent_supervisor_planning::Workload> {
     (0..5)
-        .map(|index| agent_supervisor::plan::Workload {
+        .map(|index| agent_supervisor_planning::Workload {
             work_id: format!("existing-{index}"),
             repository: (index == 0).then(|| repo.cloned()).flatten(),
             active_slots: usize::from(index < 2),
             manual_slots: 0,
         })
-        .chain((0..4).map(|index| agent_supervisor::plan::Workload {
+        .chain((0..4).map(|index| agent_supervisor_planning::Workload {
             work_id: format!("manual-{index}"),
             repository: None,
             active_slots: 0,
@@ -210,7 +210,7 @@ fn mixed_workloads(repo: Option<&RepositoryId>) -> Vec<agent_supervisor::plan::W
 
 #[test]
 fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::{
+    use agent_supervisor_planning::{
         CandidateKind, Dependency, DependencyResolution, Priority, Readiness,
     };
     let mut h = Harness::new()?;
@@ -227,7 +227,7 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
     let report = h.pass(
         0,
         &Source::new(),
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
     )?;
     let mut input = report.plan.ok_or("plan")?.input.ok_or("input")?;
     let template = input
@@ -267,7 +267,7 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
     let path = h.root.join("observations.json");
     let mut observations: Value = serde_json::from_slice(&fs::read(&path)?)?;
     *observations.get_mut("plan").ok_or("plan")? =
-        serde_json::to_value(agent_supervisor::plan::plan(
+        serde_json::to_value(agent_supervisor_runtime::plan::plan(
             &input.snapshot,
             &input.policy,
             &input.state,

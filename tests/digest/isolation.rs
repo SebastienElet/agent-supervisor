@@ -1,9 +1,7 @@
 use super::*;
-use agent_supervisor::{
-    digest::{DigestSnapshot, is_rate_limit_skipped, reconcile_snapshot},
-    run::DegradedScopes,
-    state::{PartialError, PartialErrorScope},
-};
+use agent_supervisor_collect::github::{DigestSnapshot, is_rate_limit_skipped, reconcile_snapshot};
+use agent_supervisor_domain::{PartialError, PartialErrorScope};
+use agent_supervisor_runtime::run::DegradedScopes;
 
 #[test]
 fn repository_failures_preserve_previous_state_without_suspending_healthy_issues() -> TestResult {
@@ -210,7 +208,7 @@ fn invalid_issue_identity_defers_only_its_list() -> TestResult {
 
 #[test]
 fn retry_after_stops_this_pass_and_defers_the_next_without_sliding() -> TestResult {
-    let response = agent_supervisor::digest::parse_http_response(
+    let response = agent_supervisor_collect::github::parse_http_response(
         "HTTP/2 429 Too Many Requests\r\nRetry-After: 240\r\n\r\n{}",
     );
     let recording = Recording::new([page(0, true)?]);
@@ -251,7 +249,7 @@ fn retry_after_stops_this_pass_and_defers_the_next_without_sliding() -> TestResu
 
 #[test]
 fn retry_headers_are_validated_and_partial_graphql_cost_is_not_lost() -> TestResult {
-    use agent_supervisor::digest::parse_http_response;
+    use agent_supervisor_collect::github::parse_http_response;
     assert!(matches!(
         parse_http_response("HTTP/2 403 Forbidden\r\nRetry-After: invalid\r\n\r\n{}"),
         Err(DigestError::MalformedHttpResponse { .. })

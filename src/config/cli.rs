@@ -6,7 +6,7 @@ use std::{
 
 use clap::Args;
 
-use super::WorkflowConfig;
+use agent_supervisor_config::WorkflowConfig;
 
 #[derive(Debug, Clone, Args)]
 pub struct ValidateArgs {

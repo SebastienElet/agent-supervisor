@@ -1,7 +1,5 @@
-use agent_supervisor::{
-    incidents::{Evidence, IncidentState, Observation, Wait, fingerprint},
-    state::{RepositoryId, Timestamp},
-};
+use agent_supervisor_domain::{RepositoryId, Timestamp};
+use agent_supervisor_store::incidents::{Evidence, IncidentState, Observation, Wait, fingerprint};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn observation() -> Result<Observation, Box<dyn std::error::Error>> {
     Ok(Observation {
@@ -93,15 +91,15 @@ fn qualification_distinguishes_project_environment_and_unknown_and_refuses_missi
     for (evidence, expected) in [
         (
             Evidence::InfrastructureUnavailable,
-            agent_supervisor::incidents::Classification::Environment,
+            agent_supervisor_store::incidents::Classification::Environment,
         ),
         (
             Evidence::RegressionFailed,
-            agent_supervisor::incidents::Classification::Project,
+            agent_supervisor_store::incidents::Classification::Project,
         ),
         (
             Evidence::Unknown,
-            agent_supervisor::incidents::Classification::Uncertain,
+            agent_supervisor_store::incidents::Classification::Uncertain,
         ),
     ] {
         state.qualify(&id, evidence)?;

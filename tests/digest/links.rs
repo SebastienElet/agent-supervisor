@@ -55,7 +55,7 @@ fn reconcile_drops_closed_prs_on_clean_pass_and_isolates_issues_only_partial_err
 
     assert!(current.partial_errors().iter().any(|e| {
         matches!(e.scope(), PartialErrorScope::GithubIssues {repository} if repository.as_str()=="acme/service")
-            && e.code().map(agent_supervisor::state::ErrorCode::as_str)
+            && e.code().map(agent_supervisor_domain::ErrorCode::as_str)
                 == Some(GRAPHQL_ISSUES_PARTIAL_CODE)
     }));
 

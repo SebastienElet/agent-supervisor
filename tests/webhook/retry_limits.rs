@@ -1,8 +1,6 @@
 use super::*;
-use agent_supervisor::{
-    run::{RunPolicies, run_pass_with_planning},
-    webhook::{DecisionRetryPolicy, reconcile_decisions},
-};
+use agent_supervisor_runtime::run::{RunPolicies, run_pass_with_planning};
+use agent_supervisor_runtime::webhook::{DecisionRetryPolicy, reconcile_decisions};
 use std::num::NonZeroU32;
 
 #[test]
@@ -24,7 +22,7 @@ fn configured_retry_deadline_and_limit_survive_passes_and_are_visible() -> Resul
         serde_json::from_value(serde_json::json!({"ack_timeout_secs":720,"max_attempts":2}))?;
     let policies = RunPolicies {
         planning,
-        blocked: agent_supervisor::run::BlockedConfig::from_secs(7 * 86400)?,
+        blocked: agent_supervisor_runtime::run::BlockedConfig::from_secs(7 * 86400)?,
         ..RunPolicies::default()
     };
     let pass = |time: &str, failed: bool| -> Result<RunReport, Box<dyn Error>> {
@@ -115,7 +113,8 @@ fn pending_acknowledgements_and_lowered_limits_are_reconciled_without_redelivery
         let tmp = TempDir::new("pending-recovery")?;
         let store = StateStore::new(tmp.path(), RunMode::Live);
         let at = ts("2026-12-15T14:00:00Z")?;
-        let mut state = agent_supervisor::store::MachineState::empty(RunMode::Live, at.clone());
+        let mut state =
+            agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
         let id = DecisionId::parse("pending-retry")?;
         state.insert_pending_decision(DecisionRecord::new_pending(
             id.clone(),
@@ -162,7 +161,7 @@ fn write_handled(store: &StateStore, record: &HandledRecord) -> Result<(), Box<d
 }
 
 pub fn exhaust(
-    state: &mut agent_supervisor::store::MachineState,
+    state: &mut agent_supervisor_store::store::MachineState,
     store: &StateStore,
     at: &Timestamp,
 ) -> Result<(), Box<dyn Error>> {
@@ -180,7 +179,7 @@ pub fn exhaust(
 
 #[test]
 fn exhausted_decisions_can_still_be_claimed_and_completed() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::claims::{
+    use agent_supervisor_store::claims::{
         ActionTrace, ClaimAcquisition, ClaimError, ClaimLease, TraceProbe, reconcile_decision,
     };
     struct NoTraces;
@@ -197,7 +196,7 @@ fn exhausted_decisions_can_still_be_claimed_and_completed() -> Result<(), Box<dy
     let store = StateStore::new(tmp.path(), RunMode::Live);
     let at = ts("2026-12-15T14:00:00Z")?;
     let clock = ManualClock::new(at.clone());
-    let mut state = agent_supervisor::store::MachineState::empty(RunMode::Live, at.clone());
+    let mut state = agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
     let id = DecisionId::parse("human-claim")?;
     state.insert_pending_decision(DecisionRecord::new_pending(
         id.clone(),

@@ -56,7 +56,7 @@ fn webhook_payload_contains_only_minimal_metadata_and_no_code_pro_data_or_secret
         dispatcher_for_server(&server.url("/hook"), &secret_raw, Duration::from_secs(5))?;
 
     let t0 = ts("2026-12-15T14:00:00Z")?;
-    let pro_event: agent_supervisor::state::EventId =
+    let pro_event: agent_supervisor_domain::EventId =
         "bitbucket:acme-corp/confidential-payroll#99:comment=comment-secret-999".parse()?;
     let decision_id = DecisionId::parse("pr_comment-abcdef0123456789abcdef0123456789")?;
     let record = DecisionRecord::new_pending(
@@ -71,7 +71,7 @@ fn webhook_payload_contains_only_minimal_metadata_and_no_code_pro_data_or_secret
 
     let batch = WakeupBatch {
         evaluated_at: t0,
-        route: agent_supervisor::route::RouteDecision {
+        route: agent_supervisor_process::route::RouteDecision {
             agent: Agent::Grok,
             provider: Some(Provider::Cursor),
             command: Some(vec![
@@ -79,10 +79,10 @@ fn webhook_payload_contains_only_minimal_metadata_and_no_code_pro_data_or_secret
                 "--model".to_owned(),
                 "grok-4.7".to_owned(),
             ]),
-            evaluations: vec![agent_supervisor::route::CandidateEvaluation {
+            evaluations: vec![agent_supervisor_process::route::CandidateEvaluation {
                 agent: Agent::Codex,
                 provider: Provider::Codex,
-                status: agent_supervisor::route::CandidateStatus::Unavailable,
+                status: agent_supervisor_process::route::CandidateStatus::Unavailable,
                 reason: Some("codexbar stderr diagnostic secret-line".to_owned()),
                 windows: Vec::new(),
                 guard: None,
@@ -92,7 +92,7 @@ fn webhook_payload_contains_only_minimal_metadata_and_no_code_pro_data_or_secret
     };
 
     let outcome = dispatcher.dispatch(&batch)?;
-    assert_eq!(outcome, agent_supervisor::run::WakeupOutcome::Sent);
+    assert_eq!(outcome, agent_supervisor_runtime::run::WakeupOutcome::Sent);
 
     let req = server
         .requests()
@@ -212,7 +212,7 @@ fn url_validation_rejects_hostile_inputs_and_redacts_secrets_and_queries()
     };
     let dispatcher = WebhookWakeupDispatcher::new(config, leaking);
     let t0 = ts("2026-12-15T14:00:00Z")?;
-    let event_id: agent_supervisor::state::EventId =
+    let event_id: agent_supervisor_domain::EventId =
         "github:acme/service#42:comment=c-1".parse()?;
     let decision = DecisionRecord::new_pending(
         DecisionId::parse("pr_comment-0123456789abcdef0123456789abcdef")?,
@@ -223,7 +223,7 @@ fn url_validation_rejects_hostile_inputs_and_redacts_secrets_and_queries()
     )?;
     let batch = WakeupBatch {
         evaluated_at: t0,
-        route: agent_supervisor::route::RouteDecision {
+        route: agent_supervisor_process::route::RouteDecision {
             agent: Agent::Codex,
             provider: Some(Provider::Codex),
             command: None,

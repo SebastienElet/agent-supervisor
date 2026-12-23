@@ -1,12 +1,10 @@
 use std::{cell::RefCell, collections::VecDeque, error::Error};
 
-use agent_supervisor::{
-    digest::{
-        DigestConfig, DigestError, GithubRepo, GraphqlRequest, GraphqlTransport,
-        RawGraphqlResponse, build_graphql_request, digest_github,
-    },
-    state::{AdapterResult, Timestamp},
+use agent_supervisor_collect::github::{
+    DigestConfig, DigestError, GithubRepo, GraphqlRequest, GraphqlTransport, RawGraphqlResponse,
+    build_graphql_request, digest_github,
 };
+use agent_supervisor_domain::{AdapterResult, Timestamp};
 use graphql_parser::query::{
     Definition, OperationDefinition, Selection, SelectionSet, Value as Argument, parse_query,
 };
@@ -330,10 +328,8 @@ fn invalid_cursors_and_duplicate_entities_never_complete_a_list() -> TestResult 
 
 #[test]
 fn partial_continuation_keeps_cost_latest_quota_and_other_repositories_live() -> TestResult {
-    use agent_supervisor::{
-        digest::{DigestSnapshot, reconcile_snapshot},
-        run::DegradedScopes,
-    };
+    use agent_supervisor_collect::github::{DigestSnapshot, reconcile_snapshot};
+    use agent_supervisor_runtime::run::DegradedScopes;
     let previous = Recording::new([page(0, true)?, page(1, true)?]).collect(2, true)?;
     let snapshot = reconcile_snapshot(&DigestSnapshot::empty(), &previous).snapshot;
     let mut initial = page(0, true)?;

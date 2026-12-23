@@ -1,11 +1,17 @@
-use crate::{
-    plan::{Plan, PlanPolicy, PlanSnapshot, PlanState, plan},
-    run::extract_wakeup_timestamps,
-    state::Timestamp,
-    store::{MachineState, StateStore},
+use agent_supervisor_domain::{AdapterResult, Timestamp};
+use agent_supervisor_planning::CandidateKind;
+use agent_supervisor_runtime::{
+    control,
+    observations::Observations,
+    plan::{Plan, PlanPolicy, PlanSnapshot, PlannedItem, plan},
+    run::{DEFAULT_POLL_INTERVAL_SECS, extract_wakeup_timestamps},
 };
-
-use super::observations::Observations;
+use agent_supervisor_store::{
+    claims::elapsed_seconds,
+    incidents::IncidentMetrics,
+    planning::PlanState,
+    store::{DecisionStatus, MachineState, StateStore},
+};
 
 pub(super) fn evaluate(
     state: Option<&MachineState>,
@@ -40,9 +46,9 @@ pub(super) fn evaluate(
                 decision.id().as_str() == candidate.id
                     && matches!(
                         decision.status(),
-                        crate::store::DecisionStatus::Sent
-                            | crate::store::DecisionStatus::Claimed
-                            | crate::store::DecisionStatus::AwaitingHuman
+                        DecisionStatus::Sent
+                            | DecisionStatus::Claimed
+                            | DecisionStatus::AwaitingHuman
                     )
             }) {
                 planning.handled_events.insert(candidate.id.clone());
@@ -50,7 +56,7 @@ pub(super) fn evaluate(
         }
         planning.wakeups = extract_wakeup_timestamps(state).map_err(|error| error.to_string())?;
     }
-    let paused = crate::control::is_paused(store.paths()).map_err(|error| error.to_string())?;
+    let paused = control::is_paused(store.paths()).map_err(|error| error.to_string())?;
     if paused {
         planning
             .paused_repositories
@@ -67,14 +73,10 @@ pub(super) fn evaluate(
         }
     }
     planning.ignored_work.clear();
-    let ignored = crate::control::ignored(store.paths()).map_err(|error| error.to_string())?;
+    let ignored = control::ignored(store.paths()).map_err(|error| error.to_string())?;
     if let Some(state) = state {
-        for ticket in state
-            .adapters()
-            .values()
-            .flat_map(crate::state::AdapterResult::tickets)
-        {
-            if ignored.contains(&crate::control::work_key(&ticket.event_id())) {
+        for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
+            if ignored.contains(&control::work_key(&ticket.event_id())) {
                 planning.ignored_work.insert(ticket.key().to_string());
             }
         }
@@ -88,7 +90,7 @@ pub(super) fn evaluate(
                         && decision
                             .event_ids()
                             .iter()
-                            .any(|event| ignored.contains(&crate::control::work_key(event)))
+                            .any(|event| ignored.contains(&control::work_key(event)))
                 })
             {
                 planning.ignored_work.insert(candidate.work_id.clone());
@@ -100,9 +102,9 @@ pub(super) fn evaluate(
 
 pub(super) fn countdown(last: Option<&Timestamp>, now: &Timestamp) -> String {
     let remaining = last
-        .and_then(|last| crate::claims::elapsed_seconds(last, now))
-        .map_or(crate::run::DEFAULT_POLL_INTERVAL_SECS, |age| {
-            crate::run::DEFAULT_POLL_INTERVAL_SECS.saturating_sub(age)
+        .and_then(|last| elapsed_seconds(last, now))
+        .map_or(DEFAULT_POLL_INTERVAL_SECS, |age| {
+            DEFAULT_POLL_INTERVAL_SECS.saturating_sub(age)
         });
     format!(
         "{:02}:{:02}",
@@ -117,9 +119,15 @@ pub(super) fn metrics(
     now: &Timestamp,
     state: Option<&MachineState>,
 ) -> serde_json::Value {
-    let waits: Vec<_> = plan.items.iter().filter(|item| item.candidate.kind == crate::plan::CandidateKind::Review)
-        .map(|item| serde_json::json!({"work_id": item.candidate.work_id, "seconds": crate::claims::elapsed_seconds(&item.candidate.queued_at, now)})).collect();
-    serde_json::json!({"incidents": state.map_or_else(crate::incidents::IncidentMetrics::default, |state| state.planning().incidents.metrics()), "review_wait": waits, "reviewed_then_merged": observations.reviewed_then_merged.len(), "coverage": "Pull requests observed with a submitted review before a later merged snapshot or confirmed cleanup target; unavailable historical merges are not inferred."})
+    let waits: Vec<_> = plan
+        .items
+        .iter()
+        .filter(|item| item.candidate.kind == CandidateKind::Review)
+        .map(|item| {
+            serde_json::json!({"work_id": item.candidate.work_id, "seconds": elapsed_seconds(&item.candidate.queued_at, now)})
+        })
+        .collect();
+    serde_json::json!({"incidents": state.map_or_else(IncidentMetrics::default, |state| state.planning().incidents.metrics()), "review_wait": waits, "reviewed_then_merged": observations.reviewed_then_merged.len(), "coverage": "Pull requests observed with a submitted review before a later merged snapshot or confirmed cleanup target; unavailable historical merges are not inferred."})
 }
 
 pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, plan: &Plan) {
@@ -159,7 +167,7 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
     }
 }
 
-fn route_detail_lines(item: &crate::plan::PlannedItem) -> String {
+fn route_detail_lines(item: &PlannedItem) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     if let Some(profile) = &item.profile {

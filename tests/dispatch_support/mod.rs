@@ -6,18 +6,16 @@ use std::{
     path::PathBuf,
 };
 
-use agent_supervisor::{
-    digest::{GithubRepo, RawGraphqlResponse, parse_graphql_response},
-    plan::{Candidate, CandidateKind, PlanPolicy, RepositoryPolicy, RepositoryRule},
-    run::{
-        RunError, WakeupBatch,
-        dispatch::{DispatchCommand, DispatchConfig},
-    },
-    state::{AdapterId, NonEmptyText, RepositoryId, Timestamp},
-    store::{
-        DecisionId, DecisionKind, DecisionRecord, MachineState, RunLock, RunLockAcquisition,
-        RunMode, StateStore,
-    },
+use agent_supervisor_collect::github::{GithubRepo, RawGraphqlResponse, parse_graphql_response};
+use agent_supervisor_domain::{AdapterId, NonEmptyText, RepositoryId, Timestamp};
+use agent_supervisor_planning::{Candidate, CandidateKind, RepositoryPolicy, RepositoryRule};
+use agent_supervisor_runtime::plan::PlanPolicy;
+use agent_supervisor_runtime::run::{
+    RunError, WakeupBatch, dispatch::DispatchCommand, dispatch::DispatchConfig,
+};
+use agent_supervisor_store::store::{
+    DecisionId, DecisionKind, DecisionRecord, MachineState, RunLock, RunLockAcquisition, RunMode,
+    StateStore,
 };
 use serde_json::{Value, json};
 
@@ -57,18 +55,18 @@ impl Harness {
             .adapter(AdapterId::Github)
             .and_then(|adapter| adapter.tickets().first())
             .ok_or("ticket")?;
-        let mut candidate = agent_supervisor::plan::Candidate {
+        let mut candidate = agent_supervisor_planning::Candidate {
             id: "launch-1".to_owned(),
             work_id: WORK.to_owned(),
             repository: Some(RepositoryId::parse(REPO)?),
             human_request: None,
-            trigger: agent_supervisor::plan::StepTrigger::default(),
-            readiness: agent_supervisor::plan::Readiness::default(),
+            trigger: agent_supervisor_planning::StepTrigger::default(),
+            readiness: agent_supervisor_planning::Readiness::default(),
             step_score: None,
             kind: CandidateKind::Issue,
             issue: true,
             resume_authorized: false,
-            priority: agent_supervisor::plan::Priority::default(),
+            priority: agent_supervisor_planning::Priority::default(),
             queued_at: now()?,
             author: Some("work-bot".to_owned()),
             assignees: vec!["work-bot".to_owned()],
@@ -95,8 +93,8 @@ impl Harness {
         state.insert_pending_decision(decision.clone())?;
         state.planning_mut().reservations.insert(
             WORK.to_owned(),
-            agent_supervisor::plan::Reservation {
-                delivery: agent_supervisor::plan::ReservationDelivery::Starting,
+            agent_supervisor_store::planning::Reservation {
+                delivery: agent_supervisor_store::planning::ReservationDelivery::Starting,
                 candidate_id: candidate.id.clone(),
                 work_id: WORK.to_owned(),
                 repository: RepositoryId::parse(REPO)?,
@@ -198,10 +196,13 @@ impl Default for Commands {
         }
     }
 }
-impl agent_supervisor::run::HerdrSource for Commands {
+impl agent_supervisor_runtime::run::HerdrSource for Commands {
     fn read_snapshot(
         &self,
-    ) -> Result<agent_supervisor::herdr::HerdrSnapshot, agent_supervisor::herdr::HerdrError> {
+    ) -> Result<
+        agent_supervisor_process::herdr::HerdrSnapshot,
+        agent_supervisor_process::herdr::HerdrError,
+    > {
         let present = self.exists.get() && self.has_agent.get();
         let status = self.status.borrow();
         let agents = if present {
@@ -212,7 +213,7 @@ impl agent_supervisor::run::HerdrSource for Commands {
             vec![]
         };
         let active = present && matches!(status.as_str(), "working" | "blocked" | "unknown");
-        serde_json::from_value(json!({"schema_version":1,"herdr_version":"0.9.5","protocol":22,"counters":{"workspaces":usize::from(present),"tabs":usize::from(present),"panes":usize::from(present),"agents":usize::from(present),"idle":usize::from(present && *status == "idle"),"working":usize::from(present && *status == "working"),"blocked":usize::from(present && *status == "blocked"),"done":usize::from(present && *status == "done"),"unknown":usize::from(present && *status == "unknown")},"agents":agents,"active_issue_sessions":if active {vec![WORK]} else {vec![]}})).map_err(agent_supervisor::herdr::HerdrError::InvalidJson)
+        serde_json::from_value(json!({"schema_version":1,"herdr_version":"0.9.5","protocol":22,"counters":{"workspaces":usize::from(present),"tabs":usize::from(present),"panes":usize::from(present),"agents":usize::from(present),"idle":usize::from(present && *status == "idle"),"working":usize::from(present && *status == "working"),"blocked":usize::from(present && *status == "blocked"),"done":usize::from(present && *status == "done"),"unknown":usize::from(present && *status == "unknown")},"agents":agents,"active_issue_sessions":if active {vec![WORK]} else {vec![]}})).map_err(agent_supervisor_process::herdr::HerdrError::InvalidJson)
     }
 }
 
@@ -330,9 +331,9 @@ fn populate_tickets(state: &mut MachineState) -> Result<(), Box<dyn Error>> {
 fn populate_ci(
     state: &mut MachineState,
     candidate: &mut Candidate,
-    events: &mut Vec<agent_supervisor::state::EventId>,
+    events: &mut Vec<agent_supervisor_domain::EventId>,
 ) -> Result<(), Box<dyn Error>> {
-    let pr = serde_json::from_value::<agent_supervisor::state::PullRequest>(
+    let pr = serde_json::from_value::<agent_supervisor_domain::PullRequest>(
         json!({"forge":"github","repository":REPO,"number":7,"title":"Implement result","state":"open","is_draft":false,"head_sha":SHA,"author":"work-bot","updated_at":"2026-12-15T14:00:00Z","ci_runs":[{"id":"10","name":"test","attempt":1,"status":"completed","conclusion":"failure","updated_at":null}],"reviews":[],"comments":[],"threads":[],"tasks":[]}),
     )?;
     *events = vec![
@@ -343,11 +344,11 @@ fn populate_ci(
             .ok_or("event")?,
         pr.head_event_id(),
     ];
-    let mut input: agent_supervisor::state::AdapterResultInput = serde_json::from_value(
+    let mut input: agent_supervisor_domain::AdapterResultInput = serde_json::from_value(
         serde_json::to_value(state.adapter(AdapterId::Github).ok_or("adapter")?)?,
     )?;
     input.pull_requests.push(pr);
-    state.upsert_adapter(agent_supervisor::state::AdapterResult::new(input)?);
+    state.upsert_adapter(agent_supervisor_domain::AdapterResult::new(input)?);
     candidate.kind = CandidateKind::CiFix;
     candidate.issue = false;
     Ok(())

@@ -7,18 +7,20 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use agent_supervisor::{
-    digest::{GithubRepo, RawGraphqlResponse, parse_graphql_response},
-    herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
-    plan::{PlanPolicy, Reason, RepositoryPolicy, RepositoryRule, ReservationDelivery},
-    route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
-    run::{
-        AdapterSource, HerdrSource, RunError, RunPolicies, WakeupBatch, WakeupDispatcher,
-        WakeupOutcome, run_pass_with_planning,
-    },
-    state::{AdapterId, AdapterResult, RepositoryId, Timestamp},
-    store::{RunLockAcquisition, RunMode, StateStore},
+use agent_supervisor_collect::github::{GithubRepo, RawGraphqlResponse, parse_graphql_response};
+use agent_supervisor_domain::{AdapterId, AdapterResult, RepositoryId, Timestamp};
+use agent_supervisor_planning::{Reason, RepositoryPolicy, RepositoryRule};
+use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
+use agent_supervisor_process::route::{
+    CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
 };
+use agent_supervisor_runtime::plan::PlanPolicy;
+use agent_supervisor_runtime::run::{
+    AdapterSource, HerdrSource, RunError, RunPolicies, WakeupBatch, WakeupDispatcher,
+    WakeupOutcome, run_pass_with_planning,
+};
+use agent_supervisor_store::planning::ReservationDelivery;
+use agent_supervisor_store::store::{RunLockAcquisition, RunMode, StateStore};
 use serde_json::{Value, json};
 
 struct Harness {
@@ -61,7 +63,7 @@ impl Harness {
         minute: u8,
         source: &dyn AdapterSource,
         dispatcher: &dyn WakeupDispatcher,
-    ) -> Result<agent_supervisor::run::RunReport, RunError> {
+    ) -> Result<agent_supervisor_runtime::run::RunReport, RunError> {
         run_pass_with_planning(
             &self.store,
             Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
@@ -150,7 +152,7 @@ impl AdapterSource for Source {
     }
     fn collect(
         &self,
-        _previous: Option<&agent_supervisor::state::ApiConsumption>,
+        _previous: Option<&agent_supervisor_domain::ApiConsumption>,
         now: Timestamp,
     ) -> Result<AdapterResult, RunError> {
         let call = self.calls.get();
@@ -257,7 +259,11 @@ fn uncertain_delivery_waits_for_ack_timeout_or_explicit_relaunch() -> Result<(),
     assert_eq!(next.counters.wakeups, 0);
     assert_eq!(dispatcher.calls.get(), 1);
     let id = held.decisions().first().ok_or("pending")?.id();
-    agent_supervisor::control::relaunch(&h.store, id, &Timestamp::parse("2026-12-15T14:15:00Z")?)?;
+    agent_supervisor_runtime::control::relaunch(
+        &h.store,
+        id,
+        &Timestamp::parse("2026-12-15T14:15:00Z")?,
+    )?;
     let accepted = Dispatcher {
         store: &h.store,
         calls: Cell::new(0),
@@ -397,10 +403,10 @@ fn local_planning_fields_publish_together_and_legacy_state_is_readable()
     assert_eq!(h.store.load_state()?, Some(next.clone()));
     let mut legacy = serde_json::to_value(next)?;
     legacy.as_object_mut().ok_or("object")?.remove("planning");
-    let decoded: agent_supervisor::store::MachineState = serde_json::from_value(legacy)?;
+    let decoded: agent_supervisor_store::store::MachineState = serde_json::from_value(legacy)?;
     assert_eq!(
         decoded.planning(),
-        &agent_supervisor::plan::PlanState::default()
+        &agent_supervisor_store::planning::PlanState::default()
     );
     Ok(())
 }

@@ -5,7 +5,9 @@ use super::{
     terminal_text,
     tui::{TopArgs, View, force_pass, render},
 };
-use crate::{plan::Priority, run::dispatch::DispatchCommand, store::StateStore};
+use agent_supervisor_planning::Priority;
+use agent_supervisor_runtime::run::dispatch::DispatchCommand;
+use agent_supervisor_store::store::StateStore;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{
     Frame,

@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use agent_supervisor::route::{Agent, CandidateStatus, RouteDecision};
+use agent_supervisor_process::route::{Agent, CandidateStatus, RouteDecision};
 use serde_json::{Value, json};
 
 mod support;

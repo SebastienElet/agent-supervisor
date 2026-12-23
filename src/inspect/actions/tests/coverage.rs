@@ -1,4 +1,8 @@
 use super::*;
+use agent_supervisor_domain::NonEmptyText;
+use agent_supervisor_planning::{Dependency, DependencyResolution, Workload};
+use agent_supervisor_runtime::plan::PlanInput;
+use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
 
 fn dispatch(h: &Harness) -> Result<(), Box<dyn Error>> {
     let path = h.root.join("sources.json");
@@ -36,11 +40,8 @@ priority = 100
     Ok(())
 }
 
-fn update_plan(
-    h: &Harness,
-    change: impl FnOnce(&mut crate::plan::PlanInput),
-) -> Result<(), Box<dyn Error>> {
-    let mut observations = super::super::super::observations::Observations::load(h.store.paths())?;
+fn update_plan(h: &Harness, change: impl FnOnce(&mut PlanInput)) -> Result<(), Box<dyn Error>> {
+    let mut observations = Observations::load(h.store.paths())?;
     change(
         observations
             .plan
@@ -78,7 +79,7 @@ fn one_off_selects_only_the_requested_work_and_refuses_capacity_and_guard_failur
                 input.snapshot.quota_used_percent = None;
             }
             if change == "capacity" {
-                input.snapshot.workload.push(crate::plan::Workload {
+                input.snapshot.workload.push(Workload {
                     work_id: "manual".into(),
                     repository: h.target.repository.clone(),
                     active_slots: 3,
@@ -93,9 +94,9 @@ fn one_off_selects_only_the_requested_work_and_refuses_capacity_and_guard_failur
                     candidate.readiness = Readiness::Blocked;
                 }
                 if change == "dependency" {
-                    candidate.dependencies.push(crate::plan::Dependency {
+                    candidate.dependencies.push(Dependency {
                         key: "acme-corp/service#2".into(),
-                        resolution: crate::plan::DependencyResolution::Open,
+                        resolution: DependencyResolution::Open,
                     });
                 }
             }
@@ -139,7 +140,7 @@ fn ignore_and_relaunch_write_the_existing_controls() -> Result<(), Box<dyn Error
     let mut h = Harness::new()?;
     let id = DecisionId::parse("work-bot-decision")?;
     let mut state = h.store.load_state()?.ok_or("state")?;
-    let decision: crate::store::DecisionRecord = serde_json::from_value(json!({
+    let decision: DecisionRecord = serde_json::from_value(json!({
         "id":id,"kind":"ci_failure","event_ids":["github:acme-corp/service#1:ci=check-1:attempt=1:failure"],
         "summary":"CI failed", "status":"pending", "created_at":"2026-12-15T14:00:00Z", "updated_at":"2026-12-15T14:00:00Z", "last_claim_number":null, "transitions":[]
     }))?;
@@ -227,9 +228,9 @@ fn interaction_priority_picker_does_not_change_views_or_pause() -> Result<(), Bo
     assert!(!ui.key(press('0'), Some(&snapshot), &h.store, &h.args, &commands));
     assert!(ui.message.contains("Forge priority set to P0"));
     assert_eq!(ui.view, super::super::super::tui::View::Queue);
-    assert!(!crate::control::is_paused(h.store.paths())?);
+    assert!(!control::is_paused(h.store.paths())?);
     assert!(!ui.key(press('p'), Some(&snapshot), &h.store, &h.args, &commands));
-    assert!(crate::control::is_paused(h.store.paths())?);
+    assert!(control::is_paused(h.store.paths())?);
     Ok(())
 }
 
@@ -265,7 +266,7 @@ fn interaction_blocks_every_observe_mutation_without_spawning() -> Result<(), Bo
     assert_eq!(target.candidate()?.work_id, "acme-corp/service#1");
     assert!(!target.saved_writable(&observed));
     assert!(commands.calls.borrow().is_empty());
-    assert!(!crate::control::is_paused(h.store.paths())?);
+    assert!(!control::is_paused(h.store.paths())?);
     Ok(())
 }
 
@@ -288,7 +289,7 @@ fn priority_timeout_is_not_retried_and_policy_unavailability_refuses_mutations()
     fs::write(h.root.join("sources.json"), "invalid")?;
     assert!(perform(Action::Pause, &h.store, &h.args, &h.target, &commands).is_err());
     assert!(perform(Action::Force, &h.store, &h.args, &h.target, &commands).is_err());
-    assert!(!crate::control::is_paused(h.store.paths())?);
+    assert!(!control::is_paused(h.store.paths())?);
     assert_eq!(commands.calls.borrow().len(), 3);
     Ok(())
 }
@@ -377,11 +378,7 @@ fn project_priority_updates_the_exact_project_item() -> Result<(), Box<dyn Error
 #[test]
 fn attention_selects_managed_work_and_all_retains_excluded_candidates() -> Result<(), Box<dyn Error>>
 {
-    use crate::{
-        inspect::tui::View,
-        state::NonEmptyText,
-        store::{DecisionId, DecisionKind, DecisionRecord},
-    };
+    use crate::inspect::tui::View;
 
     let h = Harness::new()?;
     let template = h.target.candidate()?;

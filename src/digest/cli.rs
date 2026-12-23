@@ -11,15 +11,14 @@ use clap::{
     builder::{PossibleValuesParser, TypedValueParser as _},
 };
 
-use crate::{
+use agent_supervisor_collect::{
     bitbucket::{BitbucketConfig, BitbucketEdition, BktCliTransport, digest_bitbucket},
-    state::{AdapterResult, ApiConsumption, RepositoryId},
+    github::{
+        DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, DigestError,
+        GhCliTransport, GithubRepo, digest_github, is_rate_limit_skipped, now_utc_timestamp,
+    },
 };
-
-use super::{
-    DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, DigestError,
-    GhCliTransport, GithubRepo, digest_github, is_rate_limit_skipped, now_utc_timestamp,
-};
+use agent_supervisor_domain::{AdapterResult, ApiConsumption, RepositoryId};
 
 fn parse_bitbucket_edition(value: &str) -> Result<BitbucketEdition, String> {
     match value {

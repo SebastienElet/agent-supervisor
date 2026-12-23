@@ -1,8 +1,7 @@
 mod incidents_support;
-use agent_supervisor::{
-    incidents::{Evidence, Publication, publish},
-    store::{MachineState, RunLockAcquisition, RunMode, StateStore},
-};
+use agent_supervisor_runtime::incidents::publish;
+use agent_supervisor_store::incidents::{Evidence, Publication};
+use agent_supervisor_store::store::{MachineState, RunLockAcquisition, RunMode, StateStore};
 use incidents_support::{MemoryForge, TestResult, setup, time};
 use std::{fs, process::Command};
 

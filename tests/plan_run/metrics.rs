@@ -9,7 +9,7 @@ impl AdapterSource for ReviewSource {
     }
     fn collect(
         &self,
-        _previous: Option<&agent_supervisor::state::ApiConsumption>,
+        _previous: Option<&agent_supervisor_domain::ApiConsumption>,
         now: Timestamp,
     ) -> Result<AdapterResult, RunError> {
         let mut result =
@@ -46,7 +46,7 @@ fn review_then_merge_counts_once_across_restart_and_ignores_unknown_history()
             &EmptyHerdr,
             &[&ReviewSource { merged }],
             &Quota,
-            &agent_supervisor::run::DisabledWakeupDispatcher,
+            &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
             &h.policies,
         )?;
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
@@ -68,7 +68,7 @@ fn review_then_merge_counts_once_across_restart_and_ignores_unknown_history()
         &EmptyHerdr,
         &[&ReviewSource { merged: true }],
         &Quota,
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
         &unknown.policies,
     )?;
     let observations: Value =
@@ -89,7 +89,7 @@ fn task_census_includes_healthy_planned_work_once_across_restart() -> Result<(),
             &EmptyHerdr,
             &[&source],
             &Quota,
-            &agent_supervisor::run::DisabledWakeupDispatcher,
+            &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
             &h.policies,
         )?;
         let state = store.load_state()?.ok_or("state")?;

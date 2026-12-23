@@ -1,8 +1,6 @@
-use agent_supervisor::{
-    incidents::{GithubIssues, IssueForge},
-    run::{RunError, dispatch::DispatchCommand},
-    state::RepositoryId,
-};
+use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_runtime::incidents::{GithubIssues, IssueForge};
+use agent_supervisor_runtime::run::{RunError, dispatch::DispatchCommand};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},

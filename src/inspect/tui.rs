@@ -17,7 +17,10 @@ use ratatui::{
 };
 
 use super::{Snapshot, StateArgs, action_context::Target, pipeline::PipelineRow, terminal_text};
-use crate::store::StateStore;
+use agent_supervisor_domain::{EventId, RepositoryId};
+use agent_supervisor_process::herdr::AgentSnapshot;
+use agent_supervisor_runtime::{plan::PlanPolicy, run::dispatch::SystemDispatchCommand};
+use agent_supervisor_store::store::StateStore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum View {
@@ -87,7 +90,7 @@ impl View {
                 .find(|decision| Some(&decision.id) == row.decision_id.as_ref())
                 .and_then(|decision| {
                     decision.event_ids.iter().find_map(|event| {
-                        if let crate::state::EventId::Herdr { terminal_id, .. } = event {
+                        if let EventId::Herdr { terminal_id, .. } = event {
                             Some(terminal_id.to_string())
                         } else {
                             None
@@ -105,7 +108,7 @@ impl View {
                 .filter_map(|source| source.repository.as_ref())
                 .collect::<std::collections::BTreeSet<_>>();
             if let Some(repository) = repositories.first().filter(|_| repositories.len() == 1) {
-                target.repository = crate::state::RepositoryId::parse(repository.as_str()).ok();
+                target.repository = RepositoryId::parse(repository.as_str()).ok();
             }
         }
         if target.repository.is_none() {
@@ -113,9 +116,9 @@ impl View {
                 .agents
                 .iter()
                 .find(|agent| Some(agent.terminal_id().as_str()) == target.terminal_id.as_deref())
-                .and_then(crate::herdr::AgentSnapshot::issue_key)
+                .and_then(AgentSnapshot::issue_key)
                 .and_then(|key| key.as_str().rsplit_once('#'))
-                .and_then(|(repo, _)| crate::state::RepositoryId::parse(repo).ok());
+                .and_then(|(repo, _)| RepositoryId::parse(repo).ok());
         }
         target
     }
@@ -203,7 +206,7 @@ fn interact(
     args: &TopArgs,
 ) -> io::Result<()> {
     let mut interaction = super::interaction::Interaction::new(args.view);
-    let commands = crate::run::dispatch::SystemDispatchCommand {
+    let commands = SystemDispatchCommand {
         timeout: Duration::from_secs(15),
     };
     loop {
@@ -214,7 +217,7 @@ fn interact(
                 match super::action_context::sources(args) {
                     Ok(sources) => snapshot.operator_policy = sources.planning,
                     Err(error) => {
-                        snapshot.operator_policy = crate::plan::PlanPolicy::default();
+                        snapshot.operator_policy = PlanPolicy::default();
                         interaction.message = format!("Controls disabled: {error}");
                     }
                 }

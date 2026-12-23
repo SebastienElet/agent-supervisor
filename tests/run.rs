@@ -18,31 +18,31 @@ use std::{
     },
 };
 
-use agent_supervisor::{
-    digest::{
-        DigestConfig, DigestError, GRAPHQL_PARTIAL_CODE, GithubRepo, GraphqlRequest,
-        GraphqlTransport, RawGraphqlResponse,
-    },
-    herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
-    route::{Agent, CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
-    run::{
-        AdapterSource, DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, KIND_CI_FAILURE,
-        KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT, KIND_PR_TASK,
-        KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_UPDATE, RunError, RunReport, RunStatus,
-        WakeupBatch, WakeupDispatcher, WakeupOutcome,
-    },
-    state::{
-        ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
-        CiStatus, Comment, CommentThread, CommitSha, ConsumptionUnit, ErrorCode, ExternalId, Forge,
-        NonEmptyText, PartialError, PartialErrorScope, PullRequest, PullRequestInput,
-        PullRequestNumber, PullRequestState, PullRequestTask, RepositoryId, Review, ReviewDecision,
-        SCHEMA_VERSION, TaskState, ThreadStatus, Ticket, TicketInput, TicketKey, TicketState,
-        Timestamp, Tracker,
-    },
-    store::{
-        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, RunLockAcquisition, RunMode,
-        StateStore,
-    },
+use agent_supervisor_collect::github::{
+    DigestConfig, DigestError, GRAPHQL_PARTIAL_CODE, GithubRepo, GraphqlRequest, GraphqlTransport,
+    RawGraphqlResponse,
+};
+use agent_supervisor_domain::{
+    ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
+    CiStatus, Comment, CommentThread, CommitSha, ConsumptionUnit, ErrorCode, ExternalId, Forge,
+    NonEmptyText, PartialError, PartialErrorScope, PullRequest, PullRequestInput,
+    PullRequestNumber, PullRequestState, PullRequestTask, RepositoryId, Review, ReviewDecision,
+    SCHEMA_VERSION, TaskState, ThreadStatus, Ticket, TicketInput, TicketKey, TicketState,
+    Timestamp, Tracker,
+};
+use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
+use agent_supervisor_process::route::{
+    Agent, CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
+};
+use agent_supervisor_runtime::run::{
+    AdapterSource, DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, KIND_CI_FAILURE,
+    KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT, KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED,
+    KIND_TICKET_UPDATE, RunError, RunReport, RunStatus, WakeupBatch, WakeupDispatcher,
+    WakeupOutcome,
+};
+use agent_supervisor_store::store::{
+    DecisionId, DecisionKind, DecisionRecord, DecisionStatus, RunLockAcquisition, RunMode,
+    StateStore,
 };
 
 #[path = "run/inspection.rs"]
@@ -411,7 +411,7 @@ fn task(id: &str, state: TaskState, at: &str) -> Result<PullRequestTask, Box<dyn
 
 fn ticket(id: &str, state: &str, at: &str) -> Result<Ticket, Box<dyn Error>> {
     Ok(Ticket::new(TicketInput {
-        scheduling: agent_supervisor::plan::SchedulingMetadata {
+        scheduling: agent_supervisor_planning::SchedulingMetadata {
             author: Some("acme-user".into()),
             complete: true,
             ..Default::default()

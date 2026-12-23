@@ -6,13 +6,13 @@ use super::{
     action_context::{self, Target},
     tui::TopArgs,
 };
-use crate::{
-    config::{Forge, WorkflowConfig},
-    digest::now_utc_timestamp,
-    plan::{Reason, RepositoryPolicy},
-    run::dispatch::DispatchCommand,
-    store::{DecisionId, StateStore},
+use agent_supervisor_collect::github::now_utc_timestamp;
+use agent_supervisor_config::{Forge, WorkflowConfig};
+use agent_supervisor_planning::{CandidateKind, Reason, RepositoryPolicy};
+use agent_supervisor_runtime::{
+    control, observations::Observations, plan::plan, run::dispatch::DispatchCommand,
 };
+use agent_supervisor_store::store::{DecisionId, StateStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
@@ -101,15 +101,13 @@ pub(super) fn perform(
     }
     match action {
         Action::Pause => {
-            let paused =
-                crate::control::is_paused(store.paths()).map_err(|error| error.to_string())?;
-            crate::control::set_paused(store.paths(), !paused)
-                .map_err(|error| error.to_string())?;
+            let paused = control::is_paused(store.paths()).map_err(|error| error.to_string())?;
+            control::set_paused(store.paths(), !paused).map_err(|error| error.to_string())?;
             Ok(Outcome::Message(format!("Paused: {}", !paused)))
         }
         Action::Priority => {
             let candidate = target.candidate()?;
-            if candidate.kind != crate::plan::CandidateKind::LinearIssue {
+            if candidate.kind != CandidateKind::LinearIssue {
                 super::priority::github_target(candidate)?;
             }
             if args.state.dry_run {
@@ -126,9 +124,8 @@ pub(super) fn perform(
                 .ok_or("Planning inputs unavailable")?;
             let mut policy = sources.planning.clone();
             policy.only_work = Some(candidate.work_id.clone());
-            let replanned =
-                crate::plan::plan(&input.snapshot, &policy, &input.state, &input.evaluated_at)
-                    .map_err(|error| error.to_string())?;
+            let replanned = plan(&input.snapshot, &policy, &input.state, &input.evaluated_at)
+                .map_err(|error| error.to_string())?;
             let item = replanned
                 .items
                 .iter()
@@ -150,10 +147,10 @@ pub(super) fn perform(
                 .ok_or("Select a retained decision first")?;
             let id = DecisionId::parse(id).map_err(|error| error.to_string())?;
             if action == Action::Ignore {
-                crate::control::ignore(store, &id)
+                control::ignore(store, &id)
             } else {
                 let now = now_utc_timestamp().map_err(|error| error.to_string())?;
-                crate::control::relaunch(store, &id, &now)
+                control::relaunch(store, &id, &now)
             }
             .map_err(|error| error.to_string())?;
             Ok(Outcome::Message(
@@ -172,8 +169,7 @@ fn join(
     commands: &dyn DispatchCommand,
 ) -> Result<String, String> {
     let state = store.load_state().map_err(|error| error.to_string())?;
-    let observations = super::observations::Observations::load(store.paths())
-        .map_err(|error| error.to_string())?;
+    let observations = Observations::load(store.paths()).map_err(|error| error.to_string())?;
     let sessions = observations
         .agents
         .iter()

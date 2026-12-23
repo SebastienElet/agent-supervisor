@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn multiple_sources_observe_work_and_dispatch_only_personal_decisions() -> Result<(), Box<dyn Error>>
 {
-    use agent_supervisor::run::{RunPolicies, run_pass_with_sources};
+    use agent_supervisor_runtime::run::{RunPolicies, run_pass_with_sources};
     let tmp = TempDir::new("combined-dispatch")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
     let herdr = StaticHerdr::ok()?;
@@ -97,7 +97,7 @@ fn multiple_sources_observe_work_and_dispatch_only_personal_decisions() -> Resul
 
 fn linear_run_ticket(at: &str) -> Result<Ticket, Box<dyn Error>> {
     Ok(Ticket::new(TicketInput {
-        scheduling: agent_supervisor::plan::SchedulingMetadata {
+        scheduling: agent_supervisor_planning::SchedulingMetadata {
             author: Some("acme-user".into()),
             complete: true,
             ..Default::default()
@@ -134,7 +134,7 @@ fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twic
     let at = "2026-12-15T14:00:00Z";
     let make_ticket = |id: &str, linked: bool| -> Result<Ticket, Box<dyn Error>> {
         Ok(Ticket::new(TicketInput {
-            scheduling: agent_supervisor::plan::SchedulingMetadata {
+            scheduling: agent_supervisor_planning::SchedulingMetadata {
                 author: Some("acme-user".into()),
                 complete: true,
                 ..Default::default()
@@ -222,7 +222,7 @@ fn pause_ignore_relaunch_and_observation_write_failure_preserve_delivery_guards(
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("operator-controls")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
-    agent_supervisor::control::set_paused(store.paths(), true)?;
+    agent_supervisor_runtime::control::set_paused(store.paths(), true)?;
     let report = run_pass(
         &store,
         ts("2026-12-15T14:00:00Z")?,
@@ -233,7 +233,7 @@ fn pause_ignore_relaunch_and_observation_write_failure_preserve_delivery_guards(
     )?;
     assert_eq!(report.status, RunStatus::Paused);
     assert!(!store.paths().state_file().exists());
-    agent_supervisor::control::set_paused(store.paths(), false)?;
+    agent_supervisor_runtime::control::set_paused(store.paths(), false)?;
     let dispatcher = RecordingDispatcher::accepting();
     let pr = PrBuilder::open(42, 'a', "2026-12-15T14:02:00Z").build()?;
     let _ = run_with_result(
@@ -255,7 +255,7 @@ fn pause_ignore_relaunch_and_observation_write_failure_preserve_delivery_guards(
         &dispatcher,
     )?;
     let id = pending.pending_decisions.first().ok_or("pending")?;
-    agent_supervisor::control::ignore(&store, id)?;
+    agent_supervisor_runtime::control::ignore(&store, id)?;
     let ignored = run_with_result(
         &store,
         "2026-12-15T14:06:00Z",
@@ -273,7 +273,7 @@ fn pause_ignore_relaunch_and_observation_write_failure_preserve_delivery_guards(
             .status(),
         DecisionStatus::Obsolete
     );
-    agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:07:00Z")?)?;
+    agent_supervisor_runtime::control::relaunch(&store, id, &ts("2026-12-15T14:07:00Z")?)?;
     fs::remove_file(tmp.path().join("observations.json"))?;
     fs::create_dir(tmp.path().join("observations.json"))?;
     let relaunched = run_with_result(
@@ -306,7 +306,7 @@ fn an_existing_personal_issue_session_defers_launch_until_the_session_ends()
         "2026-12-15T14:00:00Z",
         Vec::new(),
         vec![Ticket::new(TicketInput {
-            scheduling: agent_supervisor::plan::SchedulingMetadata {
+            scheduling: agent_supervisor_planning::SchedulingMetadata {
                 author: Some("acme-user".into()),
                 complete: true,
                 ..Default::default()

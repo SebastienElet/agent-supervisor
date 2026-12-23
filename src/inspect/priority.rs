@@ -2,10 +2,8 @@ use super::{
     action_context::{self, Target},
     tui::TopArgs,
 };
-use crate::{
-    plan::{Candidate, CandidateKind, Priority},
-    run::dispatch::DispatchCommand,
-};
+use agent_supervisor_planning::{Candidate, CandidateKind, Priority};
+use agent_supervisor_runtime::run::{dispatch::DispatchCommand, sources::RunSources};
 
 pub(super) fn github_target(candidate: &Candidate) -> Result<(String, u64), String> {
     if candidate.kind == CandidateKind::LinearIssue {
@@ -57,7 +55,7 @@ pub(super) fn write(
 }
 
 fn write_linear(
-    sources: &crate::run::sources::RunSources,
+    sources: &RunSources,
     target: &Target,
     priority: Priority,
     commands: &dyn DispatchCommand,

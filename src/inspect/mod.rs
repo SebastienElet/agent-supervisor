@@ -5,12 +5,10 @@ mod header;
 mod incidents;
 mod interaction;
 mod native_priority;
-mod observations;
 mod pipeline;
 mod planning;
 mod priority;
 pub use explain::{ExplainArgs, run_explain};
-mod projection;
 mod tui;
 
 use std::{
@@ -19,17 +17,19 @@ use std::{
     process::ExitCode,
 };
 
+use agent_supervisor_collect::github::{DigestError, now_utc_timestamp};
+use agent_supervisor_domain::Timestamp;
+use agent_supervisor_process::herdr::AgentSnapshot;
+use agent_supervisor_runtime::{
+    control,
+    observations::Observations,
+    plan::{Plan, PlanPolicy},
+    projection::{DecisionRow, decision_rows, history_rows},
+};
+use agent_supervisor_store::store::{MachineState, RunMode, StateStore};
 use clap::Args;
 use serde_json::{Value, json};
 
-use crate::{
-    digest::now_utc_timestamp,
-    store::{MachineState, RunMode, StateStore},
-};
-
-use observations::Observations;
-pub(crate) use observations::record_pass;
-use projection::{DecisionRow, decision_rows, history_rows};
 pub use tui::{TopArgs, run_top};
 
 #[derive(Debug, Clone, Args)]
@@ -97,9 +97,9 @@ struct Snapshot {
     decisions: Vec<DecisionRow>,
     events: Vec<String>,
     pipeline: Vec<pipeline::PipelineRow>,
-    planned: crate::plan::Plan,
-    agents: Vec<crate::herdr::AgentSnapshot>,
-    operator_policy: crate::plan::PlanPolicy,
+    planned: Plan,
+    agents: Vec<AgentSnapshot>,
+    operator_policy: PlanPolicy,
 }
 
 impl Snapshot {
@@ -116,7 +116,7 @@ impl Snapshot {
         }
         let now = at
             .map_or_else(now_utc_timestamp, |at| {
-                crate::state::Timestamp::parse(at).map_err(crate::digest::DigestError::Validation)
+                Timestamp::parse(at).map_err(DigestError::Validation)
             })
             .map_err(|_| "invalid inspection timestamp")?;
         let decisions = state
@@ -169,7 +169,7 @@ impl Snapshot {
             "next_pass_in": planning::countdown(observations.passes.last().map(|pass| &pass.at), &now),
             "metrics": planning::metrics(&planned, &observations, &now, state.as_ref()),
             "cleanup_events": cleanup_events,
-            "mode": store.mode(), "paused": crate::control::is_paused(store.paths()).map_err(|_| "cannot read pause marker")?, "initialized": state.is_some(),
+            "mode": store.mode(), "paused": control::is_paused(store.paths()).map_err(|_| "cannot read pause marker")?, "initialized": state.is_some(),
             "last_pass": state.as_ref().map(MachineState::updated_at), "last_attempt": observations.passes.last(),
             "observations_available": !observations.passes.is_empty(),
             "active_issue_sessions": observations.active_issue_sessions,
@@ -189,9 +189,7 @@ impl Snapshot {
             operator_policy: planned
                 .input
                 .as_ref()
-                .map_or_else(crate::plan::PlanPolicy::default, |input| {
-                    input.policy.clone()
-                }),
+                .map_or_else(PlanPolicy::default, |input| input.policy.clone()),
             planned,
             agents: observations.agents.clone(),
         })
@@ -224,7 +222,7 @@ fn cleanup_events(state: Option<&MachineState>, events: &mut Vec<String>) -> Vec
     rows
 }
 
-fn decision_counts(decisions: &[projection::DecisionRow]) -> serde_json::Map<String, Value> {
+fn decision_counts(decisions: &[DecisionRow]) -> serde_json::Map<String, Value> {
     [
         "pending",
         "sent",

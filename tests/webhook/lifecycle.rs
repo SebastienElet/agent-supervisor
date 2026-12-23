@@ -2,7 +2,7 @@ use super::*;
 
 pub fn save(
     store: &StateStore,
-    state: &agent_supervisor::store::MachineState,
+    state: &agent_supervisor_store::store::MachineState,
 ) -> Result<(), Box<dyn Error>> {
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("lock busy".into());
@@ -29,7 +29,7 @@ fn closed_pr_decisions_are_archived_before_delivery_regardless_of_status_or_kind
                 let at = ts("2026-12-15T14:00:00Z")?;
                 let snapshot = pr_snapshot(&at, Vec::new(), Vec::new(), Vec::new())?;
                 let mut state =
-                    agent_supervisor::store::MachineState::empty(RunMode::Live, at.clone());
+                    agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
                 state.upsert_adapter(snapshot.clone());
                 let id = DecisionId::parse("stale-alert")?;
                 state.insert_pending_decision(DecisionRecord::new_pending(
@@ -106,7 +106,7 @@ fn unacknowledged_decisions_stop_requeueing_after_three_deliveries() -> Result<(
     let store = StateStore::new(tmp.path(), RunMode::Live);
     let at = ts("2026-12-15T14:00:00Z")?;
     let snapshot = pr_snapshot(&at, Vec::new(), Vec::new(), Vec::new())?;
-    let mut state = agent_supervisor::store::MachineState::empty(RunMode::Live, at.clone());
+    let mut state = agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
     let id = DecisionId::parse("bounded")?;
     state.insert_pending_decision(DecisionRecord::new_pending(
         id.clone(),
@@ -149,7 +149,7 @@ fn degraded_pr_reads_preserve_active_alerts_until_a_complete_refresh() -> Result
     let at = ts("2026-12-15T14:00:00Z")?;
     let original = pr_snapshot(&at, Vec::new(), Vec::new(), Vec::new())?;
     let id = DecisionId::parse("blocked-degraded")?;
-    let mut state = agent_supervisor::store::MachineState::empty(RunMode::Live, at.clone());
+    let mut state = agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
     state.upsert_adapter(original.clone());
     state.insert_pending_decision(DecisionRecord::new_pending(
         id.clone(),

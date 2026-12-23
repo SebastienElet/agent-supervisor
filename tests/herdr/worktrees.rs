@@ -99,7 +99,7 @@ fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_path
 }
 
 fn assert_unlinked_repository(
-    unlinked: &agent_supervisor::herdr::HerdrSnapshot,
+    unlinked: &agent_supervisor_process::herdr::HerdrSnapshot,
 ) -> Result<(), Box<dyn Error>> {
     assert!(unlinked.active_issue_sessions().is_empty());
     assert_eq!(

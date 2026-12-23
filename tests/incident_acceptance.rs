@@ -1,10 +1,9 @@
 mod incidents_support;
 
-use agent_supervisor::{
-    incidents::{Action, Evidence, IncidentState, Publication, publish},
-    plan::{RepositoryPolicy, RepositoryRule},
-    store::{MachineState, RunLockAcquisition, RunMode, StateStore},
-};
+use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule};
+use agent_supervisor_runtime::incidents::publish;
+use agent_supervisor_store::incidents::{Action, Evidence, IncidentState, Publication};
+use agent_supervisor_store::store::{MachineState, RunLockAcquisition, RunMode, StateStore};
 use incidents_support::{MemoryForge, TestResult, observation, setup, time};
 
 #[test]
@@ -85,7 +84,7 @@ fn replay_observe_only_sources_and_blocked_fixes_without_leaks_or_cascading_issu
     let original = state.incidents.keys().next().ok_or("incident")?.clone();
     let mut observe = observation("observe")?;
     observe.task = "acme-corp/observe-only#1".into();
-    observe.source = Some(agent_supervisor::state::RepositoryId::parse(
+    observe.source = Some(agent_supervisor_domain::RepositoryId::parse(
         "acme-corp/observe-only",
     )?);
     let source = observe.source.clone().ok_or("source")?;

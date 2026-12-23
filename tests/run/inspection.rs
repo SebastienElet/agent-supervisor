@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn legacy_handled_records_preserve_status_and_pass_observations() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::store::MachineState;
+    use agent_supervisor_store::store::MachineState;
     use serde_json::{Value, json};
 
     for (name, record, handled, acknowledged) in [
@@ -39,7 +39,7 @@ fn legacy_handled_records_preserve_status_and_pass_observations() -> Result<(), 
             .arg(tmp.path()).env_clear().output()?;
         assert!(log.status.success(), "{name}: {}", String::from_utf8_lossy(&log.stderr));
         assert_eq!(String::from_utf8(log.stdout)?.contains("acknowledged legacy"), acknowledged, "{name}");
-        agent_supervisor::control::set_paused(store.paths(), true)?;
+        agent_supervisor_runtime::control::set_paused(store.paths(), true)?;
         for minute in [1, 2] {
             let report = run_pass(
                 &store, ts(&format!("2026-12-15T14:0{minute}:00Z"))?,
@@ -64,7 +64,7 @@ fn legacy_handled_records_preserve_status_and_pass_observations() -> Result<(), 
 fn observation_persistence_warning_includes_the_underlying_error() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("observation-warning")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
-    agent_supervisor::control::set_paused(store.paths(), true)?;
+    agent_supervisor_runtime::control::set_paused(store.paths(), true)?;
     fs::write(tmp.path().join("observations.json"), b"{")?;
     let config = tmp.path().join("sources.json");
     fs::write(&config, b"{}")?;

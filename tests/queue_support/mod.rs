@@ -1,10 +1,8 @@
-use agent_supervisor::{
-    plan::{
-        Candidate, CandidateKind, PlanPolicy, PlanSnapshot, Priority, RepositoryPolicy,
-        RepositoryRule,
-    },
-    state::{RepositoryId, Timestamp},
+use agent_supervisor_domain::{RepositoryId, Timestamp};
+use agent_supervisor_planning::{
+    Candidate, CandidateKind, Priority, RepositoryPolicy, RepositoryRule,
 };
+use agent_supervisor_runtime::plan::{PlanPolicy, PlanSnapshot};
 use std::{collections::BTreeMap, error::Error};
 pub fn now() -> Result<Timestamp, Box<dyn Error>> {
     Ok(Timestamp::parse("2026-12-15T14:00:00Z")?)
@@ -28,8 +26,8 @@ pub fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
         work_id: format!("acme-corp/service#{id}"),
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         human_request: None,
-        trigger: agent_supervisor::plan::StepTrigger::Automatic,
-        readiness: agent_supervisor::plan::Readiness::Ready,
+        trigger: agent_supervisor_planning::StepTrigger::Automatic,
+        readiness: agent_supervisor_planning::Readiness::Ready,
         step_score: None,
         kind: CandidateKind::Issue,
         issue: true,
@@ -61,10 +59,10 @@ pub fn review(id: &str) -> Result<Candidate, Box<dyn Error>> {
     let mut item = candidate(id)?;
     item.kind = CandidateKind::Review;
     item.issue = false;
-    item.trigger = agent_supervisor::plan::StepTrigger::ReviewRequested {
-        request: agent_supervisor::plan::ForgeRequest {
-            forge: agent_supervisor::state::Forge::Github,
-            id: agent_supervisor::state::ExternalId::parse(format!("request-{id}"))?,
+    item.trigger = agent_supervisor_planning::StepTrigger::ReviewRequested {
+        request: agent_supervisor_planning::ForgeRequest {
+            forge: agent_supervisor_domain::Forge::Github,
+            id: agent_supervisor_domain::ExternalId::parse(format!("request-{id}"))?,
         },
     };
     Ok(item)

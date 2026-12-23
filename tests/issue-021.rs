@@ -13,17 +13,17 @@ use std::{
     time::Duration,
 };
 
-use agent_supervisor::{
-    claims::{
-        ActionTrace, AuthorizedClaim, ClaimAcquisition, ClaimError, ClaimLease, ClaimNumber,
-        ClaimStore, Clock, ExecutionId, GuardedActionError, ManualClock, ReconcileOutcome,
-        TraceProbe, reconcile_decision,
-    },
-    state::{CommitSha, NonEmptyText, PullRequestNumber, RepositoryId, Timestamp},
-    store::{
-        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLock,
-        RunLockAcquisition, RunMode, StateStore,
-    },
+use agent_supervisor_domain::{
+    CommitSha, NonEmptyText, PullRequestNumber, RepositoryId, Timestamp,
+};
+use agent_supervisor_store::claims::{
+    ActionTrace, AuthorizedClaim, ClaimAcquisition, ClaimError, ClaimLease, ClaimNumber,
+    ClaimStore, Clock, ExecutionId, GuardedActionError, ManualClock, ReconcileOutcome, TraceProbe,
+    reconcile_decision,
+};
+use agent_supervisor_store::store::{
+    DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLock,
+    RunLockAcquisition, RunMode, StateStore,
 };
 
 const ROOT_ENV: &str = "AGENT_SUPERVISOR_ISSUE_021_ROOT";

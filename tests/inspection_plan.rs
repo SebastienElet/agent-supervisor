@@ -37,10 +37,8 @@ fn inspection_plans_empty_state_without_creating_files() -> Result<(), Box<dyn E
 
 #[test]
 fn planning_config_accepts_only_complete_weekday_windows() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        plan::PlanPolicy,
-        run::{WakeupPolicy, WindowTimezone},
-    };
+    use agent_supervisor_planning::wakeup::{WakeupPolicy, WindowTimezone};
+    use agent_supervisor_runtime::plan::PlanPolicy;
     use serde_json::json;
     let default = PlanPolicy::default();
     assert_eq!(
@@ -80,7 +78,7 @@ fn planning_config_accepts_only_complete_weekday_windows() -> Result<(), Box<dyn
 #[test]
 fn serialized_wakeup_policies_preserve_nondefault_guards_and_reject_invalid_values()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::run::{UtcOffset, WakeupPolicy, WindowTimezone};
+    use agent_supervisor_planning::wakeup::{UtcOffset, WakeupPolicy, WindowTimezone};
     use serde_json::json;
     use std::time::Duration;
     let policy = WakeupPolicy::new(
@@ -115,10 +113,9 @@ fn serialized_wakeup_policies_preserve_nondefault_guards_and_reject_invalid_valu
 #[test]
 fn wakeup_counter_uses_the_same_distinct_rolling_window_as_the_guard() -> Result<(), Box<dyn Error>>
 {
-    use agent_supervisor::{
-        plan::{PlanPolicy, PlanSnapshot, PlanState, plan},
-        state::Timestamp,
-    };
+    use agent_supervisor_domain::Timestamp;
+    use agent_supervisor_runtime::plan::{PlanPolicy, PlanSnapshot, plan};
+    use agent_supervisor_store::planning::PlanState;
     let at = Timestamp::parse("2026-12-15T13:30:00Z")?;
     let state = PlanState {
         wakeups: vec![at.clone(), at, Timestamp::parse("2026-12-15T13:00:00Z")?],

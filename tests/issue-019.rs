@@ -2,13 +2,11 @@
 mod github;
 use std::error::Error;
 
-use agent_supervisor::{
-    digest::{
-        DigestConfig, DigestError, DigestSnapshot, GithubRepo, GraphqlRequest, GraphqlTransport,
-        RawGraphqlResponse, digest_github, reconcile_snapshot,
-    },
-    state::{AdapterResult, PartialErrorScope, PullRequest, Timestamp},
+use agent_supervisor_collect::github::{
+    DigestConfig, DigestError, DigestSnapshot, GithubRepo, GraphqlRequest, GraphqlTransport,
+    RawGraphqlResponse, digest_github, reconcile_snapshot,
 };
+use agent_supervisor_domain::{AdapterResult, PartialErrorScope, PullRequest, Timestamp};
 use serde_json::{Value, json};
 
 const COMPLETE: &str = include_str!("fixtures/github_graphql_complete.json");

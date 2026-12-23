@@ -1,9 +1,9 @@
-use agent_supervisor::{
-    config::{Forge, Permission},
-    forge::{Bitbucket, Evaluation, ForgePort, Github, Target},
-    run::{RunError, dispatch::DispatchCommand},
-    state::CommitSha,
+use agent_supervisor_config::{Forge, Permission};
+use agent_supervisor_domain::CommitSha;
+use agent_supervisor_forge::{
+    Bitbucket, Evaluation, ForgePort, Github, Result as ForgeResult, Target,
 };
+use agent_supervisor_process::command::JsonCommandRunner;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::VecDeque, error::Error};
 
@@ -22,15 +22,13 @@ impl Commands {
         }
     }
 }
-impl DispatchCommand for Commands {
-    fn run(&self, _: &str, args: &[String]) -> Result<Value, RunError> {
+impl JsonCommandRunner for Commands {
+    fn run(&self, _: &str, args: &[String]) -> ForgeResult<Value> {
         self.calls.borrow_mut().push(args.to_vec());
         self.responses
             .borrow_mut()
             .pop_front()
-            .ok_or_else(|| RunError::WakeupDispatch {
-                message: "Unexpected command".into(),
-            })
+            .ok_or_else(|| "Unexpected command".to_owned())
     }
 }
 fn target() -> Target {

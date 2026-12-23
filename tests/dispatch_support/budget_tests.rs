@@ -1,11 +1,9 @@
 use super::*;
 
-use agent_supervisor::{
-    budget::BudgetBlockReason,
-    run::{RunPolicies, WakeupBatch, run_pass_with_sources},
-    state::{AdapterId, Timestamp},
-    store::{DecisionId, DecisionKind, DecisionRecord},
-};
+use agent_supervisor_domain::{AdapterId, Timestamp};
+use agent_supervisor_planning::budget::BudgetBlockReason;
+use agent_supervisor_runtime::run::{RunPolicies, WakeupBatch, run_pass_with_sources};
+use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
 use std::{cell::RefCell, rc::Rc};
 
 struct GrokQuota(Option<f64>);
@@ -55,7 +53,7 @@ impl WakeupDispatcher for Notifications {
     fn dispatch(
         &self,
         batch: &WakeupBatch,
-    ) -> Result<WakeupOutcome, agent_supervisor::run::RunError> {
+    ) -> Result<WakeupOutcome, agent_supervisor_runtime::run::RunError> {
         self.0.borrow_mut().push(batch.clone());
         Ok(WakeupOutcome::Sent)
     }
@@ -99,7 +97,7 @@ fn absent_grok_bot_limit_delivers_local_dispatch_and_notifications_on_high_or_un
             run_pass_with_sources(
                 &h.store,
                 Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
-                    .map_err(agent_supervisor::run::RunError::Validation)?,
+                    .map_err(agent_supervisor_runtime::run::RunError::Validation)?,
                 &dispatcher.commands,
                 &[&source],
                 &GrokQuota(usage),
@@ -120,7 +118,7 @@ fn absent_grok_bot_limit_delivers_local_dispatch_and_notifications_on_high_or_un
                 .ok_or("decision")?
                 .event_ids()
                 .to_vec(),
-            agent_supervisor::state::NonEmptyText::parse("Human input required")?,
+            agent_supervisor_domain::NonEmptyText::parse("Human input required")?,
             now()?,
         )?)?;
         lock.save_state(&state)?;
@@ -162,7 +160,7 @@ fn assert_local_dispatch(
     let source = run_tests::Source(h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone());
     let policies = RunPolicies {
         planning: h.policy.clone(),
-        budget: agent_supervisor::budget::BudgetPolicy::default()
+        budget: agent_supervisor_planning::budget::BudgetPolicy::default()
             .with_max_grok_bot_usage_percent(limit)?,
         ..RunPolicies::default()
     };
@@ -170,7 +168,7 @@ fn assert_local_dispatch(
         run_pass_with_sources(
             &h.store,
             Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
-                .map_err(agent_supervisor::run::RunError::Validation)?,
+                .map_err(agent_supervisor_runtime::run::RunError::Validation)?,
             &dispatcher.commands,
             &[&source],
             &GrokQuota(usage),
@@ -192,7 +190,7 @@ fn assert_local_dispatch(
                 .ok_or("decision")?
                 .event_ids()
                 .to_vec(),
-            agent_supervisor::state::NonEmptyText::parse("Human input required")?,
+            agent_supervisor_domain::NonEmptyText::parse("Human input required")?,
             now()?,
         )?)?;
         lock.save_state(&state)?;
@@ -244,7 +242,7 @@ fn assert_local_dispatch(
 #[test]
 fn dispatch_config_configure_policies_applies_optional_toml_budget_limit() -> TestResult {
     let mut h = Harness::new(false)?;
-    let mut budget = agent_supervisor::budget::BudgetPolicy::default();
+    let mut budget = agent_supervisor_planning::budget::BudgetPolicy::default();
     h.config()?.configure_policies(&mut h.policy, &mut budget)?;
     assert_eq!(budget.max_grok_bot_usage_percent(), None);
 

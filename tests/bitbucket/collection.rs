@@ -158,7 +158,7 @@ fn queued_and_running_ci_do_not_emit_completion_events() -> Result<(), Box<dyn E
             result
                 .pull_requests()
                 .iter()
-                .flat_map(agent_supervisor::state::PullRequest::ci_runs)
+                .flat_map(agent_supervisor_domain::PullRequest::ci_runs)
                 .all(|run| run.status() == expected && run.conclusion().is_none())
         );
     }
@@ -236,7 +236,7 @@ fn invalid_nested_facts_suppress_entire_pr_and_preserve_previous_snapshot()
             result
                 .partial_errors()
                 .first()
-                .map(agent_supervisor::state::PartialError::scope),
+                .map(agent_supervisor_domain::PartialError::scope),
             Some(PartialErrorScope::PullRequest { .. })
         ));
         let reconciled = reconcile_snapshot(&snapshot(&good), &result);
@@ -304,7 +304,7 @@ fn incomplete_pages_are_not_mistaken_for_empty_or_complete_facts() -> Result<(),
             result
                 .partial_errors()
                 .first()
-                .map(agent_supervisor::state::PartialError::scope),
+                .map(agent_supervisor_domain::PartialError::scope),
             Some(PartialErrorScope::Repository { .. })
         ));
     }

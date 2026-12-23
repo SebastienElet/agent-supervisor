@@ -7,25 +7,32 @@ use std::{
 
 use clap::Args;
 
-use crate::{
+use agent_supervisor_collect::{
     bitbucket::{BitbucketConfig, BktCliTransport},
-    budget::{
-        BudgetPolicy, DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT, PLAN_WAKEUP_COST_HIGH_PERCENT,
-    },
-    digest::{
+    github::{
         DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, GhCliTransport,
         GithubRepo, now_utc_timestamp,
     },
-    herdr::HerdrSnapshotReader,
-    route::SystemCodexbarRunner,
-    state::RepositoryId,
-    store::{RunMode, StateStore},
+    linear::{LinearCliTransport, LinearConfig},
 };
-
-use super::{
-    BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS, GithubAdapterSource, RunError, RunPolicies,
-    RunReport, RunStatus, ports::BitbucketAdapterSource, sources::RunSources,
+use agent_supervisor_domain::{AdapterId, RepositoryId};
+use agent_supervisor_planning::budget::{
+    BudgetPolicy, DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT, PLAN_WAKEUP_COST_HIGH_PERCENT,
 };
+use agent_supervisor_process::{herdr::HerdrSnapshotReader, route::SystemCodexbarRunner};
+use agent_supervisor_runtime::{
+    cleanup::CleanupConfig,
+    run::{
+        AdapterSource, BitbucketAdapterSource, BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS,
+        DisabledWakeupDispatcher, GithubAdapterSource, LinearAdapterSource, RunError,
+        RunPassOptions, RunPolicies, RunReport, RunStatus, WakeupDispatcher,
+        dispatch::{SystemDispatchCommand, WorkflowDispatcher},
+        execute_run_pass, preview_pass,
+        sources::{RunSources, SourceOverrides},
+    },
+    webhook::EnvWebhookDispatcher,
+};
+use agent_supervisor_store::store::{RunMode, StateStore};
 
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
@@ -200,7 +207,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         .with_weekly_morning_reports_cost_percent(args.morning_reports_cost_percent)
         .map_err(RunError::Budget)?;
 
-    let mut sources = RunSources::load(args)?;
+    let mut sources = RunSources::load(&source_overrides(args))?;
     sources.planning.only_work.clone_from(&args.only_work);
     sources.configure_workflow_policies(&mut budget_policy)?;
     let adapters = build_adapters(args, &sources)?;
@@ -215,33 +222,30 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     let now = now_utc_timestamp().map_err(RunError::Digest)?;
     let herdr = HerdrSnapshotReader::new();
     let codexbar = SystemCodexbarRunner::new();
-    let dispatcher: Box<dyn super::WakeupDispatcher> = if preview
+    let dispatcher: Box<dyn WakeupDispatcher> = if preview
         || args.delivery.observation_only
         || !adapters
             .iter()
-            .any(|adapter| adapter.adapter_id() == crate::state::AdapterId::Github)
+            .any(|adapter| adapter.adapter_id() == AdapterId::Github)
     {
-        Box::new(super::DisabledWakeupDispatcher)
+        Box::new(DisabledWakeupDispatcher)
     } else {
         Box::new(
-            crate::webhook::EnvWebhookDispatcher::from_env_for_mode(
-                mode,
-                Duration::from_secs(args.timeout_secs),
-            )
-            .map_err(|err| RunError::WakeupDispatch {
+            EnvWebhookDispatcher::from_env_for_mode(mode, Duration::from_secs(args.timeout_secs))
+                .map_err(|err| RunError::WakeupDispatch {
                 message: err.to_string(),
             })?,
         )
     };
 
-    let dispatcher: Box<dyn super::WakeupDispatcher> = if let Some(config) = sources
+    let dispatcher: Box<dyn WakeupDispatcher> = if let Some(config) = sources
         .dispatch
         .clone()
         .filter(|_| !preview && !args.delivery.observation_only)
     {
-        Box::new(super::dispatch::WorkflowDispatcher {
+        Box::new(WorkflowDispatcher {
             config,
-            commands: super::dispatch::SystemDispatchCommand {
+            commands: SystemDispatchCommand {
                 timeout: Duration::from_secs(args.timeout_secs.max(12)),
             },
             notifications: dispatcher,
@@ -257,21 +261,21 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         blocked: blocked_config,
     };
     let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
-    let cleanup = crate::cleanup::CleanupConfig {
+    let cleanup = CleanupConfig {
         repositories: sources.cleanup_repos,
         timeout: Duration::from_secs(args.timeout_secs),
     };
     let report = if preview {
-        super::preview_pass(&store, now, &herdr, &adapter_refs, &codexbar, &policies)?
+        preview_pass(&store, now, &herdr, &adapter_refs, &codexbar, &policies)?
     } else {
-        super::execute_run_pass(
+        execute_run_pass(
             &store,
             now,
             &herdr,
             &adapter_refs,
             &codexbar,
             dispatcher.as_ref(),
-            super::RunPassOptions {
+            RunPassOptions {
                 planning: &policies.planning,
                 policy: &policies.wakeup,
                 blocked_config: policies.blocked,
@@ -297,11 +301,10 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
 fn build_adapters(
     args: &RunArgs,
     sources: &RunSources,
-) -> Result<Vec<Box<dyn super::AdapterSource>>, RunError> {
-    let mut adapters: Vec<Box<dyn super::AdapterSource>> = Vec::new();
+) -> Result<Vec<Box<dyn AdapterSource>>, RunError> {
+    let mut adapters: Vec<Box<dyn AdapterSource>> = Vec::new();
     if let Some(team) = &sources.linear_team {
-        let mut config =
-            crate::linear::LinearConfig::new(team.clone()).map_err(RunError::Linear)?;
+        let mut config = LinearConfig::new(team.clone()).map_err(RunError::Linear)?;
         if let Some(workspace) = &sources.linear_workspace {
             config = config
                 .with_workspace(workspace.clone())
@@ -312,9 +315,9 @@ fn build_adapters(
                 .with_assignee_id(assignee.clone())
                 .map_err(RunError::Linear)?;
         }
-        adapters.push(Box::new(crate::linear::LinearAdapterSource::new(
+        adapters.push(Box::new(LinearAdapterSource::new(
             config,
-            crate::linear::LinearCliTransport::new(Duration::from_secs(args.timeout_secs)),
+            LinearCliTransport::new(Duration::from_secs(args.timeout_secs)),
         )));
     }
     if !sources.github_repos.is_empty() {
@@ -422,6 +425,18 @@ fn format_human_summary(report: &RunReport) -> String {
         }
     }
     summary
+}
+
+fn source_overrides(args: &RunArgs) -> SourceOverrides {
+    SourceOverrides {
+        config: args.config.clone(),
+        repos: args.repos.clone(),
+        bitbucket_repos: args.bitbucket.bitbucket_repos.clone(),
+        bitbucket_discover: args.bitbucket.bitbucket_discover,
+        linear_team: args.linear_team.clone(),
+        linear_workspace: args.linear_workspace.clone(),
+        linear_assignee_id: args.linear_assignee_id.clone(),
+    }
 }
 
 fn state_store(args: &RunArgs, mode: RunMode) -> Result<StateStore, RunError> {

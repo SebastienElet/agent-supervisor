@@ -5,13 +5,13 @@
 
 use std::{collections::BTreeMap, error::Error};
 
-use agent_supervisor::{
-    plan::{
-        Candidate, CandidateKind, CapacityCaps, PlanPolicy, PlanSnapshot, PlanState, Priority,
-        Reason, RepositoryPolicy, RepositoryRule, Workload, plan,
-    },
-    state::{RepositoryId, Timestamp},
+use agent_supervisor_domain::{RepositoryId, Timestamp};
+use agent_supervisor_planning::{
+    Candidate, CandidateKind, CapacityCaps, Priority, Reason, RepositoryPolicy, RepositoryRule,
+    Workload,
 };
+use agent_supervisor_runtime::plan::{PlanPolicy, PlanSnapshot, plan};
+use agent_supervisor_store::planning::PlanState;
 
 fn now() -> Result<Timestamp, Box<dyn Error>> {
     Ok(Timestamp::parse("2026-12-15T14:00:00Z")?)
@@ -35,8 +35,8 @@ fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
         work_id: format!("acme-corp/service#{id}"),
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         human_request: None,
-        trigger: agent_supervisor::plan::StepTrigger::Automatic,
-        readiness: agent_supervisor::plan::Readiness::Ready,
+        trigger: agent_supervisor_planning::StepTrigger::Automatic,
+        readiness: agent_supervisor_planning::Readiness::Ready,
         step_score: None,
         kind: CandidateKind::Issue,
         issue: true,
@@ -184,7 +184,8 @@ fn native_priority_wins_labels_and_absence_falls_back() {
 #[test]
 fn github_and_linear_metadata_are_read_without_trusting_incomplete_connections()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::{DependencyResolution, github_metadata, linear_metadata};
+    use agent_supervisor_collect::metadata::{github_metadata, linear_metadata};
+    use agent_supervisor_planning::DependencyResolution;
     use serde_json::json;
     let connection = |nodes| json!({"nodes": nodes, "pageInfo":{"hasNextPage": false}});
     let mut github = json!({"createdAt": now()?, "body":"## Goal\nReturn a stable result\n## Acceptance criteria\nThe regression test passes", "author":{"login":"acme-user"}, "assignees": connection(json!([])), "labels":connection(json!([{"name":"urgent"}])), "projectItems":connection(json!([{"fieldValueByName":{"name":"Low"}}])), "issueFieldValues":connection(json!([])), "blockedBy":connection(json!([{"number":2,"repository":{"nameWithOwner":"acme-corp/service"},"state":"CLOSED","stateReason":"NOT_PLANNED"}]))});
@@ -239,7 +240,7 @@ fn github_and_linear_metadata_are_read_without_trusting_incomplete_connections()
 
 #[test]
 fn dependencies_wait_for_completion_and_surface_running_conflicts() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::{Dependency, DependencyResolution};
+    use agent_supervisor_planning::{Dependency, DependencyResolution};
     for (resolution, expected) in [
         (DependencyResolution::Open, Reason::DependencyOpen),
         (DependencyResolution::Completed, Reason::Selected),

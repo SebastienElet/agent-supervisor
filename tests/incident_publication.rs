@@ -1,8 +1,7 @@
 mod incidents_support;
-use agent_supervisor::{
-    incidents::{Action, Evidence, Publication, publish},
-    plan::RepositoryPolicy,
-};
+use agent_supervisor_planning::RepositoryPolicy;
+use agent_supervisor_runtime::incidents::publish;
+use agent_supervisor_store::incidents::{Action, Evidence, Publication};
 use incidents_support::{MemoryForge, TestResult, observation, setup, time};
 
 #[test]
@@ -313,9 +312,9 @@ fn an_unknown_blocked_fix_is_an_observable_fact_on_the_original_issue() -> TestR
     config.allowed_sources.push(config.target.clone());
     policy.repositories.insert(
         config.target.clone(),
-        agent_supervisor::plan::RepositoryRule {
+        agent_supervisor_planning::RepositoryRule {
             policy: RepositoryPolicy::Trusted,
-            ..agent_supervisor::plan::RepositoryRule::default()
+            ..agent_supervisor_planning::RepositoryRule::default()
         },
     );
     state.fix_work.insert(obs.task.clone(), original);
@@ -370,7 +369,7 @@ fn fix_binding_and_immutable_qualification_refuse_invalid_inputs() -> TestResult
 #[test]
 fn invalid_target_is_refused_before_any_forge_operation() -> TestResult {
     let (mut state, mut config, policy) = setup()?;
-    config.target = agent_supervisor::state::RepositoryId::parse("acme-corp/group/harness")?;
+    config.target = agent_supervisor_domain::RepositoryId::parse("acme-corp/group/harness")?;
     let forge = MemoryForge::default();
     assert!(publish(&mut state, &config, &policy, &forge, &mut |_| Ok(())).is_err());
     assert!(forge.writes.borrow().is_empty());

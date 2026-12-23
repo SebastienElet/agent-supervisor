@@ -1,9 +1,7 @@
 use super::*;
-use agent_supervisor::{
-    plan::Reservation,
-    state::{EventId, NonEmptyText},
-    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus},
-};
+use agent_supervisor_domain::{EventId, NonEmptyText};
+use agent_supervisor_store::planning::Reservation;
+use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus};
 
 #[test]
 fn obsolete_pr_alerts_release_repository_and_pass_capacity_immediately()
@@ -58,7 +56,7 @@ fn obsolete_pr_alerts_release_repository_and_pass_capacity_immediately()
             );
             state.planning_mut().executions.insert(
                 work.clone(),
-                agent_supervisor::run::dispatch::Execution {
+                agent_supervisor_runtime::run::dispatch::Execution {
                     profile: None,
                     decision_id: id.to_string(),
                     workflow: "pull_request".into(),

@@ -1,11 +1,16 @@
 use super::format_human_summary;
-use crate::{
-    config::{Harness, Profile, ResolvedProfile},
-    plan::{Candidate, CandidateKind, Plan, PlannedItem, Reason, SkippedProfile},
-    run::pass::locked_busy_report,
-    state::Timestamp,
-    store::RunMode,
+use agent_supervisor_config::{Harness, Profile, ResolvedProfile};
+use agent_supervisor_domain::Timestamp;
+use agent_supervisor_planning::{
+    Candidate, CandidateKind, CapacityCounters, Counter, Priority, Readiness, Reason,
+    SkippedProfile, StepTrigger,
 };
+use agent_supervisor_process::herdr::SnapshotCounters;
+use agent_supervisor_runtime::{
+    plan::{Plan, PlannedItem},
+    run::{RunStatus, locked_busy_report},
+};
+use agent_supervisor_store::store::RunMode;
 
 #[test]
 fn human_summary_reports_fallback_selection_and_exhausted_list()
@@ -16,13 +21,13 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
         work_id: "acme-corp/service#1".to_owned(),
         repository: None,
         human_request: None,
-        trigger: crate::plan::StepTrigger::default(),
-        readiness: crate::plan::Readiness::default(),
+        trigger: StepTrigger::default(),
+        readiness: Readiness::default(),
         step_score: None,
         kind: CandidateKind::Issue,
         issue: true,
         resume_authorized: false,
-        priority: crate::plan::Priority::default(),
+        priority: Priority::default(),
         queued_at: at.clone(),
         author: None,
         assignees: Vec::new(),
@@ -35,7 +40,7 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
         available: true,
     };
     let mut report = locked_busy_report(RunMode::Live, at, "state.json".to_owned());
-    report.status = crate::run::RunStatus::Evaluated;
+    report.status = RunStatus::Evaluated;
     report.plan = Some(Plan {
         items: vec![
             PlannedItem {
@@ -80,14 +85,14 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
                 ],
             },
         ],
-        capacity: crate::plan::CapacityCounters {
-            active: crate::plan::Counter { used: 1, limit: 3 },
+        capacity: CapacityCounters {
+            active: Counter { used: 1, limit: 3 },
             manual: 4,
-            ..crate::plan::CapacityCounters::default()
+            ..CapacityCounters::default()
         },
         input: None,
     });
-    report.herdr = Some(crate::herdr::SnapshotCounters {
+    report.herdr = Some(SnapshotCounters {
         workspaces: 5,
         tabs: 5,
         panes: 5,

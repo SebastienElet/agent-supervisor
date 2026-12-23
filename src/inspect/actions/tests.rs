@@ -1,10 +1,14 @@
 use super::*;
-use crate::{
-    plan::{
-        Candidate, CandidateKind, PlanPolicy, PlanSnapshot, PlanState, Priority, Readiness,
-        RepositoryRule, StepTrigger, plan,
-    },
-    state::{RepositoryId, Timestamp},
+use agent_supervisor_domain::{RepositoryId, Timestamp};
+use agent_supervisor_planning::{
+    Candidate, CandidateKind, Priority, Readiness, RepositoryRule, StepTrigger,
+};
+use agent_supervisor_runtime::{
+    plan::{PlanPolicy, PlanSnapshot, plan},
+    run::RunError,
+};
+use agent_supervisor_store::{
+    planning::PlanState,
     store::{MachineState, RunLockAcquisition, RunMode},
 };
 use clap::Parser;
@@ -84,7 +88,7 @@ impl Harness {
             &now,
         )?;
         let target = Target::from_item(planned.items.first().ok_or("item")?, None);
-        let observations = super::super::observations::Observations {
+        let observations = Observations {
             plan: Some(planned),
             state_updated_at: Some(now),
             ..Default::default()
@@ -112,7 +116,7 @@ impl Harness {
         let RunLockAcquisition::Acquired(lock) = self.store.try_acquire_run_lock()? else {
             return Err("busy".into());
         };
-        let mut observations = super::super::observations::Observations::load(self.store.paths())?;
+        let mut observations = Observations::load(self.store.paths())?;
         observations.agents = serde_json::from_value(json!([{
             "terminal_id":"terminal-work-bot", "workspace_id":"w1", "tab_id":"w1:t1",
             "pane_id":"w1:p1", "agent":"codex", "status":"blocked",
@@ -138,7 +142,7 @@ struct Commands {
     responses: RefCell<std::collections::VecDeque<Value>>,
 }
 impl DispatchCommand for Commands {
-    fn run(&self, program: &str, args: &[String]) -> Result<Value, crate::run::RunError> {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, RunError> {
         self.calls
             .borrow_mut()
             .push((program.to_owned(), args.to_vec()));
@@ -148,7 +152,7 @@ impl DispatchCommand for Commands {
             .pop_front()
             .unwrap_or_else(|| json!({"ok":true}));
         if let Some(message) = response.get("failure").and_then(Value::as_str) {
-            return Err(crate::run::RunError::WakeupDispatch {
+            return Err(RunError::WakeupDispatch {
                 message: message.to_owned(),
             });
         }
@@ -197,9 +201,9 @@ fn pause_and_force_keep_their_behavior() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     let commands = Commands::default();
     perform(Action::Pause, &h.store, &h.args, &h.target, &commands)?;
-    assert!(crate::control::is_paused(h.store.paths())?);
+    assert!(control::is_paused(h.store.paths())?);
     perform(Action::Pause, &h.store, &h.args, &h.target, &commands)?;
-    assert!(!crate::control::is_paused(h.store.paths())?);
+    assert!(!control::is_paused(h.store.paths())?);
     assert!(matches!(
         perform(Action::Force, &h.store, &h.args, &h.target, &commands)?,
         Outcome::Pass(None)
@@ -311,7 +315,7 @@ fn priority_writes_to_forge_and_preserves_nonpriority_labels_without_pausing()
     assert!(args.contains(&"labels[]=bug".to_owned()));
     assert!(args.contains(&"labels[]=P0".to_owned()));
     assert!(!args.contains(&"labels[]=P3".to_owned()));
-    assert!(!crate::control::is_paused(h.store.paths())?);
+    assert!(!control::is_paused(h.store.paths())?);
     Ok(())
 }
 

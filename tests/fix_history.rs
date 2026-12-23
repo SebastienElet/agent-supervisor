@@ -1,7 +1,8 @@
 mod incidents_support;
 
-use agent_supervisor::incidents::{
-    Evidence, FixAssessment, FixScope, IncidentState, ValidatedFix, publish,
+use agent_supervisor_runtime::incidents::publish;
+use agent_supervisor_store::incidents::{
+    Evidence, FixAssessment, FixScope, IncidentState, ValidatedFix,
 };
 use incidents_support::{MemoryForge, TestResult, observation, setup, time};
 
@@ -85,7 +86,7 @@ fn scope_step_fingerprint_and_merge_time_bound_history() -> TestResult {
     for scope in [FixScope::Harness, FixScope::Repository] {
         let (state, _) = remember(scope)?;
         let mut obs = observation("next")?;
-        obs.source = Some(agent_supervisor::state::RepositoryId::parse(
+        obs.source = Some(agent_supervisor_domain::RepositoryId::parse(
             "acme-corp/other",
         )?);
         assert_eq!(
@@ -127,7 +128,7 @@ fn recording_replays_are_idempotent_and_invalid_or_conflicting_metadata_preserve
             "test" => next.regression_test = "\n".into(),
             "fingerprint" => next.fingerprint = "b".repeat(64),
             "repository" => {
-                next.repository = agent_supervisor::state::RepositoryId::parse("acme-corp/other")?;
+                next.repository = agent_supervisor_domain::RepositoryId::parse("acme-corp/other")?;
             }
             "number" => next.pull_request = 0,
             "unqualified" => {
