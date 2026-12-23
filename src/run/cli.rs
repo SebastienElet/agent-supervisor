@@ -379,8 +379,11 @@ fn format_human_summary(report: &RunReport) -> String {
         "run"
     };
     let herdr_agents = report.herdr.map_or(0, |counters| counters.agents);
+    let (supervisor_agents, manual_agents) = report.plan.as_ref().map_or((0, 0), |plan| {
+        (plan.capacity.active.used, plan.capacity.manual)
+    });
     let mut summary = format!(
-        "{label} [{} {}]: events_detected={} decisions_needed={} (created={}, obsoleted={}, deferred={}) wakeups={} route={} herdr_agents={herdr_agents}",
+        "{label} [{} {}]: events_detected={} decisions_needed={} (created={}, obsoleted={}, deferred={}) wakeups={} route={} herdr_agents={herdr_agents} supervisor_agents={supervisor_agents} manual_agents={manual_agents}",
         report.mode,
         report.status,
         report.counters.events_detected,

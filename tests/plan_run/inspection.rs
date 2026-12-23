@@ -42,6 +42,7 @@ fn inspection_recomputes_instead_of_trusting_cached_queue_and_counts() -> Result
         &serde_json::to_value(expected.items)?
     );
     assert_eq!(status.pointer("/capacity/active/used"), Some(&json!(0)));
+    assert_eq!(status.pointer("/capacity/manual"), Some(&json!(0)));
     let explain: Value = serde_json::from_str(&inspect(&h, &["explain", "--json"])?)?;
     assert_eq!(
         status.pointer("/plan/items").ok_or("status items")?,
@@ -50,6 +51,7 @@ fn inspection_recomputes_instead_of_trusting_cached_queue_and_counts() -> Result
     let top = inspect(&h, &["top", "--snapshot", "--view", "queue"])?;
     for text in [
         "ACTIVE 0/3",
+        "MANUAL 0",
         "OPEN 0/6",
         "WAKEUPS 0/4",
         "NEXT 01:00",
@@ -189,10 +191,27 @@ fn preview_of_a_new_installation_creates_no_state_or_lock() -> Result<(), Box<dy
     Ok(())
 }
 
+fn mixed_workloads(repo: Option<&RepositoryId>) -> Vec<agent_supervisor::plan::Workload> {
+    (0..5)
+        .map(|index| agent_supervisor::plan::Workload {
+            work_id: format!("existing-{index}"),
+            repository: (index == 0).then(|| repo.cloned()).flatten(),
+            active_slots: usize::from(index < 2),
+            manual_slots: 0,
+        })
+        .chain((0..4).map(|index| agent_supervisor::plan::Workload {
+            work_id: format!("manual-{index}"),
+            repository: None,
+            active_slots: 0,
+            manual_slots: 1,
+        }))
+        .collect()
+}
+
 #[test]
 fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), Box<dyn Error>> {
     use agent_supervisor::plan::{
-        CandidateKind, Dependency, DependencyResolution, Priority, Readiness, Workload,
+        CandidateKind, Dependency, DependencyResolution, Priority, Readiness,
     };
     let mut h = Harness::new()?;
     for repo in ["acme-corp/web", "acme-corp/docs"] {
@@ -244,14 +263,7 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
         candidates.push(candidate);
     }
     input.snapshot.candidates = candidates;
-    input.snapshot.workload = (0..5)
-        .map(|index| Workload {
-            work_id: format!("existing-{index}"),
-            repository: (index == 0).then(|| template.repository.clone()).flatten(),
-            active_slots: usize::from(index < 2),
-            manual_slots: usize::from(index < 2),
-        })
-        .collect();
+    input.snapshot.workload = mixed_workloads(template.repository.as_ref());
     let path = h.root.join("observations.json");
     let mut observations: Value = serde_json::from_slice(&fs::read(&path)?)?;
     *observations.get_mut("plan").ok_or("plan")? =
@@ -265,6 +277,7 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
     let frame = inspect(&h, &["top", "--snapshot", "--view", "queue"])?;
     for text in [
         "ACTIVE 2/3",
+        "MANUAL 4",
         "OPEN 5/6",
         "READY",
         "WAIT depends on acme-corp/docs#7",
@@ -277,9 +290,13 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
         assert!(frame.contains(text), "missing {text}: {frame}");
     }
     let status: Value = serde_json::from_str(&inspect(&h, &["status", "--json"])?)?;
-    assert_eq!(
-        status.pointer("/metrics/review_wait/0/seconds"),
-        Some(&json!(3660))
-    );
+    for (pointer, expected) in [
+        ("/capacity/active/used", json!(2)),
+        ("/capacity/manual", json!(4)),
+        ("/capacity/open/used", json!(5)),
+        ("/metrics/review_wait/0/seconds", json!(3660)),
+    ] {
+        assert_eq!(status.pointer(pointer), Some(&expected), "{pointer}");
+    }
     Ok(())
 }

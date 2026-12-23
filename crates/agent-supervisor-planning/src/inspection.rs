@@ -14,6 +14,8 @@ pub struct Counter {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CapacityCounters {
     pub active: Counter,
+    #[serde(default)]
+    pub manual: usize,
     pub open: Counter,
     pub wakeups: Counter,
     pub repositories: BTreeMap<RepositoryId, Counter>,
@@ -39,6 +41,7 @@ pub fn counters(
             used: capacity.active,
             limit: policy.caps.active_agents,
         },
+        manual: capacity.manual,
         open: Counter {
             used: capacity.tasks.len(),
             limit: policy.caps.open_tasks,

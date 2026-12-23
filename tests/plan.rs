@@ -123,7 +123,7 @@ fn busy_repository_does_not_hide_the_next_candidate() -> Result<(), Box<dyn Erro
         work_id: "acme-corp/service#9".into(),
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         active_slots: 1,
-        manual_slots: 1,
+        manual_slots: 0,
     });
     let result = plan(&snapshot, &policy, &PlanState::default(), &now()?)?;
     assert_eq!(result.items[0].reason, Reason::RepositoryCapacity);
@@ -318,7 +318,8 @@ fn rank_is_p0_then_ci_then_resume_then_new_priority_and_age() -> Result<(), Box<
 }
 
 #[test]
-fn capacity_counts_live_workloads_manual_agents_and_existing_tasks() -> Result<(), Box<dyn Error>> {
+fn capacity_counts_supervisor_workloads_and_open_tasks_without_manual_blocking()
+-> Result<(), Box<dyn Error>> {
     let mut snapshot = snapshot(vec![candidate("1")?, candidate("2")?]);
     assert_eq!(
         plan(&snapshot, &policy()?, &PlanState::default(), &now()?)?.items[1].reason,
@@ -359,17 +360,11 @@ fn capacity_counts_live_workloads_manual_agents_and_existing_tasks() -> Result<(
         Reason::Selected
     );
     snapshot.workload = vec![Workload {
-        work_id: "manual".into(),
+        work_id: "supervisor".into(),
         repository: None,
-        active_slots: 4,
-        manual_slots: 4,
+        active_slots: 3,
+        manual_slots: 0,
     }];
-    assert_eq!(
-        plan(&snapshot, &policy, &PlanState::default(), &now()?)?.items[0].reason,
-        Reason::ManualOverflow
-    );
-    snapshot.workload[0].active_slots = 3;
-    snapshot.workload[0].manual_slots = 3;
     assert_eq!(
         plan(&snapshot, &policy, &PlanState::default(), &now()?)?.items[0].reason,
         Reason::ActiveCapacity
@@ -408,6 +403,37 @@ fn capacity_counts_live_workloads_manual_agents_and_existing_tasks() -> Result<(
     );
     let result = plan(&snapshot, &policy, &state, &now()?)?;
     assert_eq!(result.selected().count(), 2);
+    Ok(())
+}
+
+#[test]
+fn manual_sessions_above_limits_do_not_block_dispatch() -> Result<(), Box<dyn Error>> {
+    let mut snapshot = snapshot(vec![candidate("1")?, candidate("2")?]);
+    snapshot.candidates[0].active_session = true;
+    let service_repo = RepositoryId::parse("acme-corp/service")?;
+    let other_repo = RepositoryId::parse("other-org/other-repo")?;
+    snapshot.workload = (0..8)
+        .map(|id| Workload {
+            work_id: format!("manual-{id}"),
+            repository: Some(if id < 4 {
+                service_repo.clone()
+            } else {
+                other_repo.clone()
+            }),
+            active_slots: 0,
+            manual_slots: 1,
+        })
+        .collect();
+    let result = plan(&snapshot, &policy()?, &PlanState::default(), &now()?)?;
+    assert_eq!(result.items[0].reason, Reason::ActiveSession);
+    assert_eq!(result.items[1].reason, Reason::Selected);
+    assert_eq!(result.capacity.active.used, 0);
+    assert_eq!(result.capacity.open.used, 0);
+    assert_eq!(result.capacity.manual, 8);
+    assert_eq!(
+        serde_json::from_str::<Reason>("\"MANUAL_OVERFLOW\"")?,
+        Reason::ManualOverflow
+    );
     Ok(())
 }
 

@@ -159,7 +159,9 @@ values. Workflow selection never hides an invalid definition.
 
 All caps must be positive. Local values can tighten limits or restore them up to
 the global cap; exceeding it is an error. Omitted global caps use `3`, `6`, `1`,
-`1`, respectively. Local configuration cannot change global prohibitions.
+`1`, respectively. `active_agents`, `open_tasks` and `active_per_repo` apply only
+to supervisor-launched agents (plus open PRs for `open_tasks`); manual Herdr
+agents do not consume supervisor capacity. Local configuration cannot change global prohibitions.
 `[global.budget]` is optional and accepts `max_grok_bot_usage_percent`, an
 exclusive upper bound in `(0, 100]` (values above 85 up to 100 are allowed).
 When omitted, Grok Bot usage never blocks webhook delivery (neither high nor
