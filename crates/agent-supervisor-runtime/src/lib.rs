@@ -7,4 +7,5 @@ pub mod plan;
 pub mod projection;
 pub mod route;
 pub mod run;
+pub mod self_update;
 pub mod webhook;

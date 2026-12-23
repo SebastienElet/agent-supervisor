@@ -64,9 +64,18 @@ pub(super) fn render(frame: &mut Frame<'_>, header: Rect, snapshot: &Snapshot, m
                 snapshot.status.pointer("/metrics/review_wait").and_then(serde_json::Value::as_array).and_then(|waits| waits.iter().filter_map(|wait| wait.get("seconds").and_then(serde_json::Value::as_u64)).max()).unwrap_or_default(),
                 snapshot.status.pointer("/metrics/reviewed_then_merged").and_then(serde_json::Value::as_u64).unwrap_or_default())),
             Line::from(format!(" {}", terminal_text(message))),
-        ], incident_lines(snapshot)].concat()),
+        ], incident_lines(snapshot), self_update_lines(snapshot)].concat()),
         header,
     );
+}
+
+fn self_update_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
+    snapshot
+        .self_update
+        .as_ref()
+        .and_then(super::self_update::header_line)
+        .into_iter()
+        .collect()
 }
 
 fn incident_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
@@ -98,11 +107,19 @@ fn incident_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
 }
 
 pub(super) fn height(snapshot: &Snapshot) -> u16 {
-    6 + snapshot
-        .status
-        .pointer("/metrics/incidents/by_version")
-        .and_then(serde_json::Value::as_object)
-        .map_or(0, |versions| {
-            u16::try_from(versions.len().min(3)).unwrap_or(3)
-        })
+    let self_update_height = u16::from(
+        snapshot
+            .self_update
+            .as_ref()
+            .and_then(super::self_update::header_line)
+            .is_some(),
+    );
+    6 + self_update_height
+        + snapshot
+            .status
+            .pointer("/metrics/incidents/by_version")
+            .and_then(serde_json::Value::as_object)
+            .map_or(0, |versions| {
+                u16::try_from(versions.len().min(3)).unwrap_or(3)
+            })
 }

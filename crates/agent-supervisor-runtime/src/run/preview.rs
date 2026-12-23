@@ -43,6 +43,7 @@ pub fn preview_pass(
             planning: &policy,
             cleanup: None,
             incidents: None,
+            self_update: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),

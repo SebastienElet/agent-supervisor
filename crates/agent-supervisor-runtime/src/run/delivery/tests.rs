@@ -84,6 +84,7 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
                     planning: &planning,
                     cleanup: None,
                     incidents: None,
+                    self_update: None,
                     policy: &wakeup,
                     blocked_config: BlockedConfig::default(),
                     budget_policy: Some(&budget),

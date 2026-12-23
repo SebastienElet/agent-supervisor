@@ -92,8 +92,8 @@ pub(super) fn execute_locked_pass(
         options.planning,
     )?;
 
-    match previous_state {
-        None => initialize_baseline_pass(lock, pass_inputs, options),
+    let mut report = match previous_state {
+        None => initialize_baseline_pass(lock, pass_inputs, options)?,
         Some(state) => evaluate_diff_pass(
             lock,
             state,
@@ -105,8 +105,14 @@ pub(super) fn execute_locked_pass(
             },
             dispatcher,
             options,
-        ),
+        )?,
+    };
+    if mode == RunMode::Live
+        && let Some(self_update) = options.self_update
+    {
+        report.self_update = Some(crate::self_update::run(self_update));
     }
+    Ok(report)
 }
 #[must_use]
 pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -> RunReport {
@@ -144,6 +150,7 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         event_reasons: BTreeMap::new(),
         wakeup_deferral: None,
         budget_deferral: None,
+        self_update: None,
     }
 }
 
@@ -225,6 +232,7 @@ pub(super) fn initialize_baseline_pass(
         event_reasons: BTreeMap::new(),
         wakeup_deferral: None,
         budget_deferral: None,
+        self_update: None,
     })
 }
 
@@ -324,6 +332,7 @@ pub(super) fn evaluate_diff_pass(
         event_reasons,
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
+        self_update: None,
     })
 }
 

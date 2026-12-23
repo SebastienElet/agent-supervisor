@@ -168,6 +168,17 @@ When omitted, Grok Bot usage never blocks webhook delivery (neither high nor
 unknown usage). When set, webhook delivery is deferred when Grok Bot usage is
 unavailable or at or above the configured percentage, while local coding-agent
 dispatch remains independent. Invalid values fail `agent-supervisor validate`.
+`[global.self_update]` is optional and enables self-updating the local supervisor
+checkout from `origin/main` during live `run` passes (`enabled` defaults to `true`
+when the table is present; `checkout` is an optional absolute path without `..`
+and otherwise resolves from the running executable path). When absent or
+`enabled = false`, the supervisor does not update itself. When `origin/main` moves
+ahead of a clean `main` checkout, the pass fast-forwards `main`, runs
+`cargo build --release --locked`, and verifies the rebuilt binary so the next pass
+runs it. If the checkout is dirty, not on `main`, diverged, or the rebuild fails,
+the supervisor keeps running the current binary (rolling back the fast-forward on
+build or verification failure) and records the reason in the pass report, `status`
+and `top`.
 The sensitive permissions `publish`, `approve` and `merge` are separate grants,
 defaulting to none. They require both an exact repository selector and an exact
 declared bot selector. Generic grants and globally prohibited grants are rejected.

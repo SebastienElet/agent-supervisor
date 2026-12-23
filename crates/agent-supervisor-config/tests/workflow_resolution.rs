@@ -483,3 +483,69 @@ webhook = "work_bot"
     assert!(!personal.fields.contains_key("webhook"));
     Ok(())
 }
+
+#[test]
+fn global_self_update_is_optional_validates_checkout_and_records_provenance()
+-> Result<(), Box<dyn Error>> {
+    use std::path::PathBuf;
+
+    let harness = Harness::new()?;
+    assert_eq!(harness.load()?.self_update(), None);
+
+    harness.write(&format!(
+        "{BASE}\n[global.self_update]\ncheckout = \"/opt/agent-supervisor\"\n"
+    ))?;
+    let config = harness.load()?;
+    let self_update = config
+        .self_update()
+        .ok_or("expected configured self_update")?;
+    assert!(self_update.enabled);
+    assert_eq!(
+        self_update.checkout.as_deref(),
+        Some(PathBuf::from("/opt/agent-supervisor").as_path())
+    );
+    let resolution = config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+    let enabled = resolution
+        .fields
+        .get("self_update.enabled")
+        .ok_or("expected self_update.enabled provenance")?;
+    assert_eq!(enabled.winner, "global.self_update");
+    assert_eq!(enabled.value.as_bool(), Some(true));
+    let checkout = resolution
+        .fields
+        .get("self_update.checkout")
+        .ok_or("expected self_update.checkout provenance")?;
+    assert_eq!(checkout.winner, "global.self_update");
+    assert_eq!(checkout.value.as_str(), Some("/opt/agent-supervisor"));
+
+    harness.write(&format!("{BASE}\n[global.self_update]\nenabled = true\n"))?;
+    let auto_config = harness.load()?;
+    let auto = auto_config
+        .self_update()
+        .ok_or("expected self_update without explicit checkout")?;
+    assert!(auto.enabled);
+    assert_eq!(auto.checkout, None);
+
+    harness.write(&format!("{BASE}\n[global.self_update]\nenabled = false\n"))?;
+    let disabled_config = harness.load()?;
+    let disabled = disabled_config
+        .self_update()
+        .ok_or("expected disabled self_update")?;
+    assert!(!disabled.enabled);
+
+    for (raw, diagnostic) in [
+        ("checkout = \"relative/path\"", "self_update.checkout"),
+        ("checkout = \"\"", "self_update.checkout"),
+        ("checkout = \"/opt/../escape\"", "self_update.checkout"),
+        (
+            "enabled = false\ncheckout = \"relative/path\"",
+            "self_update.checkout",
+        ),
+        ("branch = \"dev\"", "unknown field"),
+    ] {
+        harness.write(&format!("{BASE}\n[global.self_update]\n{raw}\n"))?;
+        harness.rejects(diagnostic)?;
+    }
+
+    Ok(())
+}
