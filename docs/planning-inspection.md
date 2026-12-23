@@ -41,10 +41,14 @@ installations without saved planning inputs report `planning_inputs_available:
 false`; run a successful pass to populate them. The legacy pipeline remains
 available without inventing planning inputs.
 
-`status --json` exposes `planned_queue`, `capacity`, decision
+`status --json` exposes `planned_queue`, `capacity` (including `active`
+supervisor-launched slots and `manual` Herdr sessions separately), decision
 reasons and `metrics`. The queue view follows the planner's order, including
-excluded candidates. Its header shows current `ACTIVE`, `OPEN`, hourly `WAKEUPS`,
-and `NEXT MM:SS` until the nominal two-minute polling interval has elapsed.
+excluded candidates. Its header shows current supervisor `ACTIVE`, separate
+`MANUAL` sessions, `OPEN`, hourly `WAKEUPS`, and `NEXT MM:SS` until the nominal
+two-minute polling interval has elapsed. `run` and `tick --dry-run` summaries
+likewise report `supervisor_agents` and `manual_agents` separately alongside
+`herdr_agents`.
 `NEXT 00:00` means due; the console does not start a polling daemon.
 
 Review wait is the elapsed time since each review candidate's durable enqueue

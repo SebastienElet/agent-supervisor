@@ -111,7 +111,7 @@ Handled filenames are `handled/<decision-id>`, without a `.json` extension.
 Every pass archives PR-scoped decisions as `obsolete` when a complete source
 refresh shows their PR merged, closed or absent from the open snapshot. This
 applies to pending, sent, claimed and awaiting-human decisions, independent of
-the alert kind. Compute capacity comes from observed Herdr sessions.
+the alert kind. Compute capacity counts observed supervisor-launched Herdr sessions.
 Incomplete reads preserve affected decisions until a complete refresh.
 
 `status --json` exposes decision status, `sent_count`, `retry_limit` and
@@ -182,10 +182,13 @@ Running dependency conflicts are surfaced without interrupting agents.
 
 The pure `plan(snapshot, policy, state, now)` orders P0 work, relevant CI fixes,
 resumes, then new P1/P2/P3 issues, oldest first within each rank. Busy repositories
-do not stop the scan. Manual sessions count toward capacity; manual overflow suspends
-dispatch. Working, unknown,
-blocked and unverified submitted sessions consume active slots as long as their
-terminals exist. Open PRs consume task capacity; cleanup consumes no slots.
+do not stop the scan. Capacity limits (`active_agents`, `active_per_repo`, and
+`open_tasks`) apply only to supervisor-launched sessions; manual Herdr agents,
+including agents on other repositories, do not consume capacity or suspend
+dispatch, while a manual session already working on a ticket still prevents
+launching that same ticket (`ACTIVE_SESSION`). Working, unknown, blocked and
+unverified submitted supervisor-launched sessions consume active slots as long as
+their terminals exist. Open PRs consume task capacity; cleanup consumes no slots.
 Repository identity comes from the live worktree origin or a live workflow
 binding, and Linear targets resolve through the configured policy. P0 respects the coding-agent 85% quota
 threshold, unknown-quota suspension,

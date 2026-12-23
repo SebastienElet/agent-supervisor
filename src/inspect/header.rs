@@ -54,8 +54,9 @@ pub(super) fn render(frame: &mut Frame<'_>, header: Rect, snapshot: &Snapshot, m
                 count("expired"),
                 count("handled")
             )),
-            Line::from(format!(" ACTIVE {}/{}   OPEN {}/{}   WAKEUPS {}/{}   NEXT {}",
+            Line::from(format!(" ACTIVE {}/{}   MANUAL {}   OPEN {}/{}   WAKEUPS {}/{}   NEXT {}",
                 snapshot.planned.capacity.active.used, snapshot.planned.capacity.active.limit,
+                snapshot.planned.capacity.manual,
                 snapshot.planned.capacity.open.used, snapshot.planned.capacity.open.limit,
                 snapshot.planned.capacity.wakeups.used, snapshot.planned.capacity.wakeups.limit,
                 snapshot.status.get("next_pass_in").and_then(serde_json::Value::as_str).unwrap_or("--:--"))),

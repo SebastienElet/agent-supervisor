@@ -80,10 +80,26 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
                 ],
             },
         ],
-        capacity: crate::plan::CapacityCounters::default(),
+        capacity: crate::plan::CapacityCounters {
+            active: crate::plan::Counter { used: 1, limit: 3 },
+            manual: 4,
+            ..crate::plan::CapacityCounters::default()
+        },
         input: None,
     });
+    report.herdr = Some(crate::herdr::SnapshotCounters {
+        workspaces: 5,
+        tabs: 5,
+        panes: 5,
+        agents: 5,
+        idle: 0,
+        working: 5,
+        blocked: 0,
+        done: 0,
+        unknown: 0,
+    });
     let summary = format_human_summary(&report);
+    assert!(summary.contains("herdr_agents=5 supervisor_agents=1 manual_agents=4"));
     assert!(summary.contains("profile codex (codex / gpt-5 / codex)"));
     assert!(summary.contains("skipped agy (antigravity): QUOTA_EXCEEDED"));
     assert!(summary.contains("no agent available · QUOTA_EXCEEDED"));

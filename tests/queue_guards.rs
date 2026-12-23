@@ -98,10 +98,10 @@ fn review_and_resume_respect_active_open_and_repository_capacity() -> Result<(),
     let state = PlanState::default();
     input.workload = (0..3)
         .map(|id| Workload {
-            work_id: format!("manual-{id}"),
+            work_id: format!("supervisor-{id}"),
             repository: None,
             active_slots: 1,
-            manual_slots: 1,
+            manual_slots: 0,
         })
         .collect();
     assert!(
@@ -139,7 +139,7 @@ fn review_and_resume_respect_active_open_and_repository_capacity() -> Result<(),
         work_id: "busy".into(),
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         active_slots: 1,
-        manual_slots: 1,
+        manual_slots: 0,
     });
     assert_eq!(
         plan(&input, &policy, &state, &now()?)?
@@ -251,13 +251,13 @@ fn starting_and_blocked_slots_are_held_until_a_controlled_resume() -> Result<(),
         work_id: "unknown-1".into(),
         repository: None,
         active_slots: 1,
-        manual_slots: 1,
+        manual_slots: 0,
     });
     input.workload.push(Workload {
-        work_id: "manual-2".into(),
+        work_id: "supervisor-2".into(),
         repository: None,
         active_slots: 1,
-        manual_slots: 1,
+        manual_slots: 0,
     });
     let policy = policy()?;
     let held = state.clone();
@@ -340,7 +340,7 @@ fn linear_sessions_hold_the_target_repository() -> Result<(), Box<dyn Error>> {
         work_id: "ACME-1".into(),
         repository: None,
         active_slots: 1,
-        manual_slots: 1,
+        manual_slots: 0,
     });
     let state = PlanState::default();
     assert_eq!(

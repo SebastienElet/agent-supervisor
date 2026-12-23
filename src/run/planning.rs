@@ -268,12 +268,13 @@ fn live_workload(
             .executions
             .iter()
             .find(|(_, execution)| execution.terminal_id == agent.terminal_id().as_str());
+        let managed = binding.is_some();
         let active = matches!(
             agent.status(),
             AgentStatus::Working | AgentStatus::Unknown | AgentStatus::Blocked
         ) || binding
             .is_some_and(|(_, execution)| execution.submitted && !execution.verified);
-        if !active && agent.issue_key().is_none() && binding.is_none() {
+        if !active && !managed {
             continue;
         }
         let work_id = binding.map_or_else(
@@ -292,11 +293,10 @@ fn live_workload(
                 .rsplit_once('#')
                 .and_then(|(repo, _)| RepositoryId::parse(repo).ok())
         });
-        let managed = binding.is_some();
         workload.push(Workload {
             work_id,
             repository,
-            active_slots: usize::from(active),
+            active_slots: usize::from(active && managed),
             manual_slots: usize::from(active && !managed),
         });
     }

@@ -154,9 +154,6 @@ pub fn candidate_reason<P>(
     if let Some(reason) = guard_reason(candidate, snapshot, gate) {
         return reason;
     }
-    if capacity.manual_overflow {
-        return Reason::ManualOverflow;
-    }
     capacity_reason(candidate, repository, policy, capacity)
 }
 

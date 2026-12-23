@@ -54,7 +54,9 @@ A review uses `StepTrigger::ReviewRequested` with its own forge request referenc
 A completed review, approval or CI event alone is not a request to review.
 `Readiness::WaitingForCi` returns `WAITING_FOR_CI` and selects no compute action.
 Waiting work remains open with zero active slots. Live working, unknown, blocked
-and unverified submitted sessions retain their slots.
+and unverified submitted supervisor-launched sessions retain their slots.
+Manual Herdr sessions do not consume capacity or suspend dispatch, though a manual
+session already working on a ticket still blocks launching that same ticket.
 `Readiness::Blocked` returns `BLOCKED`.
 
 Linear targets are explicit policy input keyed by the ticket identifier. Exactly
@@ -66,7 +68,9 @@ capacity. `run` retains unresolved Linear items in its plan rather than dropping
 them.
 
 The default limits remain three active agents, six open tasks, one active agent
-per repository and one workflow launch per pass. Resumes of existing tasks are
+per repository and one workflow launch per pass. Capacity limits count only
+supervisor-launched sessions (plus open PRs for open tasks); manual Herdr agents
+are reported separately and never reduce or suspend supervisor dispatch. Resumes of existing tasks are
 allowed at six open tasks. Several events for the same work item may share one
 launch; they do not create extra compute slots. Cleanup consumes no compute.
 Any configured weekday window, coding-agent 85% quota guard, unknown-quota suspension, ten-minute debounce
