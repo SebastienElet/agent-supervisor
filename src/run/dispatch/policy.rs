@@ -16,7 +16,7 @@ impl DispatchConfig {
     pub fn configure_policy(&self, policy: &mut PlanPolicy) -> Result<(), RunError> {
         let loaded =
             WorkflowConfig::load(&self.config_dir).map_err(|failure| error(failure.to_string()))?;
-        policy.profile_workflows.clear();
+        policy.workflow_resolutions.clear();
         for repository in self.repositories.keys() {
             let resolution = loaded
                 .resolve_with_origins(
@@ -27,16 +27,9 @@ impl DispatchConfig {
                 )
                 .map_err(|failure| error(failure.to_string()))?;
             let resolved = &resolution.resolved;
-            if resolved
-                .workflows
-                .values()
-                .flat_map(|workflow| workflow.steps.values())
-                .any(|step| step.profile.is_some())
-            {
-                policy
-                    .profile_workflows
-                    .insert(repository.clone(), resolution.clone());
-            }
+            policy
+                .workflow_resolutions
+                .insert(repository.clone(), resolution.clone());
             let mut priorities = BTreeMap::<String, i64>::new();
             for step in resolved
                 .workflows

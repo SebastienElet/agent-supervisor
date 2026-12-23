@@ -46,9 +46,7 @@ pub fn plan(
     let gate = evaluate_wakeup_gate(now, &state.wakeups, &policy.wakeup)?;
     let mut candidates: Vec<_> = snapshot.candidates.clone();
     for candidate in &mut candidates {
-        if candidate.kind == CandidateKind::LinearIssue || candidate.repository.is_none() {
-            candidate.repository = policy.linear_target(&candidate.work_id).cloned();
-        }
+        candidate.repository = policy.candidate_repository(candidate).cloned();
     }
     candidates.retain(|candidate| {
         policy
@@ -94,7 +92,7 @@ pub fn plan(
             reason,
             explanation: String::new(),
         };
-        item.explanation = inspection::explanation(&item, policy, &capacity);
+        item.explanation = inspection::explanation(&item, snapshot, policy, &capacity);
         if reason == Reason::Selected {
             capacity.select(&item.candidate);
             selected_work.insert(item.candidate.work_id.clone());

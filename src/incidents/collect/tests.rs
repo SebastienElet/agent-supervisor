@@ -45,6 +45,7 @@ fn context(
         input: Some(PlanInput {
             snapshot: PlanSnapshot {
                 profile_routes: std::collections::BTreeMap::new(),
+                unresolved_workflow_events: std::collections::BTreeMap::new(),
                 candidates: vec![],
                 workload: vec![],
                 quota_used_percent: Some(20.0),

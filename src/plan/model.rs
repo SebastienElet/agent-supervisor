@@ -52,7 +52,7 @@ pub struct PlanPolicy {
     pub caps: CapacityCaps,
     pub step_scores: StepScores,
     #[serde(skip)]
-    pub profile_workflows: BTreeMap<RepositoryId, crate::config::WorkflowResolution>,
+    pub workflow_resolutions: BTreeMap<RepositoryId, crate::config::WorkflowResolution>,
     pub workflow_priorities: BTreeMap<RepositoryId, BTreeMap<String, i64>>,
     pub linear_targets: BTreeMap<String, Vec<RepositoryId>>,
     #[serde(default)]
@@ -61,6 +61,17 @@ pub struct PlanPolicy {
 }
 
 impl PlanPolicy {
+    pub(crate) fn candidate_repository<'a>(
+        &'a self,
+        candidate: &'a Candidate,
+    ) -> Option<&'a RepositoryId> {
+        if candidate.kind == CandidateKind::LinearIssue || candidate.repository.is_none() {
+            self.linear_target(&candidate.work_id)
+        } else {
+            candidate.repository.as_ref()
+        }
+    }
+
     pub(super) fn linear_target(&self, work_id: &str) -> Option<&RepositoryId> {
         let mut targets = self.linear_targets.get(work_id)?.iter();
         let first = targets.next()?;
@@ -129,6 +140,8 @@ pub struct PlanSnapshot {
     pub quota_used_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profile_routes: BTreeMap<String, ProfileRoute>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unresolved_workflow_events: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -201,6 +214,7 @@ pub enum Reason {
     Reserved,
     Cooldown,
     Retry,
+    UnresolvedWorkflowStep,
     QuotaUnknown,
     QuotaExceeded,
     OutsideWindow,
@@ -240,6 +254,7 @@ impl Reason {
             Self::Reserved => "RESERVED",
             Self::Cooldown => "COOLDOWN",
             Self::Retry => "RETRY",
+            Self::UnresolvedWorkflowStep => "UNRESOLVED_WORKFLOW_STEP",
             Self::QuotaUnknown => "QUOTA_UNKNOWN",
             Self::QuotaExceeded => "QUOTA_EXCEEDED",
             Self::OutsideWindow => "OUTSIDE_WINDOW",

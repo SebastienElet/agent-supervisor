@@ -72,9 +72,21 @@ pub(super) fn counters(
     }
 }
 
-pub(super) fn explanation(item: &PlannedItem, policy: &PlanPolicy, capacity: &Capacity) -> String {
+pub(super) fn explanation(
+    item: &PlannedItem,
+    snapshot: &PlanSnapshot,
+    policy: &PlanPolicy,
+    capacity: &Capacity,
+) -> String {
     match item.reason {
         Reason::Selected => "READY".to_owned(),
+        Reason::UnresolvedWorkflowStep => snapshot
+            .unresolved_workflow_events
+            .get(&item.candidate.id)
+            .map_or_else(
+                || "EXCLUDED no resolved workflow step".to_owned(),
+                |event| format!("EXCLUDED no resolved workflow step for {event}"),
+            ),
         Reason::DependencyOpen
         | Reason::DependencyConfirmation
         | Reason::RunningDependencyConflict => {
@@ -146,6 +158,7 @@ impl PlannedItem {
                 | Reason::NoAgent
                 | Reason::Closed
                 | Reason::LinkedPr
+                | Reason::UnresolvedWorkflowStep
                 | Reason::Handled
                 | Reason::Ignored
         )

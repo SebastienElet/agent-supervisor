@@ -144,6 +144,12 @@ pub(super) fn candidate_reason(
     if candidate.kind == CandidateKind::Cleanup {
         return Reason::Selected;
     }
+    if snapshot
+        .unresolved_workflow_events
+        .contains_key(&candidate.id)
+    {
+        return Reason::UnresolvedWorkflowStep;
+    }
     if let Some(reason) = guard_reason(candidate, snapshot, gate) {
         return reason;
     }

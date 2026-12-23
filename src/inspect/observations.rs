@@ -241,6 +241,7 @@ fn observations_round_trip_unrestricted_and_weekday_wakeup_policies()
     let at = Timestamp::parse("2026-12-21T21:23:35Z")?;
     let snapshot = PlanSnapshot {
         profile_routes: std::collections::BTreeMap::new(),
+        unresolved_workflow_events: std::collections::BTreeMap::new(),
         candidates: Vec::new(),
         workload: Vec::new(),
         quota_used_percent: Some(20.0),

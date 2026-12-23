@@ -20,6 +20,7 @@ pub(super) fn evaluate(
     let mut snapshot = input.map_or_else(
         || PlanSnapshot {
             profile_routes: std::collections::BTreeMap::new(),
+            unresolved_workflow_events: std::collections::BTreeMap::new(),
             candidates: Vec::new(),
             workload: Vec::new(),
             quota_used_percent: None,

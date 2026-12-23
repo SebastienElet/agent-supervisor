@@ -440,10 +440,13 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         let planned = candidate
             .repository
             .as_ref()
-            .and_then(|repo| policy.profile_workflows.get(repo))
-            .and_then(|resolution| {
+            .and_then(|repo| policy.workflow_resolutions.get(repo))
+            .map(|resolution| {
                 profile_for_candidate(resolution, candidate, batch.decisions.first(), state)
-            });
+            })
+            .transpose()
+            .map_err(|event| error(format!("no resolved workflow step for {event}")))?
+            .flatten();
         if let Some(execution) = state
             .planning()
             .executions
