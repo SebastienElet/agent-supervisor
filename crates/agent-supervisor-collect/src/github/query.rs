@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::state::RepositoryId;
+use agent_supervisor_domain::RepositoryId;
 
 use super::DigestError;
 

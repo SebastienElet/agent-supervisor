@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, io, path::PathBuf, str::Utf8Error, time::Duration};
 
-use crate::state::ValidationError;
+use agent_supervisor_domain::ValidationError;
 
 #[derive(Debug)]
 pub enum HerdrError {

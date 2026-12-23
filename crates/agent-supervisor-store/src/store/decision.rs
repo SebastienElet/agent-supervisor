@@ -5,7 +5,7 @@ use std::{fmt, num::NonZeroU64, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::state::{NonEmptyText, Timestamp};
+use agent_supervisor_domain::{NonEmptyText, Timestamp};
 
 use super::StoreError;
 

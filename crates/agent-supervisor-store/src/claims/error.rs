@@ -1,9 +1,8 @@
 use std::{error::Error, fmt, io};
 
-use crate::{
-    state::Timestamp,
-    store::{DecisionId, DecisionStatus, StoreError},
-};
+use agent_supervisor_domain::Timestamp;
+
+use crate::store::{DecisionId, DecisionStatus, StoreError};
 
 use super::{ClaimNumber, ExecutionId};
 

@@ -2,7 +2,7 @@ use super::{
     HerdrError, HerdrId, RawPaneInfo, RawTabInfo, RawWorkspaceInfo, ValidatedPane, ValidatedTab,
     ValidatedTopology, ValidatedWorkspace,
 };
-use crate::state::ValidationError;
+use agent_supervisor_domain::ValidationError;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn index_workspaces(

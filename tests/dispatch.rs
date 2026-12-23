@@ -1,13 +1,21 @@
+#[path = "../crates/agent-supervisor-runtime/tests/dispatch_support/mod.rs"]
+#[expect(
+    dead_code,
+    reason = "CLI dispatch tests share only a subset of dispatch_support"
+)]
 mod dispatch_support;
 
 use std::fs;
 
+use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
+use agent_supervisor_planning::Reason;
+use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
 use agent_supervisor_process::route::{
     CodexbarRunner, CommandOutput, GuardWindow, Provider, RouteDecision, RunnerError,
 };
 use agent_supervisor_runtime::run::{
-    DisabledWakeupDispatcher, WakeupDispatcher, WakeupOutcome, dispatch::FailureClass,
-    dispatch::WorkflowDispatcher, dispatch::classify_failure,
+    AdapterSource, DisabledWakeupDispatcher, HerdrSource, RunError, RunPolicies,
+    dispatch::WorkflowDispatcher, run_pass_with_planning,
 };
 use agent_supervisor_store::store::DecisionStatus;
 use dispatch_support::{Commands, Harness, TestResult, WORK, now};
@@ -36,81 +44,426 @@ impl CodexbarRunner for Quota {
         })
     }
 }
+
 fn quota_route() -> RouteDecision {
     agent_supervisor_process::route::route_with_runner(&Quota)
 }
 
-#[test]
-fn reuses_existing_session_and_sends_rendered_markdown_and_resolved_skills() -> TestResult {
-    let mut h = Harness::new(false)?;
-    let config = h.root.join("workflows.toml");
-    let workflow = fs::read_to_string(&config)?
-        .replace(
-            "priority = 60",
-            "priority = 60\nwhen = [\"assigned\", \"structured\", \"open\"]",
-        )
-        .replace("\"ticket.description\"", "\"ticket.acceptance\"")
-        .replace(
-            "next = {pr_opened",
-            "required_variables = [\"ticket.acceptance\"]\nnext = {pr_opened",
-        );
-    fs::write(config, workflow)?;
+struct Herdr;
+impl HerdrSource for Herdr {
+    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
+        parse_snapshot_str(include_str!("fixtures/herdr/snapshot_no_agents.json"))
+    }
+}
+
+struct Source(AdapterResult);
+impl AdapterSource for Source {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Github
+    }
+    fn collect(
+        &self,
+        _previous: Option<&ApiConsumption>,
+        _now: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        Ok(self.0.clone())
+    }
+}
+
+struct EmptyHerdr;
+impl HerdrSource for EmptyHerdr {
+    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
+        parse_snapshot_str(include_str!("fixtures/herdr/snapshot_no_agents.json"))
+    }
+}
+
+struct StaticSource(AdapterResult);
+impl AdapterSource for StaticSource {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Github
+    }
+    fn collect(
+        &self,
+        _previous: Option<&ApiConsumption>,
+        _now: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        Ok(self.0.clone())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PoolQuota {
+    Ok,
+    ExceededUsage,
+    ExceededPlanningCeiling,
+    ExceededGuard,
+    Unavailable,
+}
+
+struct ConfigurableQuota {
+    codex: PoolQuota,
+    antigravity: PoolQuota,
+    cursor: PoolQuota,
+}
+
+impl ConfigurableQuota {
+    const fn state(&self, provider: Provider) -> PoolQuota {
+        match provider {
+            Provider::Codex => self.codex,
+            Provider::Antigravity => self.antigravity,
+            Provider::Cursor => self.cursor,
+        }
+    }
+}
+
+impl CodexbarRunner for ConfigurableQuota {
+    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
+        let base = match provider {
+            Provider::Codex => include_str!("fixtures/codexbar/codex_usage_ok.json"),
+            Provider::Antigravity => {
+                include_str!("fixtures/codexbar/antigravity_usage_ok.json")
+            }
+            Provider::Cursor => include_str!("fixtures/codexbar/cursor_usage_ok.json"),
+        };
+        match self.state(provider) {
+            PoolQuota::Ok | PoolQuota::ExceededGuard => Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: base.to_owned(),
+                stderr: String::new(),
+            }),
+            PoolQuota::ExceededUsage => Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: with_used_percent(base, 95.0),
+                stderr: String::new(),
+            }),
+            PoolQuota::ExceededPlanningCeiling => Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: with_used_percent(base, 87.0),
+                stderr: String::new(),
+            }),
+            PoolQuota::Unavailable => Err(RunnerError::SpawnFailed(format!(
+                "{provider} codexbar unavailable"
+            ))),
+        }
+    }
+
+    fn run_guard(
+        &self,
+        provider: Provider,
+        window: GuardWindow,
+    ) -> Result<CommandOutput, RunnerError> {
+        let base = match (provider, window) {
+            (Provider::Codex, _) => include_str!("fixtures/codexbar/codex_guard_ok.json"),
+            (Provider::Antigravity, _) => {
+                include_str!("fixtures/codexbar/antigravity_guard_ok.json")
+            }
+            (Provider::Cursor, GuardWindow::Session) => {
+                include_str!("fixtures/codexbar/cursor_guard_session_ok.json")
+            }
+            (Provider::Cursor, GuardWindow::Weekly) => {
+                include_str!("fixtures/codexbar/cursor_guard_weekly_ok.json")
+            }
+        };
+        match self.state(provider) {
+            PoolQuota::Ok => Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: base.to_owned(),
+                stderr: String::new(),
+            }),
+            PoolQuota::ExceededPlanningCeiling => Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: with_remaining_percent(base, 13.0),
+                stderr: String::new(),
+            }),
+            PoolQuota::ExceededGuard => Ok(CommandOutput {
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "insufficient quota".to_owned(),
+            }),
+            PoolQuota::ExceededUsage => Ok(CommandOutput {
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "usage exceeded".to_owned(),
+            }),
+            PoolQuota::Unavailable => Ok(CommandOutput {
+                exit_code: Some(69),
+                stdout: String::new(),
+                stderr: "unavailable".to_owned(),
+            }),
+        }
+    }
+}
+
+fn with_used_percent(raw: &str, percent: f64) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    if let Some(usage) = value.pointer_mut("/0/usage") {
+        for field in ["primary", "secondary"] {
+            if let Some(window) = usage
+                .get_mut(field)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                window.insert("usedPercent".to_owned(), serde_json::json!(percent));
+            }
+        }
+        if let Some(extras) = usage
+            .get_mut("extraRateWindows")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for extra in extras {
+                if let Some(window) = extra
+                    .get_mut("window")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    window.insert("usedPercent".to_owned(), serde_json::json!(percent));
+                }
+            }
+        }
+    }
+    value.to_string()
+}
+
+fn with_remaining_percent(raw: &str, remaining: f64) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("remainingPercent".to_owned(), serde_json::json!(remaining));
+    }
+    value.to_string()
+}
+
+fn configure_profile_list(harness: &mut Harness, profiles: &[&str]) -> TestResult {
+    let path = harness.root.join("workflows.toml");
+    let original = fs::read_to_string(&path)?;
+    let list = profiles
+        .iter()
+        .map(|name| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = original.replace(
+        "[workflows.ticket.steps.start]",
+        &format!("[workflows.ticket.steps.start]\nprofiles = [{list}]"),
+    );
     fs::write(
-        h.root.join("prompts/start.md"),
-        "Implement {{ticket.id}} in {{repo}}. {{ticket.acceptance}}",
+        path,
+        format!(
+            r#"{body}
+[profiles.agy]
+harness = "agy"
+model = "gemini-4-neon-high"
+provider_pool = "antigravity"
+
+[profiles.codex]
+harness = "codex"
+model = "gpt-5"
+provider_pool = "codex"
+
+[profiles.cursor]
+harness = "cursor"
+model = "grok-4.7"
+provider_pool = "cursor"
+
+[profiles.local_qwen]
+harness = "claude"
+model = "qwen3-coder"
+provider_pool = "local"
+"#
+        ),
     )?;
+    harness.config()?.configure_policy(&mut harness.policy)?;
+    Ok(())
+}
+
+fn run_two_passes(
+    h: &Harness,
+    quota: &dyn CodexbarRunner,
+    dispatcher: &WorkflowDispatcher<Commands>,
+) -> Result<(agent_supervisor_runtime::run::RunReport, Timestamp), Box<dyn std::error::Error>> {
+    let adapter = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
+    let policies = RunPolicies {
+        planning: h.policy.clone(),
+        ..RunPolicies::default()
+    };
+    let t0 = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let t1 = Timestamp::parse("2026-12-15T14:02:00Z")?;
+    run_pass_with_planning(
+        &h.store,
+        t0,
+        &EmptyHerdr,
+        &[&StaticSource(adapter.clone())],
+        quota,
+        dispatcher,
+        &policies,
+    )?;
+    let report = run_pass_with_planning(
+        &h.store,
+        t1.clone(),
+        &EmptyHerdr,
+        &[&StaticSource(adapter)],
+        quota,
+        dispatcher,
+        &policies,
+    )?;
+    Ok((report, t1))
+}
+
+#[test]
+fn fallback_skips_exhausted_and_unavailable_profiles_and_reports_selection_everywhere() -> TestResult
+{
+    let mut h = Harness::new(false)?;
+    configure_profile_list(&mut h, &["local_qwen", "agy", "codex", "cursor"])?;
     let dispatcher = WorkflowDispatcher {
         config: h.config()?,
         commands: Commands::default(),
         notifications: Box::new(DisabledWakeupDispatcher),
     };
-    let lock = h.lock()?;
-    let result = dispatcher.dispatch_planned(
-        &lock,
-        &mut h.state,
-        &h.batch,
-        &[h.candidate.clone()],
-        &h.policy,
-    )?;
-    assert_eq!(result.0, WakeupOutcome::Sent);
-    let calls = dispatcher.commands.calls.borrow();
-    assert!(
-        !calls
-            .iter()
-            .any(|(_, args)| args.starts_with(&["worktree".to_owned(), "create".to_owned()]))
-    );
-    assert!(
-        !calls
-            .iter()
-            .any(|(_, args)| args.starts_with(&["agent".to_owned(), "start".to_owned()]))
-    );
-    let prompt = calls
+    dispatcher.commands.exists.set(false);
+    dispatcher.commands.has_agent.set(false);
+    let quota = ConfigurableQuota {
+        codex: PoolQuota::ExceededPlanningCeiling,
+        antigravity: PoolQuota::ExceededUsage,
+        cursor: PoolQuota::Ok,
+    };
+    let (report, at) = run_two_passes(&h, &quota, &dispatcher)?;
+    assert_eq!(report.sent_decisions.len(), 1);
+    let plan = report.plan.ok_or("plan")?;
+    let item = plan
+        .items
         .iter()
-        .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
-        .and_then(|(_, args)| args.get(3))
-        .ok_or("prompt")?;
-    assert!(prompt.contains("$implement $tdd"));
-    assert!(prompt.contains("Neutral task body"));
-    assert!(prompt.contains("acme-corp/service"));
-    assert!(!prompt.contains("{{"));
-    assert!(
-        h.state
-            .planning()
-            .executions
-            .get(WORK)
-            .is_some_and(|run| run.verified)
+        .find(|item| item.candidate.work_id == WORK)
+        .ok_or("candidate")?;
+    assert_eq!(item.reason, Reason::Selected);
+    assert_eq!(
+        item.profile.as_ref().map(|profile| profile.name.as_str()),
+        Some("cursor")
     );
+    let skipped: Vec<_> = item
+        .skipped_profiles
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.reason))
+        .collect();
+    assert_eq!(
+        skipped,
+        vec![
+            ("local_qwen", Reason::QuotaUnknown),
+            ("agy", Reason::QuotaExceeded),
+            ("codex", Reason::QuotaExceeded),
+        ]
+    );
+    assert!(item.explanation.contains("agent cursor"));
+    assert!(item.explanation.contains("local_qwen: QUOTA_UNKNOWN"));
+    assert!(item.explanation.contains("agy: QUOTA_EXCEEDED"));
+    assert!(item.explanation.contains("codex: QUOTA_EXCEEDED"));
+
+    let calls = dispatcher.commands.calls.borrow();
+    let start = calls
+        .iter()
+        .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
+        .ok_or("agent start")?;
+    assert!(start.1.windows(2).any(|pair| pair == ["--kind", "cursor"]));
+    assert!(
+        start
+            .1
+            .windows(2)
+            .any(|pair| pair == ["--model", "grok-4.7"])
+    );
+
+    assert_explain_and_top_report_fallback(&h.root.join("state"), &at)
+}
+
+fn assert_explain_and_top_report_fallback(
+    state_dir: &std::path::Path,
+    at: &Timestamp,
+) -> TestResult {
+    let explain = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--at", at.as_str(), "--state-dir"])
+        .arg(state_dir)
+        .output()?;
+    assert!(
+        explain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explain.stderr)
+    );
+    let explain_stdout = String::from_utf8(explain.stdout)?;
+    assert!(explain_stdout.contains("agent cursor"), "{explain_stdout}");
+    assert!(
+        explain_stdout.contains("profile cursor (cursor / grok-4.7 / cursor)"),
+        "{explain_stdout}"
+    );
+    assert!(
+        explain_stdout.contains("skipped agy (antigravity): QUOTA_EXCEEDED"),
+        "{explain_stdout}"
+    );
+    assert!(
+        explain_stdout.contains("skipped codex (codex): QUOTA_EXCEEDED"),
+        "{explain_stdout}"
+    );
+
+    let explain_json = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--json", "--at", at.as_str(), "--state-dir"])
+        .arg(state_dir)
+        .output()?;
+    assert!(explain_json.status.success());
+    let explained: serde_json::Value = serde_json::from_slice(&explain_json.stdout)?;
+    let explained_item = explained
+        .pointer("/plan/items")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|entry| entry.pointer("/candidate/work_id") == Some(&serde_json::json!(WORK)))
+        })
+        .ok_or("explained item")?;
+    assert_eq!(
+        explained_item.pointer("/profile/name"),
+        Some(&serde_json::json!("cursor"))
+    );
+    assert_eq!(
+        explained_item
+            .pointer("/skipped_profiles")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(3)
+    );
+
+    let top = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "top",
+            "--snapshot",
+            "--view",
+            "queue",
+            "--at",
+            at.as_str(),
+            "--state-dir",
+        ])
+        .arg(state_dir)
+        .output()?;
+    assert!(
+        top.status.success(),
+        "{}",
+        String::from_utf8_lossy(&top.stderr)
+    );
+    let top_stdout = String::from_utf8(top.stdout)?;
+    assert!(top_stdout.contains("agent cursor"), "{top_stdout}");
+    assert!(top_stdout.contains("agy: QUOTA_EXCEEDED"), "{top_stdout}");
     Ok(())
 }
 
 #[test]
-fn creates_a_worktree_and_starts_each_supported_agent_only_after_searching() -> TestResult {
-    for (agent, expected) in [
-        (agent_supervisor_process::route::Agent::Codex, "codex"),
-        (agent_supervisor_process::route::Agent::Agy, "agy"),
-        (agent_supervisor_process::route::Agent::Grok, "cursor"),
+fn when_no_configured_profile_is_available_nothing_launches_and_reason_is_visible() -> TestResult {
+    for (codex_quota, cursor_quota, expected_reason) in [
+        (
+            PoolQuota::ExceededGuard,
+            PoolQuota::Ok,
+            Reason::QuotaExceeded,
+        ),
+        (
+            PoolQuota::ExceededUsage,
+            PoolQuota::ExceededUsage,
+            Reason::QuotaExceeded,
+        ),
+        (PoolQuota::Unavailable, PoolQuota::Ok, Reason::QuotaUnknown),
     ] {
         let mut h = Harness::new(false)?;
+        configure_profile_list(&mut h, &["agy", "codex"])?;
         let dispatcher = WorkflowDispatcher {
             config: h.config()?,
             commands: Commands::default(),
@@ -118,572 +471,176 @@ fn creates_a_worktree_and_starts_each_supported_agent_only_after_searching() -> 
         };
         dispatcher.commands.exists.set(false);
         dispatcher.commands.has_agent.set(false);
-        h.batch.route.agent = agent;
-        let mut quota = h
-            .batch
-            .route
-            .evaluations
-            .first()
-            .ok_or("evaluation")?
-            .clone();
-        quota.agent = agent;
-        quota.windows = vec![agent_supervisor_process::route::WindowUsage {
-            name: "weekly".to_owned(),
-            used_percent: 10.0,
-        }];
-        h.batch.route.evaluations.push(quota);
-        let lock = h.lock()?;
-        assert_eq!(
-            dispatcher
-                .dispatch_planned(
-                    &lock,
-                    &mut h.state,
-                    &h.batch,
-                    &[h.candidate.clone()],
-                    &h.policy
-                )?
-                .0,
-            WakeupOutcome::Sent
-        );
-        let calls = dispatcher.commands.calls.borrow();
-        let creation = calls
-            .iter()
-            .position(|(_, args)| args.get(1).is_some_and(|arg| arg == "create"))
-            .ok_or("creation")?;
-        assert!(
-            calls
-                .iter()
-                .take(creation)
-                .any(|(_, args)| args == &["api", "snapshot"])
-        );
-        let start = calls
-            .iter()
-            .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
-            .ok_or("start")?;
-        assert!(start.1.windows(2).any(|args| args == ["--kind", expected]));
-        assert_eq!(start.1.len(), 9);
-        assert!(
-            start
-                .1
-                .ends_with(&["--timeout".to_owned(), "10000".to_owned()])
-        );
-        assert!(
-            calls
-                .iter()
-                .any(|(_, args)| args.iter().any(|arg| arg == "--no-focus"))
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn unknown_or_exhausted_quota_and_observe_policy_have_no_external_effects() -> TestResult {
-    for mode in ["unknown", "85", "observe", "missing_guard", "guard85"] {
-        let mut h = Harness::new(false)?;
-        if mode == "observe" {
-            for rule in h.policy.repositories.values_mut() {
-                rule.policy = agent_supervisor_planning::RepositoryPolicy::Observe;
-            }
-        } else if matches!(mode, "unknown" | "85") {
-            for evaluation in &mut h.batch.route.evaluations {
-                if mode == "unknown" {
-                    evaluation.windows.clear();
-                } else {
-                    for window in &mut evaluation.windows {
-                        window.used_percent = 85.0;
-                    }
-                }
-            }
-        }
-        if mode == "missing_guard" {
-            for evaluation in &mut h.batch.route.evaluations {
-                evaluation.guard = None;
-            }
-        }
-        if mode == "guard85" {
-            for evaluation in &mut h.batch.route.evaluations {
-                if let Some(guard) = &mut evaluation.guard {
-                    for check in &mut guard.checks {
-                        check.remaining_percent = Some(15.0);
-                    }
-                }
-            }
-        }
-        let dispatcher = WorkflowDispatcher {
-            config: h.config()?,
-            commands: Commands::default(),
-            notifications: Box::new(DisabledWakeupDispatcher),
+        let quota = ConfigurableQuota {
+            codex: codex_quota,
+            antigravity: PoolQuota::ExceededUsage,
+            cursor: cursor_quota,
         };
-        let lock = h.lock()?;
-        assert_eq!(
-            dispatcher
-                .dispatch_planned(
-                    &lock,
-                    &mut h.state,
-                    &h.batch,
-                    &[h.candidate.clone()],
-                    &h.policy
-                )?
-                .0,
-            WakeupOutcome::Skipped
-        );
+        let (report, at) = run_two_passes(&h, &quota, &dispatcher)?;
+        assert!(report.sent_decisions.is_empty());
+        assert_eq!(report.counters.wakeups, 0);
         assert!(dispatcher.commands.calls.borrow().is_empty());
+
+        let plan = report.plan.ok_or("plan")?;
+        let item = plan
+            .items
+            .iter()
+            .find(|item| item.candidate.work_id == WORK)
+            .ok_or("candidate")?;
+        assert_eq!(item.reason, expected_reason);
+        assert!(item.profile.is_none());
+        assert_eq!(item.skipped_profiles.len(), 2);
+        assert!(item.explanation.contains("no agent available"));
+        assert!(item.explanation.contains("agy: QUOTA_EXCEEDED"));
+        assert!(
+            item.explanation
+                .contains(&format!("codex: {}", expected_reason.as_str()))
+        );
+
+        for view in ["queue", "attention"] {
+            let top = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+                .args([
+                    "top",
+                    "--snapshot",
+                    "--view",
+                    view,
+                    "--at",
+                    at.as_str(),
+                    "--state-dir",
+                ])
+                .arg(h.root.join("state"))
+                .output()?;
+            assert!(
+                top.status.success(),
+                "{}",
+                String::from_utf8_lossy(&top.stderr)
+            );
+            let top_stdout = String::from_utf8(top.stdout)?;
+            assert!(
+                top_stdout.contains(expected_reason.as_str()),
+                "view={view}\n{top_stdout}"
+            );
+            assert!(
+                top_stdout.contains("agy: QUOTA_EXCEEDED"),
+                "view={view}\n{top_stdout}"
+            );
+        }
+
+        let explain = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args(["explain", "--at", at.as_str(), "--state-dir"])
+            .arg(h.root.join("state"))
+            .output()?;
+        assert!(explain.status.success());
+        let explain_stdout = String::from_utf8(explain.stdout)?;
+        assert!(
+            explain_stdout.contains("no agent available"),
+            "{explain_stdout}"
+        );
+        assert!(
+            explain_stdout.contains("skipped agy (antigravity): QUOTA_EXCEEDED"),
+            "{explain_stdout}"
+        );
+        assert!(
+            explain_stdout.contains(&format!(
+                "skipped codex (codex): {}",
+                expected_reason.as_str()
+            )),
+            "{explain_stdout}"
+        );
     }
     Ok(())
 }
 
 #[test]
-fn a_sent_prompt_does_not_confirm_a_start_and_restart_never_replays_it() -> TestResult {
-    let mut h = Harness::new(false)?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    dispatcher.commands.start_effective.set(false);
-    let lock = h.lock()?;
-    assert!(
-        dispatcher
-            .dispatch_planned(
-                &lock,
-                &mut h.state,
-                &h.batch,
-                &[h.candidate.clone()],
-                &h.policy
-            )
-            .is_err()
-    );
-    let mut recovered = lock.load_state()?.ok_or("state")?;
-    assert!(
-        !recovered
-            .planning()
-            .executions
-            .get(WORK)
-            .ok_or("execution")?
-            .verified
-    );
-    dispatcher.recover(&lock, &mut recovered, &now()?)?;
-    assert!(
-        recovered
-            .decisions()
-            .iter()
-            .any(|decision| decision.kind().as_str() == "dispatch_start_unverified")
-    );
-    assert!(
-        recovered
-            .planning()
-            .reservations
-            .values()
-            .all(|reservation| reservation.delivery
-                == agent_supervisor_store::planning::ReservationDelivery::Starting)
-    );
-    dispatcher.commands.seq.set(2);
-    *dispatcher.commands.status.borrow_mut() = "working".to_owned();
-    dispatcher.recover(&lock, &mut recovered, &now()?)?;
-    assert!(
-        recovered
-            .planning()
-            .executions
-            .get(WORK)
-            .ok_or("execution")?
-            .verified
-    );
-    assert!(
-        recovered
-            .decisions()
-            .iter()
-            .any(|decision| decision.id().as_str() == "launch-1"
-                && decision.status() == DecisionStatus::Sent)
-    );
-    assert_eq!(
-        dispatcher
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
-            .count(),
-        1
-    );
-    Ok(())
-}
-
-#[test]
-fn timeout_after_effective_submission_recovers_without_a_duplicate_launch() -> TestResult {
-    let mut h = Harness::new(false)?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    dispatcher.commands.disconnect.set(true);
-    let lock = h.lock()?;
-    assert!(
-        dispatcher
-            .dispatch_planned(
-                &lock,
-                &mut h.state,
-                &h.batch,
-                &[h.candidate.clone()],
-                &h.policy
-            )
-            .is_err()
-    );
-    let mut recovered = lock.load_state()?.ok_or("state")?;
-    dispatcher.recover(&lock, &mut recovered, &now()?)?;
-    assert!(
-        recovered
-            .planning()
-            .executions
-            .get(WORK)
-            .ok_or("execution")?
-            .verified
-    );
-    assert_eq!(
-        dispatcher
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
-            .count(),
-        1
-    );
-    Ok(())
-}
-
-#[test]
-fn finish_without_expected_pr_is_reported_once_and_green_wait_is_silent() -> TestResult {
-    let mut h = Harness::new(false)?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    let lock = h.lock()?;
-    dispatcher.dispatch_planned(
-        &lock,
-        &mut h.state,
-        &h.batch,
-        &[h.candidate.clone()],
-        &h.policy,
-    )?;
-    dispatcher.commands.completion.set(Some(1));
-    *dispatcher.commands.status.borrow_mut() = "done".to_owned();
-    dispatcher.recover(&lock, &mut h.state, &now()?)?;
-    dispatcher.recover(&lock, &mut h.state, &now()?)?;
-    assert_eq!(
-        h.state
-            .decisions()
-            .iter()
-            .filter(|decision| decision.kind().as_str() == "finished_without_pr")
-            .count(),
-        1
-    );
+fn undeclared_resume_excludes_review_comment_and_dispatches_next_candidate() -> TestResult {
     let mut h = Harness::new(true)?;
-    let body = fs::read_to_string(h.root.join("workflows.toml"))?
-        .replace("[\"ci_passed\"]", "[\"ci_failed\"]")
-        .replace(
-            "\"ticket_ready\", \"ci_failed\", \"resume\"",
-            "\"ticket_ready\", \"resume\"",
-        );
-    fs::write(h.root.join("workflows.toml"), body)?;
+    let path = h.root.join("workflows.toml");
+    let workflow = fs::read_to_string(&path)?.replace(", \"resume\"", "");
+    fs::write(&path, workflow)?;
+    let config = h.config()?;
+    config.configure_policy(&mut h.policy)?;
     let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
+        config,
         commands: Commands::default(),
         notifications: Box::new(DisabledWakeupDispatcher),
     };
-    let lock = h.lock()?;
-    assert_eq!(
-        dispatcher
-            .dispatch_planned(
-                &lock,
-                &mut h.state,
-                &h.batch,
-                &[h.candidate.clone()],
-                &h.policy
-            )?
-            .0,
-        WakeupOutcome::Skipped
-    );
-    assert!(dispatcher.commands.calls.borrow().is_empty());
-    Ok(())
-}
-
-#[path = "dispatch_support/ci_tests.rs"]
-mod ci_tests;
-
-#[path = "dispatch_support/run_tests.rs"]
-mod run_tests;
-
-#[path = "dispatch_support/session_tests.rs"]
-mod session_tests;
-
-#[path = "dispatch_support/reservation_tests.rs"]
-mod reservation_tests;
-
-#[path = "dispatch_support/budget_tests.rs"]
-mod budget_tests;
-
-#[path = "dispatch_support/fallback_tests.rs"]
-mod fallback_tests;
-
-fn configure_profile(harness: &mut Harness, model: &str, pool: &str) -> TestResult {
-    let path = harness.root.join("workflows.toml");
-    let original = fs::read_to_string(&path)?;
-    let settings = harness.root.join("claude.json");
-    fs::write(
-        &settings,
-        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"fixture-secret"}}"#,
+    let policies = RunPolicies {
+        planning: h.policy.clone(),
+        ..RunPolicies::default()
+    };
+    let adapter = h.state.adapter(AdapterId::Github).ok_or("adapter")?;
+    run_pass_with_planning(
+        &h.store,
+        now()?,
+        &Herdr,
+        &[&Source(adapter.clone())],
+        &Quota,
+        &dispatcher,
+        &policies,
     )?;
-    let body = original
-        .split("\n[profiles.worker]")
-        .next()
-        .ok_or("workflow")?
-        .replace("profile = \"worker\"\n", "")
-        .replace(
-            "[workflows.ticket.steps.start]",
-            "[workflows.ticket.steps.start]\nprofile = \"worker\"",
-        );
-    fs::write(
-        path,
-        format!(
-            "{body}\n[profiles.worker]\nharness = \"claude\"\nmodel = {model:?}\nprovider_pool = {pool:?}\nsettings = {:?}\n",
-            settings.to_string_lossy()
-        ),
+    let at = Timestamp::parse("2026-12-15T14:02:00Z")?;
+    let mut updated = serde_json::to_value(adapter)?;
+    *updated
+        .pointer_mut("/pull_requests/0/reviews")
+        .ok_or("reviews")? = serde_json::json!([
+        {"id":"review-1","author":"reviewer","decision":"commented","submitted_at":at}
+    ]);
+    let report = run_pass_with_planning(
+        &h.store,
+        at.clone(),
+        &Herdr,
+        &[&Source(serde_json::from_value(updated)?)],
+        &Quota,
+        &dispatcher,
+        &policies,
     )?;
-    harness.config()?.configure_policy(&mut harness.policy)?;
-    Ok(())
-}
-
-#[test]
-fn named_models_use_the_same_measured_pool_and_preserve_launch_arguments() -> TestResult {
-    for model in ["qwen3-coder", "gpt-oss-120b"] {
-        let mut h = Harness::new(false)?;
-        configure_profile(&mut h, model, "codex")?;
-        let dispatcher = WorkflowDispatcher {
-            config: h.config()?,
-            commands: Commands::default(),
-            notifications: Box::new(DisabledWakeupDispatcher),
-        };
-        dispatcher.commands.has_agent.set(false);
-        let lock = h.lock()?;
-        assert_eq!(
-            dispatcher
-                .dispatch_planned(
-                    &lock,
-                    &mut h.state,
-                    &h.batch,
-                    &[h.candidate.clone()],
-                    &h.policy
-                )?
-                .0,
-            WakeupOutcome::Sent
-        );
-        let calls = dispatcher.commands.calls.borrow();
-        let start = calls
-            .iter()
-            .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
-            .ok_or("start")?;
-        assert!(start.1.windows(2).any(|args| args == ["--kind", "claude"]));
-        assert!(
-            start.1.ends_with(&[
-                "--".into(),
-                "--model".into(),
-                model.into(),
-                "--settings".into(),
-                h.root
-                    .join("claude.json")
-                    .canonicalize()?
-                    .to_string_lossy()
-                    .into_owned()
-            ])
-        );
-        let persisted = lock.load_state()?.ok_or("state")?;
-        let profile = persisted
-            .planning()
-            .executions
-            .get(WORK)
-            .and_then(|execution| execution.profile.as_ref())
-            .ok_or("persisted profile")?;
-        assert_eq!(profile.definition.model, model);
-        assert_eq!(profile.definition.provider_pool, "codex");
-        assert!(!serde_json::to_string(&persisted)?.contains("fixture-secret"));
-        let mut malformed = serde_json::to_value(&persisted)?;
-        let definition = malformed
-            .pointer_mut("/planning/executions/acme-corp~1service#1/profile/definition/model")
-            .ok_or("persisted model")?;
-        *definition = serde_json::json!("--dangerously-skip-permissions");
-        assert!(
-            serde_json::from_value::<agent_supervisor_store::store::MachineState>(malformed)
-                .is_err()
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn unknown_profile_pool_and_observe_policy_refuse_launch_despite_legacy_quota() -> TestResult {
-    for (pool, observe) in [("local", false), ("codex", true)] {
-        let mut h = Harness::new(false)?;
-        configure_profile(&mut h, "qwen3-coder", pool)?;
-        if observe {
-            for rule in h.policy.repositories.values_mut() {
-                rule.policy = agent_supervisor_planning::RepositoryPolicy::Observe;
-            }
-        }
-        let dispatcher = WorkflowDispatcher {
-            config: h.config()?,
-            commands: Commands::default(),
-            notifications: Box::new(DisabledWakeupDispatcher),
-        };
-        let lock = h.lock()?;
-        assert_eq!(
-            dispatcher
-                .dispatch_planned(
-                    &lock,
-                    &mut h.state,
-                    &h.batch,
-                    &[h.candidate.clone()],
-                    &h.policy
-                )?
-                .0,
-            WakeupOutcome::Skipped
-        );
-        assert!(dispatcher.commands.calls.borrow().is_empty());
-    }
-    Ok(())
-}
-
-#[test]
-fn incompatible_profile_changes_require_review_before_reusing_a_session() -> TestResult {
-    let mut h = Harness::new(false)?;
-    configure_profile(&mut h, "qwen3-coder", "codex")?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    dispatcher.commands.has_agent.set(false);
-    let lock = h.lock()?;
+    let state = h.store.load_state()?.ok_or("state")?;
+    let comment = state
+        .decisions()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "pr_comment")
+        .ok_or("review comment decision")?;
+    assert_eq!(comment.status(), DecisionStatus::Pending);
+    let plan = report.plan.ok_or("plan")?;
+    let excluded = plan
+        .items
+        .iter()
+        .find(|item| item.candidate.id == comment.id().as_str())
+        .ok_or("review comment candidate")?;
     assert_eq!(
-        dispatcher
-            .dispatch_planned(
-                &lock,
-                &mut h.state,
-                &h.batch,
-                &[h.candidate.clone()],
-                &h.policy
-            )?
-            .0,
-        WakeupOutcome::Sent
+        excluded.reason,
+        agent_supervisor_planning::Reason::UnresolvedWorkflowStep
     );
-    dispatcher.commands.status.replace("idle".into());
-    h.candidate.kind = agent_supervisor_planning::CandidateKind::Resume;
-    lock.save_state(&h.state)?;
-    h.state = lock.load_state()?.ok_or("persisted execution")?;
-    dispatcher.commands.calls.borrow_mut().clear();
+    assert!(excluded.excluded());
+    assert!(excluded.explanation.contains("resume"));
+    assert_eq!(plan.items.first(), Some(excluded));
+    let selected = plan.selected().next().ok_or("next eligible candidate")?;
+    assert_eq!(selected.work_id, WORK);
+    assert_eq!(report.sent_decisions.len(), 1);
     assert_eq!(
-        dispatcher
-            .dispatch_planned(
-                &lock,
-                &mut h.state,
-                &h.batch,
-                &[h.candidate.clone()],
-                &h.policy
-            )?
-            .0,
-        WakeupOutcome::Sent
+        report
+            .sent_decisions
+            .first()
+            .map(agent_supervisor_store::store::DecisionId::as_str),
+        Some(selected.id.as_str())
     );
+    let top = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "top",
+            "--snapshot",
+            "--view",
+            "queue",
+            "--at",
+            at.as_str(),
+            "--state-dir",
+        ])
+        .arg(h.root.join("state"))
+        .output()?;
     assert!(
-        dispatcher
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .all(|(_, args)| args.get(1).is_none_or(|arg| arg != "start"))
+        top.status.success(),
+        "{}",
+        String::from_utf8_lossy(&top.stderr)
     );
-    dispatcher.commands.status.replace("idle".into());
-    configure_profile(&mut h, "gpt-oss-120b", "codex")?;
-    dispatcher.commands.calls.borrow_mut().clear();
-    let error = dispatcher
-        .dispatch_planned(
-            &lock,
-            &mut h.state,
-            &h.batch,
-            &[h.candidate.clone()],
-            &h.policy,
-        )
-        .err()
-        .ok_or("incompatible resume accepted")?;
-    assert!(error.to_string().contains("human review required"));
-    assert!(dispatcher.commands.calls.borrow().iter().all(|(_, args)| {
-        args.get(1)
-            .is_none_or(|arg| arg != "prompt" && arg != "start")
-    }));
-    let profile = h
-        .state
-        .planning()
-        .executions
-        .get(WORK)
-        .and_then(|execution| execution.profile.as_ref())
-        .ok_or("original profile")?;
-    assert_eq!(profile.definition.model, "qwen3-coder");
-    Ok(())
-}
-
-#[test]
-fn interrupted_profile_start_cannot_fall_back_to_an_unverified_session() -> TestResult {
-    let mut h = Harness::new(false)?;
-    let workflow_path = h.root.join("workflows.toml");
-    let legacy_workflow = fs::read_to_string(&workflow_path)?;
-    configure_profile(&mut h, "qwen3-coder", "codex")?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    dispatcher.commands.has_agent.set(false);
-    dispatcher.commands.blocked_start.set(true);
-    let lock = h.lock()?;
-    assert!(
-        dispatcher
-            .dispatch_planned(
-                &lock,
-                &mut h.state,
-                &h.batch,
-                &[h.candidate.clone()],
-                &h.policy
-            )
-            .is_err()
-    );
-    h.state = lock.load_state()?.ok_or("profile history")?;
-    assert!(h.state.planning().executions.is_empty());
-    assert!(h.state.planning().profiled_work.contains(WORK));
-    fs::write(workflow_path, legacy_workflow)?;
-    h.config()?.configure_policy(&mut h.policy)?;
-    dispatcher.commands.blocked_start.set(false);
-    dispatcher.commands.status.replace("idle".into());
-    dispatcher.commands.agent.replace("codex".into());
-    dispatcher.commands.calls.borrow_mut().clear();
-    let error = dispatcher
-        .dispatch_planned(
-            &lock,
-            &mut h.state,
-            &h.batch,
-            &[h.candidate.clone()],
-            &h.policy,
-        )
-        .err()
-        .ok_or("unverified reuse accepted")?;
-    assert!(error.to_string().contains("human review required"));
-    assert!(
-        dispatcher
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .all(|(_, args)| args.get(1).is_none_or(|arg| arg != "prompt"))
-    );
+    assert!(String::from_utf8(top.stdout)?.contains(&excluded.explanation));
     Ok(())
 }

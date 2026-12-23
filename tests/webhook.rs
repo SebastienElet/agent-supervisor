@@ -4,7 +4,6 @@
     reason = "integration suites use different scheduling entry points"
 )]
 mod scheduling;
-use scheduling::run_pass;
 use std::{
     collections::HashMap,
     env,
@@ -12,7 +11,6 @@ use std::{
     fs,
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
-    num::NonZeroU64,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -25,31 +23,21 @@ use std::{
 
 use agent_supervisor_domain::{
     ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
-    CiStatus, Comment, CommitSha, ConsumptionUnit, ErrorCode, ExternalId, Forge, NonEmptyText,
-    PartialError, PartialErrorScope, PullRequest, PullRequestInput, PullRequestNumber,
-    PullRequestState, RepositoryId, SCHEMA_VERSION, Timestamp,
+    CiStatus, Comment, CommitSha, ConsumptionUnit, ExternalId, Forge, NonEmptyText, PartialError,
+    PullRequest, PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId,
+    SCHEMA_VERSION, Timestamp,
 };
 use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
 use agent_supervisor_process::route::{
-    Agent, CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
+    CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
 };
-use agent_supervisor_runtime::run::{
-    AdapterSource, HerdrSource, KIND_CI_FAILURE, KIND_PR_COMMENT, RunError, RunReport, RunStatus,
-    WakeupBatch, WakeupDispatcher,
-};
-use agent_supervisor_runtime::webhook::{
-    DEFAULT_SENT_ACK_TIMEOUT, EnvWebhookDispatcher, WebhookRecoveryError,
-    reconcile_unacknowledged_sent,
-};
-use agent_supervisor_store::claims::{ClaimNumber, ClaimStore, Clock, ExecutionId, ManualClock};
+use agent_supervisor_runtime::run::{AdapterSource, HerdrSource, RunError, RunReport, RunStatus};
 use agent_supervisor_store::store::{
-    DecisionId, DecisionKind, DecisionRecord, DecisionStatus, HandledRecord, RunLockAcquisition,
-    RunMode, StateStore,
+    DecisionRecord, DecisionStatus, HandledRecord, RunLockAcquisition, RunMode, StateStore,
 };
 use agent_supervisor_webhook::{
-    CurlWebhookTransport, WEBHOOK_SCHEMA_VERSION, WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV,
-    WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookRequest,
-    WebhookSecret, WebhookTransport, WebhookUrl, WebhookWakeupDispatcher, parse_http_status_code,
+    CurlWebhookTransport, WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV, WebhookConfig, WebhookPayload,
+    WebhookSecret, WebhookUrl, WebhookWakeupDispatcher,
 };
 
 const HERDR_EMPTY_FIXTURE: &str = include_str!("fixtures/herdr/snapshot_no_agents.json");
@@ -87,10 +75,8 @@ impl Drop for TempDir {
 
 #[derive(Debug, Clone)]
 struct RecordedHttpRequest {
-    method: String,
     target: String,
     headers: HashMap<String, String>,
-    raw_headers: String,
     body: Vec<u8>,
 }
 
@@ -110,20 +96,6 @@ impl PlannedHttpResponse {
             body: body.to_owned(),
             delay: Duration::ZERO,
         }
-    }
-
-    fn redirect(location: &str) -> Self {
-        Self {
-            status_line: "HTTP/1.1 302 Found".to_owned(),
-            extra_headers: vec![format!("Location: {location}")],
-            body: String::new(),
-            delay: Duration::ZERO,
-        }
-    }
-
-    const fn with_delay(mut self, delay: Duration) -> Self {
-        self.delay = delay;
-        self
     }
 }
 
@@ -219,7 +191,7 @@ fn handle_http_connection(
     let mut lines = head_text.split("\r\n");
     let request_line = lines.next().unwrap_or_default();
     let mut req_parts = request_line.split_whitespace();
-    let method = req_parts.next().unwrap_or_default().to_owned();
+    let _method = req_parts.next().unwrap_or_default();
     let target = req_parts.next().unwrap_or_default().to_owned();
 
     let mut headers = HashMap::new();
@@ -250,10 +222,8 @@ fn handle_http_connection(
 
     if let Ok(mut guard) = requests.lock() {
         guard.push(RecordedHttpRequest {
-            method,
             target,
             headers,
-            raw_headers: head_text,
             body,
         });
     }
@@ -410,15 +380,6 @@ fn ci_run(
     )?)
 }
 
-fn comment(id: &str, author: &str, at: &Timestamp) -> Result<Comment, Box<dyn Error>> {
-    Ok(Comment::new(
-        ExternalId::parse(id)?,
-        ActorId::parse(author)?,
-        at.clone(),
-        at.clone(),
-    )?)
-}
-
 fn pr_snapshot(
     at: &Timestamp,
     ci_runs: Vec<CiRun>,
@@ -468,28 +429,28 @@ fn dispatcher_for_server(
     Ok(WebhookWakeupDispatcher::with_curl(config)?)
 }
 
-#[path = "webhook/http.rs"]
-mod http;
-
-#[path = "webhook/resend.rs"]
-mod resend;
-
-#[path = "webhook/payload.rs"]
-mod payload;
-
 mod support;
 
 use support::write_executable;
 
 #[path = "webhook/cli.rs"]
 mod cli;
-use http::{assert_single_decision_status, run_pr_pass};
-
-#[path = "webhook/lifecycle.rs"]
-mod lifecycle;
 
 #[path = "webhook/retry_limits.rs"]
 mod retry_limits;
 
 #[path = "webhook/routing.rs"]
 mod routing;
+
+fn assert_single_decision_status(
+    store: &StateStore,
+    expected: DecisionStatus,
+) -> Result<(), Box<dyn Error>> {
+    let persisted = store.load_state()?.ok_or("expected state")?;
+    assert_eq!(persisted.decisions().len(), 1);
+    assert_eq!(
+        persisted.decisions().first().map(DecisionRecord::status),
+        Some(expected)
+    );
+    Ok(())
+}

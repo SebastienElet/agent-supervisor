@@ -1,10 +1,9 @@
 mod memory;
 mod metrics;
 mod model;
-use crate::{
-    claims::elapsed_seconds,
-    state::{RepositoryId, Timestamp},
-};
+use agent_supervisor_domain::{RepositoryId, Timestamp};
+
+use crate::claims::elapsed_seconds;
 pub use memory::{FixAssessment, FixLead, FixScope, ValidatedFix, version};
 pub use metrics::{IncidentMetrics, VersionMetrics};
 pub use model::*;
@@ -37,7 +36,7 @@ fn normalize(value: &str) -> String {
 
 pub(crate) fn digest(value: &str) -> String {
     use std::fmt::Write as _;
-    crate::state::sha256(value.as_bytes())
+    agent_supervisor_domain::sha256(value.as_bytes())
         .iter()
         .fold(String::new(), |mut text, byte| {
             let _ = write!(text, "{byte:02x}");

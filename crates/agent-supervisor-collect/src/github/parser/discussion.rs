@@ -2,7 +2,7 @@ use super::{
     EntityFailure, GRAPHQL_PARTIAL_CODE, GRAPHQL_TRUNCATED_CODE, RawComment, RawConnection,
     RawReview, RawReviewThread, parse_actor,
 };
-use crate::state::{
+use agent_supervisor_domain::{
     Comment, CommentThread, ExternalId, Review, ReviewDecision, ThreadStatus, Timestamp,
 };
 use serde_json::Value;

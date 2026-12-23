@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use crate::state::{
+use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, Forge,
     PartialErrorScope, SCHEMA_VERSION, Timestamp, add_duration,
 };

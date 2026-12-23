@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::state::{
+use agent_supervisor_domain::{
     AdapterResult, ApiConsumption, ErrorCode, EventId, PartialErrorScope, PullRequest,
     PullRequestKey, Ticket, Timestamp, Tracker,
 };

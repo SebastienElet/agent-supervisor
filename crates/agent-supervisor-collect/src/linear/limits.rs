@@ -1,13 +1,12 @@
 use std::time::Duration;
 
-use crate::{
-    polling::{
-        POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, is_rate_limit_skipped, should_skip_for_rate_limit,
-    },
-    state::{
-        AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialErrorScope,
-        add_duration, timestamp_from_unix_secs,
-    },
+use agent_supervisor_domain::{
+    AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialErrorScope,
+    add_duration, timestamp_from_unix_secs,
+};
+
+use crate::polling::{
+    POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, is_rate_limit_skipped, should_skip_for_rate_limit,
 };
 
 use super::{LinearError, LinearPass, LinearResponse, Timestamp, parser::partial};

@@ -2,7 +2,9 @@ use super::{
     EntityFailure, GRAPHQL_PARTIAL_CODE, RawCheckContext, RawCommitNode, RawCommitsConnection,
     unwrap_connection,
 };
-use crate::state::{CiConclusion, CiRun, CiStatus, CommitSha, ExternalId, NonEmptyText, Timestamp};
+use agent_supervisor_domain::{
+    CiConclusion, CiRun, CiStatus, CommitSha, ExternalId, NonEmptyText, Timestamp,
+};
 
 pub(super) fn parse_ci_runs(
     commits: Option<RawCommitsConnection>,

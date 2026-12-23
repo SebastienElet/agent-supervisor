@@ -1,4 +1,4 @@
-use crate::state::{CommitSha, Forge, PullRequestNumber, RepositoryId, Timestamp};
+use agent_supervisor_domain::{CommitSha, Forge, PullRequestNumber, RepositoryId, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,9 +29,13 @@ pub struct Target {
 
 impl CleanupRecord {
     #[must_use]
-    pub fn confirmed_merge(&self) -> Option<crate::state::PullRequestKey> {
+    pub fn confirmed_merge(&self) -> Option<agent_supervisor_domain::PullRequestKey> {
         self.target.as_ref().map(|_| {
-            crate::state::PullRequestKey::new(Forge::Github, self.repository.clone(), self.number)
+            agent_supervisor_domain::PullRequestKey::new(
+                Forge::Github,
+                self.repository.clone(),
+                self.number,
+            )
         })
     }
 

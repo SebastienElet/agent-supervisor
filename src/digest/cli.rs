@@ -15,10 +15,10 @@ use agent_supervisor_collect::{
     bitbucket::{BitbucketConfig, BitbucketEdition, BktCliTransport, digest_bitbucket},
     github::{
         DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, DigestError,
-        GhCliTransport, GithubRepo, digest_github, is_rate_limit_skipped, now_utc_timestamp,
+        GhCliTransport, GithubRepo, digest_github, is_rate_limit_skipped,
     },
 };
-use agent_supervisor_domain::{AdapterResult, ApiConsumption, RepositoryId};
+use agent_supervisor_domain::{AdapterResult, ApiConsumption, RepositoryId, now_utc_timestamp};
 
 fn parse_bitbucket_edition(value: &str) -> Result<BitbucketEdition, String> {
     match value {

@@ -1,7 +1,7 @@
-use agent_supervisor_collect::{
-    github::now_utc_timestamp,
-    linear::{LinearCliTransport, LinearConfig, LinearError, LinearPass, digest_linear},
+use agent_supervisor_collect::linear::{
+    LinearCliTransport, LinearConfig, LinearError, LinearPass, digest_linear,
 };
+use agent_supervisor_domain::now_utc_timestamp;
 use clap::Args;
 use std::{
     fs,

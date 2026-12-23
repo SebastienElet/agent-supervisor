@@ -2,7 +2,9 @@ use std::{fmt, num::NonZeroU64, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{state::Timestamp, store::DecisionId};
+use agent_supervisor_domain::Timestamp;
+
+use crate::store::DecisionId;
 
 use super::{ActionMarker, ClaimError, DEFAULT_LEASE_DURATION, add_duration};
 

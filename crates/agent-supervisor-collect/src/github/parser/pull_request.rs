@@ -3,7 +3,7 @@ use super::{
     GRAPHQL_TRUNCATED_CODE, RawActor, RawConnection, RawPullRequest, TaintIndex,
     make_partial_error, parse_ci_runs, parse_comments, parse_review_threads, parse_reviews,
 };
-use crate::state::{
+use agent_supervisor_domain::{
     ActorId, CommitSha, Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest,
     PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId, Timestamp,
 };

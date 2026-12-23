@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::state::{NonEmptyText, SCHEMA_VERSION, ValidationError};
+use agent_supervisor_domain::{NonEmptyText, SCHEMA_VERSION, ValidationError};
 
 use super::{
     AgentSnapshot, AgentSnapshotInput, AgentStatus, HerdrError, HerdrId, HerdrSnapshot,

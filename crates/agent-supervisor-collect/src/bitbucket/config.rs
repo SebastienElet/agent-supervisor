@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::state::RepositoryId;
+use agent_supervisor_domain::RepositoryId;
 
 use super::BitbucketError;
 

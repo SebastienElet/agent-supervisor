@@ -6,7 +6,7 @@ mod transport;
 
 use std::{collections::BTreeSet, error::Error, fmt, num::NonZeroU64};
 
-use crate::state::{
+use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit,
     PartialErrorScope, SCHEMA_VERSION, Timestamp, ValidationError,
 };
@@ -24,16 +24,6 @@ pub const DEFAULT_MIN_REMAINING_PERCENT: u8 = 20;
 pub const DEFAULT_GH_TIMEOUT_SECS: u64 = 20;
 pub const GRAPHQL_PARTIAL_CODE: &str = "graphql_partial";
 pub const GRAPHQL_TRUNCATED_CODE: &str = "graphql_truncated";
-
-/// Returns the current system UTC time as a validated canonical RFC 3339 [`Timestamp`].
-///
-/// # Errors
-/// Returns [`DigestError::Clock`] if the system clock precedes the Unix epoch or exceeds year 9999.
-pub fn now_utc_timestamp() -> Result<Timestamp, DigestError> {
-    agent_supervisor_domain::now_utc_timestamp().map_err(|error| DigestError::Clock {
-        message: error.to_string(),
-    })
-}
 
 /// Converts Unix epoch seconds into a canonical UTC RFC 3339 [`Timestamp`].
 ///

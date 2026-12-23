@@ -1,4 +1,7 @@
-use crate::state::{CommitSha, RepositoryId, Timestamp};
+use agent_supervisor_domain::{
+    CommitSha, RepositoryId, Timestamp,
+    profile::{ResolvedProfile, validate_definition},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,7 +76,7 @@ impl PlanState {
 #[serde(deny_unknown_fields)]
 pub struct Execution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<crate::profile::ResolvedProfile>,
+    pub profile: Option<ResolvedProfile>,
     pub decision_id: String,
     pub workflow: String,
     pub step: String,
@@ -96,8 +99,7 @@ impl Execution {
             && self.profile.as_ref().is_none_or(|profile| {
                 profile_recorded
                     && !profile.origin.trim().is_empty()
-                    && crate::profile::validate_definition(&profile.name, &profile.definition)
-                        .is_ok()
+                    && validate_definition(&profile.name, &profile.definition).is_ok()
             })
     }
 }

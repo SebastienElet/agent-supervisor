@@ -14,13 +14,12 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    state::{
-        AgentStatus, HerdrId, NativeEventId, SafeErrorClass, SessionEventKind, SessionEventSource,
-        SessionId, Timestamp, elapsed_seconds,
-    },
-    store::StoreError,
+use agent_supervisor_domain::{
+    AgentStatus, HerdrId, NativeEventId, SafeErrorClass, SessionEventKind, SessionEventSource,
+    SessionId, Timestamp, elapsed_seconds,
 };
+
+use crate::store::StoreError;
 
 pub const DEFAULT_MAX_RETAINED_EVENTS: usize = 256;
 pub const MAX_ALLOWED_RETAINED_EVENTS: usize = 4096;

@@ -1,5 +1,5 @@
 use super::{ActionMarker, ClaimLease, ClaimToken, MarkedPullRequestMerge, MergeMethod};
-use crate::state::{CommitSha, PullRequestNumber, RepositoryId};
+use agent_supervisor_domain::{CommitSha, PullRequestNumber, RepositoryId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedClaim {

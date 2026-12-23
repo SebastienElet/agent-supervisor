@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use crate::state::{
+use agent_supervisor_domain::{
     ActorId, CiConclusion, CiRun, CiStatus, Comment, CommitSha, ExternalId, Forge, NonEmptyText,
     PullRequestInput, PullRequestNumber, PullRequestState, PullRequestTask, RepositoryId,
     TaskState, Timestamp,
@@ -67,7 +67,7 @@ fn timestamp(
                 .get(field)
                 .and_then(Value::as_u64)
                 .ok_or_else(|| invalid(field))?;
-            let base = crate::state::timestamp_from_unix_secs(millis.div_euclid(1000))
+            let base = agent_supervisor_domain::timestamp_from_unix_secs(millis.div_euclid(1000))
                 .map_err(|error| BitbucketError::InvalidResponse(error.to_string()))?;
             let prefix = base.as_str().trim_end_matches('Z');
             Timestamp::parse(format!("{prefix}.{:03}Z", millis.rem_euclid(1000)))
