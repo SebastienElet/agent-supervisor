@@ -188,6 +188,9 @@ or a prompt file takes effect on the next call without recompiling. A malformed
 or unreadable update returns a diagnostic instead of reusing stale content.
 Only selected workflows can render; steps without a prompt return an error.
 The renderer does not execute workflow conditions, agents or forge actions.
+The legacy `structured` condition is a no-op in direct dispatch. For GitHub ticket
+prompts, `ticket.acceptance` receives the complete issue body, as does
+`ticket.description`.
 
 ```rust
 use std::{collections::BTreeMap, path::Path};

@@ -134,7 +134,7 @@ fn select(
                 .bot
                 .as_ref()
                 .is_some_and(|bot| candidate.assignees.contains(bot)),
-            "structured" => candidate.structured,
+            "structured" => true,
             "open" => candidate.open,
             _ => false,
         };
@@ -271,7 +271,7 @@ fn values(
             }
         }
         if let Some(body) = value.get("body").and_then(Value::as_str) {
-            values.insert("ticket.acceptance".to_owned(), acceptance(body));
+            values.insert("ticket.acceptance".to_owned(), body.to_owned());
         }
         format!("issue-{number}-workflow")
     };
@@ -331,39 +331,6 @@ pub(super) fn silence_waits(
         }
     }
     Ok(())
-}
-
-fn acceptance(body: &str) -> String {
-    let mut level = None;
-    let mut lines = Vec::new();
-    for line in body.lines() {
-        let trimmed = line.trim();
-        let depth = trimmed
-            .chars()
-            .take_while(|character| *character == '#')
-            .count();
-        if depth > 0 {
-            if level.is_some_and(|level| depth <= level) {
-                break;
-            }
-            let heading = trimmed
-                .trim_start_matches('#')
-                .trim()
-                .trim_end_matches(':')
-                .to_ascii_lowercase();
-            if matches!(
-                heading.as_str(),
-                "acceptance criteria" | "validation" | "test plan"
-            ) {
-                level = Some(depth);
-                continue;
-            }
-        }
-        if level.is_some() {
-            lines.push(line);
-        }
-    }
-    lines.join("\n")
 }
 
 fn matching_step<'a>(

@@ -413,7 +413,6 @@ fn ticket(id: &str, state: &str, at: &str) -> Result<Ticket, Box<dyn Error>> {
     Ok(Ticket::new(TicketInput {
         scheduling: agent_supervisor::plan::SchedulingMetadata {
             author: Some("acme-user".into()),
-            structured: true,
             complete: true,
             ..Default::default()
         },

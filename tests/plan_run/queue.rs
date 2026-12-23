@@ -114,7 +114,7 @@ impl AdapterSource for Linear {
         agent_supervisor::linear::parse_response(&json!({"data":{"issues":conn(json!([{
             "id":"linear-1", "identifier":"ACME-1", "title":"Expose the result", "state":{"type":"unstarted"},
             "createdAt":"2026-12-14T14:00:00Z", "updatedAt":"2026-12-15T14:00:00Z", "priority":3,
-            "description":"## Goal\nExpose a result\n## Acceptance criteria\nThe regression passes",
+            "description":"Expose a result and run the regression.",
             "creator":{"id":"acme-user"}, "assignee":{"id":"acme-user"}, "labels":conn(json!([])), "comments":conn(json!([]))
         }]))}}).to_string(), now).map_err(RunError::Linear)
     }
@@ -182,5 +182,38 @@ fn ticket_queue_age_uses_the_durable_enqueue_time() -> Result<(), Box<dyn Error>
         plan.items.first().ok_or("item")?.candidate.queued_at,
         Timestamp::parse("2026-12-15T14:00:00Z")?
     );
+    Ok(())
+}
+
+#[test]
+fn assigned_github_issues_start_with_any_body_structure() -> Result<(), Box<dyn Error>> {
+    for body in [
+        "## Goal\nExpose a result\n## Acceptance criteria\nThe regression passes",
+        "Expose a result and run the regression.",
+        "",
+    ] {
+        let h = Harness::new()?;
+        let source = Source::new();
+        source.edit("body", json!(body))?;
+        let dispatcher = Dispatcher {
+            store: &h.store,
+            calls: Cell::new(0),
+            outcome: Some(WakeupOutcome::Sent),
+        };
+        let report = h.pass(0, &source, &dispatcher)?;
+        assert_eq!(
+            report
+                .plan
+                .ok_or("plan")?
+                .items
+                .first()
+                .ok_or("candidate")?
+                .reason,
+            Reason::Selected
+        );
+        let report = h.pass(2, &source, &dispatcher)?;
+        assert_eq!(report.sent_decisions.len(), 1);
+        assert_eq!(dispatcher.calls.get(), 1);
+    }
     Ok(())
 }

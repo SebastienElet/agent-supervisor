@@ -43,6 +43,22 @@ fn quota_route() -> RouteDecision {
 #[test]
 fn reuses_existing_session_and_sends_rendered_markdown_and_resolved_skills() -> TestResult {
     let mut h = Harness::new(false)?;
+    let config = h.root.join("workflows.toml");
+    let workflow = fs::read_to_string(&config)?
+        .replace(
+            "priority = 60",
+            "priority = 60\nwhen = [\"assigned\", \"structured\", \"open\"]",
+        )
+        .replace("\"ticket.description\"", "\"ticket.acceptance\"")
+        .replace(
+            "next = {pr_opened",
+            "required_variables = [\"ticket.acceptance\"]\nnext = {pr_opened",
+        );
+    fs::write(config, workflow)?;
+    fs::write(
+        h.root.join("prompts/start.md"),
+        "Implement {{ticket.id}} in {{repo}}. {{ticket.acceptance}}",
+    )?;
     let dispatcher = WorkflowDispatcher {
         config: h.config()?,
         commands: Commands::default(),

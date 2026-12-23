@@ -148,7 +148,6 @@ pub struct Candidate {
     pub open: bool,
     pub linked_pr: bool,
     pub active_session: bool,
-    pub structured: bool,
     pub metadata_complete: bool,
     pub dependencies: Vec<Dependency>,
     pub available: bool,
