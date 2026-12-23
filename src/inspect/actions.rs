@@ -6,8 +6,8 @@ use super::{
     action_context::{self, Target},
     tui::TopArgs,
 };
-use agent_supervisor_collect::github::now_utc_timestamp;
 use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
+use agent_supervisor_domain::now_utc_timestamp;
 use agent_supervisor_forge::priority::{CliPriorityAdapter, github_target};
 use agent_supervisor_planning::{CandidateKind, Priority, Reason, RepositoryPolicy};
 use agent_supervisor_process::herdr::HerdrCliAdapter;

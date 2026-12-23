@@ -2,8 +2,7 @@ mod actions;
 
 pub use actions::{check_start_candidate, is_writable, join_session, write_priority};
 
-use agent_supervisor_collect::github::{DigestError, now_utc_timestamp};
-use agent_supervisor_domain::{AdapterResult, Timestamp};
+use agent_supervisor_domain::{AdapterResult, Timestamp, now_utc_timestamp};
 use agent_supervisor_planning::CandidateKind;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
@@ -69,9 +68,7 @@ pub fn read_snapshot_at(
         state.set_live_adapters(&observations.adapters);
     }
     let now = at
-        .map_or_else(now_utc_timestamp, |at| {
-            Timestamp::parse(at).map_err(DigestError::Validation)
-        })
+        .map_or_else(now_utc_timestamp, Timestamp::parse)
         .map_err(|_| "invalid inspection timestamp")?;
     let decisions = state
         .as_ref()

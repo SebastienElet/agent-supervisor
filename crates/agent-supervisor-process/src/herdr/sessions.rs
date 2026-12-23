@@ -6,12 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use agent_supervisor_domain::{RepositoryId, TicketKey};
 use serde_json::Value;
 
-use crate::{
-    command::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw},
-    state::{RepositoryId, TicketKey},
-};
+use crate::command::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw};
 
 use super::{AgentStatus, HerdrError, HerdrId};
 

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::state::{
+use agent_supervisor_domain::{
     ActorId, AdapterResult, Comment, CoordinatorId, ErrorCode, ExternalId, NonEmptyText,
     PartialError, PartialErrorScope, Ticket, TicketInput, TicketKey, TicketState, Timestamp,
     Tracker,

@@ -1,9 +1,7 @@
-use crate::{
-    state::{NonEmptyText, Timestamp},
-    store::{
-        DecisionId, DecisionRecord, DecisionStatus, HandledRecord, MachineState, RunLock,
-        StoreError,
-    },
+use agent_supervisor_domain::{NonEmptyText, Timestamp};
+
+use crate::store::{
+    DecisionId, DecisionRecord, DecisionStatus, HandledRecord, MachineState, RunLock, StoreError,
 };
 
 use super::{

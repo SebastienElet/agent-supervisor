@@ -11,11 +11,11 @@ use agent_supervisor_collect::{
     bitbucket::{BitbucketConfig, BktCliTransport},
     github::{
         DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, GhCliTransport,
-        GithubRepo, now_utc_timestamp,
+        GithubRepo,
     },
     linear::{LinearCliTransport, LinearConfig},
 };
-use agent_supervisor_domain::{AdapterId, RepositoryId};
+use agent_supervisor_domain::{AdapterId, RepositoryId, now_utc_timestamp};
 use agent_supervisor_planning::budget::{
     BudgetPolicy, DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT, PLAN_WAKEUP_COST_HIGH_PERCENT,
 };
@@ -220,7 +220,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     };
     let store = state_store(args, mode)?;
 
-    let now = now_utc_timestamp().map_err(RunError::Digest)?;
+    let now = now_utc_timestamp().map_err(RunError::Validation)?;
     let herdr = HerdrSnapshotReader::new();
     let codexbar = SystemCodexbarRunner::new();
     let dispatcher = build_dispatcher(args, &sources, &adapters, mode, preview)?;

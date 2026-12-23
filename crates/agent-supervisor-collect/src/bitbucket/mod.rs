@@ -7,7 +7,7 @@ use std::{error::Error, fmt, time::Duration};
 use serde_json::Value;
 
 use crate::polling::POLL_INTERVAL_CODE;
-use crate::state::{
+use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, ErrorCode,
     Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest, PullRequestNumber,
     RepositoryId, SCHEMA_VERSION, Timestamp, ValidationError, add_duration,

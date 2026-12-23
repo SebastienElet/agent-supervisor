@@ -1,5 +1,5 @@
-use crate::state::{EventId, sha256};
 use crate::store::{DecisionId, DecisionKind, StoreError};
+use agent_supervisor_domain::{EventId, sha256};
 
 const DIGEST_HEX_BYTES: usize = 16;
 

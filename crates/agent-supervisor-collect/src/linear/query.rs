@@ -9,7 +9,7 @@ pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!) {\n  issu
 pub struct LinearConfig {
     team: String,
     workspace: Option<String>,
-    assignee_id: Option<crate::state::ExternalId>,
+    assignee_id: Option<agent_supervisor_domain::ExternalId>,
 }
 
 impl LinearConfig {
@@ -53,7 +53,7 @@ impl LinearConfig {
     /// # Errors
     /// Returns [`LinearError`] when the ID is malformed.
     pub fn with_assignee_id(mut self, id: String) -> Result<Self, LinearError> {
-        self.assignee_id = Some(crate::state::ExternalId::parse(id)?);
+        self.assignee_id = Some(agent_supervisor_domain::ExternalId::parse(id)?);
         Ok(self)
     }
 

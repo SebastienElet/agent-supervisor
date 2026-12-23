@@ -2,12 +2,11 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    state::{
-        CommitSha, NonEmptyText, PullRequest, PullRequestNumber, PullRequestState, RepositoryId,
-    },
-    store::DecisionId,
+use agent_supervisor_domain::{
+    CommitSha, NonEmptyText, PullRequest, PullRequestNumber, PullRequestState, RepositoryId,
 };
+
+use crate::store::DecisionId;
 
 use super::{ClaimError, ClaimNumber};
 

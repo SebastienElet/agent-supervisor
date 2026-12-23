@@ -2,14 +2,13 @@ use std::{fmt::Write as _, num::NonZeroU32};
 
 use serde_json::{Map, Value};
 
-use crate::{
-    state::{
-        HerdrId, MAX_SESSION_EVENT_BYTES, NativeEventId, SESSION_EVENT_SCHEMA_VERSION,
-        SafeErrorClass, SessionEventKind, SessionEventRecord, SessionEventRecordInput,
-        SessionEventSource, SessionId, Timestamp, sha256,
-    },
-    store::StoreError,
+use agent_supervisor_domain::{
+    HerdrId, MAX_SESSION_EVENT_BYTES, NativeEventId, SESSION_EVENT_SCHEMA_VERSION, SafeErrorClass,
+    SessionEventKind, SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId,
+    Timestamp, sha256,
 };
+
+use crate::store::StoreError;
 
 pub const MAX_HOOK_INPUT_BYTES: usize = 64 * 1024;
 

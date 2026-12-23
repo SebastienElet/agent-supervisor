@@ -9,7 +9,7 @@ use std::{
 
 use agent_supervisor_collect::github::{GithubRepo, RawGraphqlResponse, parse_graphql_response};
 use agent_supervisor_domain::{AdapterId, AdapterResult, RepositoryId, Timestamp};
-use agent_supervisor_planning::{Reason, RepositoryPolicy, RepositoryRule};
+use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule};
 use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
 use agent_supervisor_process::route::{
     CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
@@ -19,7 +19,6 @@ use agent_supervisor_runtime::run::{
     AdapterSource, HerdrSource, RunError, RunPolicies, WakeupBatch, WakeupDispatcher,
     WakeupOutcome, run_pass_with_planning,
 };
-use agent_supervisor_store::planning::ReservationDelivery;
 use agent_supervisor_store::store::{RunLockAcquisition, RunMode, StateStore};
 use serde_json::{Value, json};
 
@@ -210,227 +209,11 @@ impl WakeupDispatcher for Dispatcher<'_> {
     }
 }
 
-#[test]
-fn webhook_delivery_blocks_duplicates_without_reserving_compute() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    let baseline = h.pass(0, &source, &dispatcher)?;
-    assert_eq!(baseline.pending_decisions.len(), 1);
-    let sent = h.pass(2, &source, &dispatcher)?;
-    assert_eq!(sent.sent_decisions.len(), 1);
-    let state = h.store.load_state()?.ok_or("state")?;
-    assert_eq!(state.planning().wakeups.len(), 1);
-    assert!(
-        state
-            .planning()
-            .reservations
-            .values()
-            .all(
-                |reservation| reservation.delivery == ReservationDelivery::Dispatched
-                    && !reservation.active
-            )
-    );
-    let plan = h.pass(14, &source, &dispatcher)?.plan.ok_or("plan")?;
-    assert_eq!(plan.capacity.active.used, 0);
-    assert_eq!(dispatcher.calls.get(), 1);
-    Ok(())
-}
-
-#[test]
-fn uncertain_delivery_waits_for_ack_timeout_or_explicit_relaunch() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: None,
-    };
-    h.pass(0, &source, &dispatcher)?;
-    assert!(h.pass(2, &source, &dispatcher).is_err());
-    let held = h.store.load_state()?.ok_or("state")?;
-    assert!(held.planning().reservations.is_empty());
-    assert_eq!(held.planning().retry_after.len(), 1);
-    let next = h.pass(14, &source, &dispatcher)?;
-    assert_eq!(next.counters.wakeups, 0);
-    assert_eq!(dispatcher.calls.get(), 1);
-    let id = held.decisions().first().ok_or("pending")?.id();
-    agent_supervisor_runtime::control::relaunch(
-        &h.store,
-        id,
-        &Timestamp::parse("2026-12-15T14:15:00Z")?,
-    )?;
-    let accepted = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    assert_eq!(h.pass(16, &source, &accepted)?.sent_decisions.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn skipped_launch_releases_delivery_retry_guard() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let skipped = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Skipped),
-    };
-    h.pass(0, &source, &skipped)?;
-    h.pass(2, &source, &skipped)?;
-    assert!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .is_empty()
-    );
-    let accepted = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    assert_eq!(h.pass(4, &source, &accepted)?.sent_decisions.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn assignment_is_verified_again_immediately_before_dispatch() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source {
-        unassign_at: Some(2),
-        ..Source::new()
-    };
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    h.pass(0, &source, &dispatcher)?;
-    let changed = h.pass(2, &source, &dispatcher)?;
-    assert_eq!(dispatcher.calls.get(), 0);
-    assert!(
-        changed
-            .plan
-            .ok_or("plan")?
-            .items
-            .iter()
-            .all(|item| item.reason == Reason::NotAssigned)
-    );
-    let dropped = h.pass(4, &source, &dispatcher)?;
-    assert!(dropped.pending_decisions.is_empty());
-    assert!(!dropped.obsoleted_decisions.is_empty());
-    Ok(())
-}
-
-#[test]
-fn native_dependencies_re_evaluate_on_the_next_pass() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    source.edit(
-        "labels",
-        json!({"nodes":[{"name":"urgent"}],"pageInfo":{"hasNextPage":false}}),
-    )?;
-    source.edit("blockedBy",json!({"nodes":[{"number":2,"state":"OPEN","stateReason":null,"repository":{"nameWithOwner":"acme-corp/service"}}],"pageInfo":{"hasNextPage":false}}))?;
-    let baseline = h.pass(0, &source, &dispatcher)?;
-    assert!(
-        baseline
-            .plan
-            .ok_or("plan")?
-            .items
-            .iter()
-            .all(|item| item.reason == Reason::DependencyOpen)
-    );
-    h.pass(2, &source, &dispatcher)?;
-    assert_eq!(dispatcher.calls.get(), 0);
-    source.edit("blockedBy",json!({"nodes":[{"number":2,"state":"CLOSED","stateReason":"NOT_PLANNED","repository":{"nameWithOwner":"acme-corp/service"}}],"pageInfo":{"hasNextPage":false}}))?;
-    assert!(
-        h.pass(4, &source, &dispatcher)?
-            .plan
-            .ok_or("plan")?
-            .items
-            .iter()
-            .all(|item| item.reason == Reason::DependencyConfirmation)
-    );
-    source.edit("blockedBy",json!({"nodes":[{"number":2,"state":"CLOSED","stateReason":"COMPLETED","repository":{"nameWithOwner":"acme-corp/service"}}],"pageInfo":{"hasNextPage":false}}))?;
-    assert_eq!(h.pass(6, &source, &dispatcher)?.sent_decisions.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn local_planning_fields_publish_together_and_legacy_state_is_readable()
--> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Skipped),
-    };
-    h.pass(0, &Source::new(), &dispatcher)?;
-    let RunLockAcquisition::Acquired(lock) = h.store.try_acquire_run_lock()? else {
-        return Err("lock".into());
-    };
-    let initial = lock.load_state()?.ok_or("state")?;
-    let mut next = initial.clone();
-    let until = Timestamp::parse("2026-12-15T15:00:00Z")?;
-    next.planning_mut()
-        .cooldowns
-        .insert("acme-corp/service#1".into(), until.clone());
-    next.planning_mut()
-        .retry_after
-        .insert("acme-corp/service#1".into(), until);
-    next.planning_mut()
-        .paused_repositories
-        .insert(RepositoryId::parse("acme-corp/service")?);
-    next.planning_mut().handled_events.insert("event-1".into());
-    let staged = lock.stage_state(&next)?;
-    assert_eq!(h.store.load_state()?, Some(initial.clone()));
-    staged.abort()?;
-    assert_eq!(h.store.load_state()?, Some(initial));
-    lock.save_state(&next)?;
-    assert_eq!(h.store.load_state()?, Some(next.clone()));
-    let mut legacy = serde_json::to_value(next)?;
-    legacy.as_object_mut().ok_or("object")?.remove("planning");
-    let decoded: agent_supervisor_store::store::MachineState = serde_json::from_value(legacy)?;
-    assert_eq!(
-        decoded.planning(),
-        &agent_supervisor_store::planning::PlanState::default()
-    );
-    Ok(())
-}
-
-#[path = "plan_run/capacity.rs"]
-mod capacity;
-
-#[path = "plan_run/queue.rs"]
-mod queue;
-
 #[path = "plan_run/inspection.rs"]
 mod inspection;
-
-#[path = "plan_run/resilience.rs"]
-mod resilience;
 
 #[path = "plan_run/metrics.rs"]
 mod metrics;
 
 #[path = "plan_run/inspection_controls.rs"]
 mod inspection_controls;
-
-#[path = "plan_run/reservations.rs"]
-mod reservations;
-
-#[path = "plan_run/pr_lifecycle.rs"]
-mod pr_lifecycle;

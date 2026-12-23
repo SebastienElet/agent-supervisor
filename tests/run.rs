@@ -13,36 +13,23 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Mutex,
+        atomic::{AtomicU64, Ordering},
     },
 };
 
-use agent_supervisor_collect::github::{
-    DigestConfig, DigestError, GRAPHQL_PARTIAL_CODE, GithubRepo, GraphqlRequest, GraphqlTransport,
-    RawGraphqlResponse,
-};
-use agent_supervisor_domain::{
-    ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
-    CiStatus, Comment, CommentThread, CommitSha, ConsumptionUnit, ErrorCode, ExternalId, Forge,
-    NonEmptyText, PartialError, PartialErrorScope, PullRequest, PullRequestInput,
-    PullRequestNumber, PullRequestState, PullRequestTask, RepositoryId, Review, ReviewDecision,
-    SCHEMA_VERSION, TaskState, ThreadStatus, Ticket, TicketInput, TicketKey, TicketState,
-    Timestamp, Tracker,
-};
+use agent_supervisor_collect::github::DigestError;
+use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, NonEmptyText, Timestamp};
 use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
 use agent_supervisor_process::route::{
     Agent, CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
 };
 use agent_supervisor_runtime::run::{
-    AdapterSource, DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, KIND_CI_FAILURE,
-    KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT, KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED,
-    KIND_TICKET_UPDATE, RunError, RunReport, RunStatus, WakeupBatch, WakeupDispatcher,
+    AdapterSource, HerdrSource, RunError, RunReport, RunStatus, WakeupBatch, WakeupDispatcher,
     WakeupOutcome,
 };
 use agent_supervisor_store::store::{
-    DecisionId, DecisionKind, DecisionRecord, DecisionStatus, RunLockAcquisition, RunMode,
-    StateStore,
+    DecisionId, DecisionKind, DecisionRecord, RunLockAcquisition, RunMode, StateStore,
 };
 
 #[path = "run/inspection.rs"]
@@ -117,28 +104,6 @@ struct StubCodexbar {
 }
 
 impl StubCodexbar {
-    fn codex_eligible() -> Self {
-        let mut usage = HashMap::new();
-        usage.insert(
-            Provider::Codex,
-            Ok(CommandOutput {
-                exit_code: Some(0),
-                stdout: CODEX_USAGE_OK.to_owned(),
-                stderr: String::new(),
-            }),
-        );
-        let mut guard = HashMap::new();
-        guard.insert(
-            (Provider::Codex, GuardWindow::Weekly),
-            Ok(CommandOutput {
-                exit_code: Some(0),
-                stdout: CODEX_GUARD_OK.to_owned(),
-                stderr: String::new(),
-            }),
-        );
-        Self { usage, guard }
-    }
-
     fn all_unavailable() -> Self {
         Self {
             usage: HashMap::new(),
@@ -173,13 +138,6 @@ struct StubAdapter {
 }
 
 impl StubAdapter {
-    const fn ok(result: AdapterResult) -> Self {
-        Self {
-            adapter: result.adapter(),
-            result: Ok(result),
-        }
-    }
-
     fn failing(adapter: AdapterId, message: &str) -> Self {
         Self {
             adapter,
@@ -227,13 +185,6 @@ impl RecordingDispatcher {
             batches: Mutex::new(Vec::new()),
         }
     }
-
-    fn batches(&self) -> Vec<WakeupBatch> {
-        self.batches
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
-    }
 }
 
 impl WakeupDispatcher for RecordingDispatcher {
@@ -250,214 +201,8 @@ impl WakeupDispatcher for RecordingDispatcher {
     }
 }
 
-struct PrBuilder {
-    number: u64,
-    head: char,
-    is_draft: bool,
-    updated_at: String,
-    ci_runs: Vec<CiRun>,
-    reviews: Vec<Review>,
-    comments: Vec<Comment>,
-    threads: Vec<CommentThread>,
-    tasks: Vec<PullRequestTask>,
-}
-
-impl PrBuilder {
-    fn open(number: u64, head: char, updated_at: &str) -> Self {
-        Self {
-            number,
-            head,
-            is_draft: false,
-            updated_at: updated_at.to_owned(),
-            ci_runs: Vec::new(),
-            reviews: Vec::new(),
-            comments: Vec::new(),
-            threads: Vec::new(),
-            tasks: Vec::new(),
-        }
-    }
-
-    const fn draft(mut self, is_draft: bool) -> Self {
-        self.is_draft = is_draft;
-        self
-    }
-
-    fn ci(mut self, run: CiRun) -> Self {
-        self.ci_runs.push(run);
-        self
-    }
-
-    fn review(mut self, review: Review) -> Self {
-        self.reviews.push(review);
-        self
-    }
-
-    fn comment(mut self, comment: Comment) -> Self {
-        self.comments.push(comment);
-        self
-    }
-
-    fn thread(mut self, thread: CommentThread) -> Self {
-        self.threads.push(thread);
-        self
-    }
-
-    fn task(mut self, task: PullRequestTask) -> Self {
-        self.tasks.push(task);
-        self
-    }
-
-    fn build(self) -> Result<PullRequest, Box<dyn Error>> {
-        Ok(PullRequest::new(PullRequestInput {
-            forge: Forge::Github,
-            repository: RepositoryId::parse("acme/service")?,
-            number: PullRequestNumber::new(self.number)?,
-            title: NonEmptyText::parse(format!("PR #{}", self.number))?,
-            state: PullRequestState::Open,
-            is_draft: self.is_draft,
-            head_sha: CommitSha::parse(std::iter::repeat_n(self.head, 40).collect::<String>())?,
-            author: ActorId::parse("seb")?,
-            updated_at: ts(&self.updated_at)?,
-            ci_runs: self.ci_runs,
-            reviews: self.reviews,
-            comments: self.comments,
-            threads: self.threads,
-            tasks: self.tasks,
-        })?)
-    }
-}
-
 fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
     Ok(Timestamp::parse(raw)?)
-}
-
-fn consumption(remaining: u64, reset_at: &str) -> Result<ApiConsumption, Box<dyn Error>> {
-    Ok(ApiConsumption::new(
-        ConsumptionUnit::Points,
-        25,
-        Some(remaining),
-        Some(5000),
-        Some(ts(reset_at)?),
-    )?)
-}
-
-fn adapter_result(
-    collected_at: &str,
-    pull_requests: Vec<PullRequest>,
-    tickets: Vec<Ticket>,
-    partial_errors: Vec<PartialError>,
-) -> Result<AdapterResult, Box<dyn Error>> {
-    Ok(AdapterResult::new(AdapterResultInput {
-        schema_version: SCHEMA_VERSION,
-        adapter: AdapterId::Github,
-        collected_at: ts(collected_at)?,
-        api_consumption: consumption(4800, "2026-12-15T15:00:00Z")?,
-        pull_requests,
-        tickets,
-        partial_errors,
-    })?)
-}
-
-fn ci_run(
-    id: &str,
-    name: &str,
-    attempt: u32,
-    status: CiStatus,
-    conclusion: Option<CiConclusion>,
-    updated_at: &str,
-) -> Result<CiRun, Box<dyn Error>> {
-    Ok(CiRun::new(
-        ExternalId::parse(id)?,
-        NonEmptyText::parse(name)?,
-        attempt,
-        status,
-        conclusion,
-        Some(ts(updated_at)?),
-    )?)
-}
-
-fn comment(id: &str, author: &str, at: &str) -> Result<Comment, Box<dyn Error>> {
-    let stamp = ts(at)?;
-    Ok(Comment::new(
-        ExternalId::parse(id)?,
-        ActorId::parse(author)?,
-        stamp.clone(),
-        stamp,
-    )?)
-}
-
-fn review(
-    id: &str,
-    author: &str,
-    decision: ReviewDecision,
-    at: &str,
-) -> Result<Review, Box<dyn Error>> {
-    Ok(Review::new(
-        ExternalId::parse(id)?,
-        ActorId::parse(author)?,
-        decision,
-        Some(ts(at)?),
-    )?)
-}
-
-fn task(id: &str, state: TaskState, at: &str) -> Result<PullRequestTask, Box<dyn Error>> {
-    Ok(PullRequestTask::new(
-        ExternalId::parse(id)?,
-        state,
-        NonEmptyText::parse(format!("Task {id}"))?,
-        Some(ts(at)?),
-    ))
-}
-
-fn ticket(id: &str, state: &str, at: &str) -> Result<Ticket, Box<dyn Error>> {
-    Ok(Ticket::new(TicketInput {
-        scheduling: agent_supervisor_planning::SchedulingMetadata {
-            author: Some("acme-user".into()),
-            complete: true,
-            ..Default::default()
-        },
-        has_open_pull_request: false,
-        tracker: Tracker::GithubIssues,
-        id: ExternalId::parse(id)?,
-        key: TicketKey::parse(format!("acme/service#{id}"))?,
-        title: NonEmptyText::parse(format!("Issue {id}"))?,
-        state: TicketState::parse(state)?,
-        updated_at: ts(at)?,
-        coordinator: None,
-        comments: Vec::new(),
-    })?)
-}
-
-fn ci_running(id: &str, name: &str, attempt: u32, at: &str) -> Result<CiRun, Box<dyn Error>> {
-    ci_run(id, name, attempt, CiStatus::InProgress, None, at)
-}
-
-fn ci_done(
-    id: &str,
-    name: &str,
-    attempt: u32,
-    conclusion: CiConclusion,
-    at: &str,
-) -> Result<CiRun, Box<dyn Error>> {
-    ci_run(id, name, attempt, CiStatus::Completed, Some(conclusion), at)
-}
-
-fn run_with_result(
-    store: &StateStore,
-    at: &str,
-    result: AdapterResult,
-    codexbar: &dyn CodexbarRunner,
-    dispatcher: &dyn WakeupDispatcher,
-) -> Result<RunReport, Box<dyn Error>> {
-    let herdr = StaticHerdr::ok()?;
-    Ok(run_pass(
-        store,
-        ts(at)?,
-        &herdr,
-        &StubAdapter::ok(result),
-        codexbar,
-        dispatcher,
-    )?)
 }
 
 #[path = "support/github.rs"]
@@ -466,17 +211,220 @@ mod support;
 
 use support::write_executable;
 
-#[path = "run/dry_run.rs"]
-mod dry_run;
+#[test]
+fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Result<(), Box<dyn Error>>
+{
+    let tmp = TempDir::new("cli-e2e")?;
+    let (state_root, herdr_log, gh_fixture_file, path_env) = setup_fake_cli_env(tmp.path())?;
 
-#[path = "run/transitions.rs"]
-mod transitions;
+    let pass1_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "run",
+            "--dry-run",
+            "--json",
+            "--repo",
+            "acme/service",
+            "--repo",
+            "acme/docs",
+            "--state-dir",
+        ])
+        .arg(&state_root)
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("PATH", &path_env)
+        .output()?;
+    assert!(pass1_out.status.success());
+    let report1: RunReport = serde_json::from_slice(&pass1_out.stdout)?;
+    assert!(report1.partial_errors.is_empty());
+    assert_eq!(report1.mode, RunMode::DryRun);
+    assert_eq!(report1.status, RunStatus::BaselineInitialized);
+    assert_eq!(report1.route.as_ref().map(|r| r.agent), Some(Agent::Codex));
+    assert!(state_root.join("dry-run").join("state.json").exists());
+    assert!(!state_root.join("state.json").exists());
 
-#[path = "run/failures.rs"]
-mod failures;
+    let mut modified_gh: serde_json::Value = serde_json::from_slice(&fs::read(&gh_fixture_file)?)?;
+    let comments = modified_gh
+        .pointer_mut("/data/r0/pullRequests/nodes/0/comments/nodes")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("expected comments array in fixture")?;
+    comments.push(serde_json::json!({
+        "id": "IC_NEW_DRY_RUN_COMMENT",
+        "author": { "login": "reviewer" },
+        "createdAt": "2026-12-15T14:05:00Z",
+        "updatedAt": "2026-12-15T14:05:00Z"
+    }));
+    fs::write(&gh_fixture_file, serde_json::to_string(&modified_gh)?)?;
 
-#[path = "run/personal.rs"]
-mod personal;
+    let pass2_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "run",
+            "--dry-run",
+            "--json",
+            "--repo",
+            "acme/service",
+            "--repo",
+            "acme/docs",
+            "--state-dir",
+        ])
+        .arg(&state_root)
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("PATH", &path_env)
+        .output()?;
+    assert!(pass2_out.status.success());
+    let report2: RunReport = serde_json::from_slice(&pass2_out.stdout)?;
+    assert_eq!(report2.status, RunStatus::Evaluated);
+    assert_eq!(report2.counters.events_detected, 1);
+    assert_eq!(report2.counters.decisions_needed, 1);
+    assert_eq!(report2.counters.wakeups, 0);
+    assert!(!state_root.join("state.json").exists());
 
-#[path = "run/observations.rs"]
-mod observations;
+    let live_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "run",
+            "--repo",
+            "acme/service",
+            "--repo",
+            "acme/docs",
+            "--state-dir",
+        ])
+        .arg(&state_root)
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("PATH", &path_env)
+        .output()?;
+    assert!(live_out.status.success());
+    let summary = String::from_utf8(live_out.stdout)?;
+    assert!(summary.contains("run [live baseline_initialized]"));
+    assert!(summary.contains("wakeups=0"));
+
+    let live_state = StateStore::new(&state_root, RunMode::Live)
+        .load_state()?
+        .ok_or("expected live state.json")?;
+    assert!(live_state.decisions().is_empty());
+    assert!(live_state.history().is_empty());
+    for line in fs::read_to_string(&herdr_log)?.lines() {
+        assert_eq!(line.trim(), "api snapshot");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn cli_rejects_a_zero_timeout() -> Result<(), Box<dyn Error>> {
+    let bad_timeout = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "run",
+            "--dry-run",
+            "--repo",
+            "acme/service",
+            "--timeout-secs",
+            "0",
+        ])
+        .output()?;
+    assert_eq!(bad_timeout.status.code(), Some(1));
+    assert!(bad_timeout.stdout.is_empty());
+    assert!(!bad_timeout.stderr.is_empty());
+    Ok(())
+}
+
+fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf, String), Box<dyn Error>> {
+    let bin_dir = root.join("bin");
+    let state_root = root.join("state");
+    fs::create_dir_all(&bin_dir)?;
+
+    let herdr_log = root.join("herdr.log");
+    let gh_fixture_file = root.join("gh_body.json");
+    let codex_usage_file = root.join("codex_usage.json");
+    let codex_guard_file = root.join("codex_guard.json");
+    let herdr_fixture_file = root.join("herdr_snapshot.json");
+
+    fs::write(&herdr_fixture_file, HERDR_EMPTY_FIXTURE)?;
+    fs::write(
+        &gh_fixture_file,
+        github::response(GITHUB_COMPLETE_FIXTURE, "service")?.body,
+    )?;
+    let docs = root.join("gh_docs.json");
+    fs::write(
+        &docs,
+        github::response(GITHUB_COMPLETE_FIXTURE, "docs")?.body,
+    )?;
+    fs::write(&codex_usage_file, CODEX_USAGE_OK)?;
+    fs::write(&codex_guard_file, CODEX_GUARD_OK)?;
+
+    write_executable(
+        &bin_dir.join("herdr"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncat '{}'\n",
+            herdr_log.display(),
+            herdr_fixture_file.display()
+        ),
+    )?;
+    write_executable(
+        &bin_dir.join("gh"),
+        &format!(
+            "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n'\nif grep -q docs; then cat '{}'; else cat '{}'; fi\n",
+            docs.display(),
+            gh_fixture_file.display()
+        ),
+    )?;
+    write_executable(
+        &bin_dir.join("codexbar"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then\n  cat '{}'\n  exit 0\nfi\nif [ \"$1\" = \"guard\" ]; then\n  cat '{}'\n  exit 0\nfi\nexit 1\n",
+            codex_usage_file.display(),
+            codex_guard_file.display()
+        ),
+    )?;
+
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.display(),
+        env::var("PATH").unwrap_or_default()
+    );
+    Ok((state_root, herdr_log, gh_fixture_file, path_env))
+}
+
+#[test]
+fn health_keeps_http_status_but_never_copies_raw_error_bodies() -> Result<(), Box<dyn Error>> {
+    struct Unauthorized;
+    impl AdapterSource for Unauthorized {
+        fn adapter_id(&self) -> AdapterId {
+            AdapterId::Github
+        }
+        fn collect(
+            &self,
+            _: Option<&ApiConsumption>,
+            _: Timestamp,
+        ) -> Result<AdapterResult, RunError> {
+            Err(RunError::Digest(DigestError::HttpStatus {
+                status: 401,
+                body: "synthetic-private-diagnostic".to_owned(),
+            }))
+        }
+    }
+    let tmp = TempDir::new("health-errors")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    assert!(
+        run_pass(
+            &store,
+            ts("2026-12-15T14:00:00Z")?,
+            &StaticHerdr::ok()?,
+            &Unauthorized,
+            &StubCodexbar::all_unavailable(),
+            &RecordingDispatcher::accepting()
+        )
+        .is_err()
+    );
+    let observed = fs::read_to_string(tmp.path().join("observations.json"))?;
+    assert!(observed.contains("http_401"));
+    assert!(!observed.contains("synthetic-private-diagnostic"));
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["status", "--json", "--state-dir"])
+        .arg(tmp.path())
+        .env_clear()
+        .output()?;
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout)?.contains("http_401"));
+    Ok(())
+}

@@ -10,7 +10,7 @@ use super::{
     parser::{self, Response, TaintIndex, make_partial_error},
     query::{ISSUE_CONTINUATIONS, PR_LIMIT, Page},
 };
-use crate::state::PartialErrorScope;
+use agent_supervisor_domain::PartialErrorScope;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum List {

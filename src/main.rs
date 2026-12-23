@@ -1,11 +1,22 @@
+mod config;
+mod digest;
+mod events;
+mod forge;
+mod incidents;
+mod inspect;
+mod linear;
+mod route;
+mod run;
+
 use std::process::ExitCode;
 
-use agent_supervisor::{
+use clap::{Parser, Subcommand};
+
+use crate::{
     digest::{DigestArgs, run_cli as run_digest_cli},
     inspect::{StatusArgs, TopArgs, run_status, run_top},
     run::{RunArgs, run_cli as run_supervisor_cli},
 };
-use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -24,40 +35,40 @@ enum SupervisorCommand {
     #[command(about = "Collect normalized GitHub or Bitbucket repository activity")]
     Digest(DigestArgs),
     #[command(about = "Collect normalized Linear ticket activity through the local CLI")]
-    DigestLinear(agent_supervisor::linear::LinearArgs),
+    DigestLinear(linear::LinearArgs),
     #[command(about = "Compare state, produce events and decisions")]
     Run(RunArgs),
     #[command(about = "Simulate one full pass without persisting or dispatching")]
     Tick(RunArgs),
     #[command(about = "Explain planning decisions and resolved workflow fields")]
-    Explain(agent_supervisor::inspect::ExplainArgs),
+    Explain(inspect::ExplainArgs),
     #[command(about = "Read health and counters from local state")]
     Status(StatusArgs),
     #[command(about = "Inspect and control the supervisor in a live terminal UI")]
     Top(TopArgs),
     #[command(about = "Validate trusted TOML workflows, prompts and repository rules")]
-    Validate(agent_supervisor::config::ValidateArgs),
+    Validate(config::ValidateArgs),
     #[command(about = "Run an opted-in review workflow with revision-bound forge gates")]
-    Review(agent_supervisor::forge::ReviewArgs),
+    Review(forge::ReviewArgs),
     #[command(about = "Diagnose blocked incidents and publish sanitized harness evidence")]
-    Incidents(agent_supervisor::incidents::IncidentArgs),
+    Incidents(incidents::IncidentArgs),
     #[command(about = "Ingest optional native coding-agent session events")]
-    Events(agent_supervisor::events::EventsArgs),
+    Events(events::EventsArgs),
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        SupervisorCommand::Route { json } => agent_supervisor::route::run_cli(json),
+        SupervisorCommand::Route { json } => route::run_cli(json),
         SupervisorCommand::Digest(args) => run_digest_cli(&args),
-        SupervisorCommand::DigestLinear(args) => agent_supervisor::linear::run_cli(&args),
+        SupervisorCommand::DigestLinear(args) => linear::run_cli(&args),
         SupervisorCommand::Run(args) => run_supervisor_cli(&args),
-        SupervisorCommand::Tick(args) => agent_supervisor::run::run_tick(&args),
-        SupervisorCommand::Explain(args) => agent_supervisor::inspect::run_explain(&args),
+        SupervisorCommand::Tick(args) => run::run_tick(&args),
+        SupervisorCommand::Explain(args) => inspect::run_explain(&args),
         SupervisorCommand::Status(args) => run_status(&args),
         SupervisorCommand::Top(args) => run_top(&args),
-        SupervisorCommand::Validate(args) => agent_supervisor::config::run_validate(&args),
-        SupervisorCommand::Review(args) => agent_supervisor::forge::run_cli(&args),
-        SupervisorCommand::Incidents(args) => agent_supervisor::incidents::run_cli(&args),
-        SupervisorCommand::Events(args) => agent_supervisor::events::run_cli(&args),
+        SupervisorCommand::Validate(args) => config::run_validate(&args),
+        SupervisorCommand::Review(args) => forge::run_cli(&args),
+        SupervisorCommand::Incidents(args) => incidents::run_cli(&args),
+        SupervisorCommand::Events(args) => events::run_cli(&args),
     }
 }

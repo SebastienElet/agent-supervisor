@@ -7,13 +7,12 @@ use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    polling::{POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, is_rate_limit_skipped},
-    state::{
-        AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit,
-        PartialError, SCHEMA_VERSION, Ticket, Timestamp, ValidationError, add_duration,
-    },
+use agent_supervisor_domain::{
+    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialError,
+    SCHEMA_VERSION, Ticket, Timestamp, ValidationError, add_duration,
 };
+
+use crate::polling::{POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, is_rate_limit_skipped};
 
 pub use limits::parse_pass;
 pub use parser::parse_response;

@@ -9,9 +9,10 @@ use persistence::{
 
 use std::{fs, io, time::Duration};
 
+use agent_supervisor_domain::NonEmptyText;
+
 use crate::{
     atomic_fs::{self, ExclusivePublish},
-    state::NonEmptyText,
     store::{DecisionId, DecisionRecord, DecisionStatus, HandledRecord, StatePaths, StateStore},
 };
 
@@ -267,7 +268,7 @@ impl ClaimStore {
     fn verify_claim_at(
         &self,
         token: &ClaimToken,
-        now: &crate::state::Timestamp,
+        now: &agent_supervisor_domain::Timestamp,
     ) -> Result<ClaimLease, ClaimError> {
         let decision_id = token.decision_id();
         if read_handled_record(&self.paths, decision_id)?.is_some() {

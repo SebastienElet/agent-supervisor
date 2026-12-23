@@ -1,6 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 
-use crate::state::{Timestamp, ValidationError};
+use agent_supervisor_domain::{Timestamp, ValidationError};
 
 use super::ClaimError;
 
@@ -20,7 +20,8 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> Result<Timestamp, ClaimError> {
-        crate::state::now_utc_timestamp_precise().map_err(|error| map_clock_error(&error))
+        agent_supervisor_domain::now_utc_timestamp_precise()
+            .map_err(|error| map_clock_error(&error))
     }
 }
 
@@ -82,12 +83,12 @@ impl Clock for ManualClock {
 /// Returns [`ClaimError::Clock`] if the timestamp cannot be decomposed or the result exceeds
 /// `9999-12-31T23:59:59.999999999Z`.
 pub fn add_duration(timestamp: &Timestamp, delta: Duration) -> Result<Timestamp, ClaimError> {
-    crate::state::add_duration(timestamp, delta).map_err(|error| map_clock_error(&error))
+    agent_supervisor_domain::add_duration(timestamp, delta).map_err(|error| map_clock_error(&error))
 }
 
 #[must_use]
 pub fn elapsed_seconds(start: &Timestamp, end: &Timestamp) -> Option<u64> {
-    crate::state::elapsed_seconds(start, end)
+    agent_supervisor_domain::elapsed_seconds(start, end)
 }
 
 const fn map_clock_error(error: &ValidationError) -> ClaimError {

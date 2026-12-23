@@ -3,9 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use agent_supervisor_domain::{MAX_SESSION_EVENT_BYTES, SessionEventRecord};
+
 use crate::{
     atomic_fs::{self, ExclusivePublish},
-    state::{MAX_SESSION_EVENT_BYTES, SessionEventRecord},
     store::{StatePaths, StoreError},
 };
 

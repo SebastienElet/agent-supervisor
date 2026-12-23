@@ -1,5 +1,5 @@
 use super::{DecisionId, DecisionKind, DecisionStatus, DecisionTransition, StoreError};
-use crate::state::{EventId, NonEmptyText, Timestamp};
+use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;

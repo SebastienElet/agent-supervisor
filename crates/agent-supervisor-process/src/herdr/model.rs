@@ -95,9 +95,9 @@ pub struct AgentSnapshotInput {
     pub state_change_seq: u64,
     pub completion_seq: Option<u64>,
     #[serde(default)]
-    pub issue_key: Option<crate::state::TicketKey>,
+    pub issue_key: Option<agent_supervisor_domain::TicketKey>,
     #[serde(default)]
-    pub repository: Option<crate::state::RepositoryId>,
+    pub repository: Option<agent_supervisor_domain::RepositoryId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,8 +113,8 @@ pub struct AgentSnapshot {
     revision: u64,
     state_change_seq: u64,
     completion_seq: Option<u64>,
-    issue_key: Option<crate::state::TicketKey>,
-    repository: Option<crate::state::RepositoryId>,
+    issue_key: Option<agent_supervisor_domain::TicketKey>,
+    repository: Option<agent_supervisor_domain::RepositoryId>,
 }
 
 impl AgentSnapshot {
@@ -187,12 +187,12 @@ impl AgentSnapshot {
     }
 
     #[must_use]
-    pub const fn repository(&self) -> Option<&crate::state::RepositoryId> {
+    pub const fn repository(&self) -> Option<&agent_supervisor_domain::RepositoryId> {
         self.repository.as_ref()
     }
 
     #[must_use]
-    pub const fn issue_key(&self) -> Option<&crate::state::TicketKey> {
+    pub const fn issue_key(&self) -> Option<&agent_supervisor_domain::TicketKey> {
         self.issue_key.as_ref()
     }
 }
@@ -214,7 +214,7 @@ pub struct HerdrSnapshotInput {
     pub counters: SnapshotCounters,
     pub agents: Vec<AgentSnapshot>,
     #[serde(default)]
-    pub active_issue_sessions: Vec<crate::state::TicketKey>,
+    pub active_issue_sessions: Vec<agent_supervisor_domain::TicketKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,7 +225,7 @@ pub struct HerdrSnapshot {
     protocol: NonZeroU32,
     counters: SnapshotCounters,
     agents: Vec<AgentSnapshot>,
-    active_issue_sessions: Vec<crate::state::TicketKey>,
+    active_issue_sessions: Vec<agent_supervisor_domain::TicketKey>,
 }
 
 impl HerdrSnapshot {
@@ -328,7 +328,7 @@ impl HerdrSnapshot {
     }
 
     #[must_use]
-    pub fn active_issue_sessions(&self) -> &[crate::state::TicketKey] {
+    pub fn active_issue_sessions(&self) -> &[agent_supervisor_domain::TicketKey] {
         &self.active_issue_sessions
     }
 

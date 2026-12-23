@@ -2,12 +2,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    state::DegradedScopes,
-    state::{
-        AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, EventId, PartialError,
-        SCHEMA_VERSION, TicketKey, Timestamp, ValidationError,
-    },
+use agent_supervisor_domain::{
+    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, DegradedScopes, EventId,
+    PartialError, SCHEMA_VERSION, TicketKey, Timestamp, ValidationError,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +68,7 @@ impl AdapterMemory {
         (next, events)
     }
 
-    pub fn pull_requests(&self) -> impl Iterator<Item = &crate::state::PullRequestKey> {
+    pub fn pull_requests(&self) -> impl Iterator<Item = &agent_supervisor_domain::PullRequestKey> {
         self.events.keys().filter_map(|event| {
             if let EventId::PullRequestHead { pr, .. } = event {
                 Some(pr)

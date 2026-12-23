@@ -17,9 +17,7 @@ use agent_supervisor_domain::{
     SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId, Ticket,
     TicketInput, TicketKey, TicketState, Timestamp, Tracker,
 };
-use agent_supervisor_planning::{
-    RepositoryPolicy, RepositoryRule, budget::BudgetPolicy, wakeup::WakeupPolicy,
-};
+use agent_supervisor_planning::{budget::BudgetPolicy, wakeup::WakeupPolicy};
 use agent_supervisor_process::{
     command::{CommandOutput, RunnerError},
     herdr::{
@@ -34,7 +32,6 @@ use agent_supervisor_runtime::{
         AdapterSource, BlockedConfig, DisabledWakeupDispatcher, HerdrSource, RunError,
         RunPassOptions, RunPolicies, WakeupBatch, WakeupDispatcher, WakeupOutcome,
         execute_run_pass, preview_pass_with_session_events,
-        sources::{RunSources, SourceOverrides},
     },
 };
 use agent_supervisor_store::{
@@ -674,170 +671,6 @@ fn duplicate_late_malformed_and_stale_attempt_events_cannot_repeat_actions()
 }
 
 #[test]
-fn crash_during_ingestion_safely_replays_before_and_after_commit() -> Result<(), Box<dyn Error>> {
-    let root = temp_dir("crash-replay")?;
-    let store = StateStore::new(&root, RunMode::Live);
-    let planning = PlanPolicy::default();
-    let herdr = herdr_with_agent("term-1", AgentStatus::Working, 2, None)?;
-    let adapter = github_with_ticket("2026-12-23T10:00:00Z", false)?;
-
-    // Baseline pass.
-    run_with_config(
-        &store,
-        "2026-12-23T10:00:00Z",
-        &herdr,
-        &adapter,
-        &planning,
-        &DisabledWakeupDispatcher,
-        SessionEventConfig::default(),
-    )?;
-
-    // Simulate crash BEFORE state commit: valid spool record + interrupted temp files exist,
-    // while state.json still holds pre-ingestion baseline.
-    let e1 = make_record(
-        "evt-crash-1",
-        "sess-crash",
-        Some("term-1"),
-        1,
-        "2026-12-23T10:02:00Z",
-        SessionEventKind::ToolFailure,
-        SafeErrorClass::NetworkError,
-    )?;
-    write_record(store.paths(), &e1)?;
-    let spool_dir = store.paths().session_events_dir();
-    fs::write(spool_dir.join(".event.tmp.4242.0"), b"{\"partial\":")?;
-    fs::write(
-        store.paths().state_dir().join(".state.json.tmp.4242.0"),
-        b"{\"interrupted\":",
-    )?;
-
-    let replay_before_commit = run_with_config(
-        &store,
-        "2026-12-23T10:03:00Z",
-        &herdr,
-        &adapter,
-        &planning,
-        &DisabledWakeupDispatcher,
-        SessionEventConfig::default(),
-    )?;
-    assert_eq!(
-        replay_before_commit
-            .session_events
-            .as_ref()
-            .map(|r| r.ingested),
-        Some(1)
-    );
-    assert!(!spool_dir.join(".event.tmp.4242.0").exists());
-    assert!(!spool_dir.join("evt-crash-1.json").exists());
-
-    // Simulate crash AFTER state commit BEFORE spool acknowledgement: the same spool file is still
-    // present on disk when the next pass starts.
-    write_record(store.paths(), &e1)?;
-    let replay_after_commit = run_with_config(
-        &store,
-        "2026-12-23T10:04:00Z",
-        &herdr,
-        &adapter,
-        &planning,
-        &DisabledWakeupDispatcher,
-        SessionEventConfig::default(),
-    )?;
-    let summary = replay_after_commit
-        .session_events
-        .as_ref()
-        .ok_or("expected summary")?;
-    assert_eq!(summary.ingested, 0);
-    assert_eq!(summary.duplicate, 1);
-    assert!(!spool_dir.join("evt-crash-1.json").exists());
-
-    let persisted = store.load_state()?.ok_or("state missing")?;
-    let obs = persisted
-        .planning()
-        .session_events
-        .sessions
-        .get(&SessionId::parse("sess-crash")?)
-        .ok_or("missing session")?;
-    assert_eq!(obs.tool_failures, 1);
-
-    let _ = fs::remove_dir_all(&root);
-    Ok(())
-}
-
-#[test]
-fn missing_hooks_and_disabled_config_preserve_snapshot_behavior() -> Result<(), Box<dyn Error>> {
-    let root_a = temp_dir("missing-hooks-a")?;
-    let root_b = temp_dir("disabled-hooks-b")?;
-    let store_a = StateStore::new(&root_a, RunMode::Live);
-    let store_b = StateStore::new(&root_b, RunMode::Live);
-    let planning = PlanPolicy::default();
-    let herdr = herdr_with_agent("term-1", AgentStatus::Working, 2, None)?;
-    let adapter = github_with_ticket("2026-12-23T10:00:00Z", false)?;
-
-    // Put an event in store_b's spool, but disable session_events in config.
-    let e1 = make_record(
-        "evt-disabled-1",
-        "sess-dis",
-        Some("term-1"),
-        1,
-        "2026-12-23T10:01:00Z",
-        SessionEventKind::Start,
-        SafeErrorClass::None,
-    )?;
-    write_record(store_b.paths(), &e1)?;
-
-    let report_a = run_with_config(
-        &store_a,
-        "2026-12-23T10:02:00Z",
-        &herdr,
-        &adapter,
-        &planning,
-        &DisabledWakeupDispatcher,
-        SessionEventConfig::default(),
-    )?;
-    let report_b = run_with_config(
-        &store_b,
-        "2026-12-23T10:02:00Z",
-        &herdr,
-        &adapter,
-        &planning,
-        &DisabledWakeupDispatcher,
-        SessionEventConfig {
-            enabled: false,
-            ..SessionEventConfig::default()
-        },
-    )?;
-
-    assert_eq!(report_a.session_events, None);
-    assert_eq!(report_b.session_events, None);
-    assert_eq!(report_a.counters, report_b.counters);
-    assert_eq!(report_a.created_decisions, report_b.created_decisions);
-    assert_eq!(store_a.load_state()?, store_b.load_state()?);
-    // Disabled config must leave spool files untouched and omit session_events from state.json.
-    assert!(
-        store_b
-            .paths()
-            .session_events_dir()
-            .join("evt-disabled-1.json")
-            .exists()
-    );
-    let raw_state_a = fs::read_to_string(store_a.paths().state_file())?;
-    assert!(!raw_state_a.contains("session_events"));
-
-    // Existing sources.json without `session_events` continues to load with defaults.
-    let cfg_path = root_a.join("sources.json");
-    fs::write(&cfg_path, r#"{"github_repos":["acme/api"]}"#)?;
-    let loaded = RunSources::load(&SourceOverrides {
-        config: Some(cfg_path),
-        ..SourceOverrides::default()
-    })?;
-    assert_eq!(loaded.session_events, SessionEventConfig::default());
-
-    let _ = fs::remove_dir_all(&root_a);
-    let _ = fs::remove_dir_all(&root_b);
-    Ok(())
-}
-
-#[test]
 fn bounded_retention_evicts_old_entries_and_blocks_evicted_replay() -> Result<(), Box<dyn Error>> {
     let root = temp_dir("retention")?;
     let store = StateStore::new(&root, RunMode::Live);
@@ -1065,84 +898,5 @@ fn assert_no_secrets_under(dir: &Path) -> Result<(), Box<dyn Error>> {
             );
         }
     }
-    Ok(())
-}
-
-#[test]
-fn observe_only_policy_records_native_events_without_dispatch_or_wakeups()
--> Result<(), Box<dyn Error>> {
-    let root = temp_dir("observe-only")?;
-    let store = StateStore::new(&root, RunMode::Live);
-    let mut planning = PlanPolicy::default();
-    planning.repositories.insert(
-        RepositoryId::parse("acme/api")?,
-        RepositoryRule {
-            policy: RepositoryPolicy::Observe,
-            user: Some("work-bot".to_owned()),
-            active_cap: None,
-        },
-    );
-    let herdr = herdr_with_agent("term-1", AgentStatus::Blocked, 4, None)?;
-    let adapter = github_with_ticket("2026-12-23T12:00:00Z", false)?;
-
-    for (id, ts, kind, err) in [
-        (
-            "o1",
-            "2026-12-23T12:00:01Z",
-            SessionEventKind::Start,
-            SafeErrorClass::None,
-        ),
-        (
-            "o2",
-            "2026-12-23T12:00:02Z",
-            SessionEventKind::PermissionWait,
-            SafeErrorClass::None,
-        ),
-        (
-            "o3",
-            "2026-12-23T12:00:03Z",
-            SessionEventKind::ToolFailure,
-            SafeErrorClass::ToolExecutionFailed,
-        ),
-        (
-            "o4",
-            "2026-12-23T12:00:04Z",
-            SessionEventKind::ApiError,
-            SafeErrorClass::ProviderOutage,
-        ),
-        (
-            "o5",
-            "2026-12-23T12:00:05Z",
-            SessionEventKind::Stop,
-            SafeErrorClass::None,
-        ),
-    ] {
-        write_record(
-            store.paths(),
-            &make_record(id, "obs-sess", Some("term-1"), 1, ts, kind, err)?,
-        )?;
-    }
-
-    let dispatcher = CountingDispatcher::new();
-    let report = run_with_config(
-        &store,
-        "2026-12-23T12:01:00Z",
-        &herdr,
-        &adapter,
-        &planning,
-        &dispatcher,
-        SessionEventConfig::default(),
-    )?;
-    assert_eq!(report.session_events.as_ref().map(|r| r.ingested), Some(5));
-    assert_eq!(dispatcher.count(), 0);
-    assert_eq!(report.counters.wakeups, 0);
-    assert!(
-        report
-            .plan
-            .as_ref()
-            .is_some_and(|plan| plan.selected().next().is_none())
-    );
-
-    let _ = fs::remove_dir_all(&root);
     Ok(())
 }

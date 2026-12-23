@@ -2,7 +2,7 @@ use super::{
     DigestError, EntityFailure, GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE,
     GRAPHQL_PARTIAL_CODE, RawConnection, RawIssue, TaintIndex, make_partial_error, parse_comments,
 };
-use crate::state::{
+use agent_supervisor_domain::{
     ExternalId, NonEmptyText, PartialError, PartialErrorScope, PullRequestNumber, RepositoryId,
     Ticket, TicketInput, TicketKey, TicketState, Timestamp, Tracker,
 };

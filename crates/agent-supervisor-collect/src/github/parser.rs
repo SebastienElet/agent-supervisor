@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::state::{
+use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, ErrorCode,
     Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest, RepositoryId,
     SCHEMA_VERSION, Ticket, Timestamp,

@@ -1,5 +1,5 @@
-use agent_supervisor_collect::github::now_utc_timestamp;
 use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
+use agent_supervisor_domain::now_utc_timestamp;
 use agent_supervisor_forge::{Bitbucket, CodexAgent, ForgePort, Github, Result, Target};
 use agent_supervisor_process::command::SystemJsonCommandRunner;
 use agent_supervisor_runtime::review::{Outcome, advance};

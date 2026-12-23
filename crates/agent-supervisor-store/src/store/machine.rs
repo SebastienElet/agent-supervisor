@@ -6,7 +6,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::state::{AdapterId, AdapterResult, NonEmptyText, Timestamp};
+use agent_supervisor_domain::{AdapterId, AdapterResult, NonEmptyText, Timestamp};
 
 use super::{DecisionId, DecisionRecord, DecisionStatus, StoreError};
 
@@ -214,7 +214,10 @@ impl MachineState {
         self.adapter_memory.get(&id)
     }
 
-    pub fn collect_events(&mut self, result: &AdapterResult) -> Vec<crate::state::EventId> {
+    pub fn collect_events(
+        &mut self,
+        result: &AdapterResult,
+    ) -> Vec<agent_supervisor_domain::EventId> {
         let (memory, events) = self.adapter_memory.get(&result.adapter()).map_or_else(
             || (super::AdapterMemory::from_result(result), Vec::new()),
             |previous| previous.reconcile(result),

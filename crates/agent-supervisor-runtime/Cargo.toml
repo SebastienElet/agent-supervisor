@@ -19,5 +19,8 @@ agent-supervisor-webhook.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+graphql-parser.workspace = true
+
 [lints]
 workspace = true
