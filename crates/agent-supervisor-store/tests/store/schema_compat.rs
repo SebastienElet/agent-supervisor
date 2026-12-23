@@ -1,0 +1,118 @@
+use super::*;
+use agent_supervisor_domain::Permission;
+
+const FIXTURE_V0_3_0: &str = include_str!("../fixtures/state_v0_3_0.json");
+const FIXTURE_V0_4_1_PR_FIXES: &str = include_str!("../fixtures/state_v0_4_1_pr_fixes.json");
+const FIXTURE_V0_4_2_CURRENT: &str = include_str!("../fixtures/state_v0_4_2_current.json");
+
+#[test]
+fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
+-> Result<(), Box<dyn Error>> {
+    let v030: MachineState = serde_json::from_str(FIXTURE_V0_3_0)?;
+    assert_eq!(v030.schema_version(), STATE_SCHEMA_VERSION);
+    assert_eq!(v030.mode(), RunMode::Live);
+    assert!(v030.planning().reviews.is_empty());
+    assert!(v030.adapter_memory(AdapterId::Github).is_some());
+    assert_eq!(v030.decisions().len(), 1);
+
+    let temp = TempTestDir::new("schema-compat-v041")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
+    fs::write(store.paths().state_file(), FIXTURE_V0_4_1_PR_FIXES)?;
+
+    let loaded = store
+        .load_state()?
+        .ok_or("expected v0.4.1 state.json to deserialize cleanly")?;
+    let review = loaded
+        .planning()
+        .reviews
+        .get("github:acme-corp/service#7")
+        .ok_or("expected pr_fixes entry to migrate into planning.reviews")?;
+    assert!(review.started);
+    assert_eq!(
+        review.evaluation.as_ref().map(|eval| eval.head.as_str()),
+        Some("0123456789abcdef0123456789abcdef01234567")
+    );
+    assert_eq!(review.completed, vec![Permission::Publish]);
+    assert_eq!(review.intent.as_deref(), Some("approve"));
+    assert_eq!(
+        loaded
+            .planning()
+            .ci_attempts
+            .get("github:acme-corp/service#7"),
+        Some(&1)
+    );
+    assert!(loaded.adapter_memory(AdapterId::Github).is_some());
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("expected run lock acquisition".into());
+    };
+    lock.save_state(&loaded)?;
+    lock.release()?;
+
+    let rewritten: Value = serde_json::from_slice(&fs::read(store.paths().state_file())?)?;
+    assert!(rewritten.pointer("/planning/pr_fixes").is_none());
+    assert!(rewritten.pointer("/planning/reservations").is_none());
+    assert!(rewritten.get("adapters").is_none());
+    assert_eq!(
+        rewritten
+            .pointer("/planning/reviews/github:acme-corp~1service#7/intent")
+            .and_then(Value::as_str),
+        Some("approve")
+    );
+    let reloaded = store
+        .load_state()?
+        .ok_or("expected rewritten canonical state.json to reload cleanly")?;
+    assert_eq!(reloaded.planning().reviews, loaded.planning().reviews);
+
+    let current: MachineState = serde_json::from_str(FIXTURE_V0_4_2_CURRENT)?;
+    assert_eq!(current.planning().reviews.len(), 1);
+    assert_eq!(current.planning().executions.len(), 1);
+    assert_eq!(current.planning().provider_circuits.len(), 1);
+    assert_eq!(current.planning().session_events.sessions.len(), 1);
+    assert_eq!(current.planning().loop_detection.attempts.len(), 1);
+    assert_eq!(current.planning().outcome_metrics.tasks.len(), 1);
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&current)?)?;
+    assert_eq!(round_tripped, current);
+
+    Ok(())
+}
+
+#[test]
+fn renamed_and_unknown_planning_fields_reject_conflicting_or_corrupt_state()
+-> Result<(), Box<dyn Error>> {
+    let temp = TempTestDir::new("schema-compat-reject")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
+
+    let mut conflicting: Value = serde_json::from_str(FIXTURE_V0_4_1_PR_FIXES)?;
+    conflicting
+        .pointer_mut("/planning")
+        .and_then(Value::as_object_mut)
+        .ok_or("planning object")?
+        .insert("reviews".to_owned(), json!({}));
+    fs::write(
+        store.paths().state_file(),
+        serde_json::to_vec(&conflicting)?,
+    )?;
+    assert!(matches!(
+        store.load_state(),
+        Err(StoreError::InvalidJson { .. })
+    ));
+
+    let mut unknown_planning_field: Value = serde_json::from_str(FIXTURE_V0_4_2_CURRENT)?;
+    unknown_planning_field
+        .pointer_mut("/planning")
+        .and_then(Value::as_object_mut)
+        .ok_or("planning object")?
+        .insert("unknown_legacy_typo".to_owned(), json!({}));
+    fs::write(
+        store.paths().state_file(),
+        serde_json::to_vec(&unknown_planning_field)?,
+    )?;
+    assert!(matches!(
+        store.load_state(),
+        Err(StoreError::InvalidJson { .. })
+    ));
+
+    Ok(())
+}

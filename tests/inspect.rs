@@ -264,3 +264,103 @@ fn human_readable_status_digest_works_without_json_and_never_takes_run_lock()
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn top_and_status_recover_cleanly_from_legacy_pr_fixes_state_without_mutating_files()
+-> Result<(), Box<dyn Error>> {
+    let root = temporary_root("legacy-pr-fixes-upgrade")?;
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/agent-supervisor-store/tests/fixtures/state_v0_4_1_pr_fixes.json");
+    let state_bytes = fs::read(&fixture)?;
+    fs::write(root.join("state.json"), &state_bytes)?;
+
+    let legacy_observations = serde_json::json!({
+        "passes": [
+            {
+                "at": "2026-12-15T14:00:00Z",
+                "outcome": "evaluated",
+                "errors": [],
+                "failed_wakeup": false,
+                "counters": null,
+                "deferred_by": null
+            }
+        ],
+        "state_updated_at": "2026-12-15T14:00:00Z",
+        "queue": [],
+        "sources": {},
+        "plan": {
+            "items": [],
+            "capacity": {
+                "active": {"used": 0, "limit": 3},
+                "open": {"used": 0, "limit": 6},
+                "wakeups": {"used": 0, "limit": 4},
+                "repositories": {}
+            },
+            "input": {
+                "snapshot": {
+                    "candidates": [],
+                    "workload": [],
+                    "quota_used_percent": 15.0
+                },
+                "policy": {},
+                "state": {
+                    "pr_fixes": {}
+                },
+                "evaluated_at": "2026-12-15T14:00:00Z"
+            }
+        }
+    });
+    let obs_bytes = serde_json::to_vec_pretty(&legacy_observations)?;
+    fs::write(root.join("observations.json"), &obs_bytes)?;
+
+    let top_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "top",
+            "--snapshot",
+            "--state-dir",
+            root.to_str().ok_or("root path")?,
+            "--at",
+            "2026-12-15T14:01:00Z",
+        ])
+        .env_clear()
+        .output()?;
+    assert!(
+        top_out.status.success(),
+        "top --snapshot failed: {}",
+        String::from_utf8_lossy(&top_out.stderr)
+    );
+    let top_text = String::from_utf8(top_out.stdout)?;
+    assert!(!top_text.contains("State unavailable"), "{top_text}");
+    assert!(top_text.contains("LIVE"), "{top_text}");
+
+    let status_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "status",
+            "--json",
+            "--state-dir",
+            root.to_str().ok_or("root path")?,
+            "--at",
+            "2026-12-15T14:01:00Z",
+        ])
+        .env_clear()
+        .output()?;
+    assert!(
+        status_out.status.success(),
+        "status --json failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout)?;
+    assert_eq!(
+        status_json.get("initialized"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        status_json.get("planning_inputs_available"),
+        Some(&serde_json::json!(true))
+    );
+
+    assert_eq!(fs::read(root.join("state.json"))?, state_bytes);
+    assert_eq!(fs::read(root.join("observations.json"))?, obs_bytes);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

@@ -109,7 +109,8 @@ skip confirmed actions. An interrupted, timed-out, rejected or unconfirmed write
 retains its intent and returns `human`; it is never blindly retried. Reconcile
 the exact repository, PR, action and commit with the forge before clearing an
 intent in machine state while the supervisor is stopped. Old machine states
-without `reviews` load with an empty map. Work waiting for CI or a human retains
+without `reviews` load with an empty map, and legacy `pr_fixes` entries migrate
+into `reviews` on load (see [Persisted state schema compatibility](state-schema.md)). Work waiting for CI or a human retains
 no coding process or compute reservation.
 
 The JSON result is `disabled`, `waiting_for_request`, `waiting_for_ci`,

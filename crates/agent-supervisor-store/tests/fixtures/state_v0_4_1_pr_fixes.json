@@ -1,0 +1,128 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {},
+      "active": {},
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {}
+    },
+    "pr_fixes": {
+      "github:acme-corp/service#7": {
+        "started": true,
+        "evaluation": {
+          "head": "0123456789abcdef0123456789abcdef01234567",
+          "needs_fix": false,
+          "changes": "Checked review comments",
+          "tests": "cargo test --locked",
+          "caveats": "none"
+        },
+        "completed": [
+          "publish"
+        ],
+        "intent": "approve"
+      }
+    },
+    "executions": {
+      "acme-corp/service#42": {
+        "decision_id": "v041-dec-1",
+        "workflow": "ticket",
+        "step": "start",
+        "terminal_id": "term_v041",
+        "before_seq": 2,
+        "before_completion": 1,
+        "submitted": true,
+        "verified": true,
+        "expects_pr": true
+      }
+    },
+    "ci_attempts": {
+      "github:acme-corp/service#7": 1
+    },
+    "ci_failures": [
+      "github:acme-corp/service#7:ci=build:attempt=1:failure"
+    ],
+    "step_visits": {
+      "acme-corp/service#42:start": 1
+    },
+    "step_results": {
+      "acme-corp/service#42": {
+        "start": "launched"
+      }
+    },
+    "reservations": {
+      "acme-corp/service#42": {
+        "delivery": "Dispatched",
+        "candidate_id": "v041-dec-1",
+        "work_id": "acme-corp/service#42",
+        "repository": "acme-corp/service",
+        "reserved_at": "2026-12-15T14:00:00Z",
+        "active": true
+      }
+    },
+    "cooldowns": {
+      "acme-corp/service#42": "2026-12-15T14:15:00Z"
+    },
+    "retry_after": {
+      "github:acme-corp/service#7": "2026-12-15T14:20:00Z"
+    },
+    "paused_repositories": [
+      "acme-corp/paused"
+    ],
+    "handled_events": [
+      "v041-dec-0"
+    ],
+    "ignored_work": [
+      "acme-corp/service#99"
+    ],
+    "wakeups": [
+      "2026-12-15T13:55:00Z"
+    ]
+  },
+  "cleanups": [],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:00:00Z",
+  "adapters": {
+    "github": {
+      "schema_version": 1,
+      "adapter": "github",
+      "collected_at": "2026-12-15T14:00:00Z",
+      "api_consumption": {
+        "unit": "points",
+        "consumed": 8,
+        "remaining": 4992,
+        "limit": 5000,
+        "reset_at": "2026-12-15T15:00:00Z"
+      },
+      "pull_requests": [],
+      "tickets": [],
+      "partial_errors": []
+    }
+  },
+  "decisions": [
+    {
+      "id": "v041-dec-1",
+      "kind": "handle_pr",
+      "event_ids": [
+        "github:acme-corp/service#7:comment=IC_v041"
+      ],
+      "summary": "Review requested on PR #7",
+      "status": "sent",
+      "created_at": "2026-12-15T13:55:00Z",
+      "updated_at": "2026-12-15T13:55:00Z",
+      "last_claim_number": null,
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "sent",
+          "at": "2026-12-15T13:55:00Z",
+          "claim_number": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "history": []
+}
