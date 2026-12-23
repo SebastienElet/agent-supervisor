@@ -1,25 +1,9 @@
-use serde::{Deserialize, Serialize};
+pub use agent_supervisor_planning::budget::{GrokBotUsageProbe, GrokBotUsageReading};
 use serde_json::{Map, Value};
 
 use crate::route::{CodexbarRunner, Provider};
 
 pub const GROK_BOT_WINDOW_ID: &str = "cursor-grok-bot";
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GrokBotUsageReading {
-    pub used_percent: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_minutes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_at: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum GrokBotUsageProbe {
-    Available(GrokBotUsageReading),
-    Unknown { reason: String },
-}
 
 /// Strictly parses `codexbar usage --provider cursor --json` stdout and extracts the
 /// `cursor-grok-bot` window usage.

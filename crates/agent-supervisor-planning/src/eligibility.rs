@@ -3,9 +3,10 @@ use super::{
     RepositoryPolicy,
     capacity::{Capacity, repo_cap},
 };
-use crate::run::WakeupGate;
-use crate::state::Timestamp;
+use crate::wakeup::WakeupGate;
+use agent_supervisor_domain::Timestamp;
 
+#[must_use]
 pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason> {
     let Some(repository) = &candidate.repository else {
         return Some(Reason::NeedsTriage);
@@ -68,9 +69,9 @@ pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason>
     None
 }
 
-pub(super) fn candidate_reason(
+pub fn candidate_reason<P>(
     candidate: &Candidate,
-    snapshot: &PlanSnapshot,
+    snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy,
     state: &PlanState,
     now: &Timestamp,
@@ -161,7 +162,7 @@ pub(super) fn candidate_reason(
 
 fn capacity_reason(
     candidate: &Candidate,
-    repository: &crate::state::RepositoryId,
+    repository: &agent_supervisor_domain::RepositoryId,
     policy: &PlanPolicy,
     capacity: &Capacity,
 ) -> Reason {
@@ -198,9 +199,9 @@ fn capacity_reason(
     Reason::Selected
 }
 
-fn guard_reason(
+fn guard_reason<P>(
     candidate: &Candidate,
-    snapshot: &PlanSnapshot,
+    snapshot: &PlanSnapshot<P>,
     gate: &WakeupGate,
 ) -> Option<Reason> {
     let quota = snapshot
@@ -218,9 +219,9 @@ fn guard_reason(
     }
     if let WakeupGate::Defer(deferral) = gate {
         return Some(match deferral.reason {
-            crate::run::WakeupBlockReason::OutsideWindow => Reason::OutsideWindow,
-            crate::run::WakeupBlockReason::Debounce => Reason::Debounce,
-            crate::run::WakeupBlockReason::HourlyCap => Reason::HourlyCap,
+            crate::wakeup::WakeupBlockReason::OutsideWindow => Reason::OutsideWindow,
+            crate::wakeup::WakeupBlockReason::Debounce => Reason::Debounce,
+            crate::wakeup::WakeupBlockReason::HourlyCap => Reason::HourlyCap,
         });
     }
     None

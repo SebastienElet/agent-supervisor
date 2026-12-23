@@ -1,5 +1,5 @@
 use super::{Candidate, CandidateKind, Priority};
-use crate::state::{ExternalId, Forge};
+use agent_supervisor_domain::{ExternalId, Forge};
 use serde::{Deserialize, Serialize};
 use std::cmp::{Ordering, Reverse};
 
@@ -52,7 +52,8 @@ impl Default for StepScores {
 }
 
 impl Candidate {
-    pub(crate) const fn is_ticket_start(&self) -> bool {
+    #[must_use]
+    pub const fn is_ticket_start(&self) -> bool {
         matches!(self.kind, CandidateKind::Issue | CandidateKind::LinearIssue)
     }
 
@@ -71,7 +72,7 @@ impl Candidate {
     }
 }
 
-pub(super) fn compare(a: &Candidate, b: &Candidate, scores: &StepScores) -> Ordering {
+pub fn compare(a: &Candidate, b: &Candidate, scores: &StepScores) -> Ordering {
     let key = |candidate: &Candidate| {
         (
             candidate.human_request.is_none(),

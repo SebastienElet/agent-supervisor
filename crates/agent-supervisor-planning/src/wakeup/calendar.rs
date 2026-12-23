@@ -1,15 +1,18 @@
 use super::{
-    CEST_OFFSET_SECS, CET_OFFSET_SECS, InstantKey, NANOS_PER_SECOND, RunError, SECONDS_PER_DAY,
-    SECONDS_PER_HOUR, SECONDS_PER_MINUTE, WakeupPolicy, WindowTimezone,
+    CEST_OFFSET_SECS, CET_OFFSET_SECS, InstantKey, NANOS_PER_SECOND, PlanningError,
+    SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, WakeupPolicy, WindowTimezone,
 };
-use crate::state::Timestamp;
+use agent_supervisor_domain::Timestamp;
 use std::time::Duration;
 
 /// Checks whether `at` falls inside the configured weekday active hours window.
 ///
 /// # Errors
-/// Returns [`RunError::InvalidConfig`] if `at` cannot be decomposed.
-pub fn is_within_weekday_window(at: &Timestamp, policy: &WakeupPolicy) -> Result<bool, RunError> {
+/// Returns [`PlanningError::InvalidConfig`] if `at` cannot be decomposed.
+pub fn is_within_weekday_window(
+    at: &Timestamp,
+    policy: &WakeupPolicy,
+) -> Result<bool, PlanningError> {
     let inst = parse_instant(at)?;
     is_in_window_instant(inst, policy)
 }
@@ -17,14 +20,14 @@ pub fn is_within_weekday_window(at: &Timestamp, policy: &WakeupPolicy) -> Result
 pub(super) fn is_in_window_instant(
     inst: InstantKey,
     policy: &WakeupPolicy,
-) -> Result<bool, RunError> {
+) -> Result<bool, PlanningError> {
     Ok(align_instant_to_window(inst, policy)? == inst)
 }
 
 pub(super) fn align_instant_to_window(
     inst: InstantKey,
     policy: &WakeupPolicy,
-) -> Result<InstantKey, RunError> {
+) -> Result<InstantKey, PlanningError> {
     let Some(hours) = policy.weekday_hours else {
         return Ok(inst);
     };
@@ -56,12 +59,15 @@ pub(super) fn align_instant_to_window(
     })
 }
 
-fn local_day_and_secs(inst: InstantKey, timezone: WindowTimezone) -> Result<(i64, i64), RunError> {
+fn local_day_and_secs(
+    inst: InstantKey,
+    timezone: WindowTimezone,
+) -> Result<(i64, i64), PlanningError> {
     let offset = timezone.offset_secs_at_utc(inst.secs);
     let local_secs = inst
         .secs
         .checked_add(offset)
-        .ok_or(RunError::InvalidConfig {
+        .ok_or(PlanningError::InvalidConfig {
             reason: "local timestamp seconds overflow",
         })?;
     Ok((
@@ -97,8 +103,8 @@ fn last_sunday_of_31_day_month(year: i64, month: u8) -> i64 {
     day_31 - days_since_sunday
 }
 
-pub(super) fn add_duration(inst: InstantKey, delta: Duration) -> Result<InstantKey, RunError> {
-    let delta_secs = i64::try_from(delta.as_secs()).map_err(|_| RunError::InvalidConfig {
+pub(super) fn add_duration(inst: InstantKey, delta: Duration) -> Result<InstantKey, PlanningError> {
+    let delta_secs = i64::try_from(delta.as_secs()).map_err(|_| PlanningError::InvalidConfig {
         reason: "duration seconds overflow i64",
     })?;
     let total_nanos = u64::from(inst.nanos) + u64::from(delta.subsec_nanos());
@@ -108,14 +114,14 @@ pub(super) fn add_duration(inst: InstantKey, delta: Duration) -> Result<InstantK
     } else {
         total_nanos
     };
-    let final_nanos = u32::try_from(final_nanos_u64).map_err(|_| RunError::InvalidConfig {
+    let final_nanos = u32::try_from(final_nanos_u64).map_err(|_| PlanningError::InvalidConfig {
         reason: "nanosecond addition overflow",
     })?;
     let final_secs = inst
         .secs
         .checked_add(delta_secs)
         .and_then(|v| v.checked_add(carry))
-        .ok_or(RunError::InvalidConfig {
+        .ok_or(PlanningError::InvalidConfig {
             reason: "timestamp addition overflow",
         })?;
     Ok(InstantKey {
@@ -124,28 +130,33 @@ pub(super) fn add_duration(inst: InstantKey, delta: Duration) -> Result<InstantK
     })
 }
 
-pub(super) fn parse_instant(timestamp: &Timestamp) -> Result<InstantKey, RunError> {
+pub(super) fn parse_instant(timestamp: &Timestamp) -> Result<InstantKey, PlanningError> {
     let raw = timestamp.as_str();
-    let without_z = raw.strip_suffix('Z').ok_or(RunError::InvalidConfig {
+    let without_z = raw.strip_suffix('Z').ok_or(PlanningError::InvalidConfig {
         reason: "timestamp missing trailing Z",
     })?;
-    let (date_part, time_and_frac) = without_z.split_once('T').ok_or(RunError::InvalidConfig {
-        reason: "timestamp missing T separator",
-    })?;
+    let (date_part, time_and_frac) =
+        without_z
+            .split_once('T')
+            .ok_or(PlanningError::InvalidConfig {
+                reason: "timestamp missing T separator",
+            })?;
     let (time_part, frac_part) = match time_and_frac.split_once('.') {
         Some((t, f)) => (t, Some(f)),
         None => (time_and_frac, None),
     };
 
     let year = parse_u32_slice(date_part, 0, 4)?;
-    let month =
-        u8::try_from(parse_u32_slice(date_part, 5, 7)?).map_err(|_| RunError::InvalidConfig {
+    let month = u8::try_from(parse_u32_slice(date_part, 5, 7)?).map_err(|_| {
+        PlanningError::InvalidConfig {
             reason: "month out of range",
-        })?;
-    let day =
-        u8::try_from(parse_u32_slice(date_part, 8, 10)?).map_err(|_| RunError::InvalidConfig {
+        }
+    })?;
+    let day = u8::try_from(parse_u32_slice(date_part, 8, 10)?).map_err(|_| {
+        PlanningError::InvalidConfig {
             reason: "day out of range",
-        })?;
+        }
+    })?;
     let hour = parse_u32_slice(time_part, 0, 2)?;
     let minute = parse_u32_slice(time_part, 3, 5)?;
     let second = parse_u32_slice(time_part, 6, 8)?;
@@ -156,19 +167,19 @@ pub(super) fn parse_instant(timestamp: &Timestamp) -> Result<InstantKey, RunErro
             let mut acc: u32 = 0;
             for b in frac.bytes() {
                 if !b.is_ascii_digit() {
-                    return Err(RunError::InvalidConfig {
+                    return Err(PlanningError::InvalidConfig {
                         reason: "invalid fractional seconds",
                     });
                 }
                 acc = acc
                     .checked_mul(10)
                     .and_then(|v| v.checked_add(u32::from(b - b'0')))
-                    .ok_or(RunError::InvalidConfig {
+                    .ok_or(PlanningError::InvalidConfig {
                         reason: "fractional seconds overflow",
                     })?;
             }
             for _ in frac.len()..9 {
-                acc = acc.checked_mul(10).ok_or(RunError::InvalidConfig {
+                acc = acc.checked_mul(10).ok_or(PlanningError::InvalidConfig {
                     reason: "fractional seconds scaling overflow",
                 })?;
             }
@@ -182,15 +193,15 @@ pub(super) fn parse_instant(timestamp: &Timestamp) -> Result<InstantKey, RunErro
         .and_then(|v| v.checked_add(i64::from(hour) * SECONDS_PER_HOUR))
         .and_then(|v| v.checked_add(i64::from(minute) * SECONDS_PER_MINUTE))
         .and_then(|v| v.checked_add(i64::from(second)))
-        .ok_or(RunError::InvalidConfig {
+        .ok_or(PlanningError::InvalidConfig {
             reason: "unix seconds overflow",
         })?;
     Ok(InstantKey { secs, nanos })
 }
 
-pub(super) fn format_instant(inst: InstantKey) -> Result<Timestamp, RunError> {
+pub(super) fn format_instant(inst: InstantKey) -> Result<Timestamp, PlanningError> {
     if inst.nanos >= NANOS_PER_SECOND {
-        return Err(RunError::InvalidConfig {
+        return Err(PlanningError::InvalidConfig {
             reason: "nanoseconds must be < 1_000_000_000",
         });
     }
@@ -203,7 +214,7 @@ pub(super) fn format_instant(inst: InstantKey) -> Result<Timestamp, RunError> {
 
     let (year, month, day) = civil_from_days(days);
     if !(0..=9999).contains(&year) {
-        return Err(RunError::InvalidConfig {
+        return Err(PlanningError::InvalidConfig {
             reason: "resulting timestamp year is outside 0000..=9999",
         });
     }
@@ -216,16 +227,18 @@ pub(super) fn format_instant(inst: InstantKey) -> Result<Timestamp, RunError> {
         format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{trimmed}Z")
     };
 
-    Timestamp::parse(formatted).map_err(RunError::Validation)
+    Timestamp::parse(formatted).map_err(PlanningError::Validation)
 }
 
-fn parse_u32_slice(text: &str, start: usize, end: usize) -> Result<u32, RunError> {
-    let slice = text.get(start..end).ok_or(RunError::InvalidConfig {
+fn parse_u32_slice(text: &str, start: usize, end: usize) -> Result<u32, PlanningError> {
+    let slice = text.get(start..end).ok_or(PlanningError::InvalidConfig {
         reason: "unexpected timestamp slice bounds",
     })?;
-    slice.parse::<u32>().map_err(|_| RunError::InvalidConfig {
-        reason: "invalid numeric component in timestamp",
-    })
+    slice
+        .parse::<u32>()
+        .map_err(|_| PlanningError::InvalidConfig {
+            reason: "invalid numeric component in timestamp",
+        })
 }
 
 fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {

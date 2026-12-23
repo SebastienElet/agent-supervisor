@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/agent-supervisor-domain"]
-default-members = [".", "crates/agent-supervisor-domain"]
+members = ["crates/agent-supervisor-domain", "crates/agent-supervisor-planning"]
+default-members = [".", "crates/agent-supervisor-domain", "crates/agent-supervisor-planning"]
 resolver = "3"
 
 [workspace.package]
@@ -21,6 +21,7 @@ publish.workspace = true
 
 [workspace.dependencies]
 agent-supervisor-domain = { path = "crates/agent-supervisor-domain" }
+agent-supervisor-planning = { path = "crates/agent-supervisor-planning" }
 clap = { version = "=4.6.10", features = ["derive"] }
 crossterm = "=0.29.0"
 ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm_0_29"] }
@@ -31,6 +32,7 @@ graphql-parser = "=0.4.1"
 
 [dependencies]
 agent-supervisor-domain.workspace = true
+agent-supervisor-planning.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true

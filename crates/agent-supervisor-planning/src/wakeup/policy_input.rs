@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{RunError, UtcOffset, WakeupPolicy, WindowTimezone};
+use super::{PlanningError, UtcOffset, WakeupPolicy, WindowTimezone};
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -30,7 +30,7 @@ impl Default for WakeupPolicyInput {
 }
 
 impl TryFrom<WakeupPolicyInput> for WakeupPolicy {
-    type Error = RunError;
+    type Error = PlanningError;
 
     fn try_from(input: WakeupPolicyInput) -> Result<Self, Self::Error> {
         let policy = Self::default()
@@ -41,7 +41,7 @@ impl TryFrom<WakeupPolicyInput> for WakeupPolicy {
         match (input.window_start_hour, input.window_end_hour) {
             (None, None) => Ok(policy),
             (Some(start), Some(end)) => policy.with_weekday_hours(start, end),
-            _ => Err(RunError::InvalidConfig {
+            _ => Err(PlanningError::InvalidConfig {
                 reason: "window_start_hour and window_end_hour must be set together",
             }),
         }
@@ -49,7 +49,7 @@ impl TryFrom<WakeupPolicyInput> for WakeupPolicy {
 }
 
 impl TryFrom<i16> for UtcOffset {
-    type Error = RunError;
+    type Error = PlanningError;
 
     fn try_from(minutes: i16) -> Result<Self, Self::Error> {
         Self::from_minutes(minutes)

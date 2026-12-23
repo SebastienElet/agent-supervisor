@@ -1,6 +1,6 @@
 use std::{error::Error, fmt};
 
-use crate::state::{Timestamp, ValidationError};
+use agent_supervisor_domain::{Timestamp, ValidationError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BudgetError {

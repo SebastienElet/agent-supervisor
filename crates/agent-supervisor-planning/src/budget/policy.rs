@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::run::WindowTimezone;
+use crate::wakeup::WindowTimezone;
 
 use super::BudgetError;
 

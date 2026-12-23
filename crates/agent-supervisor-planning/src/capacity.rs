@@ -1,19 +1,19 @@
 use super::{Candidate, CandidateKind, PlanPolicy, PlanSnapshot, Workload};
-use crate::state::RepositoryId;
+use agent_supervisor_domain::RepositoryId;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
-pub(super) struct Capacity {
-    pub(super) active: usize,
-    pub(super) tasks: BTreeSet<String>,
-    pub(super) per_repo: BTreeMap<RepositoryId, usize>,
-    pub(super) per_work: BTreeMap<String, usize>,
-    pub(super) manual_overflow: bool,
-    pub(super) launches: BTreeSet<String>,
+pub struct Capacity {
+    pub active: usize,
+    pub tasks: BTreeSet<String>,
+    pub per_repo: BTreeMap<RepositoryId, usize>,
+    pub per_work: BTreeMap<String, usize>,
+    pub manual_overflow: bool,
+    pub launches: BTreeSet<String>,
 }
 
 impl Capacity {
-    pub(super) fn read(snapshot: &PlanSnapshot, policy: &PlanPolicy) -> Self {
+    pub fn read<P>(snapshot: &PlanSnapshot<P>, policy: &PlanPolicy) -> Self {
         let mut capacity = Self::default();
         let mut work: BTreeMap<String, Workload> = BTreeMap::new();
         for item in &snapshot.workload {
@@ -57,7 +57,7 @@ impl Capacity {
         capacity
     }
 
-    pub(super) fn select(&mut self, candidate: &Candidate) {
+    pub fn select(&mut self, candidate: &Candidate) {
         if candidate.kind == CandidateKind::Cleanup {
             return;
         }
@@ -80,7 +80,7 @@ impl Capacity {
     }
 }
 
-pub(super) fn repo_cap(policy: &PlanPolicy, repo: &RepositoryId) -> usize {
+pub fn repo_cap(policy: &PlanPolicy, repo: &RepositoryId) -> usize {
     policy
         .repositories
         .get(repo)
