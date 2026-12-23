@@ -4,19 +4,24 @@ mod eligibility;
 mod error;
 mod inspection;
 mod model;
+mod provider;
 mod queue;
 pub mod wakeup;
 
 use agent_supervisor_domain::Timestamp;
-pub use agent_supervisor_domain::{Dependency, DependencyResolution, Priority, SchedulingMetadata};
+pub use agent_supervisor_domain::{
+    CircuitStatus, Dependency, DependencyResolution, Priority, ProviderCircuit, ProviderPoolPolicy,
+    ProviderPoolQuota, SchedulingMetadata,
+};
 use capacity::Capacity;
-use eligibility::candidate_reason;
 pub use eligibility::eligibility;
+use eligibility::{post_provider_reason, pre_provider_reason};
 pub use error::PlanningError;
-pub use inspection::{CapacityCounters, Counter};
+pub use inspection::{CapacityCounters, Counter, ProviderPoolStatus};
 pub use model::{
     Candidate, CandidateKind, CapacityCaps, Plan, PlanPolicy, PlanSnapshot, PlanState, PlannedItem,
-    ProfileRoute, Reason, RepositoryPolicy, RepositoryRule, SkippedProfile, Workload,
+    ProfileOption, ProfileRoute, Reason, RepositoryPolicy, RepositoryRule, SkippedProfile,
+    Workload,
 };
 pub use queue::{ForgeRequest, Readiness, StepScores, StepTrigger};
 use std::collections::BTreeSet;
@@ -72,31 +77,22 @@ pub fn plan<P: Clone>(
     }
     candidates.sort_by(|a, b| queue::compare(a, b, &policy.step_scores));
     let mut capacity = Capacity::read(snapshot, policy);
-    let counters = inspection::counters(&capacity, policy, &gate);
+    let counters = inspection::counters(&capacity, policy, state, now, &gate);
     let mut selected_work = BTreeSet::new();
     let mut items = Vec::new();
     for candidate in candidates {
-        let reason = if selected_work.contains(&candidate.work_id) && candidate.is_ticket_start() {
-            Reason::Reserved
-        } else {
-            candidate_reason(&candidate, snapshot, policy, state, now, &gate, &capacity)
-        };
-        let (profile, skipped_profiles) = snapshot
-            .profile_routes
-            .get(&candidate.id)
-            .map_or((None, Vec::new()), |route| {
-                (route.profile.clone(), route.skipped.clone())
-            });
-        let mut item = PlannedItem {
-            profile,
-            skipped_profiles,
+        let (item, is_probe) = plan_candidate(
             candidate,
-            reason,
-            explanation: String::new(),
-        };
-        item.explanation = inspection::explanation(&item, snapshot, policy, &capacity);
-        if reason == Reason::Selected {
-            capacity.select(&item.candidate);
+            snapshot,
+            policy,
+            state,
+            now,
+            &gate,
+            &capacity,
+            &selected_work,
+        );
+        if item.reason == Reason::Selected {
+            capacity.select(&item.candidate, item.provider_pool.as_deref(), is_probe);
             selected_work.insert(item.candidate.work_id.clone());
         }
         items.push(item);
@@ -105,4 +101,96 @@ pub fn plan<P: Clone>(
         items,
         capacity: counters,
     })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "candidate planning joins pure snapshot, policy, state, clock and capacity inputs"
+)]
+fn plan_candidate<P: Clone>(
+    candidate: Candidate,
+    snapshot: &PlanSnapshot<P>,
+    policy: &PlanPolicy<'_>,
+    state: &PlanState<'_>,
+    now: &Timestamp,
+    gate: &wakeup::WakeupGate,
+    capacity: &Capacity,
+    selected_work: &BTreeSet<String>,
+) -> (PlannedItem<P>, bool) {
+    let early = if selected_work.contains(&candidate.work_id) && candidate.is_ticket_start() {
+        Some(Reason::Reserved)
+    } else {
+        pre_provider_reason(&candidate, snapshot, policy, state, now)
+    };
+    let (reason, profile, skipped_profiles, selected_name, provider_pool, next_retry_at, probe) =
+        if let Some(reason) = early {
+            let (profile, skipped, selected_name, pool) =
+                snapshot.profile_routes.get(&candidate.id).map_or_else(
+                    || {
+                        (
+                            None,
+                            Vec::new(),
+                            None,
+                            snapshot.default_provider_pool.clone(),
+                        )
+                    },
+                    |route| {
+                        let profile = route.profile.clone().or_else(|| {
+                            (!route.ordered_fallback)
+                                .then(|| route.options.first().map(|opt| opt.profile.clone()))
+                                .flatten()
+                        });
+                        let pool = route
+                            .provider_pool
+                            .clone()
+                            .or_else(|| route.options.first().map(|opt| opt.provider_pool.clone()));
+                        (
+                            profile,
+                            route.skipped.clone(),
+                            route.selected_name.clone(),
+                            pool,
+                        )
+                    },
+                );
+            (reason, profile, skipped, selected_name, pool, None, false)
+        } else {
+            let eval = provider::evaluate_candidate_provider(
+                &candidate, snapshot, policy, state, now, capacity,
+            );
+            let reason = post_provider_reason(&candidate, policy, gate, capacity, &eval);
+            let pool = eval.blocking_pool.or(eval.provider_pool);
+            let next_retry = if reason == Reason::ProviderOutage {
+                eval.next_retry_at
+            } else {
+                None
+            };
+            (
+                reason,
+                eval.profile,
+                eval.skipped,
+                eval.selected_name,
+                pool,
+                next_retry,
+                eval.is_recovery_probe && reason == Reason::Selected,
+            )
+        };
+    let mut item = PlannedItem {
+        profile,
+        skipped_profiles,
+        next_retry_at,
+        provider_pool,
+        candidate,
+        reason,
+        explanation: String::new(),
+    };
+    item.explanation = inspection::explanation(
+        &item,
+        snapshot,
+        policy,
+        state,
+        capacity,
+        selected_name.as_deref(),
+        probe,
+    );
+    (item, probe)
 }

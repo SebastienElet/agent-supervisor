@@ -32,6 +32,7 @@ fn review_trigger_is_distinct_from_review_results_and_ci_wait_uses_no_compute()
         repository: waiting.repository.clone(),
         active_slots: 0,
         manual_slots: 0,
+        provider_pool: None,
     });
     let result = plan(&input, &policy, &state, &now()?)?;
     assert_eq!(
@@ -104,6 +105,7 @@ fn review_and_resume_respect_active_open_and_repository_capacity() -> Result<(),
             repository: None,
             active_slots: 1,
             manual_slots: 0,
+            provider_pool: None,
         })
         .collect();
     assert!(
@@ -118,6 +120,7 @@ fn review_and_resume_respect_active_open_and_repository_capacity() -> Result<(),
             repository: None,
             active_slots: 0,
             manual_slots: 0,
+            provider_pool: None,
         })
         .collect();
     assert!(
@@ -142,6 +145,7 @@ fn review_and_resume_respect_active_open_and_repository_capacity() -> Result<(),
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         active_slots: 1,
         manual_slots: 0,
+        provider_pool: None,
     });
     assert_eq!(
         plan(&input, &policy, &state, &now()?)?
@@ -246,18 +250,21 @@ fn starting_and_blocked_slots_are_held_until_a_controlled_resume() -> Result<(),
         repository: Some(repository),
         active_slots: 1,
         manual_slots: 0,
+        provider_pool: None,
     });
     input.workload.push(Workload {
         work_id: "unknown-1".into(),
         repository: None,
         active_slots: 1,
         manual_slots: 0,
+        provider_pool: None,
     });
     input.workload.push(Workload {
         work_id: "supervisor-2".into(),
         repository: None,
         active_slots: 1,
         manual_slots: 0,
+        provider_pool: None,
     });
     let policy = policy()?;
     let held = state.clone();
@@ -308,6 +315,7 @@ fn a_waiting_review_keeps_its_open_task_and_can_start_when_ci_finishes()
         repository: review.repository,
         active_slots: 0,
         manual_slots: 0,
+        provider_pool: None,
     });
     let policy = policy()?;
     let waiting = plan(&input, &policy, &state, &now()?)?;
@@ -341,6 +349,7 @@ fn linear_sessions_hold_the_target_repository() -> Result<(), Box<dyn Error>> {
         repository: None,
         active_slots: 1,
         manual_slots: 0,
+        provider_pool: None,
     });
     let state = PlanState::default();
     assert_eq!(

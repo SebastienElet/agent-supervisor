@@ -58,6 +58,7 @@ fn review_precedes_ticket_and_busy_review_yields_to_another_repository()
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         active_slots: 1,
         manual_slots: 0,
+        provider_pool: None,
     });
     let second = plan(&input, &policy, &state, &now()?)?;
     assert_eq!(

@@ -28,6 +28,7 @@ fn resolved_step_priority_orders_the_common_queue_and_caps_are_tightened() -> Te
         candidates: vec![other, h.candidate.clone()],
         workload: vec![],
         quota_used_percent: Some(10.0),
+        default_provider_pool: None,
     };
     let result = agent_supervisor_runtime::plan::plan(
         &snapshot,

@@ -298,6 +298,7 @@ fn retention_enforces_bounds_and_advances_watermark() -> Result<(), Box<dyn Erro
                 source: SessionEventSource::ClaudeCode,
                 terminal_id: None,
                 work_id: None,
+                provider_pool: None,
                 current_attempt: non_zero(1)?,
                 last_event_id: eid,
                 last_kind: SessionEventKind::Start,

@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::{Snapshot, terminal_text};
 use ratatui::{
     Frame,
@@ -64,9 +66,40 @@ pub(super) fn render(frame: &mut Frame<'_>, header: Rect, snapshot: &Snapshot, m
                 snapshot.status.pointer("/metrics/review_wait").and_then(serde_json::Value::as_array).and_then(|waits| waits.iter().filter_map(|wait| wait.get("seconds").and_then(serde_json::Value::as_u64)).max()).unwrap_or_default(),
                 snapshot.status.pointer("/metrics/reviewed_then_merged").and_then(serde_json::Value::as_u64).unwrap_or_default())),
             Line::from(format!(" {}", terminal_text(message))),
-        ], incident_lines(snapshot), self_update_lines(snapshot)].concat()),
+        ], provider_pool_lines(snapshot), incident_lines(snapshot), self_update_lines(snapshot)].concat()),
         header,
     );
+}
+
+fn provider_pool_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
+    snapshot
+        .planned
+        .capacity
+        .provider_pools
+        .iter()
+        .take(3)
+        .map(|(name, pool)| {
+            let limit = pool
+                .limit
+                .map_or_else(|| "-".to_owned(), |value| value.to_string());
+            let circuit = if pool.probe_ready {
+                "probe_ready"
+            } else {
+                pool.circuit.as_str()
+            };
+            let mut text = format!(" Pool {name} {}/{limit} {circuit}", pool.used);
+            if let Some(reason) = &pool.reason {
+                let _ = write!(text, " reason={reason}");
+            }
+            if let Some(next_retry) = &pool.next_retry_at {
+                let _ = write!(text, " next retry {next_retry}");
+            }
+            if let Some(probe) = &pool.probe_work_id {
+                let _ = write!(text, " probe={probe}");
+            }
+            Line::from(text)
+        })
+        .collect()
 }
 
 fn self_update_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
@@ -114,7 +147,10 @@ pub(super) fn height(snapshot: &Snapshot) -> u16 {
             .and_then(super::self_update::header_line)
             .is_some(),
     );
+    let pool_height =
+        u16::try_from(snapshot.planned.capacity.provider_pools.len().min(3)).unwrap_or(3);
     6 + self_update_height
+        + pool_height
         + snapshot
             .status
             .pointer("/metrics/incidents/by_version")

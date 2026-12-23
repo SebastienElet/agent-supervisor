@@ -48,7 +48,12 @@ prints the frame, without terminal setup or control writes. `status --json` emit
 health and counters for scripts. Both support `--state-dir PATH` and `--dry-run`,
 and never acquire the run lock, collect sources or read configuration/secrets.
 The capacity header, review metrics, preview and rule explanations are described
-in [Planning and inspection](planning-inspection.md).
+in [Planning and inspection](planning-inspection.md). When optional
+[provider pools](workflow-config.md#optional-provider-pool-capacity-and-circuit-breaking)
+are configured or tripped, the header shows each pool's shared usage, circuit
+state, failure reason and next retry timestamp, and the pipeline detail, queue
+and `?` explain popup surface `PROVIDER_CAPACITY`, `PROVIDER_OUTAGE` and
+`Next retry`.
 
 `run` writes bounded pass observations and queue priorities to `observations.json`
 next to `state.json`. Observation-write failures are reported without changing

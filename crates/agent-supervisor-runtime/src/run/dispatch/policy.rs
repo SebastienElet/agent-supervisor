@@ -60,6 +60,10 @@ impl DispatchConfig {
         policy: &mut PlanPolicy,
     ) -> Result<(), RunError> {
         policy.workflow_resolutions.clear();
+        crate::run::sources::merge_provider_pools(
+            &mut policy.provider_pools,
+            loaded.provider_pools(),
+        );
         for repository in self.repositories.keys() {
             let resolution = loaded
                 .resolve_with_origins(

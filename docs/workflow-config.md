@@ -304,9 +304,55 @@ environment.
 
 The existing quota guard recognizes pools `codex`, `antigravity` and `cursor`.
 A pool without a known measurement, such as `local` above, produces
-`QUOTA_UNKNOWN` and suspends the launch. A profile uses the quota of its own
-pool, including when a different legacy route is eligible. Shared capacity and
-provider outage handling are covered by #105.
+`QUOTA_UNKNOWN` and suspends the launch unless opted in via `[provider_pools]`.
+A profile uses the quota of its own pool, including when a different legacy
+route is eligible.
+
+## Optional provider pool capacity and circuit breaking
+
+Declare `[provider_pools.<pool>]` in `workflows.toml` to share capacity across
+all profiles and repositories on one supervisor and to pause launches after
+repeated provider infrastructure failures:
+
+```toml
+[provider_pools.local]
+active_agents = 1
+failure_threshold = 3
+cooldown_secs = 300
+quota = "none"
+
+[provider_pools.codex]
+active_agents = 2
+failure_threshold = 3
+cooldown_secs = 300
+```
+
+- `active_agents` is optional and positive (at most `global.caps.active_agents`).
+  Running supervisor sessions and in-flight reservations are deduplicated by
+  work item and counted once against the shared pool cap across profiles and
+  repositories. Manual Herdr sessions do not consume supervisor capacity. Other
+  provider pools remain eligible when one pool is at capacity (`PROVIDER_CAPACITY`).
+- `quota` defaults to `"measured"` and keeps quota checks separate from pool
+  capacity. Measured pools (`codex`, `antigravity`, `cursor`) cannot set
+  `quota = "none"` and always enforce their existing quota guards. Custom
+  self-hosted pools such as `local` remain `QUOTA_UNKNOWN` by default and may
+  explicitly opt into `quota = "none"`.
+- `failure_threshold` and `cooldown_secs` are optional and must be configured
+  together with positive values (`cooldown_secs` up to 604800 seconds). Only
+  accepted provider API infrastructure failures (`api_error` with
+  `provider_outage`, `network_error` or `timeout`) increment the failure streak.
+  CI failures, `permission_wait`, `tool_failure`, non-infrastructure API errors
+  and duplicate, late or stale-attempt session events never trip the circuit.
+- Reaching `failure_threshold` opens the circuit durably in `state.json` (surviving
+  restarts) and blocks the affected pool with `PROVIDER_OUTAGE` and
+  `next_retry_at` until `cooldown_secs` elapses. After cooldown, the supervisor
+  allows one recovery probe (`half_open`) while continuing to block other
+  candidates on that pool. A clean probe completion closes the circuit; a failed
+  or vanished probe immediately reopens it for another cooldown window.
+- Provider pool settings are strictly opt-in: existing configurations without
+  `[provider_pools]` and `observe` repository policies behave unchanged.
+  `explain`, `top` and `status --json` expose pool usage, circuit status, reason
+  and next retry timestamp.
 
 ## Per-context webhook destinations
 

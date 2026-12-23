@@ -40,6 +40,8 @@ fn context(
         items: vec![PlannedItem {
             profile: None,
             skipped_profiles: Vec::new(),
+            next_retry_at: None,
+            provider_pool: None,
             candidate,
             reason,
             explanation: "Neutral scheduling fixture".into(),
@@ -52,6 +54,7 @@ fn context(
                 candidates: vec![],
                 workload: vec![],
                 quota_used_percent: Some(20.0),
+                default_provider_pool: None,
             },
             policy: PlanPolicy::default(),
             state: PlanState::default(),

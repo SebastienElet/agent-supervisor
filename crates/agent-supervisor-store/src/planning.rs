@@ -1,5 +1,5 @@
 use agent_supervisor_domain::{
-    CommitSha, RepositoryId, Timestamp,
+    CommitSha, ProviderCircuit, RepositoryId, Timestamp,
     profile::{ResolvedProfile, validate_definition},
 };
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,8 @@ pub struct PlanState {
     pub step_results: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(skip_serializing)]
     pub reservations: BTreeMap<String, Reservation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_circuits: BTreeMap<String, ProviderCircuit>,
     pub cooldowns: BTreeMap<String, Timestamp>,
     pub retry_after: BTreeMap<String, Timestamp>,
     pub paused_repositories: BTreeSet<RepositoryId>,
@@ -62,6 +64,7 @@ impl PlanState {
             step_visits: BTreeMap::new(),
             step_results: BTreeMap::new(),
             reservations: BTreeMap::new(),
+            provider_circuits: BTreeMap::new(),
             cooldowns: BTreeMap::new(),
             retry_after: BTreeMap::new(),
             paused_repositories: BTreeSet::new(),

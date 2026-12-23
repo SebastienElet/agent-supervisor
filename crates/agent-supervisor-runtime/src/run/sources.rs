@@ -154,6 +154,14 @@ impl RunSources {
                     .to_owned(),
             });
         }
+        for (pool, pool_policy) in &self.planning.provider_pools {
+            agent_supervisor_domain::validate_pool_policy(
+                pool,
+                pool_policy,
+                Some(self.planning.caps.active_agents),
+            )
+            .map_err(|message| RunError::SourceConfig { message })?;
+        }
         self.session_events
             .validate()
             .map_err(|error| RunError::SourceConfig {
@@ -182,18 +190,55 @@ impl RunSources {
             self.webhook_routing = webhook_routing;
             self.self_update = self_update;
         } else if let Some(config_dir) = self.config_dir.as_deref() {
-            let (webhook_routing, self_update) = load_optional_workflow_config(config_dir, budget)?;
+            let (webhook_routing, self_update, provider_pools) =
+                load_optional_workflow_config(config_dir, budget)?;
             self.webhook_routing = webhook_routing;
             self.self_update = self_update;
+            merge_provider_pools(&mut self.planning.provider_pools, &provider_pools);
         }
         Ok(())
+    }
+}
+
+type OptionalWorkflowLoad = (
+    WebhookRoutingConfig,
+    Option<SelfUpdateConfig>,
+    std::collections::BTreeMap<String, agent_supervisor_domain::ProviderPoolPolicy>,
+);
+
+pub(super) fn merge_provider_pools(
+    target: &mut std::collections::BTreeMap<String, agent_supervisor_domain::ProviderPoolPolicy>,
+    source: &std::collections::BTreeMap<String, agent_supervisor_domain::ProviderPoolPolicy>,
+) {
+    for (pool, incoming) in source {
+        match target.get_mut(pool) {
+            Some(existing) => {
+                if let Some(cap) = incoming.active_agents {
+                    existing.active_agents = Some(
+                        existing
+                            .active_agents
+                            .map_or(cap, |current| current.min(cap)),
+                    );
+                }
+                if incoming.failure_threshold.is_some() && incoming.cooldown_secs.is_some() {
+                    existing.failure_threshold = incoming.failure_threshold;
+                    existing.cooldown_secs = incoming.cooldown_secs;
+                }
+                if incoming.quota == agent_supervisor_domain::ProviderPoolQuota::None {
+                    existing.quota = incoming.quota;
+                }
+            }
+            None => {
+                target.insert(pool.clone(), *incoming);
+            }
+        }
     }
 }
 
 fn load_optional_workflow_config(
     config_dir: &Path,
     budget: &mut BudgetPolicy,
-) -> Result<(WebhookRoutingConfig, Option<SelfUpdateConfig>), RunError> {
+) -> Result<OptionalWorkflowLoad, RunError> {
     let workflow_path = config_dir.join("workflows.toml");
     match fs::symlink_metadata(&workflow_path) {
         Ok(_) => {
@@ -213,11 +258,14 @@ fn load_optional_workflow_config(
             Ok((
                 WebhookRoutingConfig::from_workflow_config(&loaded, None),
                 self_update,
+                loaded.provider_pools().clone(),
             ))
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok((WebhookRoutingConfig::default(), None))
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((
+            WebhookRoutingConfig::default(),
+            None,
+            std::collections::BTreeMap::new(),
+        )),
         Err(error) => Err(RunError::SourceConfig {
             message: format!("cannot inspect {}: {error}", workflow_path.display()),
         }),

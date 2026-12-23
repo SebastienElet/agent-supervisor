@@ -157,6 +157,7 @@ fn evaluate_plan(
             candidates: Vec::new(),
             workload: Vec::new(),
             quota_used_percent: None,
+            default_provider_pool: None,
         },
         |input| input.snapshot.clone(),
     );

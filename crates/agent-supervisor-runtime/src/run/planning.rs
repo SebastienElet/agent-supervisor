@@ -1,178 +1,25 @@
 mod candidates;
+mod profiles;
 
 use candidates::decision_candidate;
 pub(super) use candidates::{issue_candidate, pr_work_id};
+pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_dispatch_target};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_supervisor_config::{ResolvedProfile, StepProfileSelection};
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, NonEmptyText, PullRequestState, RepositoryId, Timestamp,
 };
-use agent_supervisor_planning::{CandidateKind, Reason, SkippedProfile, Workload};
+use agent_supervisor_planning::{CandidateKind, Reason, Workload};
 use agent_supervisor_process::{
     herdr::{AgentStatus, HerdrSnapshot},
-    route::{
-        CandidateEvaluation, CandidateStatus, GuardStatus, MAX_USED_PERCENT_EXCLUSIVE,
-        RouteDecision,
-    },
+    route::RouteDecision,
 };
 use agent_supervisor_store::store::{DecisionId, DecisionStatus, MachineState, StatePaths};
 
-use crate::plan::{Plan, PlanPolicy, PlanSnapshot, ProfileRoute, plan};
+use crate::plan::{Plan, PlanPolicy, PlanSnapshot, plan};
 
-use super::{DegradedScopes, RunError};
-
-const PLANNING_MAX_QUOTA_USED_EXCLUSIVE: f64 = 85.0;
-
-pub(super) fn quota(route: &RouteDecision) -> Option<f64> {
-    let evaluation = route
-        .evaluations
-        .iter()
-        .find(|evaluation| evaluation.agent == route.agent)?;
-    evaluation_quota(evaluation)
-}
-
-pub(super) fn profile_quota(route: &RouteDecision, profile: &ResolvedProfile) -> Option<f64> {
-    let evaluation = route
-        .evaluations
-        .iter()
-        .find(|evaluation| evaluation.provider.as_str() == profile.definition.provider_pool)?;
-    evaluation_quota(evaluation)
-}
-
-pub(super) fn resolve_profile_route(
-    route: &RouteDecision,
-    selection: StepProfileSelection,
-) -> ProfileRoute {
-    match selection {
-        StepProfileSelection::Single(profile) => ProfileRoute {
-            quota_used_percent: profile_quota(route, &profile),
-            profile: Some(profile),
-            selected_name: None,
-            skipped: Vec::new(),
-        },
-        StepProfileSelection::Ordered(profiles) => {
-            let mut skipped = Vec::new();
-            let mut max_exceeded: Option<f64> = None;
-            let mut any_unknown = false;
-            for profile in profiles {
-                let evaluation = route.evaluations.iter().find(|evaluation| {
-                    evaluation.provider.as_str() == profile.definition.provider_pool
-                });
-                let quota = evaluation.and_then(evaluation_quota);
-                match quota {
-                    Some(used)
-                        if used.is_finite()
-                            && (0.0..PLANNING_MAX_QUOTA_USED_EXCLUSIVE).contains(&used) =>
-                    {
-                        return ProfileRoute {
-                            selected_name: Some(profile.name.clone()),
-                            profile: Some(profile),
-                            quota_used_percent: Some(used),
-                            skipped,
-                        };
-                    }
-                    Some(used)
-                        if used.is_finite()
-                            && (PLANNING_MAX_QUOTA_USED_EXCLUSIVE..=100.0).contains(&used) =>
-                    {
-                        let detail = evaluation
-                            .and_then(|evaluation| evaluation.reason.clone())
-                            .or_else(|| {
-                                Some(format!(
-                                    "quota usage {used}% (limit < {PLANNING_MAX_QUOTA_USED_EXCLUSIVE}%)"
-                                ))
-                            });
-                        max_exceeded = Some(max_exceeded.map_or(used, |current| current.max(used)));
-                        skipped.push(SkippedProfile {
-                            name: profile.name,
-                            provider_pool: profile.definition.provider_pool,
-                            reason: Reason::QuotaExceeded,
-                            detail,
-                        });
-                    }
-                    _ => {
-                        let detail = evaluation.map_or_else(
-                            || {
-                                format!(
-                                    "no quota measurement for provider pool `{}`",
-                                    profile.definition.provider_pool
-                                )
-                            },
-                            |evaluation| {
-                                evaluation.reason.clone().unwrap_or_else(|| {
-                                    format!(
-                                        "quota unavailable for provider pool `{}`",
-                                        profile.definition.provider_pool
-                                    )
-                                })
-                            },
-                        );
-                        any_unknown = true;
-                        skipped.push(SkippedProfile {
-                            name: profile.name,
-                            provider_pool: profile.definition.provider_pool,
-                            reason: Reason::QuotaUnknown,
-                            detail: Some(detail),
-                        });
-                    }
-                }
-            }
-            ProfileRoute {
-                profile: None,
-                selected_name: None,
-                quota_used_percent: if any_unknown { None } else { max_exceeded },
-                skipped,
-            }
-        }
-    }
-}
-
-fn evaluation_quota(evaluation: &CandidateEvaluation) -> Option<f64> {
-    if evaluation.windows.is_empty() {
-        return None;
-    }
-    let mut used: f64 = 0.0;
-    for window in &evaluation.windows {
-        if !window.used_percent.is_finite() || !(0.0..=100.0).contains(&window.used_percent) {
-            return None;
-        }
-        used = used.max(window.used_percent);
-    }
-    match evaluation.status {
-        CandidateStatus::QuotaExceeded => {
-            if let Some(guard) = &evaluation.guard {
-                for check in &guard.checks {
-                    if let Some(remaining) = check.remaining_percent.filter(|remaining| {
-                        remaining.is_finite() && (0.0..=100.0).contains(remaining)
-                    }) {
-                        used = used.max(100.0 - remaining);
-                    }
-                }
-            }
-            return Some(used.max(MAX_USED_PERCENT_EXCLUSIVE));
-        }
-        CandidateStatus::Unavailable => return None,
-        CandidateStatus::Eligible => {}
-    }
-    {
-        let guard = evaluation.guard.as_ref()?;
-        if guard.checks.is_empty() {
-            return None;
-        }
-        if guard.status != GuardStatus::Ok {
-            return None;
-        }
-        for check in &guard.checks {
-            let remaining = check
-                .remaining_percent
-                .filter(|remaining| remaining.is_finite() && (0.0..=100.0).contains(remaining))?;
-            used = used.max(100.0 - remaining);
-        }
-    }
-    Some(used)
-}
+use super::{DegradedScopes, RunError, provider_circuits};
 
 pub(super) fn snapshot(
     state: &MachineState,
@@ -241,6 +88,7 @@ pub(super) fn snapshot(
         candidates,
         workload: live_workload(state, herdr, refreshed),
         quota_used_percent: quota(route),
+        default_provider_pool: route.provider.map(|provider| provider.as_str().to_owned()),
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
     }
@@ -264,9 +112,11 @@ fn live_workload(
                 repository: Some(pr.repository().clone()),
                 active_slots: 0,
                 manual_slots: 0,
+                provider_pool: None,
             });
         }
     }
+    let mut active_works = BTreeSet::new();
     for agent in herdr.agents() {
         let binding = state
             .planning()
@@ -298,12 +148,35 @@ fn live_workload(
                 .rsplit_once('#')
                 .and_then(|(repo, _)| RepositoryId::parse(repo).ok())
         });
+        let provider_pool = if active && managed {
+            active_works.insert(work_id.clone());
+            binding.and_then(|(_, exec)| provider_circuits::execution_pool(exec, agent.agent()))
+        } else {
+            None
+        };
         workload.push(Workload {
             work_id,
             repository,
             active_slots: usize::from(active && managed),
             manual_slots: usize::from(active && !managed),
+            provider_pool,
         });
+    }
+    for (work_id, execution) in &state.planning().executions {
+        if execution.submitted && !execution.verified && active_works.insert(work_id.clone()) {
+            let repository = work_id
+                .strip_prefix("pr:github:")
+                .unwrap_or(work_id)
+                .rsplit_once('#')
+                .and_then(|(repo, _)| RepositoryId::parse(repo).ok());
+            workload.push(Workload {
+                work_id: work_id.clone(),
+                repository,
+                active_slots: 1,
+                manual_slots: 0,
+                provider_pool: provider_circuits::execution_pool(execution, None),
+            });
+        }
     }
     workload
 }

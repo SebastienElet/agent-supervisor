@@ -83,6 +83,7 @@ impl Harness {
                 candidates: vec![candidate],
                 workload: vec![],
                 quota_used_percent: Some(10.0),
+                default_provider_pool: None,
             },
             &policy,
             &PlanState::default(),

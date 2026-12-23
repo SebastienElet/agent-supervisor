@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use agent_supervisor_config::WorkflowResolution;
-use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_domain::{ProviderPoolPolicy, RepositoryId};
 use agent_supervisor_planning::{
     self as planning, Candidate, CapacityCaps, CapacityCounters, Reason, RepositoryRule,
     StepScores, wakeup::WakeupPolicy,
@@ -18,6 +18,8 @@ pub struct PlanPolicy {
     pub only_work: Option<String>,
     pub repositories: BTreeMap<RepositoryId, RepositoryRule>,
     pub caps: CapacityCaps,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_pools: BTreeMap<String, ProviderPoolPolicy>,
     pub step_scores: StepScores,
     #[serde(skip)]
     pub workflow_resolutions: BTreeMap<RepositoryId, WorkflowResolution>,
@@ -41,6 +43,7 @@ impl PlanPolicy {
             only_work: self.only_work.as_deref(),
             repositories: &self.repositories,
             caps: self.caps,
+            provider_pools: &self.provider_pools,
             step_scores: self.step_scores,
             workflow_priorities: &self.workflow_priorities,
             linear_targets: &self.linear_targets,

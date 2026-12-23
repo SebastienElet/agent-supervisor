@@ -198,6 +198,15 @@ pub(super) fn initialize_baseline_pass(
         lock.paths(),
         &inputs.now,
         options.session_events,
+        options.planning,
+        &BTreeMap::new(),
+    )?;
+    super::provider_circuits::reconcile_circuits(
+        &mut baseline,
+        &inputs.herdr_snapshot,
+        options.planning,
+        &inputs.now,
+        &[],
     )?;
     planning::refresh_ignored(&mut baseline, &inputs.herdr_snapshot, lock.paths())?;
     let planned = planning::evaluate(
@@ -294,8 +303,7 @@ pub(super) fn evaluate_diff_pass(
         crate::cleanup::track(&mut state, cleanup);
     }
     if inputs.mode == RunMode::Live {
-        dispatcher.recover(lock, &mut state, &inputs.now)?;
-        planned = inputs.plan(&state, options.planning)?;
+        planned = recover_live_pass(lock, &mut state, &inputs, dispatcher, options.planning)?;
     }
     record_incidents(lock, &mut state, &inputs, options, &planned)?;
     let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
@@ -367,6 +375,24 @@ pub(super) fn evaluate_diff_pass(
         session_events: session_events_report,
         worktree_overlaps,
     })
+}
+
+fn recover_live_pass(
+    lock: &RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    dispatcher: &dyn WakeupDispatcher,
+    policy: &crate::plan::PlanPolicy,
+) -> Result<crate::plan::Plan, RunError> {
+    dispatcher.recover(lock, state, &inputs.now)?;
+    super::provider_circuits::reconcile_circuits(
+        state,
+        &inputs.herdr_snapshot,
+        policy,
+        &inputs.now,
+        &[],
+    )?;
+    inputs.plan(state, policy)
 }
 
 pub(super) fn publish_incidents(

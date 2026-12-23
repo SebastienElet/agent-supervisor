@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as _,
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
@@ -98,6 +99,7 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
             }
         }
     }
+    append_provider_pools(&mut lines, &snapshot.planned.capacity.provider_pools);
     if !snapshot.deliveries.is_empty() {
         lines.push("Webhook deliveries:".to_owned());
         for delivery in &snapshot.deliveries {
@@ -136,4 +138,35 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
         );
     }
     Ok(lines.join("\n"))
+}
+
+fn append_provider_pools(
+    lines: &mut Vec<String>,
+    pools: &std::collections::BTreeMap<String, agent_supervisor_planning::ProviderPoolStatus>,
+) {
+    if pools.is_empty() {
+        return;
+    }
+    lines.push("Provider pools:".to_owned());
+    for (name, pool) in pools {
+        let limit = pool
+            .limit
+            .map_or_else(|| "-".to_owned(), |value| value.to_string());
+        let circuit = if pool.probe_ready {
+            "probe_ready"
+        } else {
+            pool.circuit.as_str()
+        };
+        let mut line = format!("  {name}: used={}/{limit} circuit={circuit}", pool.used);
+        if let Some(reason) = &pool.reason {
+            let _ = write!(line, " reason={reason}");
+        }
+        if let Some(next_retry) = &pool.next_retry_at {
+            let _ = write!(line, " next_retry={next_retry}");
+        }
+        if let Some(probe) = &pool.probe_work_id {
+            let _ = write!(line, " probe={probe}");
+        }
+        lines.push(line);
+    }
 }

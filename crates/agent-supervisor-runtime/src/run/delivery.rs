@@ -109,25 +109,8 @@ fn dispatch_wakeups_if_allowed(
     result.plan = Some(planned.clone());
     result.herdr = Some(fresh_herdr.clone());
     result.adapters = Some(fresh_adapters.clone());
-    let selected: Vec<_> = planned
-        .selected()
-        .filter(|candidate| {
-            justified_pending
-                .iter()
-                .any(|decision| decision.id().as_str() == candidate.id)
-        })
-        .take(dispatcher.batch_limit())
-        .cloned()
-        .collect();
-    let decisions: Vec<_> = selected
-        .iter()
-        .filter_map(|candidate| {
-            justified_pending
-                .iter()
-                .find(|decision| decision.id().as_str() == candidate.id)
-                .cloned()
-        })
-        .collect();
+    let (selected_items, selected, decisions) =
+        select_dispatch_batch(&planned, justified_pending, dispatcher.batch_limit());
     if decisions.is_empty() {
         return Ok(result);
     }
@@ -184,8 +167,53 @@ fn dispatch_wakeups_if_allowed(
     if let Some(receipt) = receipt {
         result.webhook_deliveries.push(receipt);
     }
-    finalize_delivery(lock, state, &decisions, &inputs.now, outcome, &mut result)?;
+    finalize_delivery(
+        lock,
+        state,
+        &decisions,
+        &selected_items,
+        &inputs.now,
+        outcome,
+        &mut result,
+    )?;
     Ok(result)
+}
+
+fn select_dispatch_batch(
+    planned: &Plan,
+    justified_pending: &[DecisionRecord],
+    limit: usize,
+) -> (
+    Vec<crate::plan::PlannedItem>,
+    Vec<Candidate>,
+    Vec<DecisionRecord>,
+) {
+    let selected_items: Vec<_> = planned
+        .items
+        .iter()
+        .filter(|item| {
+            item.reason == agent_supervisor_planning::Reason::Selected
+                && justified_pending
+                    .iter()
+                    .any(|decision| decision.id().as_str() == item.candidate.id)
+        })
+        .take(limit)
+        .cloned()
+        .collect();
+    let selected: Vec<_> = selected_items
+        .iter()
+        .map(|item| item.candidate.clone())
+        .collect();
+    let decisions: Vec<_> = selected
+        .iter()
+        .filter_map(|candidate| {
+            justified_pending
+                .iter()
+                .find(|decision| decision.id().as_str() == candidate.id)
+                .cloned()
+        })
+        .collect();
+    (selected_items, selected, decisions)
 }
 
 fn dispatch_routed_webhooks(
@@ -236,7 +264,7 @@ fn dispatch_routed_webhooks(
         if let Some(receipt) = receipt {
             result.webhook_deliveries.push(receipt);
         }
-        finalize_delivery(lock, state, &group_decisions, now, outcome, result)?;
+        finalize_delivery(lock, state, &group_decisions, &[], now, outcome, result)?;
     }
     Ok(())
 }
@@ -280,7 +308,12 @@ pub(super) fn delivery_gate(
     options: RunPassOptions<'_>,
 ) -> Result<Option<DispatchResult>, RunError> {
     let mut result = DispatchResult::default();
-    if !has_pending || inputs.route_decision.agent == Agent::None {
+    let has_unmeasured_opt_in = options
+        .planning
+        .provider_pools
+        .values()
+        .any(|pool| !pool.requires_measured_quota());
+    if !has_pending || (inputs.route_decision.agent == Agent::None && !has_unmeasured_opt_in) {
         return Ok(Some(result));
     }
     if crate::control::is_paused(paths).map_err(RunError::Store)? {
@@ -363,12 +396,23 @@ fn finalize_delivery(
     lock: &RunLock,
     state: &mut MachineState,
     decisions: &[DecisionRecord],
+    selected_items: &[crate::plan::PlannedItem],
     now: &Timestamp,
     outcome: WakeupOutcome,
     result: &mut DispatchResult,
 ) -> Result<(), RunError> {
     match outcome {
         WakeupOutcome::Sent => {
+            for item in selected_items {
+                if let Some(pool) = item.provider_pool.as_deref() {
+                    super::provider_circuits::activate_probe_if_due(
+                        state,
+                        pool,
+                        &item.candidate.work_id,
+                        now,
+                    )?;
+                }
+            }
             for decision in decisions {
                 state
                     .mark_decision_sent(decision.id(), now.clone())

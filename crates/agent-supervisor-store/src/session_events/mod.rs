@@ -179,6 +179,8 @@ pub struct SessionObservation {
     pub terminal_id: Option<HerdrId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_pool: Option<String>,
     pub current_attempt: NonZeroU32,
     pub last_event_id: NativeEventId,
     pub last_kind: SessionEventKind,

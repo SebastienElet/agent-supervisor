@@ -43,6 +43,7 @@ impl WorkflowConfig {
             .and_then(|settings| settings.webhook.clone());
         let mut resolved = ResolvedWorkflowConfig {
             profiles: self.document.profiles.clone(),
+            provider_pools: self.document.provider_pools.clone(),
             webhook: webhook.clone(),
             caps: self.document.global.caps,
             workflows: self.document.workflows.clone(),

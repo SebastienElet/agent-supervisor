@@ -25,6 +25,7 @@ mod personal;
 mod planning;
 mod ports;
 mod preview;
+mod provider_circuits;
 pub mod session_events;
 pub mod sources;
 pub use preview::{preview_pass, preview_pass_with_session_events};

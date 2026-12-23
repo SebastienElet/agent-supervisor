@@ -28,11 +28,17 @@ pub(super) fn prepare_pass(
     let new_events = collect_new_events(state, &inputs.adapter_results);
     state.set_live_adapters(&inputs.adapter_results);
     let mut obsoleted_decisions = obsolete_closed_pr_decisions(state, inputs)?;
+    let pre_prune_pools = super::provider_circuits::capture_terminal_pools(state);
+    let pre_prune_works: BTreeSet<String> = state.planning().executions.keys().cloned().collect();
     obsoleted_decisions.extend(super::dispatch::prune_bindings(
         state,
         &inputs.herdr_snapshot,
         &inputs.now,
     )?);
+    let pruned_works: Vec<String> = pre_prune_works
+        .into_iter()
+        .filter(|work| !state.planning().executions.contains_key(work))
+        .collect();
     if inputs.mode == RunMode::Live {
         reconcile_sent_decisions(state, paths, &inputs.now, policy.webhook_retry)?;
     }
@@ -58,6 +64,15 @@ pub(super) fn prepare_pass(
         paths,
         &inputs.now,
         session_events_config,
+        policy,
+        &pre_prune_pools,
+    )?;
+    super::provider_circuits::reconcile_circuits(
+        state,
+        &inputs.herdr_snapshot,
+        policy,
+        &inputs.now,
+        &pruned_works,
     )?;
     obsoleted_decisions.extend(planning::discard_ineligible_pending(
         state,
