@@ -1,6 +1,6 @@
 pub mod budget;
 pub mod cleanup;
-pub mod control;
+pub use agent_supervisor_store::control;
 pub mod incidents;
 pub mod inspection;
 pub mod observations;

@@ -10,7 +10,7 @@ use agent_supervisor_process::{
     route::{Agent, RouteDecision},
 };
 use agent_supervisor_store::store::{DecisionRecord, MachineState, RunLock};
-use agent_supervisor_webhook::{WebhookBatch, WebhookDelivery};
+use agent_supervisor_webhook::{WebhookBatch, WebhookDecisionMeta, WebhookDelivery, WebhookError};
 use serde::{Deserialize, Serialize};
 
 pub use agent_supervisor_process::herdr::HerdrSource;
@@ -178,8 +178,11 @@ impl WebhookBatch for WakeupBatch {
         self.route.agent
     }
 
-    fn decisions(&self) -> &[DecisionRecord] {
-        &self.decisions
+    fn decision_metadata(&self) -> Result<Vec<WebhookDecisionMeta>, WebhookError> {
+        self.decisions
+            .iter()
+            .map(crate::webhook::decision_metadata)
+            .collect()
     }
 }
 

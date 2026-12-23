@@ -12,6 +12,7 @@ pub use decision::{
 pub use error::StoreError;
 pub use fs::{
     RunLock, RunLockAcquisition, StagedStateWrite, StatePaths, StateStore, default_state_root,
+    load_blocked_file, load_observations, load_worktree_overlap_cache, read_blocked_file,
     resolve_state_root,
 };
 pub use machine::{MachineState, MachineStateInput, RunMode, STATE_SCHEMA_VERSION};

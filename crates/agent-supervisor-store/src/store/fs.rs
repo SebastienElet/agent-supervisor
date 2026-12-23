@@ -1,158 +1,62 @@
+mod paths;
 mod persistence;
+
+pub use paths::{StatePaths, default_state_root, resolve_state_root};
 use persistence::{
-    cleanup_temp_files_in_dir, create_dir_all_checked, ensure_layout_for, io_err, load_state_for,
-    read_handled_record_for, rename_and_sync_dir, write_lock_metadata, write_synced_temp_file,
+    create_dir_all_checked, ensure_layout_for, io_err, load_blocked_for, load_observations_for,
+    load_state_for, load_worktree_overlap_cache_for, read_blocked_for, read_handled_record_for,
+    save_blocked_for, save_observations_for, save_worktree_overlap_cache_for, write_lock_metadata,
 };
 
 use std::{
-    env,
-    ffi::OsStr,
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
-    sync::atomic::AtomicU64,
 };
+
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::atomic_fs;
 
 use super::{DecisionId, HandledRecord, MachineState, RunMode, StoreError};
 
-const APP_DIR_NAME: &str = "agent-supervisor";
-const DRY_RUN_DIR_NAME: &str = "dry-run";
-const STATE_FILE_NAME: &str = "state.json";
-const LOCK_FILE_NAME: &str = "run.lock";
-const CLAIMS_DIR_NAME: &str = "claims";
-const HANDLED_DIR_NAME: &str = "handled";
 const STATE_TEMP_PREFIX: &str = ".state.json.tmp.";
+const BLOCKED_TEMP_PREFIX: &str = ".blocked.json.tmp.";
 const HANDLED_TEMP_PREFIX: &str = ".handled.tmp.";
-const MAX_TEMP_FILE_ATTEMPTS: usize = 64;
 
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Resolves the default machine-state root directory (`$XDG_STATE_HOME/agent-supervisor` when
-/// `XDG_STATE_HOME` is an absolute path, otherwise `$HOME/.local/state/agent-supervisor`).
+/// Reads persisted observations from `observations.json` without acquiring a lock.
 ///
 /// # Errors
-/// Returns [`StoreError::MissingHomeDirectory`] if neither a valid absolute `XDG_STATE_HOME` nor
-/// an absolute `HOME` environment variable is set.
-pub fn default_state_root() -> Result<PathBuf, StoreError> {
-    let xdg_state_home = env::var_os("XDG_STATE_HOME");
-    let home = env::var_os("HOME");
-    resolve_state_root(xdg_state_home.as_deref(), home.as_deref())
+/// Returns [`StoreError`] if reading or JSON deserialization fails.
+pub fn load_observations<T: DeserializeOwned>(paths: &StatePaths) -> Result<Option<T>, StoreError> {
+    load_observations_for(paths)
 }
 
-/// Pure resolver for the default machine-state root directory from explicit environment values.
+/// Reads persisted worktree overlap cache from `worktree-overlap-cache.json` without acquiring a
+/// lock.
 ///
 /// # Errors
-/// Returns [`StoreError::MissingHomeDirectory`] if neither an absolute `xdg_state_home` nor an
-/// absolute `home` path is supplied.
-pub fn resolve_state_root(
-    xdg_state_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf, StoreError> {
-    if let Some(raw_xdg) = xdg_state_home
-        && !raw_xdg.is_empty()
-    {
-        let xdg_path = Path::new(raw_xdg);
-        if xdg_path.is_absolute() {
-            return Ok(xdg_path.join(APP_DIR_NAME));
-        }
-    }
-
-    if let Some(raw_home) = home
-        && !raw_home.is_empty()
-    {
-        let home_path = Path::new(raw_home);
-        if home_path.is_absolute() {
-            return Ok(home_path.join(".local").join("state").join(APP_DIR_NAME));
-        }
-    }
-
-    Err(StoreError::MissingHomeDirectory)
+/// Returns [`StoreError`] if reading or JSON deserialization fails.
+pub fn load_worktree_overlap_cache<T: DeserializeOwned>(
+    paths: &StatePaths,
+) -> Result<Option<T>, StoreError> {
+    load_worktree_overlap_cache_for(paths)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatePaths {
-    root: PathBuf,
-    mode: RunMode,
-    state_dir: PathBuf,
-    state_file: PathBuf,
-    lock_file: PathBuf,
-    claims_dir: PathBuf,
-    handled_dir: PathBuf,
+/// Reads persisted blocked-work state from `blocked.json` without cleaning stale temp files.
+///
+/// # Errors
+/// Returns [`StoreError`] if reading or JSON deserialization fails.
+pub fn read_blocked_file<T: DeserializeOwned>(paths: &StatePaths) -> Result<Option<T>, StoreError> {
+    read_blocked_for(paths)
 }
 
-impl StatePaths {
-    #[must_use]
-    pub fn new(root: impl Into<PathBuf>, mode: RunMode) -> Self {
-        let root = root.into();
-        let state_dir = match mode {
-            RunMode::Live => root.clone(),
-            RunMode::DryRun => root.join(DRY_RUN_DIR_NAME),
-        };
-        let state_file = state_dir.join(STATE_FILE_NAME);
-        let lock_file = state_dir.join(LOCK_FILE_NAME);
-        let claims_dir = state_dir.join(CLAIMS_DIR_NAME);
-        let handled_dir = state_dir.join(HANDLED_DIR_NAME);
-        Self {
-            root,
-            mode,
-            state_dir,
-            state_file,
-            lock_file,
-            claims_dir,
-            handled_dir,
-        }
-    }
-
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    #[must_use]
-    pub const fn mode(&self) -> RunMode {
-        self.mode
-    }
-
-    #[must_use]
-    pub fn state_dir(&self) -> &Path {
-        &self.state_dir
-    }
-
-    #[must_use]
-    pub fn state_file(&self) -> &Path {
-        &self.state_file
-    }
-
-    #[must_use]
-    pub fn lock_file(&self) -> &Path {
-        &self.lock_file
-    }
-
-    #[must_use]
-    pub fn claims_dir(&self) -> &Path {
-        &self.claims_dir
-    }
-
-    #[must_use]
-    pub fn handled_dir(&self) -> &Path {
-        &self.handled_dir
-    }
-
-    #[must_use]
-    pub fn claim_path(&self, id: &DecisionId) -> PathBuf {
-        self.claims_dir.join(id.as_str())
-    }
-
-    #[must_use]
-    pub fn handled_path(&self, id: &DecisionId) -> PathBuf {
-        self.handled_dir.join(id.as_str())
-    }
-
-    #[must_use]
-    pub fn session_events_dir(&self) -> PathBuf {
-        self.state_dir
-            .join(crate::session_events::SESSION_EVENTS_DIR_NAME)
-    }
+/// Cleans stale `blocked.json` temporary files and reads persisted blocked-work state if present.
+///
+/// # Errors
+/// Returns [`StoreError`] if cleanup, reading, or JSON deserialization fails.
+pub fn load_blocked_file<T: DeserializeOwned>(paths: &StatePaths) -> Result<Option<T>, StoreError> {
+    load_blocked_for(paths)
 }
 
 #[derive(Debug, Clone)]
@@ -215,8 +119,12 @@ impl StateStore {
         match file.try_lock() {
             Ok(()) => {
                 write_lock_metadata(&mut file, lock_path)?;
-                cleanup_temp_files_in_dir(self.paths.state_dir(), STATE_TEMP_PREFIX)?;
-                cleanup_temp_files_in_dir(self.paths.handled_dir(), HANDLED_TEMP_PREFIX)?;
+                atomic_fs::cleanup_temp_files_in_dir(self.paths.state_dir(), STATE_TEMP_PREFIX)?;
+                atomic_fs::cleanup_temp_files_in_dir(self.paths.state_dir(), BLOCKED_TEMP_PREFIX)?;
+                atomic_fs::cleanup_temp_files_in_dir(
+                    self.paths.handled_dir(),
+                    HANDLED_TEMP_PREFIX,
+                )?;
                 Ok(RunLockAcquisition::Acquired(RunLock {
                     file,
                     paths: self.paths.clone(),
@@ -236,6 +144,22 @@ impl StateStore {
     /// validation, or belongs to the opposite [`RunMode`].
     pub fn load_state(&self) -> Result<Option<MachineState>, StoreError> {
         load_state_for(&self.paths)
+    }
+
+    /// Reads persisted observations from `observations.json` if present.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if reading or JSON deserialization fails.
+    pub fn load_observations<T: DeserializeOwned>(&self) -> Result<Option<T>, StoreError> {
+        load_observations_for(&self.paths)
+    }
+
+    /// Reads persisted blocked-work state from `blocked.json` if present.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if reading or JSON deserialization fails.
+    pub fn read_blocked_file<T: DeserializeOwned>(&self) -> Result<Option<T>, StoreError> {
+        read_blocked_for(&self.paths)
     }
 
     /// Reads a persisted `handled/<decision-id>` record if present.
@@ -344,7 +268,7 @@ impl RunLock {
 
         create_dir_all_checked(self.paths.state_dir())?;
         let temp_path =
-            write_synced_temp_file(self.paths.state_dir(), STATE_TEMP_PREFIX, &payload)?;
+            atomic_fs::write_synced_temp_file(self.paths.state_dir(), STATE_TEMP_PREFIX, &payload)?;
         Ok(StagedStateWrite {
             _lock: self,
             temp_path,
@@ -361,35 +285,39 @@ impl RunLock {
         self.stage_state(state)?.commit()
     }
 
+    /// Atomically persists `observations.json` under the active run lock.
+    ///
     /// # Errors
-    /// Returns a store error on serialization, staging, rename or directory sync failure.
-    pub fn save_observations(&self, value: &impl serde::Serialize) -> Result<(), StoreError> {
-        self.save_json_file("observations.json", value)
+    /// Returns [`StoreError`] on serialization, staging, rename, or directory sync failure.
+    pub fn save_observations(&self, value: &impl Serialize) -> Result<(), StoreError> {
+        save_observations_for(&self.paths, value)
     }
 
+    /// Atomically persists `worktree-overlap-cache.json` under the active run lock.
+    ///
     /// # Errors
-    /// Returns a store error on serialization, staging, rename or directory sync failure.
-    pub fn save_worktree_overlap_cache(
-        &self,
-        value: &impl serde::Serialize,
-    ) -> Result<(), StoreError> {
-        self.save_json_file("worktree-overlap-cache.json", value)
+    /// Returns [`StoreError`] on serialization, staging, rename, or directory sync failure.
+    pub fn save_worktree_overlap_cache(&self, value: &impl Serialize) -> Result<(), StoreError> {
+        save_worktree_overlap_cache_for(&self.paths, value)
     }
 
-    fn save_json_file(
+    /// Atomically persists `blocked.json` under the active run lock.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] on mode mismatch, serialization, staging, rename, or directory sync
+    /// failure.
+    pub fn save_blocked_file(
         &self,
-        file_name: &str,
-        value: &impl serde::Serialize,
+        mode: RunMode,
+        value: &impl Serialize,
     ) -> Result<(), StoreError> {
-        let target = self.paths.state_dir().join(file_name);
-        let payload =
-            serde_json::to_vec_pretty(value).map_err(|source| StoreError::InvalidJson {
-                path: target.display().to_string(),
-                source,
-            })?;
-        let temporary =
-            write_synced_temp_file(self.paths.state_dir(), STATE_TEMP_PREFIX, &payload)?;
-        rename_and_sync_dir(&temporary, &target)
+        if mode != self.paths.mode() {
+            return Err(StoreError::ModeMismatch {
+                expected: self.paths.mode(),
+                found: mode,
+            });
+        }
+        save_blocked_for(&self.paths, value)
     }
 
     /// Atomically persists a `handled/<decision-id>` record.
@@ -417,10 +345,12 @@ impl RunLock {
             })?;
         payload.push(b'\n');
 
-        create_dir_all_checked(self.paths.handled_dir())?;
-        let temp_path =
-            write_synced_temp_file(self.paths.handled_dir(), HANDLED_TEMP_PREFIX, &payload)?;
-        rename_and_sync_dir(&temp_path, &target_path)?;
+        atomic_fs::write_atomic(
+            self.paths.handled_dir(),
+            HANDLED_TEMP_PREFIX,
+            &target_path,
+            &payload,
+        )?;
         Ok(target_path)
     }
 
@@ -465,7 +395,7 @@ impl StagedStateWrite<'_> {
     /// Returns [`StoreError::Io`] if the rename or parent directory sync fails.
     pub fn commit(mut self) -> Result<(), StoreError> {
         self.committed = true;
-        rename_and_sync_dir(&self.temp_path, &self.target_path)
+        atomic_fs::rename_and_sync_dir(&self.temp_path, &self.target_path).map_err(Into::into)
     }
 
     /// Discards the staged temporary file without modifying the target state file.
@@ -474,11 +404,7 @@ impl StagedStateWrite<'_> {
     /// Returns [`StoreError::Io`] if removing the temporary file fails.
     pub fn abort(mut self) -> Result<(), StoreError> {
         self.committed = true;
-        match fs::remove_file(&self.temp_path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(io_err("remove staged temp file", &self.temp_path, source)),
-        }
+        atomic_fs::remove_file_if_present(&self.temp_path).map_err(Into::into)
     }
 }
 

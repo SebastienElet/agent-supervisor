@@ -1,22 +1,24 @@
-use super::{
-    DecisionId, HandledRecord, MAX_TEMP_FILE_ATTEMPTS, MachineState, StatePaths, StoreError,
-    TEMP_FILE_COUNTER, fs, io,
+use std::{
+    fs::{self, File},
+    io::{self, Seek, SeekFrom, Write},
+    path::Path,
 };
-use std::fs::{File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::atomic_fs;
+
+use super::{
+    BLOCKED_TEMP_PREFIX, DecisionId, HandledRecord, MachineState, STATE_TEMP_PREFIX, StatePaths,
+    StoreError,
+};
 
 pub(super) fn io_err(operation: &'static str, path: &Path, source: io::Error) -> StoreError {
-    StoreError::Io {
-        operation,
-        path: path.display().to_string(),
-        source,
-    }
+    atomic_fs::io_err(operation, path, source).into()
 }
 
 pub(super) fn create_dir_all_checked(path: &Path) -> Result<(), StoreError> {
-    fs::create_dir_all(path).map_err(|source| io_err("create directory", path, source))
+    atomic_fs::create_dir_all(path).map_err(Into::into)
 }
 
 pub(super) fn ensure_layout_for(paths: &StatePaths) -> Result<(), StoreError> {
@@ -83,87 +85,95 @@ pub(super) fn read_handled_record_for(
     Ok(Some(record))
 }
 
-fn create_unique_temp_file(dir: &Path, prefix: &str) -> Result<(PathBuf, File), StoreError> {
-    let pid = std::process::id();
-    for _ in 0..MAX_TEMP_FILE_ATTEMPTS {
-        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = dir.join(format!("{prefix}{pid}.{seq}"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((candidate, file)),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_err("create temp file", &candidate, source)),
-        }
-    }
-    Err(io_err(
-        "allocate unique temp file",
-        dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "exhausted unique temporary filename attempts",
-        ),
-    ))
+pub(super) fn read_json_file<T: DeserializeOwned>(
+    path: &Path,
+    operation: &'static str,
+) -> Result<Option<T>, StoreError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_err(operation, path, source)),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|source| StoreError::InvalidJson {
+            path: path.display().to_string(),
+            source,
+        })
 }
 
-pub(super) fn write_synced_temp_file(
-    dir: &Path,
-    prefix: &str,
-    payload: &[u8],
-) -> Result<PathBuf, StoreError> {
-    let (temp_path, mut file) = create_unique_temp_file(dir, prefix)?;
-    if let Err(source) = file.write_all(payload) {
-        drop(file);
-        let _ = fs::remove_file(&temp_path);
-        return Err(io_err("write temp file", &temp_path, source));
-    }
-    if let Err(source) = file.sync_all() {
-        drop(file);
-        let _ = fs::remove_file(&temp_path);
-        return Err(io_err("sync temp file", &temp_path, source));
-    }
-    drop(file);
-    Ok(temp_path)
+pub(super) fn load_observations_for<T: DeserializeOwned>(
+    paths: &StatePaths,
+) -> Result<Option<T>, StoreError> {
+    read_json_file(&paths.observations_file(), "read observations file")
 }
 
-pub(super) fn rename_and_sync_dir(temp_path: &Path, target_path: &Path) -> Result<(), StoreError> {
-    if let Err(source) = fs::rename(temp_path, target_path) {
-        let _ = fs::remove_file(temp_path);
-        return Err(io_err("rename temp file into place", target_path, source));
-    }
-    if let Some(parent) = target_path.parent() {
-        let dir =
-            File::open(parent).map_err(|source| io_err("open parent directory", parent, source))?;
-        dir.sync_all()
-            .map_err(|source| io_err("sync parent directory", parent, source))?;
-    }
+pub(super) fn save_observations_for<T: Serialize>(
+    paths: &StatePaths,
+    value: &T,
+) -> Result<(), StoreError> {
+    save_pretty_json(paths, &paths.observations_file(), STATE_TEMP_PREFIX, value)
+}
+
+pub(super) fn load_worktree_overlap_cache_for<T: DeserializeOwned>(
+    paths: &StatePaths,
+) -> Result<Option<T>, StoreError> {
+    read_json_file(
+        &paths.worktree_overlap_cache_file(),
+        "read worktree overlap cache file",
+    )
+}
+
+pub(super) fn save_worktree_overlap_cache_for<T: Serialize>(
+    paths: &StatePaths,
+    value: &T,
+) -> Result<(), StoreError> {
+    save_pretty_json(
+        paths,
+        &paths.worktree_overlap_cache_file(),
+        STATE_TEMP_PREFIX,
+        value,
+    )
+}
+
+fn save_pretty_json<T: Serialize>(
+    paths: &StatePaths,
+    target: &Path,
+    temp_prefix: &str,
+    value: &T,
+) -> Result<(), StoreError> {
+    let payload = serde_json::to_vec_pretty(value).map_err(|source| StoreError::InvalidJson {
+        path: target.display().to_string(),
+        source,
+    })?;
+    atomic_fs::write_atomic(paths.state_dir(), temp_prefix, target, &payload)?;
     Ok(())
 }
 
-pub(super) fn cleanup_temp_files_in_dir(dir: &Path, prefix: &str) -> Result<(), StoreError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => return Err(io_err("scan directory for stale temp files", dir, source)),
-    };
+pub(super) fn read_blocked_for<T: DeserializeOwned>(
+    paths: &StatePaths,
+) -> Result<Option<T>, StoreError> {
+    read_json_file(&paths.blocked_file(), "read blocked state file")
+}
 
-    for entry_res in entries {
-        let entry = entry_res.map_err(|source| io_err("read directory entry", dir, source))?;
-        let file_name = entry.file_name();
-        let Some(name_str) = file_name.to_str() else {
-            continue;
-        };
-        if !name_str.starts_with(prefix) {
-            continue;
-        }
-        let path = entry.path();
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(io_err("remove stale temp file", &path, source)),
-        }
-    }
+pub(super) fn load_blocked_for<T: DeserializeOwned>(
+    paths: &StatePaths,
+) -> Result<Option<T>, StoreError> {
+    atomic_fs::cleanup_temp_files_in_dir(paths.state_dir(), BLOCKED_TEMP_PREFIX)?;
+    read_blocked_for(paths)
+}
+
+pub(super) fn save_blocked_for<T: Serialize>(
+    paths: &StatePaths,
+    value: &T,
+) -> Result<(), StoreError> {
+    let target = paths.blocked_file();
+    let mut payload =
+        serde_json::to_vec_pretty(value).map_err(|source| StoreError::InvalidJson {
+            path: target.display().to_string(),
+            source,
+        })?;
+    payload.push(b'\n');
+    atomic_fs::write_atomic(paths.state_dir(), BLOCKED_TEMP_PREFIX, &target, &payload)?;
     Ok(())
 }

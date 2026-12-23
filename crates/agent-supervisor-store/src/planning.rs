@@ -1,5 +1,4 @@
 use crate::state::{CommitSha, RepositoryId, Timestamp};
-use agent_supervisor_planning as planning;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,18 +65,6 @@ impl PlanState {
             handled_events: BTreeSet::new(),
             ignored_work: BTreeSet::new(),
             wakeups: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn planning(&self) -> planning::PlanState<'_> {
-        planning::PlanState {
-            cooldowns: &self.cooldowns,
-            retry_after: &self.retry_after,
-            paused_repositories: &self.paused_repositories,
-            handled_events: &self.handled_events,
-            ignored_work: &self.ignored_work,
-            wakeups: &self.wakeups,
         }
     }
 }

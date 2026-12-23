@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, fmt::Write as _, fs};
+use std::{collections::BTreeMap, fmt::Write as _};
 
-use agent_supervisor_domain::Timestamp;
-use agent_supervisor_store::{sha256, store::StatePaths};
+use agent_supervisor_domain::{Timestamp, sha256};
+use agent_supervisor_store::store::{StatePaths, load_worktree_overlap_cache};
 use serde::{Deserialize, Serialize};
 
 use super::BaseHunk;
@@ -71,12 +71,9 @@ impl Default for WorktreeSummaryCache {
 impl WorktreeSummaryCache {
     #[must_use]
     pub fn load(paths: &StatePaths) -> Self {
-        let path = paths.state_dir().join(WORKTREE_OVERLAP_CACHE_FILE_NAME);
-        let Ok(bytes) = fs::read(path) else {
-            return Self::default();
-        };
-        serde_json::from_slice::<Self>(&bytes)
+        load_worktree_overlap_cache::<Self>(paths)
             .ok()
+            .flatten()
             .filter(|cache| cache.schema_version == CACHE_SCHEMA_VERSION)
             .unwrap_or_default()
     }

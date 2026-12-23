@@ -38,7 +38,8 @@ use agent_supervisor_runtime::run::{
     WakeupBatch, WakeupDispatcher,
 };
 use agent_supervisor_runtime::webhook::{
-    DEFAULT_SENT_ACK_TIMEOUT, EnvWebhookDispatcher, reconcile_unacknowledged_sent,
+    DEFAULT_SENT_ACK_TIMEOUT, EnvWebhookDispatcher, WebhookRecoveryError,
+    reconcile_unacknowledged_sent,
 };
 use agent_supervisor_store::claims::{ClaimNumber, ClaimStore, Clock, ExecutionId, ManualClock};
 use agent_supervisor_store::store::{

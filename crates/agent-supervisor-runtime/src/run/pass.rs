@@ -217,7 +217,7 @@ pub(super) fn initialize_baseline_pass(
         options.session_events,
     )?;
     publish_incidents(lock, &mut baseline, options)?;
-    blocked::save_blocked_state(lock.paths(), &blocked_baseline)?;
+    blocked::save_blocked_state(lock, &blocked_baseline)?;
     let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     Ok(RunReport {
         preview: false,
@@ -312,7 +312,7 @@ pub(super) fn evaluate_diff_pass(
     persist_diff_pass(
         lock,
         &mut state,
-        applied_controls,
+        &applied_controls,
         &consumed_session_events,
         &blocked_state,
         options,
@@ -407,19 +407,19 @@ pub(super) fn record_incidents(
 fn persist_diff_pass(
     lock: &RunLock,
     state: &mut MachineState,
-    applied_controls: Vec<std::path::PathBuf>,
+    applied_controls: &[agent_supervisor_store::store::DecisionId],
     consumed_session_events: &[std::path::PathBuf],
     blocked_state: &blocked::BlockedTrackerState,
     options: RunPassOptions<'_>,
 ) -> Result<(), RunError> {
     lock.save_state(state).map_err(RunError::Store)?;
-    crate::control::acknowledge(applied_controls).map_err(RunError::Store)?;
+    crate::control::acknowledge(lock.paths(), applied_controls).map_err(RunError::Store)?;
     super::session_events::acknowledge_after_commit(
         lock.paths(),
         consumed_session_events,
         options.session_events,
     )?;
-    blocked::save_blocked_state(lock.paths(), blocked_state)?;
+    blocked::save_blocked_state(lock, blocked_state)?;
     if let Some(cleanup) = options.cleanup {
         crate::cleanup::run(lock, state, cleanup)?;
     }

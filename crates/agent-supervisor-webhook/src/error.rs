@@ -1,8 +1,5 @@
 use std::{error::Error, fmt, io};
 
-use agent_supervisor_domain::Timestamp;
-use agent_supervisor_store::{claims::ClaimError, store::StoreError};
-
 #[derive(Debug)]
 pub enum WebhookError {
     MissingUrl,
@@ -42,12 +39,6 @@ pub enum WebhookError {
     HttpStatus {
         status_code: u16,
     },
-    ClockRegression {
-        previous: Timestamp,
-        current: Timestamp,
-    },
-    Store(StoreError),
-    Claim(ClaimError),
 }
 
 impl fmt::Display for WebhookError {
@@ -97,12 +88,6 @@ impl fmt::Display for WebhookError {
             Self::HttpStatus { status_code } => {
                 write!(f, "webhook rejected request with HTTP {status_code}")
             }
-            Self::ClockRegression { previous, current } => write!(
-                f,
-                "webhook reconciliation timestamp `{current}` precedes decision timestamp `{previous}`"
-            ),
-            Self::Store(err) => write!(f, "webhook state store error: {err}"),
-            Self::Claim(err) => write!(f, "webhook claim store error: {err}"),
         }
     }
 }
@@ -111,8 +96,6 @@ impl Error for WebhookError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
-            Self::Store(err) => Some(err),
-            Self::Claim(err) => Some(err),
             Self::MissingUrl
             | Self::MissingSecret
             | Self::MissingDestinationEnv { .. }
@@ -123,20 +106,7 @@ impl Error for WebhookError {
             | Self::Timeout { .. }
             | Self::Transport { .. }
             | Self::MalformedHttpResponse { .. }
-            | Self::HttpStatus { .. }
-            | Self::ClockRegression { .. } => None,
+            | Self::HttpStatus { .. } => None,
         }
-    }
-}
-
-impl From<StoreError> for WebhookError {
-    fn from(value: StoreError) -> Self {
-        Self::Store(value)
-    }
-}
-
-impl From<ClaimError> for WebhookError {
-    fn from(value: ClaimError) -> Self {
-        Self::Claim(value)
     }
 }

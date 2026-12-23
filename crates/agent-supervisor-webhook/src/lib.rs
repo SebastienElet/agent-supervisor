@@ -4,7 +4,6 @@ mod payload;
 mod sign;
 mod transport;
 
-use agent_supervisor_store::store::DecisionId;
 use serde::{Deserialize, Serialize};
 
 pub use config::{
@@ -33,7 +32,7 @@ pub struct WebhookDelivery {
     pub status_code: u16,
     pub delivery_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub decisions: Vec<DecisionId>,
+    pub decisions: Vec<String>,
 }
 
 impl WebhookDelivery {
@@ -136,10 +135,7 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
             | WebhookError::Io { .. }
             | WebhookError::Timeout { .. }
             | WebhookError::MalformedHttpResponse { .. }
-            | WebhookError::HttpStatus { .. }
-            | WebhookError::ClockRegression { .. }
-            | WebhookError::Store(_)
-            | WebhookError::Claim(_) => err,
+            | WebhookError::HttpStatus { .. } => err,
         }
     }
 }

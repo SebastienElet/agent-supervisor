@@ -223,6 +223,9 @@ mod lifecycle;
 #[path = "store/paths.rs"]
 mod paths;
 
+#[path = "store/state_dir_persistence.rs"]
+mod state_dir_persistence;
+
 #[test]
 fn handled_record_readers_accept_extra_fields_and_validate_identity() -> Result<(), Box<dyn Error>>
 {

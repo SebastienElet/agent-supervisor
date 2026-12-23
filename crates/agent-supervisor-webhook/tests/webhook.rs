@@ -1,11 +1,10 @@
 use std::{error::Error, time::Duration};
 
-use agent_supervisor_domain::{Agent, NonEmptyText, Timestamp};
-use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
+use agent_supervisor_domain::{Agent, Timestamp};
 use agent_supervisor_webhook::{
-    CurlWebhookTransport, WebhookBatchInput, WebhookConfig, WebhookError, WebhookHttpResponse,
-    WebhookPayload, WebhookRequest, WebhookSecret, WebhookTransport, WebhookUrl,
-    WebhookWakeupDispatcher, parse_http_status_code,
+    CurlWebhookTransport, WebhookBatchInput, WebhookConfig, WebhookDecisionMeta, WebhookError,
+    WebhookHttpResponse, WebhookPayload, WebhookRequest, WebhookSecret, WebhookTransport,
+    WebhookUrl, WebhookWakeupDispatcher, derive_delivery_id, parse_http_status_code,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -33,20 +32,21 @@ impl WebhookTransport for LeakingTransport {
     }
 }
 
-fn sample_decision(at: &Timestamp) -> Result<DecisionRecord, Box<dyn Error>> {
-    Ok(DecisionRecord::new_pending(
-        DecisionId::parse("pr_comment-0123456789abcdef0123456789abcdef")?,
-        DecisionKind::parse("pr_comment")?,
-        vec!["github:acme/service#42:comment=c-1".parse()?],
-        NonEmptyText::parse("Confidential summary must stay out of webhook payload")?,
-        at.clone(),
-    )?)
+fn sample_decision(at: &Timestamp) -> WebhookDecisionMeta {
+    WebhookDecisionMeta {
+        id: "pr_comment-0123456789abcdef0123456789abcdef".to_owned(),
+        kind: "pr_comment".to_owned(),
+        created_at: at.clone(),
+        event_count: 1,
+        attempt: 1,
+        last_claim_number: None,
+    }
 }
 
 #[test]
 fn payload_excludes_sensitive_content_and_dispatcher_redacts_errors() -> TestResult {
     let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
-    let decision = sample_decision(&at)?;
+    let decision = sample_decision(&at);
     let batch = WebhookBatchInput {
         evaluated_at: &at,
         recommended_agent: Agent::Codex,
@@ -91,6 +91,59 @@ fn payload_excludes_sensitive_content_and_dispatcher_redacts_errors() -> TestRes
 }
 
 #[test]
+fn payload_validates_decision_metadata_and_derives_deterministic_delivery_id() -> TestResult {
+    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let empty = WebhookBatchInput {
+        evaluated_at: &at,
+        recommended_agent: Agent::Codex,
+        decisions: &[],
+    };
+    assert!(matches!(
+        WebhookPayload::from_batch(&empty),
+        Err(WebhookError::InvalidConfig {
+            field: "decisions",
+            ..
+        })
+    ));
+
+    let mut bad_id = sample_decision(&at);
+    bad_id.id = " padded ".to_owned();
+    assert!(matches!(
+        WebhookPayload::from_decisions(&at, Agent::Codex, vec![bad_id]),
+        Err(WebhookError::InvalidConfig {
+            field: "decision.id",
+            ..
+        })
+    ));
+
+    let mut bad_kind = sample_decision(&at);
+    bad_kind.kind = String::new();
+    assert!(matches!(
+        WebhookPayload::from_decisions(&at, Agent::Codex, vec![bad_kind]),
+        Err(WebhookError::InvalidConfig {
+            field: "decision.kind",
+            ..
+        })
+    ));
+
+    let mut bad_attempt = sample_decision(&at);
+    bad_attempt.attempt = 0;
+    assert!(matches!(
+        WebhookPayload::from_decisions(&at, Agent::Codex, vec![bad_attempt]),
+        Err(WebhookError::InvalidConfig {
+            field: "attempt",
+            ..
+        })
+    ));
+
+    assert_eq!(
+        derive_delivery_id(&at, &["b", "a", "a"]),
+        derive_delivery_id(&at, &["a", "b"])
+    );
+    Ok(())
+}
+
+#[test]
 fn url_and_http_status_validation_fail_closed() -> TestResult {
     assert!(matches!(
         WebhookUrl::parse("http://hooks.example.com/hook"),
@@ -111,7 +164,7 @@ fn url_and_http_status_validation_fail_closed() -> TestResult {
 #[test]
 fn named_destination_env_vars_fail_closed_and_delivery_tracks_route_metadata() -> TestResult {
     let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
-    let decision = sample_decision(&at)?;
+    let decision = sample_decision(&at);
     let batch = WebhookBatchInput {
         evaluated_at: &at,
         recommended_agent: Agent::Codex,
@@ -158,7 +211,7 @@ fn named_destination_env_vars_fail_closed_and_delivery_tracks_route_metadata() -
         .with_route("work", "work_bot");
     assert_eq!(delivery.destination.as_deref(), Some("work_bot"));
     assert_eq!(delivery.context.as_deref(), Some("work"));
-    assert_eq!(delivery.decisions, vec![decision.id().clone()]);
+    assert_eq!(delivery.decisions, vec![decision.id]);
 
     let legacy: agent_supervisor_webhook::WebhookDelivery =
         serde_json::from_str(r#"{"status_code":202,"delivery_id":"demo"}"#)?;

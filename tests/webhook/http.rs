@@ -229,7 +229,7 @@ fn local_server_receives_authenticated_post_and_transitions_pending_to_sent_on_2
     );
     let decision = persisted.decisions().first().ok_or("expected decision")?;
     assert_eq!(decision.status(), DecisionStatus::Sent);
-    assert_eq!(decision.id(), &meta.id);
+    assert_eq!(decision.id().as_str(), meta.id.as_str());
     let observations: serde_json::Value = serde_json::from_slice(&fs::read(
         store.paths().state_dir().join("observations.json"),
     )?)?;

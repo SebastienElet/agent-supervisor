@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, io};
+use std::{collections::BTreeMap, io};
 
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,9 @@ use agent_supervisor_domain::{
 use agent_supervisor_process::{herdr::AgentSnapshot, route::Agent};
 use agent_supervisor_store::{
     cleanup::CleanupRecord,
-    store::{DecisionId, MachineState, RunLock, StatePaths, StateStore},
+    store::{
+        DecisionId, MachineState, RunLock, StatePaths, StateStore, StoreError, load_observations,
+    },
 };
 use agent_supervisor_webhook::WebhookDelivery;
 
@@ -101,10 +103,12 @@ impl Observations {
     /// # Errors
     /// Returns an I/O or JSON error when the file exists but cannot be read or parsed.
     pub fn load(paths: &StatePaths) -> Result<Self, io::Error> {
-        match fs::read(paths.state_dir().join("observations.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error),
+        match load_observations(paths) {
+            Ok(Some(observations)) => Ok(observations),
+            Ok(None) => Ok(Self::default()),
+            Err(StoreError::Io { source, .. }) => Err(source),
+            Err(StoreError::InvalidJson { source, .. }) => Err(io::Error::other(source)),
+            Err(error) => Err(io::Error::other(error)),
         }
     }
 }

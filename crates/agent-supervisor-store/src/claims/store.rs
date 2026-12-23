@@ -3,19 +3,14 @@ pub use authorization::AuthorizedClaim;
 mod persistence;
 pub use persistence::read_handled_record;
 use persistence::{
-    acquire_ops_lock, check_lease_ownership, create_dir_all_checked, io_err,
-    remove_file_if_present, rename_and_sync_dir, serialize_pretty_json, sync_dir,
-    write_handled_record_exclusive, write_synced_temp_file,
+    acquire_ops_lock, check_lease_ownership, io_err, serialize_pretty_json,
+    write_handled_record_exclusive,
 };
 
-use std::{
-    fs::{self},
-    io,
-    sync::atomic::AtomicU64,
-    time::Duration,
-};
+use std::{fs, io, time::Duration};
 
 use crate::{
+    atomic_fs::{self, ExclusivePublish},
     state::NonEmptyText,
     store::{DecisionId, DecisionRecord, DecisionStatus, HandledRecord, StatePaths, StateStore},
 };
@@ -29,10 +24,7 @@ use super::{
 const CLAIM_TEMP_PREFIX: &str = ".claim.tmp.";
 const HANDLED_TEMP_PREFIX: &str = ".handled.tmp.";
 const CLAIMS_OPS_LOCK_NAME: &str = ".claims.lock";
-const MAX_TEMP_FILE_ATTEMPTS: usize = 64;
 const MAX_ACQUIRE_RACE_RETRIES: usize = 2;
-
-static CLAIM_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimAcquisition {
@@ -109,7 +101,7 @@ impl ClaimStore {
             return Ok(ClaimAcquisition::AlreadyHandled(handled));
         }
 
-        create_dir_all_checked(self.paths.claims_dir())?;
+        atomic_fs::create_dir_all(self.paths.claims_dir())?;
         let claim_path = self.paths.claim_path(decision_id);
 
         for _ in 0..MAX_ACQUIRE_RACE_RETRIES {
@@ -124,19 +116,14 @@ impl ClaimStore {
             })?;
 
             let payload = serialize_pretty_json(&lease, &claim_path)?;
-            let temp_path =
-                write_synced_temp_file(self.paths.claims_dir(), CLAIM_TEMP_PREFIX, &payload)?;
-            let link_result = fs::hard_link(&temp_path, &claim_path);
-            let cleanup_result = remove_file_if_present(&temp_path);
-
-            match link_result {
-                Ok(()) => {
-                    cleanup_result?;
-                    sync_dir(self.paths.claims_dir())?;
-                    return Ok(ClaimAcquisition::Acquired(lease));
-                }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    cleanup_result?;
+            match atomic_fs::publish_exclusive(
+                self.paths.claims_dir(),
+                CLAIM_TEMP_PREFIX,
+                &claim_path,
+                &payload,
+            )? {
+                ExclusivePublish::Published => return Ok(ClaimAcquisition::Acquired(lease)),
+                ExclusivePublish::AlreadyExists => {
                     if let Some(existing) = self.read_lease(decision_id)? {
                         let is_expired = existing.is_expired_at(&now);
                         return Ok(ClaimAcquisition::AlreadyClaimed {
@@ -147,10 +134,6 @@ impl ClaimStore {
                     if let Some(handled) = read_handled_record(&self.paths, decision_id)? {
                         return Ok(ClaimAcquisition::AlreadyHandled(handled));
                     }
-                }
-                Err(source) => {
-                    let _ = cleanup_result;
-                    return Err(io_err("link exclusive claim file", &claim_path, source));
                 }
             }
         }
@@ -372,9 +355,12 @@ impl ClaimStore {
         let claim_path = self.paths.claim_path(token.decision_id());
         let payload = serialize_pretty_json(&renewed, &claim_path)?;
 
-        let temp_path =
-            write_synced_temp_file(self.paths.claims_dir(), CLAIM_TEMP_PREFIX, &payload)?;
-        rename_and_sync_dir(&temp_path, &claim_path)?;
+        atomic_fs::write_atomic(
+            self.paths.claims_dir(),
+            CLAIM_TEMP_PREFIX,
+            &claim_path,
+            &payload,
+        )?;
         Ok(renewed)
     }
 
@@ -401,8 +387,8 @@ impl ClaimStore {
         write_handled_record_exclusive(&self.paths, &record)?;
 
         let claim_path = self.paths.claim_path(lease.decision_id());
-        remove_file_if_present(&claim_path)?;
-        sync_dir(self.paths.claims_dir())?;
+        atomic_fs::remove_file_if_present(&claim_path)?;
+        atomic_fs::sync_dir(self.paths.claims_dir())?;
         Ok(record)
     }
 
@@ -421,8 +407,8 @@ impl ClaimStore {
         check_lease_ownership(&lease, token)?;
 
         let claim_path = self.paths.claim_path(decision_id);
-        remove_file_if_present(&claim_path)?;
-        sync_dir(self.paths.claims_dir())?;
+        atomic_fs::remove_file_if_present(&claim_path)?;
+        atomic_fs::sync_dir(self.paths.claims_dir())?;
         Ok(())
     }
 
@@ -439,8 +425,8 @@ impl ClaimStore {
             });
         }
         let claim_path = self.paths.claim_path(decision_id);
-        remove_file_if_present(&claim_path)?;
-        sync_dir(self.paths.claims_dir())?;
+        atomic_fs::remove_file_if_present(&claim_path)?;
+        atomic_fs::sync_dir(self.paths.claims_dir())?;
         Ok(true)
     }
 
@@ -455,7 +441,7 @@ impl ClaimStore {
         let claim_path = self.paths.claim_path(decision_id);
         match fs::remove_file(&claim_path) {
             Ok(()) => {
-                sync_dir(self.paths.claims_dir())?;
+                atomic_fs::sync_dir(self.paths.claims_dir())?;
                 Ok(true)
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
