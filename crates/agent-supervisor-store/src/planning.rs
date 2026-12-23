@@ -23,6 +23,11 @@ pub struct Reservation {
 #[serde(default, deny_unknown_fields)]
 pub struct PlanState {
     pub incidents: crate::incidents::IncidentState,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::session_events::SessionEventState::is_empty"
+    )]
+    pub session_events: crate::session_events::SessionEventState,
     pub pr_fixes: BTreeMap<String, Progress>,
     pub executions: BTreeMap<String, Execution>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -42,6 +47,28 @@ pub struct PlanState {
 }
 
 impl PlanState {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            incidents: crate::incidents::IncidentState::empty(),
+            session_events: crate::session_events::SessionEventState::empty(),
+            pr_fixes: BTreeMap::new(),
+            executions: BTreeMap::new(),
+            profiled_work: BTreeSet::new(),
+            ci_attempts: BTreeMap::new(),
+            ci_failures: BTreeSet::new(),
+            step_visits: BTreeMap::new(),
+            step_results: BTreeMap::new(),
+            reservations: BTreeMap::new(),
+            cooldowns: BTreeMap::new(),
+            retry_after: BTreeMap::new(),
+            paused_repositories: BTreeSet::new(),
+            handled_events: BTreeSet::new(),
+            ignored_work: BTreeSet::new(),
+            wakeups: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn planning(&self) -> planning::PlanState<'_> {
         planning::PlanState {

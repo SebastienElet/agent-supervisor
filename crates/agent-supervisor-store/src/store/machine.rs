@@ -82,23 +82,7 @@ impl MachineState {
     #[must_use]
     pub const fn empty(mode: RunMode, updated_at: Timestamp) -> Self {
         Self {
-            planning: crate::planning::PlanState {
-                incidents: crate::incidents::IncidentState::empty(),
-                pr_fixes: std::collections::BTreeMap::new(),
-                executions: BTreeMap::new(),
-                profiled_work: BTreeSet::new(),
-                ci_attempts: BTreeMap::new(),
-                ci_failures: BTreeSet::new(),
-                step_visits: BTreeMap::new(),
-                step_results: BTreeMap::new(),
-                reservations: BTreeMap::new(),
-                cooldowns: BTreeMap::new(),
-                retry_after: BTreeMap::new(),
-                paused_repositories: BTreeSet::new(),
-                handled_events: BTreeSet::new(),
-                ignored_work: BTreeSet::new(),
-                wakeups: Vec::new(),
-            },
+            planning: crate::planning::PlanState::empty(),
             cleanups: Vec::new(),
             schema_version: STATE_SCHEMA_VERSION,
             mode,
@@ -477,6 +461,7 @@ fn validate_planning(
             reason: "planning wake-up cannot exceed machine state timestamp",
         });
     }
+    planning.session_events.validate(updated_at)?;
     Ok(())
 }
 

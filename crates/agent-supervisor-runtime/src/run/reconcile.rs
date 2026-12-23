@@ -9,12 +9,14 @@ use agent_supervisor_store::store::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::plan::PlanPolicy;
+use agent_supervisor_store::session_events::SessionEventConfig;
 
 pub(super) fn prepare_pass(
     state: &mut MachineState,
     inputs: &PassInputs,
     paths: &StatePaths,
     policy: &PlanPolicy,
+    session_events_config: SessionEventConfig,
 ) -> Result<PreparedPass, RunError> {
     let mut blocked_state = blocked::load_blocked_state(paths)?
         .unwrap_or_else(|| BlockedTrackerState::empty(inputs.mode, inputs.now.clone()));
@@ -50,6 +52,13 @@ pub(super) fn prepare_pass(
 
     let applied_controls =
         crate::control::apply(state, paths, &inputs.now).map_err(RunError::Store)?;
+    let prepared_session_events = super::session_events::ingest_and_reconcile(
+        state,
+        &inputs.herdr_snapshot,
+        paths,
+        &inputs.now,
+        session_events_config,
+    )?;
     obsoleted_decisions.extend(planning::discard_ineligible_pending(
         state,
         &inputs.herdr_snapshot,
@@ -76,6 +85,8 @@ pub(super) fn prepare_pass(
         created_decisions,
         event_reasons,
         applied_controls,
+        consumed_session_events: prepared_session_events.consumed,
+        session_events_report: prepared_session_events.report,
         planned,
     })
 }

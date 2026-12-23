@@ -144,6 +144,7 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         event_reasons: BTreeMap::new(),
         wakeup_deferral: None,
         budget_deferral: None,
+        session_events: None,
     }
 }
 
@@ -180,6 +181,13 @@ pub(super) fn initialize_baseline_pass(
         lock.paths(),
         &mut BTreeMap::new(),
     )?);
+    let prepared_session_events = super::session_events::ingest_and_reconcile(
+        &mut baseline,
+        &inputs.herdr_snapshot,
+        lock.paths(),
+        &inputs.now,
+        options.session_events,
+    )?;
     planning::refresh_ignored(&mut baseline, &inputs.herdr_snapshot, lock.paths())?;
     let planned = planning::evaluate(
         &baseline,
@@ -192,6 +200,11 @@ pub(super) fn initialize_baseline_pass(
     crate::incidents::collect(&mut baseline, &inputs.herdr_snapshot, &inputs.now, &planned)
         .map_err(|message| RunError::SourceConfig { message })?;
     lock.save_state(&baseline).map_err(RunError::Store)?;
+    super::session_events::acknowledge_after_commit(
+        lock.paths(),
+        &prepared_session_events.consumed,
+        options.session_events,
+    )?;
     publish_incidents(lock, &mut baseline, options)?;
     blocked::save_blocked_state(lock.paths(), &blocked_baseline)?;
     Ok(RunReport {
@@ -225,6 +238,7 @@ pub(super) fn initialize_baseline_pass(
         event_reasons: BTreeMap::new(),
         wakeup_deferral: None,
         budget_deferral: None,
+        session_events: prepared_session_events.report,
     })
 }
 
@@ -252,8 +266,16 @@ pub(super) fn evaluate_diff_pass(
         created_decisions,
         event_reasons,
         applied_controls,
+        consumed_session_events,
+        session_events_report,
         mut planned,
-    } = prepare_pass(&mut state, &inputs, lock.paths(), options.planning)?;
+    } = prepare_pass(
+        &mut state,
+        &inputs,
+        lock.paths(),
+        options.planning,
+        options.session_events,
+    )?;
     if let Some(cleanup) = options.cleanup {
         crate::cleanup::track(&mut state, cleanup);
     }
@@ -275,6 +297,11 @@ pub(super) fn evaluate_diff_pass(
 
     lock.save_state(&state).map_err(RunError::Store)?;
     crate::control::acknowledge(applied_controls).map_err(RunError::Store)?;
+    super::session_events::acknowledge_after_commit(
+        lock.paths(),
+        &consumed_session_events,
+        options.session_events,
+    )?;
     blocked::save_blocked_state(lock.paths(), &blocked_state)?;
     if let Some(cleanup) = options.cleanup {
         crate::cleanup::run(lock, &mut state, cleanup)?;
@@ -324,6 +351,7 @@ pub(super) fn evaluate_diff_pass(
         event_reasons,
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
+        session_events: session_events_report,
     })
 }
 

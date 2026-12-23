@@ -1,0 +1,92 @@
+use std::fmt::Write as _;
+
+use agent_supervisor_runtime::run::{RunReport, RunStatus};
+
+pub(super) fn format_human_summary(report: &RunReport) -> String {
+    if report.status == RunStatus::LockedBusy {
+        return format!(
+            "run [{}] locked_busy: another pass is already active",
+            report.mode
+        );
+    }
+    let route_agent = report
+        .route
+        .as_ref()
+        .map_or("none", |decision| decision.agent.as_str());
+    let label = if report.preview {
+        "tick --dry-run"
+    } else {
+        "run"
+    };
+    let herdr_agents = report.herdr.map_or(0, |counters| counters.agents);
+    let (supervisor_agents, manual_agents) = report.plan.as_ref().map_or((0, 0), |plan| {
+        (plan.capacity.active.used, plan.capacity.manual)
+    });
+    let mut summary = format!(
+        "{label} [{} {}]: events_detected={} decisions_needed={} (created={}, obsoleted={}, deferred={}) wakeups={} route={} herdr_agents={herdr_agents} supervisor_agents={supervisor_agents} manual_agents={manual_agents}",
+        report.mode,
+        report.status,
+        report.counters.events_detected,
+        report.counters.decisions_needed,
+        report.counters.decisions_created,
+        report.counters.decisions_obsoleted,
+        report.counters.decisions_deferred,
+        report.counters.wakeups,
+        route_agent,
+    );
+    if let Some(session_events) = &report.session_events {
+        let _ = write!(
+            summary,
+            " session_events(ingested={}, duplicate={}, late={}, stale_attempt={}, malformed={})",
+            session_events.ingested,
+            session_events.duplicate,
+            session_events.late,
+            session_events.stale_attempt,
+            session_events.malformed,
+        );
+    }
+    if let Some(plan) = &report.plan {
+        for item in &plan.items {
+            if item.profile.is_some() || !item.skipped_profiles.is_empty() {
+                let selected = item
+                    .profile
+                    .as_ref()
+                    .map_or_else(|| "no agent available".to_owned(), ToString::to_string);
+                let _ = write!(
+                    summary,
+                    "\n{}: {} · {}",
+                    item.candidate.work_id,
+                    selected,
+                    item.reason.as_str()
+                );
+                if !item.skipped_profiles.is_empty() {
+                    let skipped = item
+                        .skipped_profiles
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = write!(summary, " · skipped {skipped}");
+                }
+            }
+        }
+    }
+    for delivery in &report.webhook_deliveries {
+        let _ = write!(
+            summary,
+            "\nwebhook: destination={}",
+            delivery.destination_label()
+        );
+        if let Some(context) = &delivery.context {
+            let _ = write!(summary, " context={context}");
+        }
+        let _ = write!(
+            summary,
+            " status={} delivery_id={} decisions={}",
+            delivery.status_code,
+            delivery.delivery_id,
+            delivery.decisions.len()
+        );
+    }
+    summary
+}

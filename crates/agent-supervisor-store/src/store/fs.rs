@@ -147,6 +147,12 @@ impl StatePaths {
     pub fn handled_path(&self, id: &DecisionId) -> PathBuf {
         self.handled_dir.join(id.as_str())
     }
+
+    #[must_use]
+    pub fn session_events_dir(&self) -> PathBuf {
+        self.state_dir
+            .join(crate::session_events::SESSION_EVENTS_DIR_NAME)
+    }
 }
 
 #[derive(Debug, Clone)]
