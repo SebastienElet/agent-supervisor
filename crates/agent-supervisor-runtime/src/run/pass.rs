@@ -1,8 +1,8 @@
 use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, PreparedPass, RunCounters, RunError,
     RunPassOptions, RunReport, RunStatus, WakeupDispatcher, blocked, classify_pending_decisions,
-    collect_inputs, dispatch, dispatch_deliveries, pending_decision_ids, personal, planning,
-    prepare_pass, queue_new_decisions,
+    collect_inputs, dispatch_deliveries, pending_decision_ids, personal, planning, prepare_pass,
+    queue_new_decisions,
 };
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_process::route::CodexbarRunner;
@@ -380,8 +380,8 @@ pub(super) fn publish_incidents(
             state,
             config,
             options.planning,
-            &crate::incidents::GithubIssues {
-                commands: &dispatch::SystemDispatchCommand {
+            &agent_supervisor_forge::incidents::GithubIssues {
+                commands: &agent_supervisor_process::command::SystemJsonCommandRunner {
                     timeout: std::time::Duration::from_secs(20),
                 },
             },

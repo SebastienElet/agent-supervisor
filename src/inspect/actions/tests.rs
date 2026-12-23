@@ -4,6 +4,7 @@ use agent_supervisor_planning::{
     Candidate, CandidateKind, Priority, Readiness, RepositoryRule, StepTrigger,
 };
 use agent_supervisor_runtime::{
+    observations::Observations,
     plan::{PlanPolicy, PlanSnapshot, plan},
     run::RunError,
 };
@@ -232,7 +233,7 @@ fn observe_execution_guards_block_every_mutation_even_with_a_stale_writable_fram
             .ok_or("mutation admitted")?;
         assert!(error.contains("DISABLED: observe"), "{error}");
     }
-    assert!(super::super::priority::write(&h.args, &h.target, Priority::P0, &commands).is_err());
+    assert!(write_priority(&h.args, &h.target, Priority::P0, &commands).is_err());
     assert_eq!(before, fs::read(h.store.paths().state_file())?);
     assert!(!h.root.join("paused").exists());
     assert!(!h.root.join("ignored").exists());
@@ -307,7 +308,7 @@ fn priority_writes_to_forge_and_preserves_nonpriority_labels_without_pausing()
         responses: RefCell::new(label_responses().into()),
         ..Default::default()
     };
-    super::super::priority::write(&h.args, &h.target, Priority::P0, &commands)?;
+    write_priority(&h.args, &h.target, Priority::P0, &commands)?;
     let calls = commands.calls.borrow();
     let (_, args) = calls.last().ok_or("write")?;
     assert!(args.contains(&"PATCH".to_owned()));
@@ -332,9 +333,7 @@ fn incomplete_priority_metadata_and_unconfirmed_writes_fail_visibly() -> Result<
             responses: RefCell::new(vec![response].into()),
             ..Default::default()
         };
-        assert!(
-            super::super::priority::write(&h.args, &h.target, Priority::P0, &commands).is_err()
-        );
+        assert!(write_priority(&h.args, &h.target, Priority::P0, &commands).is_err());
         assert_eq!(commands.calls.borrow().len(), 1);
     }
     let mut responses = label_responses();
@@ -344,7 +343,7 @@ fn incomplete_priority_metadata_and_unconfirmed_writes_fail_visibly() -> Result<
         responses: RefCell::new(responses.into()),
         ..Default::default()
     };
-    let error = super::super::priority::write(&h.args, &h.target, Priority::P0, &commands)
+    let error = write_priority(&h.args, &h.target, Priority::P0, &commands)
         .err()
         .ok_or("accepted")?;
     assert!(error.contains("unconfirmed"));

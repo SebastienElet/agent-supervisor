@@ -1,5 +1,4 @@
 mod git;
-mod runner;
 
 use std::{
     fmt,
@@ -7,14 +6,14 @@ use std::{
     time::Duration,
 };
 
+use agent_supervisor_process::self_update::summarize_output;
 use serde::{Deserialize, Serialize};
 
+pub use agent_supervisor_process::self_update::{SelfUpdateRunner, SystemSelfUpdateRunner};
 use git::{
     InspectionScope, check_ancestor, create_binary_backup, current_branch, inspect_commit,
     release_binary_path, remove_backup, resolve_git_root, rollback_after_failure, run_checked_git,
 };
-use runner::summarize_output;
-pub use runner::{SelfUpdateRunner, SystemSelfUpdateRunner};
 
 pub const DEFAULT_BUILD_TIMEOUT_SECS: u64 = 600;
 

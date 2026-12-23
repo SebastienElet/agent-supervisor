@@ -1,6 +1,6 @@
 mod forge_support;
 use agent_supervisor_config::Permission;
-use agent_supervisor_forge::{Outcome, Progress, advance};
+use agent_supervisor_runtime::pr_fix::{Outcome, Progress, advance};
 use forge_support::{AgentStub, ForgeStub, Harness, NEXT, SHA, TestResult, target};
 
 #[test]
@@ -109,7 +109,7 @@ fn wrong_account_ids_display_names_and_personal_context_never_approve_or_merge()
             forge.current.borrow_mut().bot = "work-bot".into();
         }
         if scenario == "wrong_forge" {
-            target.forge = agent_supervisor_config::Forge::Bitbucket;
+            target.forge = agent_supervisor_config::WorkflowForge::Bitbucket;
             target.bot = "{11111111-1111-1111-1111-111111111111}".into();
         }
         if scenario == "wrong_authenticated_id" {

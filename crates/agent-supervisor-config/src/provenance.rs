@@ -4,8 +4,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    BudgetConfig, ConfigError, Forge, Permission, ResolvedWorkflowConfig, SelfUpdateConfig,
-    WorkflowConfig, model::Settings,
+    BudgetConfig, ConfigError, Permission, ResolvedWorkflowConfig, SelfUpdateConfig,
+    WorkflowConfig, WorkflowForge, model::Settings,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -28,7 +28,7 @@ impl WorkflowConfig {
     pub fn resolve_with_origins(
         &self,
         context: &str,
-        forge: Forge,
+        forge: WorkflowForge,
         repository: &str,
         bot: Option<&str>,
     ) -> Result<WorkflowResolution, ConfigError> {

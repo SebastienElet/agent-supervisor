@@ -1,8 +1,10 @@
 use agent_supervisor_planning::Priority;
-use agent_supervisor_runtime::run::dispatch::DispatchCommand;
+use agent_supervisor_process::command::JsonCommandRunner;
 use serde_json::Value;
 
-fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str, String> {
+use crate::Result;
+
+fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str> {
     value
         .pointer(path)
         .and_then(Value::as_str)
@@ -10,7 +12,7 @@ fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("Missing priority metadata: {path}"))
 }
 
-fn option(field: &Value, priority: Priority) -> Result<String, String> {
+fn option(field: &Value, priority: Priority) -> Result<String> {
     let options = field
         .get("options")
         .and_then(Value::as_array)
@@ -34,8 +36,8 @@ fn option(field: &Value, priority: Priority) -> Result<String, String> {
 pub(super) fn write(
     item: &Value,
     priority: Priority,
-    commands: &dyn DispatchCommand,
-) -> Result<bool, String> {
+    commands: &dyn JsonCommandRunner,
+) -> Result<bool> {
     let projects = item
         .pointer("/projectItems/nodes")
         .and_then(Value::as_array)
@@ -57,7 +59,13 @@ pub(super) fn write(
         let project_id = text(project, "/project/id")?;
         let item_id = text(project, "/id")?;
         let field_id = text(field, "/id")?;
-        mutations.push(format!("mutation {{updateProjectV2ItemFieldValue(input:{{projectId:{},itemId:{},fieldId:{},value:{{singleSelectOptionId:{}}}}}){{projectV2Item{{id}}}}}}", json(project_id), json(item_id), json(field_id), json(&option)));
+        mutations.push(format!(
+            "mutation {{updateProjectV2ItemFieldValue(input:{{projectId:{},itemId:{},fieldId:{},value:{{singleSelectOptionId:{}}}}}){{projectV2Item{{id}}}}}}",
+            json(project_id),
+            json(item_id),
+            json(field_id),
+            json(&option)
+        ));
     }
     for value in fields
         .iter()
@@ -65,7 +73,12 @@ pub(super) fn write(
     {
         let field = value.get("field").ok_or("Missing native Priority field")?;
         let option = option(field, priority)?;
-        mutations.push(format!("mutation {{updateIssueFieldValue(input:{{issueId:{},issueField:{{fieldId:{},singleSelectOptionId:{}}}}}){{issue{{id}}}}}}", json(text(item, "/id")?), json(text(field, "/id")?), json(&option)));
+        mutations.push(format!(
+            "mutation {{updateIssueFieldValue(input:{{issueId:{},issueField:{{fieldId:{},singleSelectOptionId:{}}}}}){{issue{{id}}}}}}",
+            json(text(item, "/id")?),
+            json(text(field, "/id")?),
+            json(&option)
+        ));
     }
     if mutations.len() > 1 {
         return Err(

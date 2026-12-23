@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use agent_supervisor_config::{Forge as ConfigForge, SourceScope, WebhookDestinationConfig};
+use agent_supervisor_config::{SourceScope, WebhookDestinationConfig, WorkflowForge};
 use agent_supervisor_domain::{
     ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
     CiStatus, CommitSha, ConsumptionUnit, ExternalId, Forge, NonEmptyText, PullRequest,
@@ -246,7 +246,7 @@ fn two_context_routing() -> WebhookRoutingConfig {
     contexts.insert(
         "personal".to_owned(),
         BTreeMap::from([(
-            ConfigForge::Github,
+            WorkflowForge::Github,
             SourceScope {
                 repos: vec!["me/personal-app".to_owned()],
                 bots: Vec::new(),
@@ -257,7 +257,7 @@ fn two_context_routing() -> WebhookRoutingConfig {
     contexts.insert(
         "work".to_owned(),
         BTreeMap::from([(
-            ConfigForge::Github,
+            WorkflowForge::Github,
             SourceScope {
                 repos: vec!["acme/work-api".to_owned()],
                 bots: vec!["work-bot".to_owned()],
@@ -488,7 +488,7 @@ fn ambiguous_repository_across_two_destinations_fails_closed_before_sending() ->
     routing
         .contexts
         .get_mut("personal")
-        .and_then(|forges| forges.get_mut(&ConfigForge::Github))
+        .and_then(|forges| forges.get_mut(&WorkflowForge::Github))
         .ok_or("personal scope")?
         .repos
         .push("acme/work-api".to_owned());

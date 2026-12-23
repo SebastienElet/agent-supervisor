@@ -23,9 +23,7 @@ pub(super) fn sources(args: &TopArgs) -> Result<RunSources, String> {
 }
 
 pub(super) fn writable(policy: &PlanPolicy, repository: Option<&RepositoryId>) -> bool {
-    repository
-        .and_then(|repo| policy.repositories.get(repo))
-        .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)
+    agent_supervisor_runtime::inspection::is_writable(policy, repository)
 }
 
 #[derive(Default, Clone)]

@@ -1,11 +1,30 @@
-use super::{
-    action_context::{self, Target},
-    tui::TopArgs,
-};
-use agent_supervisor_planning::{Candidate, CandidateKind, Priority};
-use agent_supervisor_runtime::run::{dispatch::DispatchCommand, sources::RunSources};
+mod native;
 
-pub(super) fn github_target(candidate: &Candidate) -> Result<(String, u64), String> {
+use agent_supervisor_planning::{Candidate, CandidateKind, Priority};
+use agent_supervisor_process::command::JsonCommandRunner;
+
+use crate::Result;
+
+pub trait PriorityPort {
+    /// # Errors
+    /// Returns an error if GitHub priority metadata is incomplete or the write is unconfirmed.
+    fn set_github_priority(&self, repo: &str, number: u64, priority: Priority) -> Result<String>;
+
+    /// # Errors
+    /// Returns an error if Linear priority update fails or read-back does not confirm the change.
+    fn set_linear_priority(
+        &self,
+        issue_id: &str,
+        workspace: Option<&str>,
+        priority: Priority,
+    ) -> Result<String>;
+}
+
+/// Validates and extracts a GitHub `(owner/repo, number)` target from a planned candidate.
+///
+/// # Errors
+/// Returns an error for Linear candidates, mismatched repositories, or invalid issue numbers.
+pub fn github_target(candidate: &Candidate) -> Result<(String, u64)> {
     if candidate.kind == CandidateKind::LinearIssue {
         return Err(
             "Priority requires a GitHub item; edit native Linear priority in the tracker"
@@ -34,55 +53,47 @@ pub(super) fn github_target(candidate: &Candidate) -> Result<(String, u64), Stri
     Ok((repo.to_owned(), number))
 }
 
-pub(super) fn write(
-    args: &TopArgs,
-    target: &Target,
-    priority: Priority,
-    commands: &dyn DispatchCommand,
-) -> Result<String, String> {
-    let sources = action_context::sources(args)?;
-    if args.state.dry_run
-        || !action_context::writable(&sources.planning, target.repository.as_ref())
-    {
-        return Err(
-            "DISABLED: observe, unresolved repository or dry-run priority write".to_owned(),
-        );
+pub struct CliPriorityAdapter<'a> {
+    pub commands: &'a dyn JsonCommandRunner,
+}
+
+impl PriorityPort for CliPriorityAdapter<'_> {
+    fn set_github_priority(&self, repo: &str, number: u64, priority: Priority) -> Result<String> {
+        write_github(repo, number, priority, self.commands)
     }
-    if target.candidate()?.kind == CandidateKind::LinearIssue {
-        return write_linear(&sources, target, priority, commands);
+
+    fn set_linear_priority(
+        &self,
+        issue_id: &str,
+        workspace: Option<&str>,
+        priority: Priority,
+    ) -> Result<String> {
+        write_linear(issue_id, workspace, priority, self.commands)
     }
-    write_github(target, priority, commands)
 }
 
 fn write_linear(
-    sources: &RunSources,
-    target: &Target,
+    issue_id: &str,
+    workspace: Option<&str>,
     priority: Priority,
-    commands: &dyn DispatchCommand,
-) -> Result<String, String> {
-    let candidate = target.candidate()?;
-    let targets = sources
-        .planning
-        .linear_targets
-        .get(&candidate.work_id)
-        .ok_or("Arbitrate a unique Linear target first")?;
-    if targets.is_empty()
-        || targets
-            .iter()
-            .any(|repo| Some(repo) != target.repository.as_ref())
-    {
-        return Err("Arbitrate a unique Linear target first".to_owned());
-    }
+    commands: &dyn JsonCommandRunner,
+) -> Result<String> {
     let level = match priority {
         Priority::P0 => 1,
         Priority::P1 => 2,
         Priority::P2 => 3,
         Priority::P3 => 4,
     };
-    let variables = serde_json::json!({"id":candidate.work_id,"priority":level}).to_string();
-    let mut arguments = vec!["api".into(), "mutation($id:String!,$priority:Int!){issueUpdate(id:$id,input:{priority:$priority}){success issue{identifier priority}}}".into(), "--variables-json".into(), variables, "--no-input".into()];
-    if let Some(workspace) = &sources.linear_workspace {
-        arguments.extend(["--workspace".into(), workspace.clone()]);
+    let variables = serde_json::json!({"id": issue_id, "priority": level}).to_string();
+    let mut arguments = vec![
+        "api".into(),
+        "mutation($id:String!,$priority:Int!){issueUpdate(id:$id,input:{priority:$priority}){success issue{identifier priority}}}".into(),
+        "--variables-json".into(),
+        variables,
+        "--no-input".into(),
+    ];
+    if let Some(workspace) = workspace {
+        arguments.extend(["--workspace".into(), workspace.to_owned()]);
     }
     let response = commands.run("linear", &arguments).map_err(|error| {
         format!("Linear priority write uncertain; refresh before retry: {error}")
@@ -95,7 +106,7 @@ fn write_linear(
         || response
             .pointer("/data/issueUpdate/issue/identifier")
             .and_then(serde_json::Value::as_str)
-            != Some(candidate.work_id.as_str())
+            != Some(issue_id)
         || response
             .pointer("/data/issueUpdate/issue/priority")
             .and_then(serde_json::Value::as_i64)
@@ -109,36 +120,42 @@ fn write_linear(
 }
 
 fn write_github(
-    target: &Target,
+    repo: &str,
+    number: u64,
     priority: Priority,
-    commands: &dyn DispatchCommand,
-) -> Result<String, String> {
-    let (repo, number) = github_target(target.candidate()?)?;
+    commands: &dyn JsonCommandRunner,
+) -> Result<String> {
     let (owner, name) = repo.split_once('/').ok_or("Invalid GitHub repository")?;
     let projects = r#"projectItems(first:100){nodes{id project{id} fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2SingleSelectField{id options{id name}}}}}} pageInfo{hasNextPage}}"#;
     let fields = "issueFieldValues(first:100){nodes{... on IssueFieldSingleSelectValue {name field{... on IssueFieldSingleSelect{id name options{id name}}}}} pageInfo{hasNextPage}}";
-    let query = ["query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){__typename ... on Issue {id ", projects, fields, "} ... on PullRequest {id ", projects, "}}}}"].concat();
-    let native = commands
-        .run(
-            "gh",
-            &[
-                "api".into(),
-                "graphql".into(),
-                "-f".into(),
-                format!("query={query}"),
-                "-f".into(),
-                format!("owner={owner}"),
-                "-f".into(),
-                format!("name={name}"),
-                "-F".into(),
-                format!("number={number}"),
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-    if native.get("errors").is_some() {
+    let query = [
+        "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){__typename ... on Issue {id ",
+        projects,
+        fields,
+        "} ... on PullRequest {id ",
+        projects,
+        "}}}}",
+    ]
+    .concat();
+    let native_response = commands.run(
+        "gh",
+        &[
+            "api".into(),
+            "graphql".into(),
+            "-f".into(),
+            format!("query={query}"),
+            "-f".into(),
+            format!("owner={owner}"),
+            "-f".into(),
+            format!("name={name}"),
+            "-F".into(),
+            format!("number={number}"),
+        ],
+    )?;
+    if native_response.get("errors").is_some() {
         return Err("Priority metadata unavailable; no write performed".to_owned());
     }
-    let item = native
+    let item = native_response
         .pointer("/data/repository/issueOrPullRequest")
         .ok_or("Missing priority metadata")?;
     if item.is_null() {
@@ -169,13 +186,13 @@ fn write_github(
             .and_then(serde_json::Value::as_array)
             .ok_or("Missing priority fields")?;
     }
-    if super::native_priority::write(&item, priority, commands)? {
+    if native::write(&item, priority, commands)? {
         verify_native(owner, name, number, &query, priority, commands)?;
         return Ok(format!(
             "Forge native priority set to {priority:?}; refresh with f to replan"
         ));
     }
-    write_labels(&repo, number, priority, commands)
+    write_labels(repo, number, priority, commands)
 }
 
 fn verify_native(
@@ -184,8 +201,8 @@ fn verify_native(
     number: u64,
     query: &str,
     priority: Priority,
-    commands: &dyn DispatchCommand,
-) -> Result<(), String> {
+    commands: &dyn JsonCommandRunner,
+) -> Result<()> {
     let verified = commands
         .run(
             "gh",
@@ -248,12 +265,10 @@ fn write_labels(
     repo: &str,
     number: u64,
     priority: Priority,
-    commands: &dyn DispatchCommand,
-) -> Result<String, String> {
+    commands: &dyn JsonCommandRunner,
+) -> Result<String> {
     let endpoint = format!("repos/{repo}/issues/{number}");
-    let current = commands
-        .run("gh", &["api".into(), endpoint.clone()])
-        .map_err(|error| error.to_string())?;
+    let current = commands.run("gh", &["api".into(), endpoint.clone()])?;
     let labels = current
         .get("labels")
         .and_then(serde_json::Value::as_array)
@@ -267,7 +282,7 @@ fn write_labels(
                 .map(str::to_owned)
                 .ok_or_else(|| "Invalid label".to_owned())
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>>>()?;
     names.retain(|label| {
         !matches!(
             label.to_ascii_uppercase().as_str(),

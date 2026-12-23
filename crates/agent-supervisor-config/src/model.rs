@@ -7,9 +7,32 @@ pub use agent_supervisor_domain::Permission;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Forge {
+pub enum WorkflowForge {
     Github,
     Bitbucket,
+}
+
+impl From<WorkflowForge> for agent_supervisor_domain::Forge {
+    fn from(value: WorkflowForge) -> Self {
+        match value {
+            WorkflowForge::Github => Self::Github,
+            WorkflowForge::Bitbucket => Self::Bitbucket,
+        }
+    }
+}
+
+impl TryFrom<agent_supervisor_domain::Forge> for WorkflowForge {
+    type Error = super::ConfigError;
+
+    fn try_from(value: agent_supervisor_domain::Forge) -> Result<Self, Self::Error> {
+        match value {
+            agent_supervisor_domain::Forge::Github => Ok(Self::Github),
+            agent_supervisor_domain::Forge::Bitbucket => Ok(Self::Bitbucket),
+            agent_supervisor_domain::Forge::Gitlab => {
+                super::fail("unsupported workflow forge \"gitlab\"")
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -169,7 +192,7 @@ pub struct Global {
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub context: String,
-    pub forge: Forge,
+    pub forge: WorkflowForge,
     pub repo: String,
     pub bot: Option<String>,
     #[serde(default)]

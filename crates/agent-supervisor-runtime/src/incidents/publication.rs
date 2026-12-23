@@ -2,30 +2,14 @@ use std::fmt::Write as _;
 
 use agent_supervisor_collect::github::GithubRepo;
 use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_forge::incidents::IssueForge;
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_store::incidents::{
     Action, Classification, Evidence, FixAssessment, Incident, IncidentState, Intent, Publication,
-    PublicationConfig, Receipt, version,
+    PublicationConfig, version,
 };
 
 use crate::plan::PlanPolicy;
-
-pub trait IssueForge {
-    /// # Errors
-    /// Refuses incomplete discovery; absence must be established before a retry.
-    fn find_marker(
-        &self,
-        target: &RepositoryId,
-        marker: &str,
-        issue: Option<u64>,
-    ) -> Result<Option<Receipt>, String>;
-    /// # Errors
-    /// Refuses incomplete or ambiguous fingerprint discovery.
-    fn find_open(&self, target: &RepositoryId, fingerprint: &str) -> Result<Option<u64>, String>;
-    /// # Errors
-    /// Returns uncertain or rejected writes without retrying them.
-    fn write(&self, intent: &Intent) -> Result<Receipt, String>;
-}
 
 fn permitted(incident: &Incident, config: &PublicationConfig, policy: &PlanPolicy) -> bool {
     incident.source.as_ref().is_some_and(|source| {

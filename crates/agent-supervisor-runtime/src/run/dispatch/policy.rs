@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use agent_supervisor_config::{Forge, SelfUpdateConfig, WorkflowConfig};
+use agent_supervisor_config::{SelfUpdateConfig, WorkflowConfig, WorkflowForge};
 use agent_supervisor_planning::budget::BudgetPolicy;
 
 use crate::{plan::PlanPolicy, run::RunError, webhook::WebhookRoutingConfig};
@@ -64,7 +64,7 @@ impl DispatchConfig {
             let resolution = loaded
                 .resolve_with_origins(
                     &self.context,
-                    Forge::Github,
+                    WorkflowForge::Github,
                     repository.as_str(),
                     self.bot.as_deref(),
                 )

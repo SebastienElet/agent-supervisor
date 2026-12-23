@@ -1,3 +1,4 @@
+mod control;
 mod error;
 mod model;
 mod parse;
@@ -5,6 +6,11 @@ mod reader;
 mod sessions;
 
 pub use agent_supervisor_domain::{AgentStatus, HerdrId};
+pub use control::{
+    AgentStartRequest, DispatchPane, DispatchSession, DispatchSnapshot, DispatchWorkspace,
+    HerdrCliAdapter, HerdrControlPort, HerdrWorkspacePort, PreparedWorktree,
+    SystemHerdrWorkspaceAdapter, WorkspaceSummary, WorkspaceWorktree,
+};
 pub use error::HerdrError;
 pub use model::{
     AgentSnapshot, AgentSnapshotInput, HerdrSnapshot, HerdrSnapshotInput, SnapshotCounters,

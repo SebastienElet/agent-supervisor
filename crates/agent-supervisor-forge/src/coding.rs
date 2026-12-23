@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, process::Command, time::Duration};
 
-use agent_supervisor_config::{Action, Forge, PrFix, PromptRequest, WorkflowConfig};
+use agent_supervisor_config::{Action, PrFix, PromptRequest, WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::CommitSha;
 use agent_supervisor_process::command::execute_command;
 use serde::Deserialize;
@@ -70,8 +70,8 @@ impl CodexAgent {
         }
         let origin = self.git(settings, &["remote", "get-url", "origin"])?;
         let host = match target.forge {
-            Forge::Github => "github.com",
-            Forge::Bitbucket => "bitbucket.org",
+            WorkflowForge::Github => "github.com",
+            WorkflowForge::Bitbucket => "bitbucket.org",
         };
         if ![
             format!("git@{host}:{}.git", target.repository),

@@ -1,9 +1,8 @@
 use agent_supervisor_collect::github::now_utc_timestamp;
-use agent_supervisor_config::{Forge, WorkflowConfig};
-use agent_supervisor_forge::{
-    Bitbucket, CodexAgent, ForgePort, Github, Outcome, Result, Target, advance,
-};
+use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
+use agent_supervisor_forge::{Bitbucket, CodexAgent, ForgePort, Github, Result, Target};
 use agent_supervisor_process::command::SystemJsonCommandRunner;
+use agent_supervisor_runtime::pr_fix::{Outcome, advance};
 use agent_supervisor_store::store::{
     MachineState, RunLockAcquisition, RunMode, StateStore, default_state_root,
 };
@@ -18,10 +17,10 @@ use std::{
     time::Duration,
 };
 
-fn parse_forge(value: &str) -> Result<Forge> {
+fn parse_forge(value: &str) -> Result<WorkflowForge> {
     match value {
-        "github" => Ok(Forge::Github),
-        "bitbucket" => Ok(Forge::Bitbucket),
+        "github" => Ok(WorkflowForge::Github),
+        "bitbucket" => Ok(WorkflowForge::Bitbucket),
         _ => Err(format!("unsupported forge {value:?}")),
     }
 }
@@ -37,7 +36,7 @@ pub struct PrFixArgs {
         default_value = "github",
         value_parser = PossibleValuesParser::new(["github", "bitbucket"]).try_map(|value| parse_forge(&value))
     )]
-    pub forge: Forge,
+    pub forge: WorkflowForge,
     #[arg(long)]
     pub repo: String,
     #[arg(long)]
@@ -103,8 +102,8 @@ fn run(args: &PrFixArgs) -> Result<Outcome> {
         context: &args.context,
     };
     let forge: &dyn ForgePort = match args.forge {
-        Forge::Github => &github,
-        Forge::Bitbucket => &bitbucket,
+        WorkflowForge::Github => &github,
+        WorkflowForge::Bitbucket => &bitbucket,
     };
     let coding = CodexAgent {
         timeout: Duration::from_secs(args.timeout_secs),

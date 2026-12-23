@@ -8,7 +8,7 @@ use clap::Args;
 use serde_json::json;
 
 use super::{Snapshot, StateArgs};
-use agent_supervisor_config::{Forge, WorkflowConfig};
+use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
 
 #[derive(Debug, Clone, Args)]
 pub struct ExplainArgs {
@@ -53,9 +53,9 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
                 .resolve_with_origins(
                     args.context.as_deref().unwrap_or_default(),
                     if args.forge == "github" {
-                        Forge::Github
+                        WorkflowForge::Github
                     } else {
-                        Forge::Bitbucket
+                        WorkflowForge::Bitbucket
                     },
                     args.repo.as_deref().unwrap_or_default(),
                     args.bot.as_deref(),

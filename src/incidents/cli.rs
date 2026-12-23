@@ -12,12 +12,11 @@ use clap::{
 
 use agent_supervisor_collect::github::GithubRepo;
 use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_forge::incidents::GithubIssues;
+use agent_supervisor_process::command::SystemJsonCommandRunner;
 use agent_supervisor_runtime::{
-    incidents::{GithubIssues, publish_checkpoint as checkpoint},
-    run::{
-        dispatch::SystemDispatchCommand,
-        sources::{RunSources, SourceOverrides},
-    },
+    incidents::publish_checkpoint as checkpoint,
+    run::sources::{RunSources, SourceOverrides},
 };
 use agent_supervisor_store::{
     incidents::{Evidence, FixScope, ValidatedFix},
@@ -118,7 +117,7 @@ fn execute(args: &IncidentArgs) -> Result<String, String> {
                 config,
                 &sources.planning,
                 &GithubIssues {
-                    commands: &SystemDispatchCommand {
+                    commands: &SystemJsonCommandRunner {
                         timeout: Duration::from_secs(20),
                     },
                 },
@@ -162,7 +161,7 @@ fn record_fix(state: &mut MachineState, args: &FixArgs) -> Result<(), String> {
         return Err("Fix repository differs from the original issue target".into());
     }
     let (merged_at, merge_commit) = GithubIssues {
-        commands: &SystemDispatchCommand {
+        commands: &SystemJsonCommandRunner {
             timeout: Duration::from_secs(20),
         },
     }

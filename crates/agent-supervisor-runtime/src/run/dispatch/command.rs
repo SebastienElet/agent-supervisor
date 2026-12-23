@@ -26,6 +26,16 @@ impl DispatchCommand for SystemDispatchCommand {
     }
 }
 
-pub(super) fn args(values: &[&str]) -> Vec<String> {
-    values.iter().map(|value| (*value).to_owned()).collect()
+pub struct CommandRunnerBridge<'a>(pub &'a dyn DispatchCommand);
+
+impl JsonCommandRunner for CommandRunnerBridge<'_> {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, String> {
+        self.0.run(program, args).map_err(|err| {
+            if let RunError::WakeupDispatch { message } = err {
+                message
+            } else {
+                err.to_string()
+            }
+        })
+    }
 }

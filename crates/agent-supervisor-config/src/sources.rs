@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use agent_supervisor_domain::RepositoryId;
 use serde::Deserialize;
 
-use super::{ConfigError, Forge, fail};
+use super::{ConfigError, WorkflowForge, fail};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -13,7 +13,7 @@ pub struct SourceScope {
     pub worktrees: Vec<PathBuf>,
 }
 
-pub type SourceContexts = BTreeMap<String, BTreeMap<Forge, SourceScope>>;
+pub type SourceContexts = BTreeMap<String, BTreeMap<WorkflowForge, SourceScope>>;
 
 #[derive(Deserialize)]
 pub struct SourceCatalog {

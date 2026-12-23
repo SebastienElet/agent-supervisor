@@ -1,10 +1,12 @@
-use super::{ConfigError, Forge, ResolvedWorkflowConfig, WorkflowConfig, fail, model::Settings};
+use super::{
+    ConfigError, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge, fail, model::Settings,
+};
 
 impl WorkflowConfig {
     pub(super) fn resolve_validated(
         &self,
         context: &str,
-        forge: Forge,
+        forge: WorkflowForge,
         repository: &str,
         bot: Option<&str>,
     ) -> Result<ResolvedWorkflowConfig, ConfigError> {
@@ -14,7 +16,7 @@ impl WorkflowConfig {
     pub(super) fn resolution(
         &self,
         context: &str,
-        forge: Forge,
+        forge: WorkflowForge,
         repository: &str,
         bot: Option<&str>,
     ) -> Result<super::WorkflowResolution, ConfigError> {

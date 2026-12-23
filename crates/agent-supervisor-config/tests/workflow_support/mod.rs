@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use agent_supervisor_config::{ConfigError, Forge, ResolvedWorkflowConfig, WorkflowConfig};
+use agent_supervisor_config::{ConfigError, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge};
 
 pub const SOURCES: &str = r#"{
   "github_repos": ["acme-corp/api", "acme-corp/web"],
@@ -88,8 +88,12 @@ impl Harness {
     }
 
     pub fn resolve(&self) -> Result<ResolvedWorkflowConfig, ConfigError> {
-        self.load()?
-            .resolve("work", Forge::Github, "acme-corp/api", Some("work-bot"))
+        self.load()?.resolve(
+            "work",
+            WorkflowForge::Github,
+            "acme-corp/api",
+            Some("work-bot"),
+        )
     }
 
     pub fn rejects(&self, diagnostic: &str) -> Result<(), Box<dyn Error>> {

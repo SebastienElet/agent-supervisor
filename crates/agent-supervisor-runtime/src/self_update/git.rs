@@ -4,11 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_supervisor_process::command::CommandOutput;
+use agent_supervisor_process::{command::CommandOutput, self_update::summarize_output};
 
-use super::{
-    SelfUpdateReport, SelfUpdateRunner, SelfUpdateStatus, UpdatePlan, runner::summarize_output,
-};
+use super::{SelfUpdateReport, SelfUpdateRunner, SelfUpdateStatus, UpdatePlan};
 
 pub(super) struct InspectionScope<'a> {
     pub checkout_label: &'a str,

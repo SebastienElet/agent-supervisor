@@ -1,6 +1,6 @@
-use std::{collections::BTreeMap, path::Path, process::Command, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
-use agent_supervisor_process::command::{CommandOutput, RunnerError, execute_command};
+use agent_supervisor_process::git::{GitDiffReadPort, SystemGitAdapter};
 
 use super::{
     WorktreeOverlapConfig,
@@ -142,45 +142,5 @@ pub(super) fn git_read(
     args: &[&str],
     timeout: Duration,
 ) -> Result<String, &'static str> {
-    let output = git_exec(root, args, timeout)?;
-    if output.exit_code != Some(0) || !output.stderr.is_empty() {
-        return Err("git_command_failed");
-    }
-    Ok(output.stdout)
-}
-
-fn git_exec(root: &Path, args: &[&str], timeout: Duration) -> Result<CommandOutput, &'static str> {
-    let mut command = Command::new("git");
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_")
-            && key != "GIT_CONFIG_GLOBAL"
-            && key != "GIT_CONFIG_NOSYSTEM"
-        {
-            command.env_remove(key);
-        }
-    }
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "diff.mnemonicPrefix=false",
-            "-c",
-            "diff.noprefix=false",
-            "-c",
-            "diff.renames=true",
-            "-C",
-        ])
-        .arg(root)
-        .args(args);
-    execute_command(&mut command, timeout).map_err(|error| match error {
-        RunnerError::TimedOut { .. } => "git_timeout",
-        RunnerError::OutputTooLarge { .. } => "git_output_too_large",
-        RunnerError::InvalidUtf8 => "git_invalid_utf8",
-        RunnerError::SpawnFailed(_) | RunnerError::Io(_) => "git_unavailable",
-    })
+    SystemGitAdapter { timeout }.read(root, args)
 }

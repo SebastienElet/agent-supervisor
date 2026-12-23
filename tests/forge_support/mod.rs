@@ -1,4 +1,4 @@
-use agent_supervisor_config::{Forge, Permission, WorkflowConfig};
+use agent_supervisor_config::{Permission, WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::CommitSha;
 use agent_supervisor_forge::{CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target};
 use std::{
@@ -96,7 +96,7 @@ impl Drop for Harness {
 pub fn target() -> Target {
     Target {
         context: "work".into(),
-        forge: Forge::Github,
+        forge: WorkflowForge::Github,
         repository: "acme-corp/service".into(),
         number: 7,
         bot: "1001".into(),

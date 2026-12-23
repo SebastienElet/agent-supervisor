@@ -1,11 +1,11 @@
 use std::{collections::BTreeMap, path::Path};
 
-use super::{ConfigError, Forge, WorkflowConfig, fail, template};
+use super::{ConfigError, WorkflowConfig, WorkflowForge, fail, template};
 
 #[derive(Debug, Clone, Copy)]
 pub struct PromptRequest<'a> {
     pub context: &'a str,
-    pub forge: Forge,
+    pub forge: WorkflowForge,
     pub repository: &'a str,
     pub bot: Option<&'a str>,
     pub workflow: &'a str,
