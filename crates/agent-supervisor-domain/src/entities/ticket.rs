@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 #[serde(deny_unknown_fields)]
 pub struct TicketInput {
     #[serde(default)]
-    pub scheduling: crate::plan::SchedulingMetadata,
+    pub scheduling: crate::SchedulingMetadata,
     pub tracker: Tracker,
     pub id: ExternalId,
     pub key: TicketKey,
@@ -25,7 +25,7 @@ pub struct TicketInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "TicketInput")]
 pub struct Ticket {
-    scheduling: crate::plan::SchedulingMetadata,
+    scheduling: crate::SchedulingMetadata,
     tracker: Tracker,
     id: ExternalId,
     key: TicketKey,
@@ -39,7 +39,7 @@ pub struct Ticket {
 
 impl Ticket {
     #[must_use]
-    pub const fn scheduling(&self) -> &crate::plan::SchedulingMetadata {
+    pub const fn scheduling(&self) -> &crate::SchedulingMetadata {
         &self.scheduling
     }
 

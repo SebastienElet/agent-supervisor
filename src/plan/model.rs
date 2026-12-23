@@ -1,49 +1,10 @@
-use super::{Dependency, ForgeRequest, Readiness, StepScores, StepTrigger};
+use super::{Dependency, ForgeRequest, Priority, Readiness, StepScores, StepTrigger};
 use crate::{
     run::WakeupPolicy,
     state::{RepositoryId, Timestamp},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
-pub enum Priority {
-    P0,
-    P1,
-    #[default]
-    P2,
-    P3,
-}
-
-impl Priority {
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "p0" | "urgent" => Some(Self::P0),
-            "p1" | "high" => Some(Self::P1),
-            "p2" | "normal" | "medium" => Some(Self::P2),
-            "p3" | "low" => Some(Self::P3),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub fn resolve(native: Option<Self>, labels: &[String]) -> Self {
-        native.unwrap_or_else(|| {
-            labels
-                .iter()
-                .filter_map(|label| match label.trim().to_ascii_uppercase().as_str() {
-                    "P0" | "URGENT" => Some(Self::P0),
-                    "P1" => Some(Self::P1),
-                    "P2" => Some(Self::P2),
-                    "P3" => Some(Self::P3),
-                    _ => None,
-                })
-                .min()
-                .unwrap_or_default()
-        })
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

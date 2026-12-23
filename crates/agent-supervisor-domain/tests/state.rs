@@ -1,15 +1,13 @@
 use std::{error::Error, num::NonZeroU32};
 
-use agent_supervisor::{
-    herdr::{AgentStatus, HerdrId},
-    state::{
-        ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CiConclusion, CiRun,
-        CiStatus, Comment, CommentThread, CommitSha, ConsumptionUnit, CoordinatorId, ErrorCode,
-        EventId, ExternalId, Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest,
-        PullRequestInput, PullRequestKey, PullRequestNumber, PullRequestState, PullRequestTask,
-        RepositoryId, Review, ReviewDecision, SCHEMA_VERSION, TaskState, ThreadStatus, Ticket,
-        TicketInput, TicketKey, TicketState, Timestamp, Tracker, ValidationError,
-    },
+use agent_supervisor_domain::{
+    ActorId, AdapterId, AdapterResult, AdapterResultInput, AgentStatus, ApiConsumption,
+    CiConclusion, CiRun, CiStatus, Comment, CommentThread, CommitSha, ConsumptionUnit,
+    CoordinatorId, ErrorCode, EventId, ExternalId, Forge, HerdrId, NonEmptyText, PartialError,
+    PartialErrorScope, PullRequest, PullRequestInput, PullRequestKey, PullRequestNumber,
+    PullRequestState, PullRequestTask, RepositoryId, Review, ReviewDecision, SCHEMA_VERSION,
+    TaskState, ThreadStatus, Ticket, TicketInput, TicketKey, TicketState, Timestamp, Tracker,
+    ValidationError,
 };
 use serde_json::{Value, json};
 
@@ -434,7 +432,7 @@ fn pull_request_and_ticket_reject_duplicate_threads_and_comments() -> Result<(),
     ));
 
     let duplicate_ticket_comments = Ticket::new(TicketInput {
-        scheduling: agent_supervisor::plan::SchedulingMetadata::default(),
+        scheduling: agent_supervisor_domain::SchedulingMetadata::default(),
         has_open_pull_request: false,
         tracker: Tracker::Linear,
         id: ExternalId::parse("lin-1")?,

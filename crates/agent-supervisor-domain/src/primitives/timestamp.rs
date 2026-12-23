@@ -42,7 +42,7 @@ impl Timestamp {
     }
 
     #[must_use]
-    pub(crate) const fn instant(&self) -> UtcInstant {
+    pub const fn instant(&self) -> UtcInstant {
         self.instant
     }
 }

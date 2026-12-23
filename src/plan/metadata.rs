@@ -1,44 +1,7 @@
-use serde::{Deserialize, Serialize};
+use agent_supervisor_domain::{
+    Dependency, DependencyResolution, Priority, SchedulingMetadata, Timestamp,
+};
 use serde_json::Value;
-
-use crate::state::Timestamp;
-
-use super::Priority;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DependencyResolution {
-    Open,
-    Completed,
-    NotPlanned,
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Dependency {
-    pub key: String,
-    pub resolution: DependencyResolution,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SchedulingMetadata {
-    pub author: Option<String>,
-    pub assignees: Vec<String>,
-    pub labels: Vec<String>,
-    pub created_at: Option<Timestamp>,
-    pub priority: Priority,
-    pub dependencies: Vec<Dependency>,
-    pub linked_pull_requests: Vec<String>,
-    #[serde(
-        rename = "structured",
-        skip_serializing,
-        deserialize_with = "ignore_legacy_structure"
-    )]
-    #[doc(hidden)]
-    pub legacy_structure: (),
-    pub complete: bool,
-}
 
 fn nodes<'a>(value: &'a Value, field: &str) -> Option<&'a Vec<Value>> {
     let connection = value.get(field)?;
@@ -53,12 +16,6 @@ fn names(value: &Value, field: &str, name: &str) -> Option<Vec<String>> {
         .iter()
         .map(|node| node.get(name)?.as_str().map(str::to_owned))
         .collect()
-}
-
-fn ignore_legacy_structure<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<(), D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
 }
 
 fn github_native_priority(value: &Value) -> Result<Option<Priority>, ()> {
