@@ -1,6 +1,6 @@
 use super::{
-    AdapterSource, BlockedConfig, DegradedScopes, HerdrSource, PassInputs, RunError, blocked,
-    evaluate, obsolete_unjustified_decisions, personal, planning,
+    AdapterSource, BlockedConfig, BlockedScope, DegradedScopes, HerdrSource, PassInputs, RunError,
+    blocked, evaluate, obsolete_unjustified_decisions, personal, planning,
 };
 use crate::{plan::PlanPolicy, route::route_for_policy};
 use agent_supervisor_collect::github::is_rate_limit_skipped;
@@ -22,6 +22,7 @@ pub(super) fn collect_inputs(
     adapters: &[&dyn AdapterSource],
     codexbar: &dyn CodexbarRunner,
     blocked_config: BlockedConfig,
+    blocked_scope: Option<&BlockedScope>,
     policy: &PlanPolicy,
 ) -> Result<PassInputs, RunError> {
     if let Some(prev) = &previous_state
@@ -73,6 +74,7 @@ pub(super) fn collect_inputs(
         })
         .collect();
     let route_decision = route_for_policy(codexbar, policy);
+    let blocked_scope = BlockedScope::resolve(blocked_scope, adapters, &adapter_results, policy);
 
     Ok(PassInputs {
         mode,
@@ -84,6 +86,7 @@ pub(super) fn collect_inputs(
         degraded,
         route_decision,
         blocked_config,
+        blocked_scope,
     })
 }
 
@@ -104,9 +107,11 @@ impl PassInputs {
         )
     }
 
-    pub(super) const fn blocked_context(&self) -> blocked::BlockedPassContext<'_> {
+    pub(super) fn blocked_context(&self) -> blocked::BlockedPassContext<'_> {
         blocked::BlockedPassContext {
             herdr: &self.herdr_snapshot,
+            worktrees: &self.active_worktrees,
+            scope: &self.blocked_scope,
             refreshed: &self.degraded,
             now: &self.now,
             config: self.blocked_config,

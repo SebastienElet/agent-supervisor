@@ -54,7 +54,7 @@ use agent_supervisor_webhook::WebhookDelivery;
 
 pub use blocked::{
     BLOCKED_STATE_FILE_NAME, BLOCKED_STATE_SCHEMA_VERSION, BlockedConfig, BlockedEvaluation,
-    BlockedTracker, BlockedTrackerState, BlockedTrackerStateInput, CiProgress,
+    BlockedScope, BlockedTracker, BlockedTrackerState, BlockedTrackerStateInput, CiProgress,
     DEFAULT_BLOCKED_THRESHOLD, DEFAULT_BLOCKED_THRESHOLD_SECS, HerdrProgress,
     KIND_DECLARED_BLOCKED, PrProgress, ProgressSnapshot, ReviewProgress, TrackedWork, WorkKey,
     WorkObservation, blocked_state_path, read_blocked_state,
@@ -85,6 +85,7 @@ pub struct RunPassOptions<'a> {
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub policy: &'a WakeupPolicy,
     pub blocked_config: BlockedConfig,
+    pub blocked_scope: Option<&'a BlockedScope>,
     pub budget_policy: Option<&'a BudgetPolicy>,
     pub session_events: SessionEventConfig,
 }
@@ -131,4 +132,5 @@ struct PassInputs {
     degraded: BTreeMap<AdapterId, DegradedScopes>,
     route_decision: RouteDecision,
     blocked_config: BlockedConfig,
+    blocked_scope: BlockedScope,
 }

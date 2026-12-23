@@ -366,6 +366,136 @@ fn missing_default_retains_explicit_sources_and_invalid_configs_fail_before_coll
     Ok(())
 }
 
+fn init_git_checkout(dir: &std::path::Path, remote: &str) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    for args in [
+        vec!["init", "--quiet", "--initial-branch", "main"],
+        vec!["remote", "add", "origin", remote],
+    ] {
+        assert!(
+            Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    Ok(())
+}
+
+fn multi_workspace_blocked_snapshot(
+    configured_checkout: &std::path::Path,
+    unrelated_checkout: &std::path::Path,
+) -> Value {
+    json!({
+        "id": "cli:api:snapshot",
+        "result": {
+            "type": "session_snapshot",
+            "snapshot": {
+                "version": "0.9.5",
+                "protocol": 22,
+                "focused_workspace_id": "w1",
+                "focused_tab_id": "w1:t1",
+                "focused_pane_id": "w1:p1",
+                "workspaces": [
+                    {
+                        "workspace_id": "w1",
+                        "active_tab_id": "w1:t1",
+                        "tab_count": 1,
+                        "pane_count": 1,
+                        "agent_status": "blocked",
+                        "worktree": {
+                            "checkout_path": configured_checkout,
+                            "repo_root": configured_checkout,
+                            "is_linked_worktree": false
+                        }
+                    },
+                    {
+                        "workspace_id": "w2",
+                        "active_tab_id": "w2:t1",
+                        "tab_count": 1,
+                        "pane_count": 1,
+                        "agent_status": "blocked",
+                        "worktree": {
+                            "checkout_path": unrelated_checkout,
+                            "repo_root": unrelated_checkout,
+                            "is_linked_worktree": false
+                        }
+                    },
+                    {
+                        "workspace_id": "w3",
+                        "active_tab_id": "w3:t1",
+                        "tab_count": 1,
+                        "pane_count": 1,
+                        "agent_status": "blocked",
+                        "worktree": null
+                    }
+                ],
+                "tabs": [
+                    {"tab_id": "w1:t1", "workspace_id": "w1", "pane_count": 1, "agent_status": "blocked"},
+                    {"tab_id": "w2:t1", "workspace_id": "w2", "pane_count": 1, "agent_status": "blocked"},
+                    {"tab_id": "w3:t1", "workspace_id": "w3", "pane_count": 1, "agent_status": "blocked"}
+                ],
+                "panes": [
+                    {"pane_id": "w1:p1", "terminal_id": "term_configured", "workspace_id": "w1", "tab_id": "w1:t1", "agent_status": "blocked"},
+                    {"pane_id": "w2:p1", "terminal_id": "term_unrelated", "workspace_id": "w2", "tab_id": "w2:t1", "agent_status": "blocked"},
+                    {"pane_id": "w3:p1", "terminal_id": "term_manual", "workspace_id": "w3", "tab_id": "w3:t1", "agent_status": "blocked"}
+                ],
+                "layouts": [],
+                "agents": [
+                    {"terminal_id": "term_configured", "workspace_id": "w1", "tab_id": "w1:t1", "pane_id": "w1:p1", "agent": "codex", "agent_status": "blocked", "focused": true, "revision": 1, "state_change_seq": 3},
+                    {"terminal_id": "term_unrelated", "workspace_id": "w2", "tab_id": "w2:t1", "pane_id": "w2:p1", "agent": "codex", "agent_status": "blocked", "focused": false, "revision": 1, "state_change_seq": 4},
+                    {"terminal_id": "term_manual", "workspace_id": "w3", "tab_id": "w3:t1", "pane_id": "w3:p1", "agent": "codex", "agent_status": "blocked", "focused": false, "revision": 1, "state_change_seq": 5}
+                ]
+            }
+        }
+    })
+}
+
+#[test]
+fn cli_run_scopes_herdr_blocked_observation_to_configured_repositories()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let configured_checkout = harness.0.join("repo-configured");
+    let unrelated_checkout = harness.0.join("repo-unrelated");
+    init_git_checkout(
+        &configured_checkout,
+        "git@bitbucket.org:acme-corp/service.git",
+    )?;
+    init_git_checkout(
+        &unrelated_checkout,
+        "git@github.com:other-org/unrelated.git",
+    )?;
+
+    let snapshot_file = harness.0.join("herdr-snapshot.json");
+    fs::write(
+        &snapshot_file,
+        multi_workspace_blocked_snapshot(&configured_checkout, &unrelated_checkout).to_string(),
+    )?;
+    support::write_executable(
+        &harness.0.join("herdr"),
+        &format!("#!/bin/sh\n/bin/cat '{}'\n", snapshot_file.display()),
+    )?;
+
+    let report = harness.report(&["--bitbucket-repo", "acme-corp/service"])?;
+    assert_eq!(report.counters.decisions_created, 1);
+
+    let blocked_json: Value = serde_json::from_str(&fs::read_to_string(
+        harness.0.join("state/dry-run/blocked.json"),
+    )?)?;
+    let works = blocked_json
+        .get("works")
+        .and_then(Value::as_object)
+        .ok_or("works object")?;
+    assert!(works.contains_key("herdr:term_configured"));
+    assert!(!works.contains_key("herdr:term_unrelated"));
+    assert!(!works.contains_key("herdr:term_manual"));
+    Ok(())
+}
+
 #[path = "run_sources/discovery.rs"]
 mod discovery;
 

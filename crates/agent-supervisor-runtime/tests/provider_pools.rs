@@ -483,6 +483,7 @@ fn run_pass(
             outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
+            blocked_scope: None,
             budget_policy: None,
             session_events: SessionEventConfig::default(),
         },

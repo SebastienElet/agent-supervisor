@@ -1,28 +1,39 @@
 use super::{
-    BlockedConfig, BlockedTrackerState, DegradedScopes, RunError, WorkKey, WorkObservation,
-    should_reevaluate_decision,
+    BlockedConfig, BlockedScope, BlockedTrackerState, DegradedScopes, RunError, WorkKey,
+    WorkObservation, should_reevaluate_decision,
 };
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, NonEmptyText, PullRequestState, Timestamp,
 };
-use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
-use agent_supervisor_store::store::{DecisionId, DecisionRecord, MachineState, RunMode};
+use agent_supervisor_process::herdr::{ActiveWorktree, AgentStatus, HerdrSnapshot};
+use agent_supervisor_store::{
+    planning::Execution,
+    store::{DecisionId, DecisionRecord, MachineState},
+};
 use std::collections::BTreeMap;
 
 pub(in crate::run) struct BlockedPassContext<'a> {
     pub herdr: &'a HerdrSnapshot,
+    pub worktrees: &'a [ActiveWorktree],
+    pub scope: &'a BlockedScope,
     pub refreshed: &'a BTreeMap<AdapterId, DegradedScopes>,
     pub now: &'a Timestamp,
     pub config: BlockedConfig,
 }
 
 pub(in crate::run) fn baseline_state(
-    mode: RunMode,
-    adapters: &BTreeMap<AdapterId, AdapterResult>,
+    baseline: &MachineState,
     ctx: &BlockedPassContext<'_>,
 ) -> Result<(BlockedTrackerState, Vec<DecisionRecord>), RunError> {
-    let mut blocked_state = BlockedTrackerState::empty(mode, ctx.now.clone());
-    let observations = collect_pass_observations(ctx.herdr, adapters, ctx.refreshed);
+    let mut blocked_state = BlockedTrackerState::empty(baseline.mode(), ctx.now.clone());
+    let observations = collect_pass_observations(
+        ctx.herdr,
+        ctx.worktrees,
+        ctx.scope,
+        &baseline.planning().executions,
+        baseline.adapters(),
+        ctx.refreshed,
+    );
     blocked_state.seed_baseline(ctx.now.clone(), observations.clone())?;
     let evaluation = blocked_state.evaluate_observations(
         ctx.now.clone(),
@@ -40,7 +51,14 @@ pub(in crate::run) fn evaluate_pass_and_apply_obsoletions(
     ctx: &BlockedPassContext<'_>,
     obsoleted_decisions: &mut Vec<DecisionId>,
 ) -> Result<Vec<DecisionRecord>, RunError> {
-    let observations = collect_pass_observations(ctx.herdr, state.adapters(), ctx.refreshed);
+    let observations = collect_pass_observations(
+        ctx.herdr,
+        ctx.worktrees,
+        ctx.scope,
+        &state.planning().executions,
+        state.adapters(),
+        ctx.refreshed,
+    );
     let eval = blocked_state.evaluate_observations(
         ctx.now.clone(),
         ctx.config,
@@ -65,6 +83,9 @@ pub(in crate::run) fn evaluate_pass_and_apply_obsoletions(
 
 pub(in crate::run) fn collect_pass_observations(
     herdr: &HerdrSnapshot,
+    worktrees: &[ActiveWorktree],
+    scope: &BlockedScope,
+    executions: &BTreeMap<String, Execution>,
     adapters: &BTreeMap<AdapterId, AdapterResult>,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
 ) -> Vec<WorkObservation> {
@@ -83,7 +104,10 @@ pub(in crate::run) fn collect_pass_observations(
     }
 
     for agent in herdr.agents() {
-        if agent.agent().is_some() && agent.status() != AgentStatus::Done {
+        if agent.agent().is_some()
+            && agent.status() != AgentStatus::Done
+            && scope.matches_herdr_agent(agent, worktrees, executions)
+        {
             observations.push(WorkObservation::from_herdr_agent(agent));
         }
     }

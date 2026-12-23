@@ -1,5 +1,5 @@
 use super::*;
-use crate::run::BlockedConfig;
+use crate::run::{BlockedConfig, BlockedScope};
 use agent_supervisor_planning::{
     budget::{BudgetBlockReason, BudgetPolicy},
     wakeup::WakeupPolicy,
@@ -67,6 +67,7 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
             evaluations: Vec::new(),
         },
         blocked_config: BlockedConfig::default(),
+        blocked_scope: BlockedScope::default(),
     };
     for (usage, reason) in [
         (Some(85.0), BudgetBlockReason::GrokBotUsageExceeded),
@@ -91,6 +92,7 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
                     outcome_metrics: None,
                     policy: &wakeup,
                     blocked_config: BlockedConfig::default(),
+                    blocked_scope: None,
                     budget_policy: Some(&budget),
                     session_events:
                         agent_supervisor_store::session_events::SessionEventConfig::default(),

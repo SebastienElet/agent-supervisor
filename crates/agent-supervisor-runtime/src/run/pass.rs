@@ -92,6 +92,7 @@ pub(super) fn execute_locked_pass(
         adapters,
         codexbar,
         options.blocked_config,
+        options.blocked_scope,
         options.planning,
     )?;
 
@@ -143,8 +144,7 @@ pub(super) fn initialize_baseline_pass(
         inputs.herdr_snapshot.active_issue_sessions(),
         options.planning,
     )?;
-    let (blocked_baseline, blocked_decisions) =
-        blocked::baseline_state(inputs.mode, baseline.adapters(), &blocked_ctx)?;
+    let (blocked_baseline, blocked_decisions) = blocked::baseline_state(&baseline, &blocked_ctx)?;
     created_decisions.extend(queue_new_decisions(
         &mut baseline,
         blocked_decisions,

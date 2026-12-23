@@ -192,6 +192,7 @@ fn active_wt(
     Ok(ActiveWorktree {
         workspace_id: HerdrId::parse(id)?,
         checkout_path: path.to_path_buf(),
+        repo_root: None,
         agent_status: AgentStatus::Working,
         repository: repo.map(RepositoryId::parse).transpose()?,
         issue_key: issue.map(TicketKey::parse).transpose()?,

@@ -21,6 +21,7 @@ const GIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 pub struct ActiveWorktree {
     pub workspace_id: HerdrId,
     pub checkout_path: PathBuf,
+    pub repo_root: Option<PathBuf>,
     pub agent_status: AgentStatus,
     pub repository: Option<RepositoryId>,
     pub issue_key: Option<TicketKey>,
@@ -51,6 +52,10 @@ pub(super) fn read(
         else {
             continue;
         };
+        let repo_root = workspace
+            .pointer("/worktree/repo_root")
+            .and_then(Value::as_str)
+            .map(PathBuf::from);
         let path = Path::new(raw_path);
         let status = workspace
             .get("agent_status")
@@ -69,6 +74,7 @@ pub(super) fn read(
                 active_worktrees.push(ActiveWorktree {
                     workspace_id: id.clone(),
                     checkout_path: PathBuf::from(raw_path),
+                    repo_root,
                     agent_status: status,
                     repository: repository.clone(),
                     issue_key: issue.clone(),
@@ -105,19 +111,11 @@ fn read_workspace_git(
     else {
         return Ok((None, None));
     };
-    let Some(repo) = remote
-        .strip_prefix("git@github.com:")
-        .or_else(|| remote.strip_prefix("https://github.com/"))
-        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
-    else {
+    let Some((repository, is_github)) = parse_remote_repository(&remote) else {
         return Ok((None, None));
     };
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    let Ok(repository) = RepositoryId::parse(repo) else {
-        return Ok((None, None));
-    };
-    if repo.split('/').count() != 2 {
-        return Ok((None, None));
+    if !is_github {
+        return Ok((Some(repository), None));
     }
     let branch = git_read(
         path,
@@ -127,9 +125,47 @@ fn read_workspace_git(
     let issue = branch
         .as_deref()
         .and_then(issue_number)
-        .map(|number| TicketKey::parse(format!("{repo}#{number}")))
+        .map(|number| TicketKey::parse(format!("{repository}#{number}")))
         .transpose()?;
     Ok((Some(repository), issue))
+}
+
+fn parse_remote_repository(remote: &str) -> Option<(RepositoryId, bool)> {
+    let remote = remote.trim();
+    let (path, is_github) = if let Some(rest) = remote
+        .strip_prefix("git@github.com:")
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| strip_https_host(remote, "github.com"))
+    {
+        (rest, true)
+    } else {
+        let rest = remote
+            .strip_prefix("git@bitbucket.org:")
+            .or_else(|| remote.strip_prefix("ssh://git@bitbucket.org/"))
+            .or_else(|| strip_https_host(remote, "bitbucket.org"))?;
+        (rest, false)
+    };
+    let repo = path.trim_end_matches('/');
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if repo.split('/').count() != 2 {
+        return None;
+    }
+    let repository = RepositoryId::parse(repo).ok()?;
+    Some((repository, is_github))
+}
+
+fn strip_https_host<'a>(remote: &'a str, host: &str) -> Option<&'a str> {
+    let rest = remote.strip_prefix("https://")?;
+    let (authority, path) = rest.split_once('/')?;
+    if authority == host {
+        return Some(path);
+    }
+    let (userinfo, actual_host) = authority.rsplit_once('@')?;
+    if !userinfo.is_empty() && actual_host == host {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 fn issue_number(branch: &str) -> Option<u64> {

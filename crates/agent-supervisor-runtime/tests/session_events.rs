@@ -242,6 +242,7 @@ fn run_with_config(
             outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
+            blocked_scope: None,
             budget_policy: None,
             session_events,
         },
