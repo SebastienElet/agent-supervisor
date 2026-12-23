@@ -9,6 +9,9 @@ pub struct Capacity {
     pub tasks: BTreeSet<String>,
     pub per_repo: BTreeMap<RepositoryId, usize>,
     pub per_work: BTreeMap<String, usize>,
+    pub per_pool: BTreeMap<String, usize>,
+    pub work_pools: BTreeMap<String, String>,
+    pub probe_selected: BTreeSet<String>,
     pub launches: BTreeSet<String>,
 }
 
@@ -17,6 +20,7 @@ struct WorkEntry {
     active_slots: usize,
     manual_slots: usize,
     open_task: bool,
+    provider_pool: Option<String>,
 }
 
 impl Capacity {
@@ -35,12 +39,16 @@ impl Capacity {
                     active_slots: 0,
                     manual_slots: 0,
                     open_task: false,
+                    provider_pool: None,
                 });
             if entry.repository.is_none() {
                 entry.repository = resolved_repo;
             }
+            if entry.provider_pool.is_none() && item.active_slots > 0 {
+                entry.provider_pool.clone_from(&item.provider_pool);
+            }
             let manual_only = item.active_slots == 0 && item.manual_slots > 0;
-            entry.active_slots = entry.active_slots.saturating_add(item.active_slots);
+            entry.active_slots = entry.active_slots.max(item.active_slots);
             entry.manual_slots = entry.manual_slots.saturating_add(item.manual_slots);
             entry.open_task |= !manual_only;
         }
@@ -56,12 +64,17 @@ impl Capacity {
                     let active = capacity.per_repo.entry(repo.clone()).or_default();
                     *active = active.saturating_add(item.active_slots);
                 }
+                if let Some(pool) = &item.provider_pool {
+                    let used = capacity.per_pool.entry(pool.clone()).or_default();
+                    *used = used.saturating_add(item.active_slots);
+                    capacity.work_pools.insert(work_id.clone(), pool.clone());
+                }
             }
         }
         capacity
     }
 
-    pub fn select(&mut self, candidate: &Candidate) {
+    pub fn select(&mut self, candidate: &Candidate, provider_pool: Option<&str>, is_probe: bool) {
         if candidate.kind == CandidateKind::Cleanup {
             return;
         }
@@ -78,6 +91,20 @@ impl Capacity {
             self.active = self.active.saturating_add(1);
             *self.per_repo.entry(repository.clone()).or_default() += 1;
             self.per_work.insert(candidate.work_id.clone(), 1);
+            if let Some(pool) = provider_pool {
+                *self.per_pool.entry(pool.to_owned()).or_default() += 1;
+                self.work_pools
+                    .insert(candidate.work_id.clone(), pool.to_owned());
+            }
+        } else if let Some(pool) = provider_pool
+            && self.work_pools.get(&candidate.work_id).map(String::as_str) != Some(pool)
+        {
+            *self.per_pool.entry(pool.to_owned()).or_default() += 1;
+            self.work_pools
+                .insert(candidate.work_id.clone(), pool.to_owned());
+        }
+        if is_probe && let Some(pool) = provider_pool {
+            self.probe_selected.insert(pool.to_owned());
         }
         self.tasks.insert(candidate.work_id.clone());
         self.launches.insert(candidate.work_id.clone());

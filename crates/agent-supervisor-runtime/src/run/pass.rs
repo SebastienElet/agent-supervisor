@@ -196,12 +196,13 @@ pub(super) fn initialize_baseline_pass(
         lock.paths(),
         &mut BTreeMap::new(),
     )?);
-    let prepared_session_events = super::session_events::ingest_and_reconcile(
+    let prepared_session_events = super::provider_circuits::ingest_baseline_session_events(
         &mut baseline,
         &inputs.herdr_snapshot,
         lock.paths(),
         &inputs.now,
         options.session_events,
+        options.planning,
     )?;
     planning::refresh_ignored(&mut baseline, &inputs.herdr_snapshot, lock.paths())?;
     let planned = planning::evaluate(
@@ -296,8 +297,13 @@ pub(super) fn evaluate_diff_pass(
         crate::cleanup::track(&mut state, cleanup);
     }
     if inputs.mode == RunMode::Live {
-        dispatcher.recover(lock, &mut state, &inputs.now)?;
-        prepared.planned = inputs.plan(&state, options.planning)?;
+        prepared.planned = super::provider_circuits::recover_live_pass(
+            lock,
+            &mut state,
+            &inputs,
+            dispatcher,
+            options.planning,
+        )?;
     }
     let loop_warnings = record_incidents(
         lock,
@@ -308,14 +314,6 @@ pub(super) fn evaluate_diff_pass(
         prepared.session_events_report.as_ref(),
     )?;
     let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
-    let mut counters = RunCounters {
-        events_detected: prepared.new_events.len(),
-        decisions_needed: justified_pending.len(),
-        decisions_created: prepared.created_decisions.len(),
-        decisions_obsoleted: prepared.obsoleted_decisions.len(),
-        decisions_deferred: deferred_count,
-        wakeups: 0,
-    };
     persist_diff_pass(
         lock,
         &mut state,
@@ -333,14 +331,18 @@ pub(super) fn evaluate_diff_pass(
         dispatcher,
         options,
     )?;
-    counters.wakeups = dispatch.wakeups;
+    let counters = RunCounters {
+        events_detected: prepared.new_events.len(),
+        decisions_needed: justified_pending.len(),
+        decisions_created: prepared.created_decisions.len(),
+        decisions_obsoleted: prepared.obsoleted_decisions.len(),
+        decisions_deferred: deferred_count,
+        wakeups: dispatch.wakeups,
+    };
     let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     let pending_decisions = pending_decision_ids(&state);
     let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
-    let eligible_decisions = justified_pending
-        .iter()
-        .map(|record| record.id().clone())
-        .collect();
+    let eligible_decisions = justified_pending.iter().map(|r| r.id().clone()).collect();
     Ok(RunReport {
         preview: false,
         plan: Some(dispatch.plan.unwrap_or(prepared.planned)),

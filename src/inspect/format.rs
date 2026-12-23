@@ -86,11 +86,10 @@ pub(super) fn capacity_bar(used: usize, limit: usize, width: usize) -> String {
 
 pub(super) fn status_color(status: &str) -> Color {
     match status {
-        "EXPIRED" | "ERROR" | "ARBITRATION" | "SUSPENDED" | "BLOCKED" | "AWAITING_HUMAN" => {
-            Color::Red
-        }
+        "EXPIRED" | "ERROR" | "ARBITRATION" | "SUSPENDED" | "BLOCKED" | "AWAITING_HUMAN"
+        | "PROVIDER_OUTAGE" => Color::Red,
         "WATCHING" | "PENDING" | "DEFERRED" | "OVERLAP" | "ADVISORY" | "WARNING"
-        | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" => Color::Yellow,
+        | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" | "PROVIDER_CAPACITY" => Color::Yellow,
         "SENT" | "CLAIMED" | "HANDLED" | "READY" | "SELECTED" | "UPDATED" => Color::Green,
         _ => Color::Gray,
     }
@@ -98,9 +97,10 @@ pub(super) fn status_color(status: &str) -> Color {
 
 pub(super) fn status_glyph(status: &str) -> &'static str {
     match status {
-        "EXPIRED" | "ERROR" | "ARBITRATION" | "SUSPENDED" | "BLOCKED" | "AWAITING_HUMAN" => "!",
+        "EXPIRED" | "ERROR" | "ARBITRATION" | "SUSPENDED" | "BLOCKED" | "AWAITING_HUMAN"
+        | "PROVIDER_OUTAGE" => "!",
         "WATCHING" | "PENDING" | "DEFERRED" | "OVERLAP" | "ADVISORY" | "WARNING"
-        | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" => "▲",
+        | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" | "PROVIDER_CAPACITY" => "▲",
         "SENT" | "CLAIMED" | "HANDLED" | "READY" | "SELECTED" | "UPDATED" => "●",
         _ => "○",
     }
@@ -119,6 +119,8 @@ pub(super) fn compact_status(status: &str) -> &str {
         "OVERLAP" => "OVRLP",
         "WARNING" => "WARN",
         "SELECTED" => "READY",
+        "PROVIDER_OUTAGE" => "OUTAGE",
+        "PROVIDER_CAPACITY" => "POOL",
         "EXCLUDED" => "EXCL",
         other => other,
     }

@@ -15,8 +15,8 @@ mod workflow;
 use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use model::{
-    Action, BudgetConfig, CapOverrides, Permission, ResolvedWorkflowConfig, ReviewConfig,
-    SelfUpdateConfig, Step, Workflow, WorkflowForge,
+    Action, BudgetConfig, CapOverrides, Permission, ProviderPoolPolicy, ProviderPoolQuota,
+    ResolvedWorkflowConfig, ReviewConfig, SelfUpdateConfig, Step, Workflow, WorkflowForge,
 };
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
@@ -105,6 +105,11 @@ impl WorkflowConfig {
     #[must_use]
     pub const fn self_update(&self) -> Option<&SelfUpdateConfig> {
         self.document.global.self_update.as_ref()
+    }
+
+    #[must_use]
+    pub const fn provider_pools(&self) -> &BTreeMap<String, ProviderPoolPolicy> {
+        &self.document.provider_pools
     }
 
     #[must_use]

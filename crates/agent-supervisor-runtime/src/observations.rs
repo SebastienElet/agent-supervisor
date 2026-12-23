@@ -329,6 +329,7 @@ fn observations_round_trip_unrestricted_and_weekday_wakeup_policies()
         candidates: Vec::new(),
         workload: Vec::new(),
         quota_used_percent: Some(20.0),
+        default_provider_pool: None,
     };
     for wakeup in [
         WakeupPolicy::default(),

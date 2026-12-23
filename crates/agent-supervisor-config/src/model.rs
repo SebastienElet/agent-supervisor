@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use agent_supervisor_planning::CapacityCaps;
 use serde::{Deserialize, Serialize};
 
-pub use agent_supervisor_domain::Permission;
+pub use agent_supervisor_domain::{Permission, ProviderPoolPolicy, ProviderPoolQuota};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -212,6 +212,8 @@ pub struct Document {
     #[serde(default)]
     pub profiles: BTreeMap<String, super::Profile>,
     #[serde(default)]
+    pub provider_pools: BTreeMap<String, ProviderPoolPolicy>,
+    #[serde(default)]
     pub webhooks: BTreeMap<String, super::WebhookDestinationConfig>,
     #[serde(default)]
     pub contexts: BTreeMap<String, super::ContextConfig>,
@@ -223,6 +225,8 @@ pub struct Document {
 pub struct ResolvedWorkflowConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, super::Profile>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_pools: BTreeMap<String, ProviderPoolPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook: Option<String>,
     pub caps: CapacityCaps,

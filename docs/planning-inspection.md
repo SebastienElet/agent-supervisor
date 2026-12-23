@@ -42,11 +42,16 @@ false`; run a successful pass to populate them. The legacy pipeline remains
 available without inventing planning inputs.
 
 `status --json` exposes `planned_queue`, `capacity` (including `active`
-supervisor-launched slots and `manual` Herdr sessions separately), decision
-reasons and `metrics`. The queue view follows the planner's order, including
-excluded candidates. Its header shows current supervisor `ACTIVE`, separate
-`MANUAL` sessions, `OPEN`, hourly `WAKEUPS`, and `NEXT MM:SS` until the nominal
-two-minute polling interval has elapsed. `run` and `tick --dry-run` summaries
+supervisor-launched slots, `manual` Herdr sessions separately, and optional
+`provider_pools` capacity and circuit status), decision reasons (including
+`PROVIDER_CAPACITY`, `PROVIDER_OUTAGE` and `next_retry_at`) and `metrics`.
+`explain` prints the same provider pool summary with reason, circuit state
+(`closed`, `open`, `probe_ready`, `half_open`) and next retry timestamp, and
+recomputes probe eligibility when `--at` advances past cooldown. The queue view
+follows the planner's order, including excluded candidates. Its header shows
+current supervisor `ACTIVE`, separate `MANUAL` sessions, `OPEN`, hourly
+`WAKEUPS`, `NEXT MM:SS` until the nominal two-minute polling interval has
+elapsed, and a compact summary line for configured or tripped provider pools. `run` and `tick --dry-run` summaries
 likewise report `supervisor_agents` and `manual_agents` separately alongside
 `herdr_agents`.
 `NEXT 00:00` means due; the console does not start a polling daemon.

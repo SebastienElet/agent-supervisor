@@ -84,6 +84,7 @@ fn one_off_selects_only_the_requested_work_and_refuses_capacity_and_guard_failur
                     repository: h.target.repository.clone(),
                     active_slots: 3,
                     manual_slots: 0,
+                    provider_pool: None,
                 });
             }
             if let Some(candidate) = input.snapshot.candidates.first_mut() {

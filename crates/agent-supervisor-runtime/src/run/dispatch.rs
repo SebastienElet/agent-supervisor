@@ -175,6 +175,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             candidate,
             &session,
             &launch.prompt,
+            &batch.evaluated_at,
             ci,
         )
     }
@@ -316,6 +317,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         Ok(session)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "submission atomically commits launch intent, circuit probe state and CI counters"
+    )]
     fn submit(
         herdr_port: &dyn HerdrControlPort,
         lock: &RunLock,
@@ -323,6 +328,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         candidate: &Candidate,
         session: &Session,
         prompt: &str,
+        now: &Timestamp,
         ci: Option<(String, String)>,
     ) -> Result<WakeupOutcome, RunError> {
         let execution = state
@@ -334,6 +340,16 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         execution.before_seq = session.state_change_seq;
         execution.before_completion = session.completion_seq;
         execution.submitted = true;
+        let probe_pool = execution
+            .profile
+            .as_ref()
+            .map(|profile| profile.definition.provider_pool.clone())
+            .or_else(|| {
+                super::provider_circuits::infer_pool_from_agent_kind(session.agent.as_deref())
+            });
+        if let Some(pool) = probe_pool.as_deref() {
+            super::provider_circuits::activate_probe_if_due(state, pool, &candidate.work_id, now)?;
+        }
         if let Some((pr, fingerprint)) = ci {
             state.planning_mut().ci_failures.insert(fingerprint);
             let attempts = state.planning_mut().ci_attempts.entry(pr).or_default();
@@ -453,13 +469,18 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
             .transpose()
             .map_err(|event| error(format!("no resolved workflow step for {event}")))?
             .flatten();
-        let (planned, quota) = selection.map_or_else(
-            || (None, super::planning::quota(&batch.route)),
-            |selection| {
-                let resolved = super::planning::resolve_profile_route(&batch.route, selection);
-                (resolved.profile, resolved.quota_used_percent)
-            },
-        );
+        let super::planning::DispatchTarget::Launch(planned) =
+            super::planning::select_dispatch_target(
+                &batch.route,
+                selection,
+                policy,
+                state,
+                candidate,
+                &batch.evaluated_at,
+            )
+        else {
+            return Ok((WakeupOutcome::Skipped, None));
+        };
         if let Some(execution) = state
             .planning()
             .executions
@@ -468,9 +489,6 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
             && execution.profile.as_ref() != planned.as_ref()
         {
             return Err(error("reserved profile changed; human review required"));
-        }
-        if quota.is_none_or(|usage| !(0.0..85.0).contains(&usage)) {
-            return Ok((WakeupOutcome::Skipped, None));
         }
         self.launch(lock, state, batch, candidate, planned.as_ref())
             .map(|outcome| (outcome, None))

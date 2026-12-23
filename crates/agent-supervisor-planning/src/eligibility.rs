@@ -2,6 +2,7 @@ use super::{
     Candidate, CandidateKind, DependencyResolution, PlanPolicy, PlanSnapshot, PlanState, Reason,
     RepositoryPolicy,
     capacity::{Capacity, repo_cap},
+    provider::ProviderEvaluation,
 };
 use crate::wakeup::WakeupGate;
 use agent_supervisor_domain::Timestamp;
@@ -69,38 +70,36 @@ pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason>
     None
 }
 
-pub fn candidate_reason<P>(
+pub fn pre_provider_reason<P>(
     candidate: &Candidate,
     snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy,
     state: &PlanState,
     now: &Timestamp,
-    gate: &WakeupGate,
-    capacity: &Capacity,
-) -> Reason {
+) -> Option<Reason> {
     let unresolved = candidate
         .dependencies
         .iter()
         .any(|dep| dep.resolution != DependencyResolution::Completed);
     if candidate.active_session && unresolved {
-        return Reason::RunningDependencyConflict;
+        return Some(Reason::RunningDependencyConflict);
     }
     if let Some(reason) = eligibility(candidate, policy) {
-        return reason;
+        return Some(reason);
     }
     if candidate
         .dependencies
         .iter()
         .any(|dep| dep.resolution == DependencyResolution::Open)
     {
-        return Reason::DependencyOpen;
+        return Some(Reason::DependencyOpen);
     }
     if unresolved {
-        return Reason::DependencyConfirmation;
+        return Some(Reason::DependencyConfirmation);
     }
     match candidate.readiness {
-        super::Readiness::WaitingForCi => return Reason::WaitingForCi,
-        super::Readiness::Blocked => return Reason::Blocked,
+        super::Readiness::WaitingForCi => return Some(Reason::WaitingForCi),
+        super::Readiness::Blocked => return Some(Reason::Blocked),
         super::Readiness::Ready => {}
     }
     if candidate.kind == CandidateKind::Review
@@ -109,29 +108,29 @@ pub fn candidate_reason<P>(
             super::StepTrigger::ReviewRequested { .. }
         )
     {
-        return Reason::ReviewNotRequested;
+        return Some(Reason::ReviewNotRequested);
     }
     if candidate.active_session {
-        return Reason::ActiveSession;
+        return Some(Reason::ActiveSession);
     }
     let Some(repository) = &candidate.repository else {
-        return Reason::NeedsTriage;
+        return Some(Reason::NeedsTriage);
     };
     if state.paused_repositories.contains(repository) {
-        return Reason::Paused;
+        return Some(Reason::Paused);
     }
     if state.ignored_work.contains(&candidate.work_id) {
-        return Reason::Ignored;
+        return Some(Reason::Ignored);
     }
     if state.handled_events.contains(&candidate.id) {
-        return Reason::Handled;
+        return Some(Reason::Handled);
     }
     if state
         .cooldowns
         .get(&candidate.work_id)
         .is_some_and(|until| until > now)
     {
-        return Reason::Cooldown;
+        return Some(Reason::Cooldown);
     }
     if state
         .retry_after
@@ -140,20 +139,45 @@ pub fn candidate_reason<P>(
         .chain(state.retry_after.get(&candidate.id))
         .any(|until| until > now)
     {
-        return Reason::Retry;
+        return Some(Reason::Retry);
     }
     if candidate.kind == CandidateKind::Cleanup {
-        return Reason::Selected;
+        return Some(Reason::Selected);
     }
     if snapshot
         .unresolved_workflow_events
         .contains_key(&candidate.id)
     {
-        return Reason::UnresolvedWorkflowStep;
+        return Some(Reason::UnresolvedWorkflowStep);
     }
-    if let Some(reason) = guard_reason(candidate, snapshot, gate) {
+    None
+}
+
+pub fn post_provider_reason<P>(
+    candidate: &Candidate,
+    policy: &PlanPolicy,
+    gate: &WakeupGate,
+    capacity: &Capacity,
+    provider: &ProviderEvaluation<P>,
+) -> Reason {
+    if let Some(reason @ (Reason::QuotaUnknown | Reason::QuotaExceeded | Reason::ProviderOutage)) =
+        provider.blocking_reason
+    {
         return reason;
     }
+    if let WakeupGate::Defer(deferral) = gate {
+        return match deferral.reason {
+            crate::wakeup::WakeupBlockReason::OutsideWindow => Reason::OutsideWindow,
+            crate::wakeup::WakeupBlockReason::Debounce => Reason::Debounce,
+            crate::wakeup::WakeupBlockReason::HourlyCap => Reason::HourlyCap,
+        };
+    }
+    if let Some(reason) = provider.blocking_reason {
+        return reason;
+    }
+    let Some(repository) = &candidate.repository else {
+        return Reason::NeedsTriage;
+    };
     capacity_reason(candidate, repository, policy, capacity)
 }
 
@@ -194,32 +218,4 @@ fn capacity_reason(
         return Reason::PassCapacity;
     }
     Reason::Selected
-}
-
-fn guard_reason<P>(
-    candidate: &Candidate,
-    snapshot: &PlanSnapshot<P>,
-    gate: &WakeupGate,
-) -> Option<Reason> {
-    let quota = snapshot
-        .profile_routes
-        .get(&candidate.id)
-        .map_or(snapshot.quota_used_percent, |route| {
-            route.quota_used_percent
-        });
-    match quota {
-        Some(used) if used.is_finite() && (0.0..85.0).contains(&used) => {}
-        Some(used) if used.is_finite() && (85.0..=100.0).contains(&used) => {
-            return Some(Reason::QuotaExceeded);
-        }
-        _ => return Some(Reason::QuotaUnknown),
-    }
-    if let WakeupGate::Defer(deferral) = gate {
-        return Some(match deferral.reason {
-            crate::wakeup::WakeupBlockReason::OutsideWindow => Reason::OutsideWindow,
-            crate::wakeup::WakeupBlockReason::Debounce => Reason::Debounce,
-            crate::wakeup::WakeupBlockReason::HourlyCap => Reason::HourlyCap,
-        });
-    }
-    None
 }

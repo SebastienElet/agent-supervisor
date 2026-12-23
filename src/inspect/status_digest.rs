@@ -124,6 +124,28 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         out,
         "Activity   passes {passes} ({pass_errors} err) · hooks {hooks} · webhooks {webhooks} ({failed_wakeups} fail) · cleanups {cleanups}"
     );
+    render_provider_pools(out, snapshot);
+}
+
+fn render_provider_pools(out: &mut String, snapshot: &Snapshot) {
+    for (name, pool) in &snapshot.planned.capacity.provider_pools {
+        let limit = pool
+            .limit
+            .map_or_else(|| "-".to_owned(), |value| value.to_string());
+        let circuit = if pool.probe_ready {
+            "probe_ready"
+        } else {
+            pool.circuit.as_str()
+        };
+        let mut line = format!("Pool       {name} {}/{limit} {circuit}", pool.used);
+        if let Some(reason) = &pool.reason {
+            let _ = write!(line, " reason={reason}");
+        }
+        if let Some(next_retry) = &pool.next_retry_at {
+            let _ = write!(line, " next retry {next_retry}");
+        }
+        let _ = writeln!(out, "{line}");
+    }
 }
 
 fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {

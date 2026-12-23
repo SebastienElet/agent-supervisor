@@ -171,6 +171,7 @@ fn seed_correlated_state(store: &StateStore) -> Result<(), Box<dyn Error>> {
             candidates: vec![candidate],
             workload: vec![],
             quota_used_percent: Some(15.0),
+            default_provider_pool: None,
             profile_routes: std::collections::BTreeMap::new(),
             unresolved_workflow_events: std::collections::BTreeMap::new(),
         },

@@ -216,3 +216,54 @@ fn killed_process_mid_write_leaves_state_intact_and_releases_orphan_lock()
 
     Ok(())
 }
+
+#[test]
+fn provider_circuits_round_trip_atomically_and_reject_corrupt_persisted_state()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{CircuitStatus, ProviderCircuit, SafeErrorClass};
+
+    let dir = TempTestDir::new("provider-circuits")?;
+    let store = StateStore::new(dir.path(), RunMode::Live);
+    let t0 = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let mut state = MachineState::empty(RunMode::Live, t0.clone());
+    let mut circuit = ProviderCircuit::default();
+    circuit.record_infrastructure_failure(&t0, SafeErrorClass::ProviderOutage, 1, 300)?;
+    state
+        .planning_mut()
+        .provider_circuits
+        .insert("local".to_owned(), circuit.clone());
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("expected lock".into());
+    };
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let reloaded = store.load_state()?.ok_or("expected persisted state")?;
+    assert_eq!(
+        reloaded.planning().provider_circuits.get("local"),
+        Some(&circuit)
+    );
+
+    let mut corrupt = serde_json::to_value(&reloaded)?;
+    corrupt
+        .pointer_mut("/planning/provider_circuits/local")
+        .ok_or("circuit")?
+        .as_object_mut()
+        .ok_or("object")?
+        .remove("cooldown_until");
+    assert!(serde_json::from_value::<MachineState>(corrupt).is_err());
+
+    let mut bad_half_open = serde_json::to_value(&reloaded)?;
+    let entry = bad_half_open
+        .pointer_mut("/planning/provider_circuits/local")
+        .ok_or("circuit")?
+        .as_object_mut()
+        .ok_or("object")?;
+    entry.insert(
+        "status".to_owned(),
+        serde_json::json!(CircuitStatus::HalfOpen),
+    );
+    assert!(serde_json::from_value::<MachineState>(bad_half_open).is_err());
+    Ok(())
+}

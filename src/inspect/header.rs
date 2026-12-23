@@ -1,8 +1,10 @@
+use std::fmt::Write as _;
+
 use agent_supervisor_planning::Reason;
 use agent_supervisor_runtime::self_update::SelfUpdateStatus;
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
@@ -10,13 +12,15 @@ use ratatui::{
 
 use super::{
     Snapshot,
-    format::{clock_time, human_duration, short_clock},
+    format::{clock_time, human_duration, short_clock, terminal_text},
 };
 
 pub(super) const WIDE_MIN_WIDTH: u16 = 100;
 
-pub(super) const fn height() -> u16 {
-    1
+pub(super) fn height(snapshot: &Snapshot) -> u16 {
+    let pool_lines =
+        u16::try_from(snapshot.planned.capacity.provider_pools.len().min(3)).unwrap_or(3);
+    1 + pool_lines
 }
 
 pub(super) fn render(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot) {
@@ -25,8 +29,55 @@ pub(super) fn render(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot) {
     } else {
         narrow_spans(snapshot)
     };
-    let bar = Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::DarkGray));
-    frame.render_widget(bar, area);
+    let pools = provider_pool_lines(snapshot);
+    if pools.is_empty() || area.height <= 1 {
+        let bar = Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::DarkGray));
+        frame.render_widget(bar, area);
+        return;
+    }
+    let [bar_area, pool_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::DarkGray)),
+        bar_area,
+    );
+    frame.render_widget(Paragraph::new(pools), pool_area);
+}
+
+fn provider_pool_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
+    snapshot
+        .planned
+        .capacity
+        .provider_pools
+        .iter()
+        .take(3)
+        .map(|(name, pool)| {
+            let limit = pool
+                .limit
+                .map_or_else(|| "-".to_owned(), |value| value.to_string());
+            let circuit = if pool.probe_ready {
+                "probe_ready"
+            } else {
+                pool.circuit.as_str()
+            };
+            let mut text = format!(" Pool {name} {}/{limit} {circuit}", pool.used);
+            if let Some(reason) = &pool.reason {
+                let _ = write!(text, " reason={reason}");
+            }
+            if let Some(next_retry) = &pool.next_retry_at {
+                let _ = write!(text, " next retry {next_retry}");
+            }
+            if let Some(probe) = &pool.probe_work_id {
+                let _ = write!(text, " probe={probe}");
+            }
+            let color = match circuit {
+                "open" => Color::Red,
+                "half_open" | "probe_ready" => Color::Yellow,
+                _ => Color::Cyan,
+            };
+            Line::styled(terminal_text(&text), Style::default().fg(color))
+        })
+        .collect()
 }
 
 struct BarMetrics {
@@ -92,7 +143,12 @@ impl BarMetrics {
         let errors = snapshot
             .pipeline
             .iter()
-            .filter(|row| matches!(row.status.as_str(), "ERROR" | "EXPIRED" | "AWAITING_HUMAN"))
+            .filter(|row| {
+                matches!(
+                    row.status.as_str(),
+                    "ERROR" | "EXPIRED" | "AWAITING_HUMAN" | "PROVIDER_OUTAGE"
+                )
+            })
             .count();
         let warnings = snapshot
             .pipeline

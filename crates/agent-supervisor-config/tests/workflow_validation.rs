@@ -389,3 +389,56 @@ secret_env = "PERSONAL_WEBHOOK_SECRET"
     }
     Ok(())
 }
+
+#[test]
+fn rejects_invalid_provider_pool_policies_and_measured_quota_bypass() -> Result<(), Box<dyn Error>>
+{
+    let harness = Harness::new()?;
+    for (pool_toml, diagnostic) in [
+        (
+            "[provider_pools.\"bad pool\"]\nactive_agents = 1\n",
+            "invalid pool identity",
+        ),
+        (
+            "[provider_pools.local]\nactive_agents = 0\n",
+            "active_agents must be positive",
+        ),
+        (
+            "[provider_pools.local]\nactive_agents = 10\n",
+            "cannot exceed global hard cap",
+        ),
+        (
+            "[provider_pools.local]\nfailure_threshold = 3\n",
+            "configured together",
+        ),
+        (
+            "[provider_pools.local]\ncooldown_secs = 300\n",
+            "configured together",
+        ),
+        (
+            "[provider_pools.local]\nfailure_threshold = 0\ncooldown_secs = 300\n",
+            "failure_threshold must be positive",
+        ),
+        (
+            "[provider_pools.local]\nfailure_threshold = 3\ncooldown_secs = 0\n",
+            "cooldown_secs must be between",
+        ),
+        (
+            "[provider_pools.codex]\nquota = \"none\"\n",
+            "cannot disable quota guards",
+        ),
+        (
+            "[provider_pools.antigravity]\nquota = \"none\"\n",
+            "cannot disable quota guards",
+        ),
+        (
+            "[provider_pools.cursor]\nquota = \"none\"\n",
+            "cannot disable quota guards",
+        ),
+        ("[provider_pools.local]\nunknown_key = 1\n", "unknown field"),
+    ] {
+        harness.write(&format!("{BASE}\n{pool_toml}"))?;
+        harness.rejects(diagnostic)?;
+    }
+    Ok(())
+}

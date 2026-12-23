@@ -74,6 +74,14 @@ pub fn initial(
             "global.profile",
         );
     }
+    for (name, pool) in &resolved.provider_pools {
+        flatten(
+            &mut fields,
+            &format!("provider_pools.{name}"),
+            &value(pool)?,
+            "global.provider_pool",
+        );
+    }
     for (name, workflow) in &resolved.workflows {
         for (step, definition) in &workflow.steps {
             flatten(

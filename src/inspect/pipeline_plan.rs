@@ -55,6 +55,11 @@ fn route_detail_lines(item: &PlannedItem) -> String {
     let mut out = String::new();
     if let Some(profile) = &item.profile {
         let _ = write!(out, "\nProfile       {profile}");
+    } else if let Some(pool) = &item.provider_pool {
+        let _ = write!(out, "\nProvider pool {pool}");
+    }
+    if let Some(next_retry) = &item.next_retry_at {
+        let _ = write!(out, "\nNext retry    {next_retry}");
     }
     for skipped in &item.skipped_profiles {
         let _ = write!(out, "\nSkipped       {skipped}");

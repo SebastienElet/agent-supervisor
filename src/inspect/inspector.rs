@@ -212,6 +212,11 @@ fn queue_detail_lines(item: &PlannedItem, snapshot: &Snapshot) -> Vec<Line<'stat
     }
     if let Some(profile) = &item.profile {
         lines.push(kv_line("Profile", &profile.to_string()));
+    } else if let Some(pool) = &item.provider_pool {
+        lines.push(kv_line("Pool", pool));
+    }
+    if let Some(next_retry) = &item.next_retry_at {
+        lines.push(kv_line("Next retry", next_retry.as_str()));
     }
     for skipped in &item.skipped_profiles {
         lines.push(kv_line("Skipped", &skipped.to_string()));

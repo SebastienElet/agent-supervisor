@@ -13,11 +13,8 @@ use agent_supervisor_runtime::{
 };
 use agent_supervisor_store::store::RunMode;
 
-#[test]
-fn human_summary_reports_fallback_selection_and_exhausted_list()
--> Result<(), Box<dyn std::error::Error>> {
-    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
-    let candidate = Candidate {
+fn sample_candidate(at: Timestamp) -> Candidate {
+    Candidate {
         id: "cand-1".to_owned(),
         work_id: "acme-corp/service#1".to_owned(),
         repository: None,
@@ -29,7 +26,7 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
         issue: true,
         resume_authorized: false,
         priority: Priority::default(),
-        queued_at: at.clone(),
+        queued_at: at,
         author: None,
         assignees: Vec::new(),
         labels: Vec::new(),
@@ -39,7 +36,14 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
         metadata_complete: true,
         dependencies: Vec::new(),
         available: true,
-    };
+    }
+}
+
+#[test]
+fn human_summary_reports_fallback_selection_and_exhausted_list()
+-> Result<(), Box<dyn std::error::Error>> {
+    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let candidate = sample_candidate(at.clone());
     let mut report = locked_busy_report(RunMode::Live, at, "state.json".to_owned());
     report.status = RunStatus::Evaluated;
     report.plan = Some(Plan {
@@ -48,6 +52,8 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
                 candidate: candidate.clone(),
                 reason: Reason::Selected,
                 explanation: "READY (agent codex; skipped agy: QUOTA_EXCEEDED)".to_owned(),
+                next_retry_at: None,
+                provider_pool: Some("codex".to_owned()),
                 profile: Some(ResolvedProfile {
                     name: "codex".to_owned(),
                     origin: "global.workflow".to_owned(),
@@ -63,12 +69,15 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
                     provider_pool: "antigravity".to_owned(),
                     reason: Reason::QuotaExceeded,
                     detail: Some("window `session` is at 95%".to_owned()),
+                    next_retry_at: None,
                 }],
             },
             PlannedItem {
                 candidate,
                 reason: Reason::QuotaExceeded,
                 explanation: "WAIT QUOTA_EXCEEDED (no agent available)".to_owned(),
+                next_retry_at: None,
+                provider_pool: None,
                 profile: None,
                 skipped_profiles: vec![
                     SkippedProfile {
@@ -76,12 +85,14 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
                         provider_pool: "antigravity".to_owned(),
                         reason: Reason::QuotaExceeded,
                         detail: None,
+                        next_retry_at: None,
                     },
                     SkippedProfile {
                         name: "codex".to_owned(),
                         provider_pool: "codex".to_owned(),
                         reason: Reason::QuotaExceeded,
                         detail: None,
+                        next_retry_at: None,
                     },
                 ],
             },

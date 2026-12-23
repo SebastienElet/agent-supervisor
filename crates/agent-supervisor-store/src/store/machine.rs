@@ -466,6 +466,13 @@ fn validate_planning(
     }
     planning.session_events.validate(updated_at)?;
     planning.loop_detection.validate(updated_at)?;
+    for (pool, circuit) in &planning.provider_circuits {
+        circuit
+            .validate(pool, updated_at)
+            .map_err(|_| StoreError::InvalidCombination {
+                reason: "invalid persisted provider circuit state",
+            })?;
+    }
     Ok(())
 }
 

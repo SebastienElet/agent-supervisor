@@ -52,6 +52,7 @@ pub const fn snapshot(candidates: Vec<Candidate>) -> PlanSnapshot {
         candidates,
         workload: vec![],
         quota_used_percent: Some(20.0),
+        default_provider_pool: None,
     }
 }
 

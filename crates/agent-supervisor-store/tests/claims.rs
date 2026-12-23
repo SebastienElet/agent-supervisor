@@ -333,6 +333,126 @@ fn concurrent_threads_racing_to_acquire_produce_exactly_one_winner() -> Result<(
 }
 
 #[test]
+fn acquire_racing_with_completion_returns_already_handled_without_orphan_lease()
+-> Result<(), Box<dyn Error>> {
+    struct CompletingRaceClock {
+        now: Timestamp,
+        claims: ClaimStore,
+        decision_id: DecisionId,
+        completed: std::sync::atomic::AtomicBool,
+    }
+
+    impl Clock for CompletingRaceClock {
+        fn now(&self) -> Result<Timestamp, ClaimError> {
+            if !self.completed.swap(true, Ordering::SeqCst) {
+                let winner_clock = ManualClock::new(self.now.clone());
+                let winner_exec = ExecutionId::parse("winner-exec")?;
+                let ClaimAcquisition::Acquired(lease) = self.claims.try_acquire(
+                    &self.decision_id,
+                    ClaimNumber::first(),
+                    &winner_exec,
+                    &winner_clock,
+                )?
+                else {
+                    return Err(ClaimError::InvalidCombination {
+                        reason: "expected winner to acquire lease during race",
+                    });
+                };
+                self.claims
+                    .complete_lease(&lease.token(), None, &winner_clock)?;
+            }
+            Ok(self.now.clone())
+        }
+    }
+
+    let dir = TempTestDir::new("acquire-racing-complete")?;
+    let store = StateStore::new(dir.path(), RunMode::Live);
+    let claims = ClaimStore::from_store(&store);
+    let decision_id = DecisionId::parse("dec-race-handled")?;
+    let clock = CompletingRaceClock {
+        now: ts("2026-12-15T10:00:00Z")?,
+        claims: claims.clone(),
+        decision_id: decision_id.clone(),
+        completed: std::sync::atomic::AtomicBool::new(false),
+    };
+
+    let outcome = claims.try_acquire(
+        &decision_id,
+        ClaimNumber::first(),
+        &ExecutionId::parse("loser-exec")?,
+        &clock,
+    )?;
+    assert!(
+        matches!(outcome, ClaimAcquisition::AlreadyHandled(_)),
+        "expected AlreadyHandled when a concurrent consumer completed the decision, got {outcome:?}"
+    );
+    assert!(claims.read_lease(&decision_id)?.is_none());
+    assert!(store.read_handled_record(&decision_id)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn concurrent_acquire_and_complete_never_reacquires_handled_decision() -> Result<(), Box<dyn Error>>
+{
+    let dir = TempTestDir::new("concurrent-acquire-complete")?;
+    let store = StateStore::new(dir.path(), RunMode::Live);
+    let claims = Arc::new(ClaimStore::from_store(&store));
+    let clock = Arc::new(ManualClock::new(ts("2026-12-15T10:00:00Z")?));
+
+    let worker_count: usize = 4;
+    let rounds: usize = 40;
+    for round in 0..rounds {
+        let decision_id = DecisionId::parse(format!("dec-race-complete-{round}"))?;
+        let barrier = Arc::new(Barrier::new(worker_count));
+        let acquired = Arc::new(AtomicUsize::new(0));
+        let executed = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::with_capacity(worker_count);
+
+        for idx in 0..worker_count {
+            let claims = Arc::clone(&claims);
+            let clock = Arc::clone(&clock);
+            let barrier = Arc::clone(&barrier);
+            let acquired = Arc::clone(&acquired);
+            let executed = Arc::clone(&executed);
+            let decision_id = decision_id.clone();
+            handles.push(thread::spawn(move || -> Result<(), String> {
+                let exec_id =
+                    ExecutionId::parse(format!("worker-{idx}")).map_err(|e| e.to_string())?;
+                barrier.wait();
+                if let ClaimAcquisition::Acquired(lease) = claims
+                    .try_acquire(&decision_id, ClaimNumber::first(), &exec_id, clock.as_ref())
+                    .map_err(|e| e.to_string())?
+                {
+                    acquired.fetch_add(1, Ordering::SeqCst);
+                    claims
+                        .execute_guarded(&lease.token(), clock.as_ref(), |_| {
+                            executed.fetch_add(1, Ordering::SeqCst);
+                            Ok::<_, String>(())
+                        })
+                        .map_err(|e| e.to_string())?;
+                    claims
+                        .complete_lease(&lease.token(), None, clock.as_ref())
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }));
+        }
+
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| "worker thread panicked")?
+                .map_err(|msg| format!("round {round} worker failed: {msg}"))?;
+        }
+        assert_eq!(acquired.load(Ordering::SeqCst), 1);
+        assert_eq!(executed.load(Ordering::SeqCst), 1);
+        assert!(claims.read_lease(&decision_id)?.is_none());
+        assert!(store.read_handled_record(&decision_id)?.is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn helper_process_acquire_claim() -> Result<(), Box<dyn Error>> {
     let Ok(role) = env::var(HELPER_ROLE_ENV) else {
         return Ok(());

@@ -384,7 +384,7 @@ pub(super) fn force_pass(
 pub(super) fn render(frame: &mut Frame<'_>, snapshot: &Snapshot, state: &RenderState<'_>) {
     let area = frame.area();
     let [bar, content, footer] = Layout::vertical([
-        Constraint::Length(header::height()),
+        Constraint::Length(header::height(snapshot)),
         Constraint::Min(6),
         Constraint::Length(2),
     ])

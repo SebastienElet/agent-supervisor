@@ -61,6 +61,7 @@ const fn snapshot(candidates: Vec<Candidate>) -> PlanSnapshot {
         candidates,
         workload: vec![],
         quota_used_percent: Some(20.0),
+        default_provider_pool: None,
     }
 }
 
@@ -124,6 +125,7 @@ fn busy_repository_does_not_hide_the_next_candidate() -> Result<(), Box<dyn Erro
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         active_slots: 1,
         manual_slots: 0,
+        provider_pool: None,
     });
     let result = plan(&snapshot, &policy, &PlanState::default(), &now()?)?;
     assert_eq!(result.items[0].reason, Reason::RepositoryCapacity);
@@ -343,6 +345,7 @@ fn capacity_counts_supervisor_workloads_and_open_tasks_without_manual_blocking()
             repository: None,
             active_slots: 0,
             manual_slots: 0,
+            provider_pool: None,
         })
         .collect();
     assert_eq!(
@@ -365,6 +368,7 @@ fn capacity_counts_supervisor_workloads_and_open_tasks_without_manual_blocking()
         repository: None,
         active_slots: 3,
         manual_slots: 0,
+        provider_pool: None,
     }];
     assert_eq!(
         plan(&snapshot, &policy, &PlanState::default(), &now()?)?.items[0].reason,
@@ -376,6 +380,7 @@ fn capacity_counts_supervisor_workloads_and_open_tasks_without_manual_blocking()
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         active_slots: 1,
         manual_slots: 0,
+        provider_pool: None,
     }];
     policy
         .repositories
@@ -423,6 +428,7 @@ fn manual_sessions_above_limits_do_not_block_dispatch() -> Result<(), Box<dyn Er
             }),
             active_slots: 0,
             manual_slots: 1,
+            provider_pool: None,
         })
         .collect();
     let result = plan(&snapshot, &policy()?, &PlanState::default(), &now()?)?;

@@ -42,7 +42,7 @@ pub(super) fn classify_row(row: &PipelineRow) -> Section {
     match row.status.as_str() {
         "ERROR" | "EXPIRED" | "ARBITRATION" | "SUSPENDED" | "AWAITING_HUMAN" | "BLOCKED"
         | "NEEDS_TRIAGE" | "WARNING" | "OVERLAP" | "ADVISORY" | "WATCHING" | "DEFERRED"
-        | "PENDING" => Section::Attention,
+        | "PENDING" | "PROVIDER_OUTAGE" => Section::Attention,
         "READY"
         | "SELECTED"
         | "SENT"
@@ -68,7 +68,8 @@ pub(super) fn classify_row(row: &PipelineRow) -> Section {
         | "PAUSED"
         | "DEGRADED"
         | "REVIEW_NOT_REQUESTED"
-        | "UNRESOLVED_WORKFLOW_STEP" => Section::AgentsAndQueue,
+        | "UNRESOLVED_WORKFLOW_STEP"
+        | "PROVIDER_CAPACITY" => Section::AgentsAndQueue,
         _ if row.title.starts_with("Agent · ") => Section::AgentsAndQueue,
         _ => Section::Recent,
     }
