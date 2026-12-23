@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{
-    HerdrError, HerdrSnapshot, MAX_SNAPSHOT_BYTES,
+    ActiveWorktree, HerdrError, HerdrSnapshot, MAX_SNAPSHOT_BYTES,
     parse::{parse_snapshot_with_limit, try_parse_api_error},
 };
 
@@ -143,6 +143,18 @@ impl HerdrSnapshotReader {
     /// # Errors
     /// Returns [`HerdrError`] if execution, timeout/size limits, or snapshot validation fails.
     pub fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
+        self.read_snapshot_with_worktrees()
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    /// Runs `<program> api snapshot` in read-only mode and returns both the validated normalized
+    /// snapshot and active workspace checkout descriptors kept out of serialized snapshots.
+    ///
+    /// # Errors
+    /// Returns [`HerdrError`] if execution, timeout/size limits, or snapshot validation fails.
+    pub fn read_snapshot_with_worktrees(
+        &self,
+    ) -> Result<(HerdrSnapshot, Vec<ActiveWorktree>), HerdrError> {
         let mut child = Command::new(&self.program)
             .args(READ_ONLY_ARGS)
             .stdin(Stdio::null())
@@ -236,8 +248,9 @@ impl HerdrSnapshotReader {
         }
 
         let mut snapshot = parse_snapshot_with_limit(&stdout_read.bytes, self.max_output_bytes)?;
-        snapshot.set_active_issue_sessions(super::sessions::read(&stdout_read.bytes)?);
-        Ok(snapshot)
+        let (identities, active_worktrees) = super::sessions::read(&stdout_read.bytes)?;
+        snapshot.set_active_issue_sessions(identities);
+        Ok((snapshot, active_worktrees))
     }
 }
 

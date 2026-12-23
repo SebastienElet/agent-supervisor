@@ -43,7 +43,9 @@ pub(super) fn collect_inputs(
             reason: "sources must contain distinct adapters",
         });
     }
-    let herdr_snapshot = herdr.read_snapshot().map_err(RunError::Herdr)?;
+    let (herdr_snapshot, active_worktrees) = herdr
+        .read_snapshot_with_worktrees()
+        .map_err(RunError::Herdr)?;
     let mut adapter_results = Vec::new();
     for adapter in adapters {
         let expected = adapter.adapter_id();
@@ -77,6 +79,7 @@ pub(super) fn collect_inputs(
         now,
         state_path,
         herdr_snapshot,
+        active_worktrees,
         adapter_results,
         degraded,
         route_decision,

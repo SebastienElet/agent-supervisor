@@ -2,7 +2,7 @@ use super::{
     AdapterSource, BlockedConfig, HerdrSource, RunError, RunPassOptions, RunReport,
     WakeupDispatcher, execute_run_pass,
 };
-use crate::plan::PlanPolicy;
+use crate::{plan::PlanPolicy, worktree_overlaps::WorktreeOverlapConfig};
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::{budget::BudgetPolicy, wakeup::WakeupPolicy};
 use agent_supervisor_process::route::CodexbarRunner;
@@ -39,6 +39,7 @@ pub fn run_pass(
             cleanup: None,
             incidents: None,
             self_update: None,
+            worktree_overlaps: None,
             policy: &policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -76,6 +77,7 @@ pub fn run_pass_with_policy(
             cleanup: None,
             incidents: None,
             self_update: None,
+            worktree_overlaps: None,
             policy,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -111,6 +113,7 @@ pub fn run_pass_with_blocked_config(
             cleanup: None,
             incidents: None,
             self_update: None,
+            worktree_overlaps: None,
             policy: &policy,
             blocked_config,
             budget_policy: None,
@@ -126,6 +129,7 @@ pub struct RunPolicies {
     pub wakeup: WakeupPolicy,
     pub budget: BudgetPolicy,
     pub blocked: BlockedConfig,
+    pub worktree_overlaps: Option<WorktreeOverlapConfig>,
 }
 
 /// Executes a single deterministic supervisor pass with explicit debounce, budget, and blocked
@@ -154,6 +158,7 @@ pub fn run_pass_with_budget(
             cleanup: None,
             incidents: None,
             self_update: None,
+            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -187,6 +192,7 @@ pub fn run_pass_with_sources(
             cleanup: None,
             incidents: None,
             self_update: None,
+            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -220,6 +226,7 @@ pub fn run_pass_with_planning(
             cleanup: None,
             incidents: None,
             self_update: None,
+            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: None,

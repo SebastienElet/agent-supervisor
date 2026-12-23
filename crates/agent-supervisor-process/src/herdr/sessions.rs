@@ -1,15 +1,24 @@
 use std::{
     collections::BTreeMap,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use super::{HerdrError, HerdrId};
+use super::{AgentStatus, HerdrError, HerdrId};
 use crate::state::{RepositoryId, TicketKey};
 use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveWorktree {
+    pub workspace_id: HerdrId,
+    pub checkout_path: PathBuf,
+    pub agent_status: AgentStatus,
+    pub repository: Option<RepositoryId>,
+    pub issue_key: Option<TicketKey>,
+}
 
 pub(super) struct WorkspaceIdentity {
     pub repository: RepositoryId,
@@ -17,9 +26,12 @@ pub(super) struct WorkspaceIdentity {
     pub active: bool,
 }
 
-pub(super) fn read(raw: &[u8]) -> Result<BTreeMap<HerdrId, WorkspaceIdentity>, HerdrError> {
+pub(super) fn read(
+    raw: &[u8],
+) -> Result<(BTreeMap<HerdrId, WorkspaceIdentity>, Vec<ActiveWorktree>), HerdrError> {
     let value: Value = serde_json::from_slice(raw).map_err(HerdrError::InvalidJson)?;
     let mut issues = BTreeMap::new();
+    let mut active_worktrees = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     for workspace in value
         .pointer("/result/snapshot/workspaces")
@@ -27,58 +39,91 @@ pub(super) fn read(raw: &[u8]) -> Result<BTreeMap<HerdrId, WorkspaceIdentity>, H
         .into_iter()
         .flatten()
     {
-        let Some(path) = workspace
+        let Some(raw_path) = workspace
             .pointer("/worktree/checkout_path")
             .and_then(Value::as_str)
-            .map(Path::new)
-            .filter(|path| path.is_absolute() && path.is_dir())
         else {
             continue;
         };
-        let Some(remote) = git_read(
-            path,
-            &["config", "--local", "--get", "remote.origin.url"],
-            deadline,
-        )?
-        else {
-            continue;
-        };
-        let Some(repo) = remote
-            .strip_prefix("git@github.com:")
-            .or_else(|| remote.strip_prefix("https://github.com/"))
-            .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
-        else {
-            continue;
-        };
-        let repo = repo.strip_suffix(".git").unwrap_or(repo);
-        let Ok(repository) = RepositoryId::parse(repo) else {
-            continue;
-        };
-        if repo.split('/').count() != 2 {
-            continue;
-        }
-        let branch = git_read(
-            path,
-            &["symbolic-ref", "--quiet", "--short", "HEAD"],
-            deadline,
-        )?;
-        let issue = branch
-            .as_deref()
-            .and_then(issue_number)
-            .map(|number| TicketKey::parse(format!("{repo}#{number}")))
+        let path = Path::new(raw_path);
+        let status = workspace
+            .get("agent_status")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<AgentStatus>(value).ok())
+            .unwrap_or(AgentStatus::Unknown);
+        let active = status != AgentStatus::Done;
+        let workspace_id = workspace
+            .get("workspace_id")
+            .and_then(Value::as_str)
+            .map(HerdrId::parse)
             .transpose()?;
-        if let Some(id) = workspace.get("workspace_id").and_then(Value::as_str) {
-            issues.insert(
-                HerdrId::parse(id)?,
-                WorkspaceIdentity {
-                    repository,
-                    issue,
-                    active: workspace.get("agent_status").and_then(Value::as_str) != Some("done"),
-                },
-            );
+        let (repository, issue) = read_workspace_git(path, deadline)?;
+        if let Some(id) = workspace_id {
+            if active {
+                active_worktrees.push(ActiveWorktree {
+                    workspace_id: id.clone(),
+                    checkout_path: PathBuf::from(raw_path),
+                    agent_status: status,
+                    repository: repository.clone(),
+                    issue_key: issue.clone(),
+                });
+            }
+            if let Some(repository) = repository {
+                issues.insert(
+                    id,
+                    WorkspaceIdentity {
+                        repository,
+                        issue,
+                        active,
+                    },
+                );
+            }
         }
     }
-    Ok(issues)
+    active_worktrees.sort_by(|left, right| left.workspace_id.cmp(&right.workspace_id));
+    Ok((issues, active_worktrees))
+}
+
+fn read_workspace_git(
+    path: &Path,
+    deadline: Instant,
+) -> Result<(Option<RepositoryId>, Option<TicketKey>), HerdrError> {
+    if !path.is_absolute() || !path.is_dir() {
+        return Ok((None, None));
+    }
+    let Some(remote) = git_read(
+        path,
+        &["config", "--local", "--get", "remote.origin.url"],
+        deadline,
+    )?
+    else {
+        return Ok((None, None));
+    };
+    let Some(repo) = remote
+        .strip_prefix("git@github.com:")
+        .or_else(|| remote.strip_prefix("https://github.com/"))
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
+    else {
+        return Ok((None, None));
+    };
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let Ok(repository) = RepositoryId::parse(repo) else {
+        return Ok((None, None));
+    };
+    if repo.split('/').count() != 2 {
+        return Ok((None, None));
+    }
+    let branch = git_read(
+        path,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        deadline,
+    )?;
+    let issue = branch
+        .as_deref()
+        .and_then(issue_number)
+        .map(|number| TicketKey::parse(format!("{repo}#{number}")))
+        .transpose()?;
+    Ok((Some(repository), issue))
 }
 
 fn issue_number(branch: &str) -> Option<u64> {

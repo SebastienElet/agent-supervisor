@@ -57,6 +57,7 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
         herdr_snapshot: parse_snapshot_str(include_str!(
             "../../../../../tests/fixtures/herdr/snapshot_no_agents.json"
         ))?,
+        active_worktrees: Vec::new(),
         adapter_results: Vec::new(),
         degraded: BTreeMap::new(),
         route_decision: RouteDecision {
@@ -85,6 +86,7 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
                     cleanup: None,
                     incidents: None,
                     self_update: None,
+                    worktree_overlaps: None,
                     policy: &wakeup,
                     blocked_config: BlockedConfig::default(),
                     budget_policy: Some(&budget),

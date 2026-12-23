@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_process::route::CodexbarRunner;
 use agent_supervisor_store::{
@@ -6,6 +8,7 @@ use agent_supervisor_store::{
 };
 
 use super::{AdapterSource, HerdrSource, RunError, RunPolicies, RunReport, RunStatus};
+use crate::worktree_overlaps::{WorktreeSummaryCache, inspect_worktrees};
 
 /// Simulates collection, reconciliation and planning without durable writes or dispatch.
 ///
@@ -73,6 +76,7 @@ pub fn preview_pass_with_session_events(
             cleanup: None,
             incidents: None,
             self_update: None,
+            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
@@ -130,10 +134,30 @@ pub fn preview_pass_with_session_events(
     report.partial_errors = inputs.partial_errors();
     report.rate_limit_skipped = inputs.rate_limit_skipped();
     report.event_reasons = prepared.event_reasons;
+    report.worktree_overlaps = preview_worktree_overlaps(store, &inputs, policies);
     report.route = Some(inputs.route_decision);
     report.delivery_skipped = true;
     if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
         report.status = RunStatus::Paused;
     }
     Ok(report)
+}
+
+fn preview_worktree_overlaps(
+    store: &StateStore,
+    inputs: &super::PassInputs,
+    policies: &RunPolicies,
+) -> Option<crate::worktree_overlaps::WorktreeOverlapReport> {
+    let config = policies
+        .worktree_overlaps
+        .as_ref()
+        .filter(|config| config.enabled)?;
+    let mut cache = WorktreeSummaryCache::load(store.paths());
+    Some(inspect_worktrees(
+        &inputs.active_worktrees,
+        config,
+        &mut cache,
+        &inputs.now,
+        Duration::from_secs(15),
+    ))
 }

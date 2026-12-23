@@ -16,8 +16,9 @@ use agent_supervisor_webhook::WebhookDelivery;
 use crate::{
     plan::Plan,
     projection::{QueueRow, Source, decision_rows, queue_rows, sources},
-    run::{RunCounters, RunError, RunReport},
+    run::{RunCounters, RunError, RunReport, RunStatus},
     self_update::SelfUpdateReport,
+    worktree_overlaps::WorktreeOverlapReport,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +50,8 @@ pub struct Observations {
     pub blocked_threshold_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_self_update: Option<SelfUpdateObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_overlaps: Option<WorktreeOverlapReport>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -121,25 +124,7 @@ pub fn record_pass(
         .passes
         .push(build_pass_observation(now, result));
     if let Ok(report) = result {
-        if report.plan.is_some() {
-            observations.plan.clone_from(&report.plan);
-        }
-        if report.blocked_threshold_secs.is_some() {
-            observations.agents.clone_from(&report.observed_agents);
-            observations.adapters.clone_from(&report.observed_adapters);
-            observations.blocked_threshold_secs = report.blocked_threshold_secs;
-        }
-        observations
-            .active_issue_sessions
-            .clone_from(&report.active_issue_sessions);
-        observations.last_self_update =
-            report
-                .self_update
-                .as_ref()
-                .map(|update| SelfUpdateObservation {
-                    at: now.clone(),
-                    report: update.clone(),
-                });
+        apply_report_observations(&mut observations, report, now);
     }
     if observations.passes.len() > 20 {
         observations.passes.remove(0);
@@ -227,6 +212,36 @@ fn build_pass_observation(
                 None
             },
         },
+    }
+}
+
+fn apply_report_observations(observations: &mut Observations, report: &RunReport, now: &Timestamp) {
+    if report.plan.is_some() {
+        observations.plan.clone_from(&report.plan);
+    }
+    if report.blocked_threshold_secs.is_some() {
+        observations.agents.clone_from(&report.observed_agents);
+        observations.adapters.clone_from(&report.observed_adapters);
+        observations.blocked_threshold_secs = report.blocked_threshold_secs;
+    }
+    observations
+        .active_issue_sessions
+        .clone_from(&report.active_issue_sessions);
+    observations.last_self_update =
+        report
+            .self_update
+            .as_ref()
+            .map(|update| SelfUpdateObservation {
+                at: now.clone(),
+                report: update.clone(),
+            });
+    if matches!(
+        report.status,
+        RunStatus::BaselineInitialized | RunStatus::Evaluated
+    ) {
+        observations
+            .worktree_overlaps
+            .clone_from(&report.worktree_overlaps);
     }
 }
 

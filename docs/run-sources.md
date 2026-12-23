@@ -235,3 +235,58 @@ isolated state directory.
 Optional Claude Code hook ingestion, redaction, reconciliation with Herdr and
 `session_events` retention limits in `sources.json` are documented in
 [native session events](session-events.md).
+
+## Worktree overlap advisories (opt-in)
+
+Worktree overlap inspection is disabled by default so existing configurations
+and observe-only setups incur no extra Git reads. Enable it explicitly in
+`sources.json`:
+
+```json
+{
+  "github_repos": ["acme-corp/service"],
+  "worktree_overlaps": {
+    "enabled": true,
+    "base_refs": ["origin/main", "main", "origin/master", "master"],
+    "proximity_lines": 3,
+    "max_cached_worktrees": 64,
+    "max_paths_per_worktree": 256,
+    "max_hunks_per_file": 64,
+    "max_pairs": 64
+  }
+}
+```
+
+All fields under `worktree_overlaps` are optional when omitted (`enabled`
+defaults to `false`). `base_refs` must be non-empty and cannot contain
+option-like or whitespace characters; all bounds must be positive. Unknown
+fields fail configuration validation.
+
+When enabled, each pass groups active Herdr worktrees (`agent_status != done`)
+by their canonical Git common directory so identical relative paths in separate
+repositories never collide. For each readable worktree, the supervisor resolves
+the first existing commit in `base_refs` and compares committed, staged,
+unstaged and untracked changes against `git merge-base <base> HEAD` using
+read-only Git commands (`--no-optional-locks`, no checkout, merge, rebase or
+remote network access).
+
+Pairwise comparison within a repository distinguishes:
+
+- **Overlapping hunks**: base-relative line ranges or insertion points that
+  directly overlap (including edits across renames sharing the same base blob).
+- **Nearby hunks**: non-overlapping base-relative hunks separated by at most
+  `proximity_lines` untouched base lines.
+- **Shared paths**: the same base or current path touched by both worktrees
+  with far-apart hunks, pure renames, binaries, untracked files or drifted base
+  blobs.
+
+Bounded per-worktree summaries are persisted atomically in
+`worktree-overlap-cache.json` inside the mode-scoped state directory (`tick
+--dry-run` reads any existing cache without writing). Cache entries key off
+hashed checkout identity, base ref, upstream tip, `HEAD`, merge base and
+working-tree state, so upstream merges advancing the base ref refresh summaries
+automatically. Missing bases, unreadable worktrees and bound truncations record
+incomplete coverage rather than failing the pass. Advisories never place an
+automatic hold on planning, work equally with `observe` repositories and
+`--observation-only`, and omit patch contents and local checkout paths from
+cache, `observations.json`, `status --json` and `top`.

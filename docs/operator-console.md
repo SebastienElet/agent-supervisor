@@ -136,6 +136,16 @@ Unknown repository identities remain read-only. `Esc` closes the panel;
 `PgUp`/`PgDn` scroll decision details and field-by-field workflow provenance.
 Saved planning rules and currently loaded workflow rules are labeled separately.
 
+When opt-in [worktree overlap advisories](run-sources.md#worktree-overlap-advisories-opt-in)
+are enabled in `sources.json`, `top`'s Attention view shows one read-only
+advisory row per affected worktree pair within the same repository (labeling
+overlapping hunks, nearby hunks or shared paths, along with rename, binary and
+untracked indicators and base-relative line ranges). Missing bases, unreadable
+worktrees or truncated summaries add an incomplete-coverage advisory row.
+`status --json` exposes the same structured data under `worktree_overlaps`.
+Advisories never trigger checkouts, merges, rebases, automatic holds or patch
+content sharing.
+
 Observe repositories visibly disable `p`, `P`, `n`, `i`, `r` and `f`. Execution
 checks reload source policy before accepting a mutation, including after a
 priority picker was opened. Missing or invalid policy also disables controls.

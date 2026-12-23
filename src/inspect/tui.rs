@@ -371,7 +371,7 @@ fn render_pipeline(
     let items = rows.iter().map(|row| {
         let status_color = match row.status.as_str() {
             "EXPIRED" | "ERROR" => Color::Red,
-            "WATCHING" | "PENDING" | "DEFERRED" => Color::Yellow,
+            "WATCHING" | "PENDING" | "DEFERRED" | "OVERLAP" | "ADVISORY" => Color::Yellow,
             "SENT" | "CLAIMED" | "HANDLED" => Color::Green,
             _ => Color::Gray,
         };
