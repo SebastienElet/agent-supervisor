@@ -20,7 +20,7 @@ fn default_schedule_dispatches_at_night_and_on_weekends_with_budget_checks()
 #[test]
 fn malformed_missing_or_duplicate_grok_bot_payloads_yield_unknown_usage_and_block()
 -> Result<(), Box<dyn Error>> {
-    let policy = BudgetPolicy::default();
+    let policy = BudgetPolicy::default().with_max_grok_bot_usage_percent(85.0)?;
     let now = ts("2026-12-15T10:00:00Z")?;
 
     let mut missing_window: Value = serde_json::from_str(CURSOR_USAGE_OK)?;

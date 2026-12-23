@@ -194,7 +194,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         });
     }
     let blocked_config = BlockedConfig::from_secs(args.blocked_after_secs)?;
-    let budget_policy = BudgetPolicy::default()
+    let mut budget_policy = BudgetPolicy::default()
         .with_average_wakeup_cost_percent(args.wakeup_cost_percent)
         .map_err(RunError::Budget)?
         .with_weekly_morning_reports_cost_percent(args.morning_reports_cost_percent)
@@ -202,9 +202,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
 
     let mut sources = RunSources::load(args)?;
     sources.planning.only_work.clone_from(&args.only_work);
-    if let Some(config) = &sources.dispatch {
-        config.configure_policy(&mut sources.planning)?;
-    }
+    sources.configure_workflow_policies(&mut budget_policy)?;
     let adapters = build_adapters(args, &sources)?;
 
     let mode = if args.dry_run && !preview {

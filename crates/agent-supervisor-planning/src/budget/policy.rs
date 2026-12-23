@@ -10,7 +10,6 @@ pub const MICRO_PERCENT_SCALE: u32 = 1_000_000;
 pub const MAX_PERCENT_MICROS: u32 = 100 * MICRO_PERCENT_SCALE;
 pub const WEEKLY_BUDGET_LIMIT_MICROS: u32 = 2 * MICRO_PERCENT_SCALE;
 pub const WEEKLY_BUDGET_LIMIT_PERCENT: f64 = 2.0;
-pub const MAX_GROK_BOT_USAGE_PERCENT_EXCLUSIVE: f64 = 85.0;
 pub const PLAN_WAKEUP_COST_LOW_PERCENT: f64 = 0.04;
 pub const PLAN_WAKEUP_COST_NOMINAL_PERCENT: f64 = 0.06;
 pub const PLAN_WAKEUP_COST_HIGH_PERCENT: f64 = 0.09;
@@ -150,7 +149,7 @@ pub struct BudgetPolicy {
     weekly_morning_reports_cost: Percent,
     average_wakeup_cost: Percent,
     working_days_per_week: usize,
-    max_grok_bot_usage_percent: f64,
+    max_grok_bot_usage_percent: Option<f64>,
     timezone: WindowTimezone,
 }
 
@@ -161,7 +160,7 @@ impl Default for BudgetPolicy {
             weekly_morning_reports_cost: Percent(DEFAULT_WEEKLY_REPORTS_MICROS),
             average_wakeup_cost: WakeupCostAssumption::High.as_percent(),
             working_days_per_week: DEFAULT_WORKING_DAYS_PER_WEEK,
-            max_grok_bot_usage_percent: MAX_GROK_BOT_USAGE_PERCENT_EXCLUSIVE,
+            max_grok_bot_usage_percent: None,
             timezone: WindowTimezone::Utc,
         }
     }
@@ -194,7 +193,7 @@ impl BudgetPolicy {
             weekly_morning_reports_cost,
             average_wakeup_cost,
             working_days_per_week,
-            max_grok_bot_usage_percent: MAX_GROK_BOT_USAGE_PERCENT_EXCLUSIVE,
+            max_grok_bot_usage_percent: None,
             timezone,
         })
     }
@@ -306,24 +305,24 @@ impl BudgetPolicy {
     }
 
     /// Returns a copy with a validated exclusive upper bound on total Grok Bot usage
-    /// (`0.0 < max_percent_exclusive <= 85.0`).
+    /// (`0.0 < max_percent_exclusive <= 100.0`).
     ///
     /// # Errors
     /// Returns [`BudgetError::InvalidConfig`] if `max_percent_exclusive` is non-finite, `<= 0.0`,
-    /// or `> 85.0`.
+    /// or `> 100.0`.
     pub const fn with_max_grok_bot_usage_percent(
         mut self,
         max_percent_exclusive: f64,
     ) -> Result<Self, BudgetError> {
         if !max_percent_exclusive.is_finite()
             || max_percent_exclusive <= 0.0
-            || max_percent_exclusive > MAX_GROK_BOT_USAGE_PERCENT_EXCLUSIVE
+            || max_percent_exclusive > 100.0
         {
             return Err(BudgetError::InvalidConfig {
-                reason: "max_grok_bot_usage_percent must be finite and within (0.0, 85.0]",
+                reason: "max_grok_bot_usage_percent must be finite and within (0.0, 100.0]",
             });
         }
-        self.max_grok_bot_usage_percent = max_percent_exclusive;
+        self.max_grok_bot_usage_percent = Some(max_percent_exclusive);
         Ok(self)
     }
 
@@ -396,7 +395,7 @@ impl BudgetPolicy {
     }
 
     #[must_use]
-    pub const fn max_grok_bot_usage_percent(&self) -> f64 {
+    pub const fn max_grok_bot_usage_percent(&self) -> Option<f64> {
         self.max_grok_bot_usage_percent
     }
 

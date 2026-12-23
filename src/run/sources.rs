@@ -1,6 +1,11 @@
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
+
+use crate::{budget::BudgetPolicy, config::WorkflowConfig};
 
 use super::{RunArgs, RunError};
 
@@ -13,6 +18,8 @@ pub struct RunSources {
     pub github_repos: Vec<String>,
     #[serde(skip)]
     pub cleanup_repos: Vec<String>,
+    #[serde(skip)]
+    pub config_dir: Option<PathBuf>,
     pub bitbucket_repos: Vec<String>,
     pub bitbucket_discover: bool,
     pub linear_team: Option<String>,
@@ -47,6 +54,14 @@ impl RunSources {
                 });
             }
         };
+        let config_dir = path.parent().map(|parent| {
+            if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_path_buf()
+            }
+        });
+        sources.config_dir = config_dir;
         sources.cleanup_repos.clone_from(&sources.github_repos);
         sources.github_repos.extend(args.repos.iter().cloned());
         sources
@@ -105,5 +120,43 @@ impl RunSources {
             })
         });
         Ok(sources)
+    }
+
+    pub(super) fn configure_workflow_policies(
+        &mut self,
+        budget: &mut BudgetPolicy,
+    ) -> Result<(), RunError> {
+        if let Some(config) = &self.dispatch {
+            config.configure_policies(&mut self.planning, budget)
+        } else if let Some(config_dir) = self.config_dir.as_deref() {
+            load_optional_workflow_budget(config_dir, budget)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn load_optional_workflow_budget(
+    config_dir: &Path,
+    budget: &mut BudgetPolicy,
+) -> Result<(), RunError> {
+    let workflow_path = config_dir.join("workflows.toml");
+    match fs::symlink_metadata(&workflow_path) {
+        Ok(_) => {
+            let loaded =
+                WorkflowConfig::load(config_dir).map_err(|failure| RunError::SourceConfig {
+                    message: failure.to_string(),
+                })?;
+            if let Some(limit) = loaded.max_grok_bot_usage_percent() {
+                *budget = budget
+                    .with_max_grok_bot_usage_percent(limit)
+                    .map_err(RunError::Budget)?;
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(RunError::SourceConfig {
+            message: format!("cannot inspect {}: {error}", workflow_path.display()),
+        }),
     }
 }

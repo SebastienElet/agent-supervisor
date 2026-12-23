@@ -69,7 +69,7 @@ The default limits remain three active agents, six open tasks, one active agent
 per repository and one workflow launch per pass. Resumes of existing tasks are
 allowed at six open tasks. Several events for the same work item may share one
 launch; they do not create extra compute slots. Cleanup consumes no compute.
-Any configured weekday window, 85% usage guard, unknown-quota suspension, ten-minute debounce
+Any configured weekday window, coding-agent 85% quota guard, unknown-quota suspension, ten-minute debounce
 and four wake-ups per hour also apply to human and P0 requests. An uncertain start consumes a slot while the observed terminal exists. Planning
 uses the live workload and selects within the pass without persisting capacity.
 

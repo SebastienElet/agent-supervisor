@@ -19,7 +19,8 @@ use std::{fmt, path::Path};
 
 pub use cli::{ValidateArgs, run_validate};
 pub use model::{
-    Action, CapOverrides, Forge, Permission, PrFix, ResolvedWorkflowConfig, Step, Workflow,
+    Action, BudgetConfig, CapOverrides, Forge, Permission, PrFix, ResolvedWorkflowConfig, Step,
+    Workflow,
 };
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use sources::{SourceContexts, SourceScope};
@@ -95,6 +96,11 @@ impl WorkflowConfig {
     /// Returns the first invalid definition, reference, prompt or resolved workflow.
     pub fn validate(&self) -> Result<(), ConfigError> {
         validation::validate(self)
+    }
+
+    #[must_use]
+    pub const fn max_grok_bot_usage_percent(&self) -> Option<f64> {
+        self.document.global.budget.max_grok_bot_usage_percent
     }
 
     /// Resolves global, context/forge, owner and repository fields in that order.

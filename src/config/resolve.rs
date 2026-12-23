@@ -41,7 +41,11 @@ impl WorkflowConfig {
             permissions: Vec::new(),
             pr_fix: None,
         };
-        let mut fields = super::provenance::initial(&resolved, &self.document.global.prohibited)?;
+        let mut fields = super::provenance::initial(
+            &resolved,
+            &self.document.global.budget,
+            &self.document.global.prohibited,
+        )?;
         let mut selected = Vec::new();
         super::provenance::record(
             &mut fields,

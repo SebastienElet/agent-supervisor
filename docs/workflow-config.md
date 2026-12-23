@@ -64,6 +64,9 @@ active_agents = 3
 open_tasks = 6
 active_per_repo = 1
 new_starts_per_pass = 1
+# Optional Grok Bot webhook usage guard (off when omitted; values in (0, 100]):
+# [global.budget]
+# max_grok_bot_usage_percent = 95
 [global.defaults]
 workflows = ["ticket"]
 
@@ -157,6 +160,12 @@ values. Workflow selection never hides an invalid definition.
 All caps must be positive. Local values can tighten limits or restore them up to
 the global cap; exceeding it is an error. Omitted global caps use `3`, `6`, `1`,
 `1`, respectively. Local configuration cannot change global prohibitions.
+`[global.budget]` is optional and accepts `max_grok_bot_usage_percent`, an
+exclusive upper bound in `(0, 100]` (values above 85 up to 100 are allowed).
+When omitted, Grok Bot usage never blocks webhook delivery (neither high nor
+unknown usage). When set, webhook delivery is deferred when Grok Bot usage is
+unavailable or at or above the configured percentage, while local coding-agent
+dispatch remains independent. Invalid values fail `agent-supervisor validate`.
 The sensitive permissions `publish`, `approve` and `merge` are separate grants,
 defaulting to none. They require both an exact repository selector and an exact
 declared bot selector. Generic grants and globally prohibited grants are rejected.

@@ -381,3 +381,69 @@ profile = "oss"
     );
     Ok(())
 }
+
+#[test]
+fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invalid()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    assert_eq!(harness.load()?.max_grok_bot_usage_percent(), None);
+    assert!(harness.cli()?.status.success());
+
+    harness.write(&format!("{BASE}\n[global.budget]\n"))?;
+    assert_eq!(harness.load()?.max_grok_bot_usage_percent(), None);
+    assert!(harness.cli()?.status.success());
+
+    for (raw, expected) in [
+        ("0.5", 0.5),
+        ("85", 85.0),
+        ("85.5", 85.5),
+        ("95", 95.0),
+        ("99.9", 99.9),
+        ("100", 100.0),
+        ("100.0", 100.0),
+    ] {
+        harness.write(&format!(
+            "{BASE}\n[global.budget]\nmax_grok_bot_usage_percent = {raw}\n"
+        ))?;
+        let config = harness.load()?;
+        let actual = config
+            .max_grok_bot_usage_percent()
+            .ok_or("expected configured max_grok_bot_usage_percent")?;
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "raw={raw} actual={actual}"
+        );
+        assert!(harness.cli()?.status.success(), "validate failed for {raw}");
+        let resolution =
+            config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+        let field = resolution
+            .fields
+            .get("budget.max_grok_bot_usage_percent")
+            .ok_or("expected provenance for budget.max_grok_bot_usage_percent")?;
+        assert_eq!(field.winner, "global.budget");
+        assert_eq!(field.value.as_f64(), Some(expected));
+    }
+
+    for (raw, diagnostic) in [
+        ("0", "max_grok_bot_usage_percent"),
+        ("0.0", "max_grok_bot_usage_percent"),
+        ("-1", "max_grok_bot_usage_percent"),
+        ("-0.01", "max_grok_bot_usage_percent"),
+        ("100.01", "max_grok_bot_usage_percent"),
+        ("101", "max_grok_bot_usage_percent"),
+        ("nan", "max_grok_bot_usage_percent"),
+        ("inf", "max_grok_bot_usage_percent"),
+        ("-inf", "max_grok_bot_usage_percent"),
+        ("\"95\"", "workflows.toml"),
+        ("true", "workflows.toml"),
+    ] {
+        harness.write(&format!(
+            "{BASE}\n[global.budget]\nmax_grok_bot_usage_percent = {raw}\n"
+        ))?;
+        harness.rejects(diagnostic)?;
+    }
+
+    harness.write(&format!("{BASE}\n[global.budget]\nunknown_limit = 90\n"))?;
+    harness.rejects("unknown field")?;
+    Ok(())
+}

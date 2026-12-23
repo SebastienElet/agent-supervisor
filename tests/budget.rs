@@ -22,11 +22,10 @@ use std::{
 use agent_supervisor::{
     budget::{
         BudgetBlockReason, BudgetError, BudgetGate, BudgetPolicy, GROK_BOT_WINDOW_ID,
-        GrokBotUsageProbe, GrokBotUsageReading, MAX_GROK_BOT_USAGE_PERCENT_EXCLUSIVE,
-        PLAN_WAKEUP_COST_HIGH_PERCENT, PLAN_WAKEUP_COST_LOW_PERCENT,
-        PLAN_WAKEUP_COST_NOMINAL_PERCENT, Percent, WEEKLY_BUDGET_LIMIT_PERCENT,
-        WakeupCostAssumption, evaluate_budget_gate, evaluate_state_budget_gate,
-        parse_grok_bot_usage, read_grok_bot_usage,
+        GrokBotUsageProbe, GrokBotUsageReading, PLAN_WAKEUP_COST_HIGH_PERCENT,
+        PLAN_WAKEUP_COST_LOW_PERCENT, PLAN_WAKEUP_COST_NOMINAL_PERCENT, Percent,
+        WEEKLY_BUDGET_LIMIT_PERCENT, WakeupCostAssumption, evaluate_budget_gate,
+        evaluate_state_budget_gate, parse_grok_bot_usage, read_grok_bot_usage,
     },
     claims::{Clock, ManualClock},
     herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
@@ -342,7 +341,8 @@ impl BudgetRunHarness {
             wakeup: WakeupPolicy::default(),
             budget: BudgetPolicy::default()
                 .with_weekly_morning_reports_cost_percent(1.86)?
-                .with_average_wakeup_cost_percent(0.06)?,
+                .with_average_wakeup_cost_percent(0.06)?
+                .with_max_grok_bot_usage_percent(85.0)?,
             ..RunPolicies::default()
         };
         let low_usage_codexbar = StubCodexbar::codex_eligible_with_cursor_usage(Ok(ok_output(
@@ -451,3 +451,6 @@ mod limits;
 
 #[path = "budget/dispatch.rs"]
 mod dispatch;
+
+#[path = "budget/toml_cli.rs"]
+mod toml_cli;

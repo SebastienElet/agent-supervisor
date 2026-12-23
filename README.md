@@ -28,7 +28,7 @@ flowchart TD
         needed -- No --> previous
         needed -- Yes --> pending["pending<br/>Re-evaluate before sending"]
         pending --> ready{"Wake-up allowed?"}
-        limits["10 min between wake-ups · max 4/hour<br/>Personal budget &lt; 2%/week<br/>Grok Bot usage &lt; 85%"] -.-> ready
+        limits["10 min between wake-ups · max 4/hour<br/>Personal budget &lt; 2%/week<br/>Optional Grok Bot usage limit"] -.-> ready
         ready -- Wait --> pending
         ready -- Yes --> post["Signed POST to the Mac's bot routine"]
         post -- "2xx: accepted" --> sent["sent"]
@@ -48,8 +48,9 @@ is blocked on the isolation decision in [#25](../../issues/25).
 The planned recovery rules distinguish delivery from completion:
 
 - **`pending`**: decisions are re-evaluated against current state before delivery.
-  Unknown usage prevents a wake-up. Debouncing delays delivery while the local
-  polling loop continues every 120 seconds.
+  An optional Grok Bot usage limit in `workflows.toml` defers wake-ups when
+  usage is unavailable or reaches the configured percentage. Debouncing delays
+  delivery while the local polling loop continues every 120 seconds.
 - **`sent`**: a successful POST means accepted. If no lease or completion record
   appears within 30 minutes, the supervisor re-evaluates the decision before
   sending it again.

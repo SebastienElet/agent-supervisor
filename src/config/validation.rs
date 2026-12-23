@@ -18,6 +18,11 @@ pub(super) fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
         ));
     }
     validate_caps(document.global.caps, document.global.caps)?;
+    if let Some(limit) = document.global.budget.max_grok_bot_usage_percent {
+        crate::budget::BudgetPolicy::default()
+            .with_max_grok_bot_usage_percent(limit)
+            .map_err(|error| ConfigError(format!("workflows.toml: {error}")))?;
+    }
     unique(&document.skills, "skill")?;
     unique(&document.global.prohibited, "prohibition")?;
     if document.workflows.is_empty() {
