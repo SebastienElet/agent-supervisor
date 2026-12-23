@@ -37,7 +37,7 @@ pub(super) fn parse_repo_pull_requests(
     parse_pr_nodes(repo_idx, repository, nodes, taint, out, partial_errors)
 }
 
-pub(in crate::digest) fn parse_pr_nodes(
+pub(in crate::github) fn parse_pr_nodes(
     repo_idx: usize,
     repository: &RepositoryId,
     nodes: Vec<Value>,

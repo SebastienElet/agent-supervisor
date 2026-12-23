@@ -1,0 +1,19 @@
+[package]
+name = "agent-supervisor-forge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Revision-bound forge and coding-agent review/fix adapters for agent-supervisor."
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-supervisor-config.workspace = true
+agent-supervisor-domain.workspace = true
+agent-supervisor-process.workspace = true
+agent-supervisor-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

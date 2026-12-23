@@ -1,17 +1,39 @@
 use std::num::NonZeroU64;
 
+use agent_supervisor_domain::{Agent, Timestamp};
+use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus};
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    route::Agent,
-    run::WakeupBatch,
-    state::Timestamp,
-    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus},
-};
 
 use super::{WebhookError, sign::derive_delivery_id};
 
 pub const WEBHOOK_SCHEMA_VERSION: u32 = 1;
+
+pub trait WebhookBatch {
+    fn evaluated_at(&self) -> &Timestamp;
+    fn recommended_agent(&self) -> Agent;
+    fn decisions(&self) -> &[DecisionRecord];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookBatchInput<'a> {
+    pub evaluated_at: &'a Timestamp,
+    pub recommended_agent: Agent,
+    pub decisions: &'a [DecisionRecord],
+}
+
+impl WebhookBatch for WebhookBatchInput<'_> {
+    fn evaluated_at(&self) -> &Timestamp {
+        self.evaluated_at
+    }
+
+    fn recommended_agent(&self) -> Agent {
+        self.recommended_agent
+    }
+
+    fn decisions(&self) -> &[DecisionRecord] {
+        self.decisions
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,33 +94,50 @@ pub struct WebhookPayload {
 }
 
 impl WebhookPayload {
-    /// Builds a minimal metadata-only webhook payload from a [`WakeupBatch`].
+    /// Builds a minimal metadata-only webhook payload from any [`WebhookBatch`].
     ///
     /// # Errors
-    /// Returns [`WebhookError::InvalidConfig`] if `batch.decisions` is empty or metadata
+    /// Returns [`WebhookError::InvalidConfig`] if `batch.decisions()` is empty or metadata
     /// projection overflows.
-    pub fn from_batch(batch: &WakeupBatch) -> Result<Self, WebhookError> {
-        if batch.decisions.is_empty() {
+    pub fn from_batch<B: WebhookBatch + ?Sized>(batch: &B) -> Result<Self, WebhookError> {
+        Self::from_decisions(
+            batch.evaluated_at(),
+            batch.recommended_agent(),
+            batch.decisions(),
+        )
+    }
+
+    /// Builds a minimal metadata-only webhook payload from decision records.
+    ///
+    /// # Errors
+    /// Returns [`WebhookError::InvalidConfig`] if `decisions` is empty or metadata projection
+    /// overflows.
+    pub fn from_decisions(
+        evaluated_at: &Timestamp,
+        recommended_agent: Agent,
+        records: &[DecisionRecord],
+    ) -> Result<Self, WebhookError> {
+        if records.is_empty() {
             return Err(WebhookError::InvalidConfig {
                 field: "decisions",
                 reason: "webhook batch must contain at least one decision",
             });
         }
 
-        let mut decisions = Vec::with_capacity(batch.decisions.len());
-        for record in &batch.decisions {
+        let mut decisions = Vec::with_capacity(records.len());
+        for record in records {
             decisions.push(WebhookDecisionMeta::from_record(record)?);
         }
         decisions.sort_by(|left, right| left.id.cmp(&right.id));
 
         let id_refs: Vec<&DecisionId> = decisions.iter().map(|d| &d.id).collect();
-        let delivery_id = derive_delivery_id(&batch.evaluated_at, &id_refs);
+        let delivery_id = derive_delivery_id(evaluated_at, &id_refs);
 
         Ok(Self {
             schema_version: WEBHOOK_SCHEMA_VERSION,
             delivery_id,
-            evaluated_at: batch.evaluated_at.clone(),
-            recommended_agent: batch.route.agent,
+            evaluated_at: evaluated_at.clone(),
+            recommended_agent,
             decision_count: decisions.len(),
             decisions,
         })

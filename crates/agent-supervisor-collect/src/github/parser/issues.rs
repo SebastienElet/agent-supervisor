@@ -88,7 +88,7 @@ pub(super) fn parse_repo_issues(
     parse_issue_nodes(repo_idx, repository, nodes, taint, out, partial_errors)
 }
 
-pub(in crate::digest) fn parse_issue_nodes(
+pub(in crate::github) fn parse_issue_nodes(
     repo_idx: usize,
     repository: &RepositoryId,
     nodes: Vec<Value>,
@@ -147,7 +147,7 @@ fn parse_issue(
     id: ExternalId,
     node_val: Value,
 ) -> Result<Ticket, EntityFailure> {
-    let mut scheduling = crate::plan::github_metadata(&node_val);
+    let mut scheduling = crate::metadata::github_metadata(&node_val);
     let raw: RawIssue = serde_json::from_value(node_val).map_err(|err| EntityFailure {
         code: GRAPHQL_PARTIAL_CODE,
         message: format!("malformed issue node: {err}"),

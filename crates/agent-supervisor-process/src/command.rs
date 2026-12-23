@@ -1,6 +1,5 @@
 use std::{
     error::Error,
-    ffi::OsString,
     fmt,
     io::{self, Read},
     process::{Command, Stdio},
@@ -9,12 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{GuardWindow, Provider};
+use serde_json::Value;
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
-const GUARD_MIN_REMAINING_ARG: &str = "10";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutput {
@@ -50,65 +47,11 @@ impl fmt::Display for RunnerError {
 
 impl Error for RunnerError {}
 
-pub trait CodexbarRunner {
-    /// Runs `codexbar usage --provider <provider> --json`.
-    ///
-    /// # Errors
-    /// Returns [`RunnerError`] if execution fails, times out, or produces unreadable output.
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError>;
-
-    /// Runs `codexbar guard --provider <provider> --window <window> --min-remaining 10 --json`
-    /// without `--fail-open`.
-    ///
-    /// # Errors
-    /// Returns [`RunnerError`] if execution fails, times out, or produces unreadable output.
-    fn run_guard(
-        &self,
-        provider: Provider,
-        window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError>;
-}
-
-#[derive(Debug, Clone)]
-pub struct SystemCodexbarRunner {
-    program: OsString,
-    timeout: Duration,
-}
-
-impl Default for SystemCodexbarRunner {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SystemCodexbarRunner {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            program: OsString::from("codexbar"),
-            timeout: DEFAULT_TIMEOUT,
-        }
-    }
-
-    #[must_use]
-    pub fn with_program(program: impl Into<OsString>) -> Self {
-        Self {
-            program: program.into(),
-            timeout: DEFAULT_TIMEOUT,
-        }
-    }
-
-    #[must_use]
-    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
-    fn execute(&self, args: &[&str]) -> Result<CommandOutput, RunnerError> {
-        execute_command(Command::new(&self.program).args(args), self.timeout)
-    }
-}
-
+/// Executes `command` with null stdin, bounded stdout/stderr pipes, and a hard timeout.
+///
+/// # Errors
+/// Returns [`RunnerError`] if spawning fails, the timeout elapses, output exceeds limits, or
+/// output is not valid UTF-8.
 pub fn execute_command(
     command: &mut Command,
     timeout: Duration,
@@ -169,26 +112,35 @@ pub fn execute_command(
     })
 }
 
-impl CodexbarRunner for SystemCodexbarRunner {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        self.execute(&["usage", "--provider", provider.as_str(), "--json"])
-    }
+pub trait JsonCommandRunner {
+    /// Executes an external CLI command and parses its JSON or line output.
+    ///
+    /// # Errors
+    /// Returns execution, timeout, output, JSON, or API error diagnostics without retrying.
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, String>;
+}
 
-    fn run_guard(
-        &self,
-        provider: Provider,
-        window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError> {
-        self.execute(&[
-            "guard",
-            "--provider",
-            provider.as_str(),
-            "--window",
-            window.as_str(),
-            "--min-remaining",
-            GUARD_MIN_REMAINING_ARG,
-            "--json",
-        ])
+#[derive(Debug, Clone, Copy)]
+pub struct SystemJsonCommandRunner {
+    pub timeout: Duration,
+}
+
+impl JsonCommandRunner for SystemJsonCommandRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, String> {
+        let output = execute_command(Command::new(program).args(args), self.timeout)
+            .map_err(|failure| format!("{program} execution failed: {failure:?}"))?;
+        if output.exit_code != Some(0) {
+            return Err(format!("{program} rejected operation: {}", output.stderr));
+        }
+        if program == "git" || program == "gh" && args.first().is_some_and(|arg| arg == "run") {
+            return Ok(Value::String(output.stdout.trim().to_owned()));
+        }
+        let result: Value = serde_json::from_str(&output.stdout)
+            .map_err(|failure| format!("invalid {program} response: {failure}"))?;
+        if result.get("error").is_some_and(|value| !value.is_null()) {
+            return Err(format!("{program} returned an API error"));
+        }
+        Ok(result)
     }
 }
 

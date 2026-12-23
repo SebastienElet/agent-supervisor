@@ -1,5 +1,6 @@
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 
+use agent_supervisor_process::command::{JsonCommandRunner, SystemJsonCommandRunner};
 use serde_json::Value;
 
 use super::error;
@@ -17,23 +18,11 @@ pub struct SystemDispatchCommand {
 
 impl DispatchCommand for SystemDispatchCommand {
     fn run(&self, program: &str, args: &[String]) -> Result<Value, RunError> {
-        let output = crate::route::execute_command(Command::new(program).args(args), self.timeout)
-            .map_err(|failure| error(format!("{program} execution failed: {failure:?}")))?;
-        if output.exit_code != Some(0) {
-            return Err(error(format!(
-                "{program} rejected operation: {}",
-                output.stderr
-            )));
+        SystemJsonCommandRunner {
+            timeout: self.timeout,
         }
-        if program == "git" || program == "gh" && args.first().is_some_and(|arg| arg == "run") {
-            return Ok(Value::String(output.stdout.trim().to_owned()));
-        }
-        let result: Value = serde_json::from_str(&output.stdout)
-            .map_err(|failure| error(format!("invalid {program} response: {failure}")))?;
-        if result.get("error").is_some_and(|value| !value.is_null()) {
-            return Err(error(format!("{program} returned an API error")));
-        }
-        Ok(result)
+        .run(program, args)
+        .map_err(error)
     }
 }
 

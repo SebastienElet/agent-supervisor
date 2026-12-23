@@ -1,11 +1,12 @@
-use super::{CodingAgent, Evaluation, Result, Snapshot, Target};
-use crate::{
-    config::{PrFix, PromptRequest, WorkflowConfig},
-    route::execute_command,
-};
+use std::{collections::BTreeMap, process::Command, time::Duration};
+
+use agent_supervisor_config::{Action, Forge, PrFix, PromptRequest, WorkflowConfig};
+use agent_supervisor_domain::CommitSha;
+use agent_supervisor_process::command::execute_command;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, process::Command, time::Duration};
+
+use super::{CodingAgent, Evaluation, Result, Snapshot, Target};
 
 pub struct CodexAgent {
     pub timeout: Duration,
@@ -69,8 +70,8 @@ impl CodexAgent {
         }
         let origin = self.git(settings, &["remote", "get-url", "origin"])?;
         let host = match target.forge {
-            crate::config::Forge::Github => "github.com",
-            crate::config::Forge::Bitbucket => "bitbucket.org",
+            Forge::Github => "github.com",
+            Forge::Bitbucket => "bitbucket.org",
         };
         if ![
             format!("git@{host}:{}.git", target.repository),
@@ -245,7 +246,7 @@ impl CodingAgent for CodexAgent {
                 ],
             )?;
         }
-        let head = crate::state::CommitSha::parse(self.git(&settings, &["rev-parse", "HEAD"])?)
+        let head = CommitSha::parse(self.git(&settings, &["rev-parse", "HEAD"])?)
             .map_err(|e| e.to_string())?;
         Ok(Evaluation {
             head,
@@ -277,7 +278,7 @@ fn render(
         .get("pr-fix")
         .and_then(|w| w.steps.get(step))
         .ok_or_else(|| format!("Missing pr-fix {step} step"))?;
-    if definition.action != Some(crate::config::Action::Agent)
+    if definition.action != Some(Action::Agent)
         || definition
             .when
             .iter()

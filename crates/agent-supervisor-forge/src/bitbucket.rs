@@ -1,12 +1,15 @@
+use agent_supervisor_config::Permission;
+use agent_supervisor_domain::{CommitSha, RepositoryId};
+use agent_supervisor_process::command::JsonCommandRunner;
+use serde_json::Value;
+
 use super::{
     Evaluation, ForgePort, Result, Snapshot, Target,
     github::{text, verdict_body},
 };
-use crate::{config::Permission, run::dispatch::DispatchCommand, state::CommitSha};
-use serde_json::Value;
 
 pub struct Bitbucket<'a> {
-    pub commands: &'a dyn DispatchCommand,
+    pub commands: &'a dyn JsonCommandRunner,
     pub context: &'a str,
 }
 
@@ -19,13 +22,13 @@ impl Bitbucket<'_> {
             self.context.into(),
         ];
         args.extend_from_slice(extra);
-        self.commands.run("bkt", &args).map_err(|e| e.to_string())
+        self.commands.run("bkt", &args)
     }
 }
 
 impl ForgePort for Bitbucket<'_> {
     fn snapshot(&self, target: &Target) -> Result<Snapshot> {
-        crate::state::RepositoryId::parse(&target.repository).map_err(|e| e.to_string())?;
+        RepositoryId::parse(&target.repository).map_err(|e| e.to_string())?;
         let user = self.api("/user", &[])?;
         let pr = self.api(
             &format!(
@@ -62,6 +65,7 @@ impl ForgePort for Bitbucket<'_> {
             branch: text(&pr, "/source/branch/name")?.into(),
         })
     }
+
     fn write(&self, target: &Target, permission: Permission, verdict: &Evaluation) -> Result<()> {
         if permission != Permission::Publish {
             return Err("Bitbucket Cloud has no revision-conditional approval/merge contract; wait for a human".into());
