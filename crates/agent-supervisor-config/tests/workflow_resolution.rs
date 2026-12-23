@@ -2,7 +2,7 @@ mod workflow_support;
 
 use std::error::Error;
 
-use agent_supervisor::config::{Action, Forge, Permission};
+use agent_supervisor_config::{Action, Forge, Harness as AgentHarness, Permission};
 use workflow_support::{BASE, Harness};
 
 const CONTEXT: &str = r#"
@@ -190,60 +190,18 @@ fn workflow_lists_replace_and_caps_cannot_be_lifted() -> Result<(), Box<dyn Erro
 }
 
 #[test]
-fn valid_cli_and_default_home_directory() -> Result<(), Box<dyn Error>> {
-    let harness = Harness::new()?;
-    let output = harness.cli()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8(output.stdout)?.contains("valid"));
-    let home = harness.0.join("home");
-    let config = home.join(".config/agent-supervisor");
-    std::fs::create_dir_all(config.join("prompts"))?;
-    for path in ["sources.json", "workflows.toml", "prompts/start.md"] {
-        std::fs::copy(harness.0.join(path), config.join(path))?;
-    }
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .arg("validate")
-        .env("HOME", home)
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(())
-}
-
-#[test]
-fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<dyn Error>> {
-    use serde_json::{Value, json};
-    use std::process::Command;
+fn resolve_with_origins_reports_winning_fields_and_inherited_transitions()
+-> Result<(), Box<dyn Error>> {
+    use serde_json::json;
     let harness = Harness::new()?;
     for rules in [[CONTEXT, OWNER, EXACT], [EXACT, CONTEXT, OWNER]] {
         harness.write(&format!("{BASE}{}", rules.concat()))?;
-        let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-            .args(["explain", "--json", "--config-dir"])
-            .arg(&harness.0)
-            .args([
-                "--context",
-                "work",
-                "--repo",
-                "acme-corp/api",
-                "--bot",
-                "work-bot",
-                "--state-dir",
-            ])
-            .arg(harness.0.join("state"))
-            .output()?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let result: Value = serde_json::from_slice(&output.stdout)?;
+        let resolution = harness.load()?.resolve_with_origins(
+            "work",
+            Forge::Github,
+            "acme-corp/api",
+            Some("work-bot"),
+        )?;
         for (field, value, winner) in [
             ("caps.active_agents", json!(2), "work / Github / *"),
             ("caps.open_tasks", json!(6), "global.caps"),
@@ -279,13 +237,9 @@ fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<
             ),
             ("prohibited", json!(["merge"]), "global.prohibited"),
         ] {
-            let resolved = result
-                .get("resolution")
-                .and_then(|resolution| resolution.get("fields"))
-                .and_then(|fields| fields.get(field))
-                .ok_or("field")?;
-            assert_eq!(resolved.get("value"), Some(&value), "{field}");
-            assert_eq!(resolved.get("winner"), Some(&json!(winner)), "{field}");
+            let resolved = resolution.fields.get(field).ok_or("field")?;
+            assert_eq!(resolved.value, value, "{field}");
+            assert_eq!(resolved.winner, winner, "{field}");
         }
         let web = harness.load()?.resolve_with_origins(
             "work",
@@ -300,7 +254,6 @@ fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<
                 .winner,
             "work / Github / acme-corp/*"
         );
-        assert!(!harness.0.join("state").exists());
     }
     Ok(())
 }
@@ -347,38 +300,9 @@ profile = "oss"
         assert_eq!(profile.origin, origin);
         assert_eq!(profile.definition.model, model);
         assert_eq!(profile.definition.provider_pool, "local");
-        assert_eq!(
-            profile.definition.harness,
-            agent_supervisor::config::Harness::Claude
-        );
+        assert_eq!(profile.definition.harness, AgentHarness::Claude);
         assert!(resolved.resolved.permissions.is_empty());
     }
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["explain", "--json", "--config-dir"])
-        .arg(&harness.0)
-        .args([
-            "--context",
-            "work",
-            "--repo",
-            "acme-corp/api",
-            "--state-dir",
-        ])
-        .arg(harness.0.join("state"))
-        .output()?;
-    assert!(output.status.success());
-    let explained: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(
-        explained.pointer("/resolution/fields/steps.ticket.start.profile/value"),
-        Some(&serde_json::json!("oss"))
-    );
-    assert_eq!(
-        explained.pointer("/resolution/fields/steps.ticket.start.profile/winner"),
-        Some(&serde_json::json!("work / Github / acme-corp/api"))
-    );
-    assert_eq!(
-        explained.pointer("/resolution/resolved/profiles/oss/model"),
-        Some(&serde_json::json!("gpt-oss-120b"))
-    );
     Ok(())
 }
 
@@ -387,11 +311,9 @@ fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invali
 -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
     assert_eq!(harness.load()?.max_grok_bot_usage_percent(), None);
-    assert!(harness.cli()?.status.success());
 
     harness.write(&format!("{BASE}\n[global.budget]\n"))?;
     assert_eq!(harness.load()?.max_grok_bot_usage_percent(), None);
-    assert!(harness.cli()?.status.success());
 
     for (raw, expected) in [
         ("0.5", 0.5),
@@ -413,7 +335,6 @@ fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invali
             (actual - expected).abs() < 1e-9,
             "raw={raw} actual={actual}"
         );
-        assert!(harness.cli()?.status.success(), "validate failed for {raw}");
         let resolution =
             config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
         let field = resolution

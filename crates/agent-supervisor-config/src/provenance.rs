@@ -37,7 +37,7 @@ impl WorkflowConfig {
     }
 }
 
-pub(super) fn initial(
+pub fn initial(
     resolved: &ResolvedWorkflowConfig,
     budget: &BudgetConfig,
     prohibited: &[Permission],
@@ -78,7 +78,7 @@ pub(super) fn initial(
     Ok(fields)
 }
 
-pub(super) fn record(
+pub fn record(
     fields: &mut BTreeMap<String, FieldResolution>,
     settings: &Settings,
     winner: &str,

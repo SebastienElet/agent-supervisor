@@ -107,10 +107,4 @@ pub struct Progress {
     pub intent: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Permission {
-    Publish,
-    Approve,
-    Merge,
-}
+pub use agent_supervisor_domain::Permission;

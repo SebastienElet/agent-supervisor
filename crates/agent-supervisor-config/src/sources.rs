@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
+use agent_supervisor_domain::RepositoryId;
 use serde::Deserialize;
 
 use super::{ConfigError, Forge, fail};
@@ -15,7 +16,7 @@ pub struct SourceScope {
 pub type SourceContexts = BTreeMap<String, BTreeMap<Forge, SourceScope>>;
 
 #[derive(Deserialize)]
-pub(super) struct SourceCatalog {
+pub struct SourceCatalog {
     #[serde(default)]
     pub contexts: SourceContexts,
 }
@@ -54,8 +55,8 @@ impl SourceCatalog {
     }
 }
 
-pub(super) use agent_supervisor_store::profile::identifier;
+pub use agent_supervisor_domain::profile::identifier;
 
-pub(super) fn exact_repo(value: &str) -> bool {
-    value.split('/').count() == 2 && crate::state::RepositoryId::parse(value).is_ok()
+pub fn exact_repo(value: &str) -> bool {
+    value.split('/').count() == 2 && RepositoryId::parse(value).is_ok()
 }

@@ -18,6 +18,14 @@ const MAX_TICKET_KEY_BYTES: usize = 255;
 const MAX_TOKEN_BYTES: usize = 64;
 const MAX_COORDINATOR_BYTES: usize = 128;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Publish,
+    Approve,
+    Merge,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Forge {

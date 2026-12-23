@@ -4,6 +4,7 @@ mod error;
 mod event_id;
 mod herdr;
 mod primitives;
+pub mod profile;
 mod scheduling;
 
 pub use adapter::{
@@ -20,8 +21,8 @@ pub use event_id::EventId;
 pub use herdr::{AgentStatus, HerdrId};
 pub use primitives::{
     ActorId, AdapterId, CommitSha, CoordinatorId, ErrorCode, ExternalId, Forge, NonEmptyText,
-    PullRequestKey, PullRequestNumber, RepositoryId, TicketKey, TicketState, Timestamp, Tracker,
-    UtcInstant,
+    Permission, PullRequestKey, PullRequestNumber, RepositoryId, TicketKey, TicketState, Timestamp,
+    Tracker, UtcInstant,
 };
 pub use scheduling::{Dependency, DependencyResolution, Priority, SchedulingMetadata};
 

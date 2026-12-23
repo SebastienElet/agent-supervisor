@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::plan::CapacityCaps;
+use agent_supervisor_planning::{CapacityCaps, budget::BudgetPolicy};
 
 use super::{
     ConfigError, ResolvedWorkflowConfig, WorkflowConfig, fail,
@@ -9,7 +9,7 @@ use super::{
     sources::{exact_repo, identifier},
 };
 
-pub(super) fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
+pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
     let document = &config.document;
     if document.version != 1 {
         return fail(format!(
@@ -19,7 +19,7 @@ pub(super) fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
     }
     validate_caps(document.global.caps, document.global.caps)?;
     if let Some(limit) = document.global.budget.max_grok_bot_usage_percent {
-        crate::budget::BudgetPolicy::default()
+        BudgetPolicy::default()
             .with_max_grok_bot_usage_percent(limit)
             .map_err(|error| ConfigError(format!("workflows.toml: {error}")))?;
     }
@@ -161,7 +161,7 @@ fn validate_settings(
     validate_resolved(config, &resolved)
 }
 
-pub(super) fn validate_resolved(
+pub fn validate_resolved(
     config: &WorkflowConfig,
     resolved: &ResolvedWorkflowConfig,
 ) -> Result<(), ConfigError> {
@@ -196,10 +196,7 @@ fn validate_caps(caps: CapacityCaps, hard: CapacityCaps) -> Result<(), ConfigErr
     Ok(())
 }
 
-pub(super) fn unique<T: Ord + std::fmt::Debug>(
-    values: &[T],
-    kind: &str,
-) -> Result<(), ConfigError> {
+pub fn unique<T: Ord + std::fmt::Debug>(values: &[T], kind: &str) -> Result<(), ConfigError> {
     let mut seen = BTreeSet::new();
     for value in values {
         if !seen.insert(value) {

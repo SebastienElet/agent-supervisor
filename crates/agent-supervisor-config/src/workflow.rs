@@ -5,7 +5,7 @@ use super::{
     validation::unique,
 };
 
-pub(super) fn validate(
+pub fn validate(
     config: &WorkflowConfig,
     name: &str,
     workflow: &Workflow,
