@@ -50,6 +50,7 @@ impl WorkflowConfig {
         let mut fields = super::provenance::initial(
             &resolved,
             &self.document.global.budget,
+            self.document.global.self_update.as_ref(),
             &self.document.global.prohibited,
         )?;
         if let Some(destination) = webhook {

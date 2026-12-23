@@ -1,4 +1,4 @@
-use super::format_human_summary;
+use super::summary::format_human_summary;
 use agent_supervisor_config::{Harness, Profile, ResolvedProfile};
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::{
@@ -9,6 +9,7 @@ use agent_supervisor_process::herdr::SnapshotCounters;
 use agent_supervisor_runtime::{
     plan::{Plan, PlannedItem},
     run::{RunStatus, locked_busy_report},
+    self_update::{SelfUpdateReport, SelfUpdateStatus},
 };
 use agent_supervisor_store::store::RunMode;
 
@@ -108,5 +109,57 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
     assert!(summary.contains("profile codex (codex / gpt-5 / codex)"));
     assert!(summary.contains("skipped agy (antigravity): QUOTA_EXCEEDED"));
     assert!(summary.contains("no agent available · QUOTA_EXCEEDED"));
+    Ok(())
+}
+
+#[test]
+fn human_summary_reports_self_update_outcomes() -> Result<(), Box<dyn std::error::Error>> {
+    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let mut report = locked_busy_report(RunMode::Live, at, "state.json".to_owned());
+    report.status = RunStatus::Evaluated;
+
+    report.self_update = Some(SelfUpdateReport {
+        status: SelfUpdateStatus::Updated,
+        checkout: Some("/opt/agent-supervisor".to_owned()),
+        branch: Some("main".to_owned()),
+        from_commit: Some("1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+        to_commit: Some("2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned()),
+        binary_path: Some("/opt/agent-supervisor/target/release/agent-supervisor".to_owned()),
+        reason: None,
+        detail: Some("rebuilt release binary".to_owned()),
+    });
+    let updated = format_human_summary(&report);
+    assert!(
+        updated.contains("self_update: updated 1111111..2222222 (next pass runs rebuilt binary)")
+    );
+
+    report.self_update = Some(SelfUpdateReport {
+        status: SelfUpdateStatus::Skipped,
+        checkout: Some("/opt/agent-supervisor".to_owned()),
+        branch: Some("feature/x".to_owned()),
+        from_commit: None,
+        to_commit: None,
+        binary_path: None,
+        reason: Some("not_on_main".to_owned()),
+        detail: Some("checkout is on branch `feature/x`; expected `main`".to_owned()),
+    });
+    let skipped = format_human_summary(&report);
+    assert!(skipped.contains("self_update: skipped (not_on_main)"));
+    assert!(skipped.contains("keeping current binary"));
+
+    report.self_update = Some(SelfUpdateReport {
+        status: SelfUpdateStatus::Failed,
+        checkout: Some("/opt/agent-supervisor".to_owned()),
+        branch: Some("main".to_owned()),
+        from_commit: None,
+        to_commit: None,
+        binary_path: None,
+        reason: Some("rebuild_failed".to_owned()),
+        detail: Some("error: broken build".to_owned()),
+    });
+    let failed = format_human_summary(&report);
+    assert!(failed.contains(
+        "self_update: failed (rebuild_failed): error: broken build; keeping current binary"
+    ));
     Ok(())
 }

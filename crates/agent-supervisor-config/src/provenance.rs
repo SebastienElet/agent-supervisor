@@ -4,8 +4,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    BudgetConfig, ConfigError, Forge, Permission, ResolvedWorkflowConfig, WorkflowConfig,
-    model::Settings,
+    BudgetConfig, ConfigError, Forge, Permission, ResolvedWorkflowConfig, SelfUpdateConfig,
+    WorkflowConfig, model::Settings,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,11 +40,20 @@ impl WorkflowConfig {
 pub fn initial(
     resolved: &ResolvedWorkflowConfig,
     budget: &BudgetConfig,
+    self_update: Option<&SelfUpdateConfig>,
     prohibited: &[Permission],
 ) -> Result<BTreeMap<String, FieldResolution>, ConfigError> {
     let mut fields = BTreeMap::new();
     flatten(&mut fields, "caps", &value(&resolved.caps)?, "global.caps");
     flatten(&mut fields, "budget", &value(budget)?, "global.budget");
+    if let Some(self_update) = self_update {
+        flatten(
+            &mut fields,
+            "self_update",
+            &value(self_update)?,
+            "global.self_update",
+        );
+    }
     flatten(
         &mut fields,
         "permissions",

@@ -1,6 +1,9 @@
 use std::fmt::Write as _;
 
-use agent_supervisor_runtime::run::{RunReport, RunStatus};
+use agent_supervisor_runtime::{
+    run::{RunReport, RunStatus},
+    self_update::{SelfUpdateReport, SelfUpdateStatus},
+};
 
 pub(super) fn format_human_summary(report: &RunReport) -> String {
     if report.status == RunStatus::LockedBusy {
@@ -88,5 +91,43 @@ pub(super) fn format_human_summary(report: &RunReport) -> String {
             delivery.decisions.len()
         );
     }
+    if let Some(update) = &report.self_update {
+        let _ = write!(summary, "\nself_update: {}", format_self_update(update));
+    }
     summary
+}
+
+fn format_self_update(update: &SelfUpdateReport) -> String {
+    match update.status {
+        SelfUpdateStatus::UpToDate => {
+            let commit = update.from_commit.as_deref().map(short_commit);
+            commit.map_or_else(
+                || "up_to_date".to_owned(),
+                |sha| format!("up_to_date ({sha})"),
+            )
+        }
+        SelfUpdateStatus::Updated => {
+            let range = match (update.from_commit.as_deref(), update.to_commit.as_deref()) {
+                (Some(from), Some(to)) => format!(" {}..{}", short_commit(from), short_commit(to)),
+                _ => String::new(),
+            };
+            format!("updated{range} (next pass runs rebuilt binary)")
+        }
+        SelfUpdateStatus::Skipped | SelfUpdateStatus::Failed => {
+            let reason = update.reason.as_deref().unwrap_or("unknown");
+            let detail = update.detail.as_deref().unwrap_or_default();
+            if detail.is_empty() {
+                format!("{} ({reason}); keeping current binary", update.status)
+            } else {
+                format!(
+                    "{} ({reason}): {detail}; keeping current binary",
+                    update.status
+                )
+            }
+        }
+    }
+}
+
+fn short_commit(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
 }

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_supervisor_config::{SourceContexts, WorkflowConfig};
+use agent_supervisor_config::{SelfUpdateConfig, SourceContexts, WorkflowConfig};
 use agent_supervisor_planning::{RepositoryPolicy, budget::BudgetPolicy};
 use agent_supervisor_store::{incidents::PublicationConfig, session_events::SessionEventConfig};
 use serde::Deserialize;
@@ -36,6 +36,8 @@ pub struct RunSources {
     pub config_dir: Option<PathBuf>,
     #[serde(skip)]
     pub webhook_routing: WebhookRoutingConfig,
+    #[serde(skip)]
+    pub self_update: Option<SelfUpdateConfig>,
     pub bitbucket_repos: Vec<String>,
     pub bitbucket_discover: bool,
     pub linear_team: Option<String>,
@@ -163,9 +165,14 @@ impl RunSources {
         budget: &mut BudgetPolicy,
     ) -> Result<(), RunError> {
         if let Some(config) = &self.dispatch {
-            self.webhook_routing = config.configure_policies(&mut self.planning, budget)?;
+            let (webhook_routing, self_update) =
+                config.configure_all_policies(&mut self.planning, budget)?;
+            self.webhook_routing = webhook_routing;
+            self.self_update = self_update;
         } else if let Some(config_dir) = self.config_dir.as_deref() {
-            self.webhook_routing = load_optional_workflow_config(config_dir, budget)?;
+            let (webhook_routing, self_update) = load_optional_workflow_config(config_dir, budget)?;
+            self.webhook_routing = webhook_routing;
+            self.self_update = self_update;
         }
         Ok(())
     }
@@ -174,7 +181,7 @@ impl RunSources {
 fn load_optional_workflow_config(
     config_dir: &Path,
     budget: &mut BudgetPolicy,
-) -> Result<WebhookRoutingConfig, RunError> {
+) -> Result<(WebhookRoutingConfig, Option<SelfUpdateConfig>), RunError> {
     let workflow_path = config_dir.join("workflows.toml");
     match fs::symlink_metadata(&workflow_path) {
         Ok(_) => {
@@ -187,10 +194,17 @@ fn load_optional_workflow_config(
                     .with_max_grok_bot_usage_percent(limit)
                     .map_err(RunError::Budget)?;
             }
-            Ok(WebhookRoutingConfig::from_workflow_config(&loaded, None))
+            let self_update = loaded
+                .self_update()
+                .filter(|config| config.enabled)
+                .cloned();
+            Ok((
+                WebhookRoutingConfig::from_workflow_config(&loaded, None),
+                self_update,
+            ))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(WebhookRoutingConfig::default())
+            Ok((WebhookRoutingConfig::default(), None))
         }
         Err(error) => Err(RunError::SourceConfig {
             message: format!("cannot inspect {}: {error}", workflow_path.display()),

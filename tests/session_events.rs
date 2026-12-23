@@ -259,6 +259,7 @@ fn run_with_config(
             planning,
             cleanup: None,
             incidents: None,
+            self_update: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,

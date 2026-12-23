@@ -30,6 +30,7 @@ use agent_supervisor_runtime::{
         execute_run_pass, preview_pass_with_session_events,
         sources::{RunSources, SourceOverrides},
     },
+    self_update::{DEFAULT_BUILD_TIMEOUT_SECS, SelfUpdateRunConfig},
     webhook::RoutedWebhookDispatcher,
 };
 use agent_supervisor_store::store::{RunMode, StateStore};
@@ -235,6 +236,10 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         repositories: sources.cleanup_repos,
         timeout: Duration::from_secs(args.timeout_secs),
     };
+    let self_update = sources
+        .self_update
+        .as_ref()
+        .map(|config| self_update_config(args, config));
     let report = if preview {
         preview_pass_with_session_events(
             &store,
@@ -256,6 +261,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
                 .incidents
                 .as_ref()
                 .filter(|_| !args.delivery.observation_only),
+            self_update: self_update.as_ref(),
             session_events: sources.session_events,
         };
         execute_run_pass(
@@ -318,6 +324,18 @@ fn build_dispatcher(
         }))
     } else {
         Ok(base)
+    }
+}
+
+fn self_update_config(
+    args: &RunArgs,
+    config: &agent_supervisor_config::SelfUpdateConfig,
+) -> SelfUpdateRunConfig {
+    SelfUpdateRunConfig {
+        checkout: config.checkout.clone(),
+        current_exe: std::env::current_exe().ok(),
+        git_timeout: Duration::from_secs(args.timeout_secs),
+        build_timeout: Duration::from_secs(DEFAULT_BUILD_TIMEOUT_SECS),
     }
 }
 
@@ -390,7 +408,6 @@ fn build_adapters(
 
 mod summary;
 use summary::format_human_summary;
-
 fn source_overrides(args: &RunArgs) -> SourceOverrides {
     SourceOverrides {
         config: args.config.clone(),

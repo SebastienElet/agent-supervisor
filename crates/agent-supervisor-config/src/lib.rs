@@ -15,8 +15,8 @@ mod workflow;
 use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use model::{
-    Action, BudgetConfig, CapOverrides, Forge, Permission, PrFix, ResolvedWorkflowConfig, Step,
-    Workflow,
+    Action, BudgetConfig, CapOverrides, Forge, Permission, PrFix, ResolvedWorkflowConfig,
+    SelfUpdateConfig, Step, Workflow,
 };
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
@@ -100,6 +100,11 @@ impl WorkflowConfig {
     #[must_use]
     pub const fn max_grok_bot_usage_percent(&self) -> Option<f64> {
         self.document.global.budget.max_grok_bot_usage_percent
+    }
+
+    #[must_use]
+    pub const fn self_update(&self) -> Option<&SelfUpdateConfig> {
+        self.document.global.self_update.as_ref()
     }
 
     #[must_use]

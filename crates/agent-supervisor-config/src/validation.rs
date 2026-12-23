@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Component};
 
 use agent_supervisor_planning::{CapacityCaps, budget::BudgetPolicy};
 
@@ -22,6 +22,21 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
         BudgetPolicy::default()
             .with_max_grok_bot_usage_percent(limit)
             .map_err(|error| ConfigError(format!("workflows.toml: {error}")))?;
+    }
+    if let Some(checkout) = document
+        .global
+        .self_update
+        .as_ref()
+        .and_then(|self_update| self_update.checkout.as_ref())
+        && (checkout.as_os_str().is_empty()
+            || !checkout.is_absolute()
+            || checkout
+                .components()
+                .any(|component| matches!(component, Component::ParentDir)))
+    {
+        return fail(
+            "workflows.toml: self_update.checkout must be an absolute path without parent traversal",
+        );
     }
     unique(&document.skills, "skill")?;
     unique(&document.global.prohibited, "prohibition")?;

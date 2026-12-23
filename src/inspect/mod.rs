@@ -9,6 +9,7 @@ mod pipeline;
 mod pipeline_webhooks;
 mod planning;
 mod priority;
+mod self_update;
 pub use explain::{ExplainArgs, run_explain};
 mod tui;
 
@@ -23,7 +24,7 @@ use agent_supervisor_domain::Timestamp;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_runtime::{
     control,
-    observations::Observations,
+    observations::{Observations, SelfUpdateObservation},
     plan::{Plan, PlanPolicy},
     projection::{DecisionRow, decision_rows, history_rows},
 };
@@ -114,6 +115,7 @@ struct Snapshot {
     planned: Plan,
     agents: Vec<AgentSnapshot>,
     operator_policy: PlanPolicy,
+    self_update: Option<SelfUpdateObservation>,
 }
 
 impl Snapshot {
@@ -170,6 +172,12 @@ impl Snapshot {
                 .map(move |event| format!("{} detected {event}", pass.at))
         }));
         let cleanup_events = cleanup_events(state.as_ref(), &mut events);
+        events.extend(
+            observations
+                .last_self_update
+                .as_ref()
+                .map(self_update::event_line),
+        );
         events.sort_by(|a, b| b.cmp(a));
         events.truncate(100);
 
@@ -185,6 +193,7 @@ impl Snapshot {
             "next_pass_in": planning::countdown(observations.passes.last().map(|pass| &pass.at), &now),
             "metrics": planning::metrics(&planned, &observations, &now, state.as_ref()),
             "cleanup_events": cleanup_events,
+            "self_update": observations.last_self_update,
             "mode": store.mode(), "paused": control::is_paused(store.paths()).map_err(|_| "cannot read pause marker")?, "initialized": state.is_some(),
             "last_pass": state.as_ref().map(MachineState::updated_at), "last_attempt": observations.passes.last(),
             "observations_available": !observations.passes.is_empty(),
@@ -210,6 +219,7 @@ impl Snapshot {
                 .map_or_else(PlanPolicy::default, |input| input.policy.clone()),
             planned,
             agents: observations.agents.clone(),
+            self_update: observations.last_self_update,
         })
     }
 }

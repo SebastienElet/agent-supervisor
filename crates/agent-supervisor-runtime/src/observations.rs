@@ -17,7 +17,15 @@ use crate::{
     plan::Plan,
     projection::{QueueRow, Source, decision_rows, queue_rows, sources},
     run::{RunCounters, RunError, RunReport},
+    self_update::SelfUpdateReport,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfUpdateObservation {
+    pub at: Timestamp,
+    #[serde(flatten)]
+    pub report: SelfUpdateReport,
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Observations {
@@ -39,6 +47,8 @@ pub struct Observations {
     pub adapters: Vec<AdapterResult>,
     #[serde(default)]
     pub blocked_threshold_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_self_update: Option<SelfUpdateObservation>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -67,6 +77,8 @@ pub struct PassObservation {
     pub delivery_skipped: bool,
     #[serde(default)]
     pub event_reasons: BTreeMap<EventId, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_update: Option<SelfUpdateReport>,
 }
 
 impl PassObservation {
@@ -105,7 +117,60 @@ pub fn record_pass(
     result: &Result<RunReport, RunError>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut observations = Observations::load(store.paths())?;
-    let pass = match result {
+    observations
+        .passes
+        .push(build_pass_observation(now, result));
+    if let Ok(report) = result {
+        if report.plan.is_some() {
+            observations.plan.clone_from(&report.plan);
+        }
+        if report.blocked_threshold_secs.is_some() {
+            observations.agents.clone_from(&report.observed_agents);
+            observations.adapters.clone_from(&report.observed_adapters);
+            observations.blocked_threshold_secs = report.blocked_threshold_secs;
+        }
+        observations
+            .active_issue_sessions
+            .clone_from(&report.active_issue_sessions);
+        observations.last_self_update =
+            report
+                .self_update
+                .as_ref()
+                .map(|update| SelfUpdateObservation {
+                    at: now.clone(),
+                    report: update.clone(),
+                });
+    }
+    if observations.passes.len() > 20 {
+        observations.passes.remove(0);
+    }
+    if let Some(mut state) = store.load_state()? {
+        if !observations.adapters.is_empty() {
+            state.set_live_adapters(&observations.adapters);
+        }
+        record_merges(&mut observations, &state);
+        for decision in state.decisions().iter().chain(state.history()) {
+            let source = sources(decision, &state);
+            if source.iter().all(|source| source.url.is_some())
+                || !observations.sources.contains_key(decision.id().as_str())
+            {
+                observations
+                    .sources
+                    .insert(decision.id().to_string(), source);
+            }
+        }
+        observations.queue = queue_rows(&state, &decision_rows(&state, store, now, &observations)?);
+        observations.state_updated_at = Some(state.updated_at().clone());
+    }
+    lock.save_observations(&observations)?;
+    Ok(())
+}
+
+fn build_pass_observation(
+    now: &Timestamp,
+    result: &Result<RunReport, RunError>,
+) -> PassObservation {
+    match result {
         Ok(report) => PassObservation {
             at: now.clone(),
             outcome: report.status.to_string(),
@@ -125,6 +190,7 @@ pub fn record_pass(
             eligible_decisions: report.eligible_decisions.clone(),
             delivery_skipped: report.delivery_skipped,
             event_reasons: report.event_reasons.clone(),
+            self_update: report.self_update.clone(),
             deferred_by: report
                 .wakeup_deferral
                 .as_ref()
@@ -154,50 +220,14 @@ pub fn record_pass(
             eligible_decisions: Vec::new(),
             delivery_skipped: false,
             event_reasons: BTreeMap::new(),
+            self_update: None,
             webhook_rejected_status: if let RunError::WebhookRejected { status_code } = error {
                 Some(*status_code)
             } else {
                 None
             },
         },
-    };
-    observations.passes.push(pass);
-    if let Ok(report) = result {
-        if report.plan.is_some() {
-            observations.plan.clone_from(&report.plan);
-        }
-        if report.blocked_threshold_secs.is_some() {
-            observations.agents.clone_from(&report.observed_agents);
-            observations.adapters.clone_from(&report.observed_adapters);
-            observations.blocked_threshold_secs = report.blocked_threshold_secs;
-        }
-        observations
-            .active_issue_sessions
-            .clone_from(&report.active_issue_sessions);
     }
-    if observations.passes.len() > 20 {
-        observations.passes.remove(0);
-    }
-    if let Some(mut state) = store.load_state()? {
-        if !observations.adapters.is_empty() {
-            state.set_live_adapters(&observations.adapters);
-        }
-        record_merges(&mut observations, &state);
-        for decision in state.decisions().iter().chain(state.history()) {
-            let source = sources(decision, &state);
-            if source.iter().all(|source| source.url.is_some())
-                || !observations.sources.contains_key(decision.id().as_str())
-            {
-                observations
-                    .sources
-                    .insert(decision.id().to_string(), source);
-            }
-        }
-        observations.queue = queue_rows(&state, &decision_rows(&state, store, now, &observations)?);
-        observations.state_updated_at = Some(state.updated_at().clone());
-    }
-    lock.save_observations(&observations)?;
-    Ok(())
 }
 
 #[must_use]

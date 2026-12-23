@@ -335,6 +335,13 @@ pub(super) fn rows(
     let mut result = tracked_agents(&blocked, observations, decisions);
     result.extend(cleanup_rows(state));
     result.extend(super::incidents::rows(state));
+    if let Some(row) = observations
+        .last_self_update
+        .as_ref()
+        .and_then(super::self_update::pipeline_row)
+    {
+        result.push(row);
+    }
     for row in decisions {
         result.push(decision_row(
             row,
@@ -344,11 +351,34 @@ pub(super) fn rows(
         ));
     }
     let linked: BTreeSet<_> = decisions.iter().flat_map(|row| &row.event_ids).collect();
+    append_pass_rows(&mut result, state, store.mode(), observations, &linked);
+    result.sort_by_key(|row| match row.status.as_str() {
+        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED"
+            if row.title.starts_with("No progress · declared blocked") =>
+        {
+            0
+        }
+        "WATCHING" => 1,
+        "ERROR" => 2,
+        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED" => 3,
+        "DEFERRED" => 4,
+        _ => 5,
+    });
+    result
+}
+
+fn append_pass_rows(
+    result: &mut Vec<PipelineRow>,
+    state: Option<&MachineState>,
+    mode: RunMode,
+    observations: &Observations,
+    linked: &BTreeSet<&EventId>,
+) {
     for pass in observations.passes.iter().rev() {
         if pass.counters.is_some_and(|counters| counters.wakeups > 0)
             || !pass.deliveries().is_empty()
         {
-            result.extend(pipeline_webhooks::webhook_rows(pass, store.mode()));
+            result.extend(pipeline_webhooks::webhook_rows(pass, mode));
         }
         if !pass.errors.is_empty() || pass.deferred_by.is_some() {
             let description = pass
@@ -418,17 +448,4 @@ pub(super) fn rows(
             });
         }
     }
-    result.sort_by_key(|row| match row.status.as_str() {
-        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED"
-            if row.title.starts_with("No progress · declared blocked") =>
-        {
-            0
-        }
-        "WATCHING" => 1,
-        "ERROR" => 2,
-        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED" => 3,
-        "DEFERRED" => 4,
-        _ => 5,
-    });
-    result
 }

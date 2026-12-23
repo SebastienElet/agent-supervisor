@@ -75,6 +75,7 @@ pub struct RunPassOptions<'a> {
     pub planning: &'a crate::plan::PlanPolicy,
     pub cleanup: Option<&'a crate::cleanup::CleanupConfig>,
     pub incidents: Option<&'a PublicationConfig>,
+    pub self_update: Option<&'a crate::self_update::SelfUpdateRunConfig>,
     pub policy: &'a WakeupPolicy,
     pub blocked_config: BlockedConfig,
     pub budget_policy: Option<&'a BudgetPolicy>,
