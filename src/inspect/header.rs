@@ -20,28 +20,33 @@ pub(super) const WIDE_MIN_WIDTH: u16 = 100;
 pub(super) fn height(snapshot: &Snapshot) -> u16 {
     let pool_lines =
         u16::try_from(snapshot.planned.capacity.provider_pools.len().min(3)).unwrap_or(3);
-    1 + pool_lines
+    let outcome_lines = u16::from(super::metrics::has_summary(snapshot));
+    1 + pool_lines + outcome_lines
 }
 
 pub(super) fn render(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot) {
-    let spans = if area.width >= WIDE_MIN_WIDTH {
-        wide_spans(snapshot)
-    } else {
+    let narrow = area.width < WIDE_MIN_WIDTH;
+    let spans = if narrow {
         narrow_spans(snapshot)
+    } else {
+        wide_spans(snapshot)
     };
-    let pools = provider_pool_lines(snapshot);
-    if pools.is_empty() || area.height <= 1 {
+    let mut sub_lines = provider_pool_lines(snapshot);
+    if let Some(outcome_line) = super::metrics::compact_header_line(snapshot, narrow) {
+        sub_lines.push(outcome_line);
+    }
+    if sub_lines.is_empty() || area.height <= 1 {
         let bar = Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::DarkGray));
         frame.render_widget(bar, area);
         return;
     }
-    let [bar_area, pool_area] =
+    let [bar_area, sub_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::DarkGray)),
         bar_area,
     );
-    frame.render_widget(Paragraph::new(pools), pool_area);
+    frame.render_widget(Paragraph::new(sub_lines), sub_area);
 }
 
 fn provider_pool_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {

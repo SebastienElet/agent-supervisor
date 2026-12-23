@@ -1,3 +1,4 @@
+mod classify;
 mod reconcile;
 
 use std::{collections::BTreeMap, path::PathBuf};

@@ -229,6 +229,7 @@ fn make_record(
         timestamp: Timestamp::parse(timestamp)?,
         kind,
         error_class,
+        token_usage: None,
     })?)
 }
 
@@ -259,6 +260,7 @@ fn run_with_config(
             self_update: None,
             worktree_overlaps: None,
             loop_detection: None,
+            outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,
@@ -849,6 +851,7 @@ fn redaction_before_persistence_and_read_only_dry_run_leave_disk_clean()
         blocked: BlockedConfig::default(),
         worktree_overlaps: None,
         loop_detection: None,
+        outcome_metrics: None,
     };
 
     let preview = preview_pass_with_session_events(

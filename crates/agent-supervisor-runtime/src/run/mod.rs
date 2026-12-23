@@ -1,5 +1,5 @@
 mod model;
-pub use model::{RunCounters, RunError, RunReport, RunStatus};
+pub use model::{RunCounters, RunError, RunReport, RunStatus, locked_busy_report};
 mod api;
 pub use api::{
     RunPolicies, run_pass, run_pass_with_blocked_config, run_pass_with_budget,
@@ -7,8 +7,9 @@ pub use api::{
 };
 mod inputs;
 use inputs::collect_inputs;
+mod advisories;
 mod pass;
-pub use pass::{execute_run_pass, locked_busy_report};
+pub use pass::execute_run_pass;
 mod reconcile;
 use reconcile::{
     classify_pending_decisions, obsolete_unjustified_decisions, pending_decision_ids, prepare_pass,
@@ -45,6 +46,7 @@ use agent_supervisor_process::{
 use agent_supervisor_store::{
     incidents::PublicationConfig,
     loop_detection::LoopDetectionConfig,
+    outcome_metrics::OutcomeMetricsConfig,
     session_events::SessionEventConfig,
     store::{DecisionId, RunMode},
 };
@@ -80,6 +82,7 @@ pub struct RunPassOptions<'a> {
     pub self_update: Option<&'a crate::self_update::SelfUpdateRunConfig>,
     pub worktree_overlaps: Option<&'a crate::worktree_overlaps::WorktreeOverlapConfig>,
     pub loop_detection: Option<LoopDetectionConfig>,
+    pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub policy: &'a WakeupPolicy,
     pub blocked_config: BlockedConfig,
     pub budget_policy: Option<&'a BudgetPolicy>,

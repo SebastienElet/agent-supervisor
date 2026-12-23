@@ -52,6 +52,7 @@ fn tool_event(
         error_class,
         reconciliation: ReconciliationStatus::Observed,
         herdr_status: Some(AgentStatus::Working),
+        token_usage: None,
     })
 }
 

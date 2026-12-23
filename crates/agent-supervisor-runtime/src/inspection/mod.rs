@@ -8,6 +8,7 @@ use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
     claims::elapsed_seconds,
     incidents::IncidentMetrics,
+    outcome_metrics::OutcomeMetricsState,
     planning::PlanState,
     store::{DecisionStatus, MachineState, StateStore},
 };
@@ -256,8 +257,13 @@ fn metrics(
             json!({"work_id": item.candidate.work_id, "seconds": elapsed_seconds(&item.candidate.queued_at, now)})
         })
         .collect();
+    let autonomous_outcomes = state.map_or_else(
+        || OutcomeMetricsState::empty().aggregate(),
+        |state| state.planning().outcome_metrics.aggregate(),
+    );
     json!({
         "incidents": state.map_or_else(IncidentMetrics::default, |state| state.planning().incidents.metrics()),
+        "autonomous_outcomes": autonomous_outcomes,
         "review_wait": waits,
         "reviewed_then_merged": observations.reviewed_then_merged.len(),
         "coverage": "Pull requests observed with a submitted review before a later merged snapshot or confirmed cleanup target; unavailable historical merges are not inferred."

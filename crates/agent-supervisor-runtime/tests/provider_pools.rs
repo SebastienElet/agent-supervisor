@@ -328,6 +328,7 @@ fn make_event(
         timestamp: Timestamp::parse(timestamp)?,
         kind,
         error_class,
+        token_usage: None,
     })?)
 }
 
@@ -479,6 +480,7 @@ fn run_pass(
             self_update: None,
             worktree_overlaps: None,
             loop_detection: None,
+            outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
             budget_policy: None,

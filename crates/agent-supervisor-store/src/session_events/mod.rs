@@ -15,8 +15,8 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
-    AgentStatus, HerdrId, NativeEventId, SafeErrorClass, SessionEventKind, SessionEventSource,
-    SessionId, Timestamp, elapsed_seconds,
+    AgentStatus, HerdrId, NativeEventId, ReportedTokenUsage, SafeErrorClass, SessionEventKind,
+    SessionEventSource, SessionId, Timestamp, elapsed_seconds,
 };
 
 use crate::store::StoreError;
@@ -168,6 +168,8 @@ pub struct StoredSessionEvent {
     pub reconciliation: ReconciliationStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_status: Option<AgentStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_usage: Option<ReportedTokenUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +201,8 @@ pub struct SessionObservation {
     pub tool_failures: u32,
     pub api_errors: u32,
     pub stops: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_token_usage: Option<ReportedTokenUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

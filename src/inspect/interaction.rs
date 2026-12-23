@@ -35,7 +35,7 @@ pub(super) struct Interaction {
 impl Interaction {
     pub const fn new(view: View) -> Self {
         let previous = match view {
-            View::Log => View::Attention,
+            View::Log | View::Metrics => View::Attention,
             View::Attention | View::Observations | View::All | View::Queue | View::Webhooks => view,
         };
         Self {
@@ -230,7 +230,7 @@ impl Interaction {
             }
             return true;
         }
-        if key.code == KeyCode::Esc && self.view == View::Log {
+        if key.code == KeyCode::Esc && matches!(self.view, View::Log | View::Metrics) {
             self.view = self.previous_view;
             self.scroll = 0;
             return true;
@@ -254,14 +254,11 @@ impl Interaction {
             return true;
         }
         if unmodified && key.code == KeyCode::Char('t') {
-            if self.view == View::Log {
-                self.view = self.previous_view;
-            } else {
-                self.previous_view = self.view;
-                self.view = View::Log;
-                self.close_overlay();
-            }
-            self.scroll = 0;
+            self.toggle_full_view(View::Log);
+            return true;
+        }
+        if unmodified && key.code == KeyCode::Char('m') {
+            self.toggle_full_view(View::Metrics);
             return true;
         }
         if unmodified
@@ -280,10 +277,11 @@ impl Interaction {
                 '4' => Some(View::Queue),
                 '5' => Some(View::Log),
                 '6' => Some(View::Webhooks),
+                '7' => Some(View::Metrics),
                 _ => None,
             };
             if let Some(view) = view {
-                if view != View::Log {
+                if !matches!(view, View::Log | View::Metrics) {
                     self.previous_view = view;
                 }
                 self.view = view;
@@ -295,6 +293,10 @@ impl Interaction {
             }
         }
         if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) {
+            if self.view == View::Metrics {
+                self.scroll = self.scroll.saturating_add(1);
+                return true;
+            }
             self.scroll = 0;
             self.selected = self.selected.saturating_add(1);
             self.selection = None;
@@ -305,6 +307,10 @@ impl Interaction {
             return true;
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Char('k')) {
+            if self.view == View::Metrics {
+                self.scroll = self.scroll.saturating_sub(1);
+                return true;
+            }
             self.scroll = 0;
             self.selected = self.selected.saturating_sub(1);
             self.selection = None;
@@ -351,6 +357,19 @@ impl Interaction {
             }
             Ok(_) => {}
         }
+    }
+
+    fn toggle_full_view(&mut self, target: View) {
+        if self.view == target {
+            self.view = self.previous_view;
+        } else {
+            if !matches!(self.view, View::Log | View::Metrics) {
+                self.previous_view = self.view;
+            }
+            self.view = target;
+            self.close_overlay();
+        }
+        self.scroll = 0;
     }
 
     fn close_overlay(&mut self) {

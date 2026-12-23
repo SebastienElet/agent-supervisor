@@ -40,7 +40,7 @@ pub use session_event::{
     SessionEventKind, SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId,
 };
 pub use sha256::sha256;
-pub use usage::{GrokBotUsageProbe, GrokBotUsageReading};
+pub use usage::{GrokBotUsageProbe, GrokBotUsageReading, ReportedTokenUsage};
 
 mod degraded;
 pub use degraded::{

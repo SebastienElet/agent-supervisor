@@ -1,8 +1,9 @@
 use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, RunCounters, RunError, RunPassOptions,
-    RunReport, RunStatus, WakeupDispatcher, blocked, classify_pending_decisions, collect_inputs,
-    dispatch_deliveries, pending_decision_ids, personal, planning, prepare_pass,
-    queue_new_decisions,
+    RunReport, RunStatus, WakeupDispatcher,
+    advisories::{evaluate_advisories, evaluate_worktree_overlaps},
+    blocked, classify_pending_decisions, collect_inputs, dispatch_deliveries, locked_busy_report,
+    pending_decision_ids, personal, planning, prepare_pass, queue_new_decisions,
 };
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_process::route::CodexbarRunner;
@@ -11,12 +12,8 @@ use agent_supervisor_store::store::{
 };
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::time::Duration;
 
-use crate::{
-    loop_detection::LoopDetectionReport,
-    worktree_overlaps::{WorktreeOverlapReport, WorktreeSummaryCache, inspect_worktrees},
-};
+use crate::{loop_detection::LoopDetectionReport, worktree_overlaps::WorktreeOverlapReport};
 
 /// Executes one locked supervisor pass with explicit options, persisting observations and state.
 ///
@@ -120,48 +117,6 @@ pub(super) fn execute_locked_pass(
     }
     Ok(report)
 }
-#[must_use]
-pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: String) -> RunReport {
-    RunReport {
-        preview: false,
-        plan: None,
-        mode,
-        status: RunStatus::LockedBusy,
-        evaluated_at: now,
-        state_path,
-        counters: RunCounters {
-            events_detected: 0,
-            decisions_needed: 0,
-            decisions_created: 0,
-            decisions_obsoleted: 0,
-            decisions_deferred: 0,
-            wakeups: 0,
-        },
-        herdr: None,
-        route: None,
-        rate_limit_skipped: false,
-        partial_errors: Vec::new(),
-        new_events: Vec::new(),
-        created_decisions: Vec::new(),
-        obsoleted_decisions: Vec::new(),
-        pending_decisions: Vec::new(),
-        sent_decisions: Vec::new(),
-        active_issue_sessions: Vec::new(),
-        observed_agents: Vec::new(),
-        observed_adapters: Vec::new(),
-        blocked_threshold_secs: None,
-        webhook_deliveries: Vec::new(),
-        eligible_decisions: Vec::new(),
-        delivery_skipped: false,
-        event_reasons: BTreeMap::new(),
-        wakeup_deferral: None,
-        budget_deferral: None,
-        self_update: None,
-        session_events: None,
-        worktree_overlaps: None,
-        loop_warnings: None,
-    }
-}
 
 pub(super) fn initialize_baseline_pass(
     lock: &RunLock,
@@ -215,22 +170,22 @@ pub(super) fn initialize_baseline_pass(
     )?;
     crate::incidents::collect(&mut baseline, &inputs.herdr_snapshot, &inputs.now, &planned)
         .map_err(|message| RunError::SourceConfig { message })?;
-    let loop_warnings = evaluate_loop_detection(
+    let (loop_warnings, outcome_metrics) = evaluate_advisories(
         &mut baseline,
         &inputs,
         &planned,
         prepared_session_events.report.as_ref(),
+        !partial_errors.is_empty(),
         options,
     )?;
-    lock.save_state(&baseline).map_err(RunError::Store)?;
-    super::session_events::acknowledge_after_commit(
-        lock.paths(),
+    let worktree_overlaps = persist_baseline(
+        lock,
+        &mut baseline,
         &prepared_session_events.consumed,
-        options.session_events,
+        &blocked_baseline,
+        &inputs,
+        options,
     )?;
-    publish_incidents(lock, &mut baseline, options)?;
-    blocked::save_blocked_state(lock, &blocked_baseline)?;
-    let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     Ok(RunReport {
         preview: false,
         plan: Some(planned),
@@ -266,6 +221,7 @@ pub(super) fn initialize_baseline_pass(
         session_events: prepared_session_events.report,
         worktree_overlaps,
         loop_warnings,
+        outcome_metrics,
     })
 }
 
@@ -305,13 +261,14 @@ pub(super) fn evaluate_diff_pass(
             options.planning,
         )?;
     }
-    let loop_warnings = record_incidents(
+    let (loop_warnings, outcome_metrics) = record_incidents(
         lock,
         &mut state,
         &inputs,
         options,
         &prepared.planned,
         prepared.session_events_report.as_ref(),
+        !partial_errors.is_empty(),
     )?;
     let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
     persist_diff_pass(
@@ -374,6 +331,7 @@ pub(super) fn evaluate_diff_pass(
         session_events: prepared.session_events_report,
         worktree_overlaps,
         loop_warnings,
+        outcome_metrics,
     })
 }
 
@@ -406,12 +364,45 @@ pub(super) fn record_incidents(
     options: RunPassOptions<'_>,
     planned: &crate::plan::Plan,
     session_events: Option<&super::SessionEventsPassReport>,
-) -> Result<Option<LoopDetectionReport>, RunError> {
+    had_partial_reads: bool,
+) -> Result<
+    (
+        Option<LoopDetectionReport>,
+        Option<agent_supervisor_store::outcome_metrics::AutonomousOutcomeMetrics>,
+    ),
+    RunError,
+> {
     crate::incidents::collect(state, &inputs.herdr_snapshot, &inputs.now, planned)
         .map_err(|message| RunError::SourceConfig { message })?;
     lock.save_state(state).map_err(RunError::Store)?;
     publish_incidents(lock, state, options)?;
-    evaluate_loop_detection(state, inputs, planned, session_events, options)
+    evaluate_advisories(
+        state,
+        inputs,
+        planned,
+        session_events,
+        had_partial_reads,
+        options,
+    )
+}
+
+fn persist_baseline(
+    lock: &RunLock,
+    baseline: &mut MachineState,
+    consumed_session_events: &[std::path::PathBuf],
+    blocked_baseline: &blocked::BlockedTrackerState,
+    inputs: &PassInputs,
+    options: RunPassOptions<'_>,
+) -> Result<Option<WorktreeOverlapReport>, RunError> {
+    lock.save_state(baseline).map_err(RunError::Store)?;
+    super::session_events::acknowledge_after_commit(
+        lock.paths(),
+        consumed_session_events,
+        options.session_events,
+    )?;
+    publish_incidents(lock, baseline, options)?;
+    blocked::save_blocked_state(lock, blocked_baseline)?;
+    Ok(evaluate_worktree_overlaps(lock, inputs, options))
 }
 
 fn persist_diff_pass(
@@ -434,51 +425,4 @@ fn persist_diff_pass(
         crate::cleanup::run(lock, state, cleanup)?;
     }
     Ok(())
-}
-
-fn evaluate_worktree_overlaps(
-    lock: &RunLock,
-    inputs: &PassInputs,
-    options: RunPassOptions<'_>,
-) -> Option<WorktreeOverlapReport> {
-    let config = options.worktree_overlaps.filter(|config| config.enabled)?;
-    let mut cache = WorktreeSummaryCache::load(lock.paths());
-    let report = inspect_worktrees(
-        &inputs.active_worktrees,
-        config,
-        &mut cache,
-        &inputs.now,
-        Duration::from_secs(15),
-    );
-    if let Err(error) = lock.save_worktree_overlap_cache(&cache) {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "run: could not persist worktree overlap cache: {error}"
-        );
-    }
-    Some(report)
-}
-
-fn evaluate_loop_detection(
-    state: &mut MachineState,
-    inputs: &PassInputs,
-    planned: &crate::plan::Plan,
-    session_events: Option<&super::SessionEventsPassReport>,
-    options: RunPassOptions<'_>,
-) -> Result<Option<LoopDetectionReport>, RunError> {
-    let Some(config) = options.loop_detection.filter(|config| config.enabled) else {
-        return Ok(None);
-    };
-    let reconciled = session_events.map_or(&[][..], |report| report.reconciled.as_slice());
-    crate::loop_detection::evaluate_pass(
-        state,
-        &inputs.herdr_snapshot,
-        &inputs.active_worktrees,
-        planned,
-        reconciled,
-        config,
-        &inputs.now,
-        Duration::from_secs(15),
-    )
-    .map(Some)
 }

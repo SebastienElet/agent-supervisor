@@ -3,9 +3,9 @@ use std::{fmt::Write as _, num::NonZeroU32};
 use serde_json::{Map, Value};
 
 use agent_supervisor_domain::{
-    HerdrId, MAX_SESSION_EVENT_BYTES, NativeEventId, SESSION_EVENT_SCHEMA_VERSION, SafeErrorClass,
-    SessionEventKind, SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId,
-    Timestamp, sha256,
+    HerdrId, MAX_SESSION_EVENT_BYTES, NativeEventId, ReportedTokenUsage,
+    SESSION_EVENT_SCHEMA_VERSION, SafeErrorClass, SessionEventKind, SessionEventRecord,
+    SessionEventRecordInput, SessionEventSource, SessionId, Timestamp, sha256,
 };
 
 use crate::store::StoreError;
@@ -86,6 +86,7 @@ pub fn parse_claude_hook_bytes(
         hook_event_name,
     )?;
 
+    let token_usage = extract_token_usage(object);
     let record = SessionEventRecord::new(SessionEventRecordInput {
         schema_version: SESSION_EVENT_SCHEMA_VERSION,
         event_id,
@@ -96,6 +97,7 @@ pub fn parse_claude_hook_bytes(
         timestamp,
         kind,
         error_class,
+        token_usage,
     })
     .map_err(|_| StoreError::InvalidCombination {
         reason: "normalized Claude Code hook record failed validation",
@@ -221,6 +223,32 @@ fn extract_attempt(
                 reason: "attempt must be a positive integer",
             }),
     }
+}
+
+fn extract_token_usage(object: &Map<String, Value>) -> Option<ReportedTokenUsage> {
+    let usage = object
+        .get("token_usage")
+        .or_else(|| object.get("usage"))
+        .and_then(Value::as_object)?;
+    let input_tokens = usage.get("input_tokens").and_then(Value::as_u64)?;
+    let output_tokens = usage.get("output_tokens").and_then(Value::as_u64)?;
+    let cache_read_tokens = usage
+        .get("cache_read_tokens")
+        .or_else(|| usage.get("cache_read_input_tokens"))
+        .and_then(Value::as_u64);
+    let cache_write_tokens = usage
+        .get("cache_write_tokens")
+        .or_else(|| usage.get("cache_creation_input_tokens"))
+        .and_then(Value::as_u64);
+    let total_tokens = usage.get("total_tokens").and_then(Value::as_u64);
+    let candidate = ReportedTokenUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        total_tokens,
+    };
+    candidate.validate().ok().map(|()| candidate)
 }
 
 fn extract_timestamp(

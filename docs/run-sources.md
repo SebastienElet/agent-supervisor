@@ -342,3 +342,11 @@ memory without modifying `state.json` or spool files):
   incident ID, fingerprint, publication state and any matching validated fix leads
   without creating duplicate incidents. Checkout paths, file names, patch text,
   prompts, raw arguments and command output are never persisted or displayed.
+
+## Autonomous outcome metrics (opt-in)
+
+Local autonomous outcome aggregates by profile, version, workflow step and task
+class are disabled by default. Enable `outcome_metrics` in `sources.json` as
+documented in [autonomous outcome metrics](outcome-metrics.md). Existing
+configurations and `observe` policies remain unchanged, unknown token usage
+stays unknown, and metrics never alter routing or send external telemetry.
