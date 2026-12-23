@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agent-supervisor"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-collect",
  "agent-supervisor-config",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-collect"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-domain",
  "agent-supervisor-process",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-config"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-domain",
  "agent-supervisor-planning",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-domain"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-forge"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-config",
  "agent-supervisor-domain",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-planning"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-domain",
  "serde",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-process"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-domain",
  "serde",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-runtime"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-collect",
  "agent-supervisor-config",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-store"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-domain",
  "serde",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "agent-supervisor-webhook"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "agent-supervisor-domain",
  "agent-supervisor-process",
