@@ -7,6 +7,7 @@ mod format;
 mod header;
 mod incidents;
 mod inspector;
+mod inspector_format;
 mod interaction;
 mod loops;
 mod metrics;
@@ -16,12 +17,15 @@ mod pipeline_local;
 mod pipeline_plan;
 mod pipeline_webhooks;
 mod rail;
+mod rail_format;
 mod self_update;
 mod status_digest;
 mod timeline;
 mod timeline_advisories;
 mod timeline_collect;
 mod tui;
+#[cfg(test)]
+mod tui_loaded_tests;
 #[cfg(test)]
 mod tui_tests;
 

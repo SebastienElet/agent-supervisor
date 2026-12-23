@@ -60,6 +60,7 @@ impl Target {
             && self.detail.is_none()
     }
 
+    #[cfg(test)]
     pub fn saved_writable(&self, snapshot: &Snapshot) -> bool {
         writable(&snapshot.operator_policy, self.repository.as_ref())
             || self.is_empty()
@@ -68,5 +69,24 @@ impl Target {
                     .repositories
                     .values()
                     .any(|rule| rule.policy != RepositoryPolicy::Observe)
+    }
+
+    pub fn is_explicitly_observe(&self, snapshot: &Snapshot) -> bool {
+        if snapshot.operator_policy.repositories.is_empty() {
+            return false;
+        }
+        if let Some(repo) = &self.repository {
+            return snapshot
+                .operator_policy
+                .repositories
+                .get(repo)
+                .is_some_and(|rule| rule.policy == RepositoryPolicy::Observe);
+        }
+        self.is_empty()
+            && snapshot
+                .operator_policy
+                .repositories
+                .values()
+                .all(|rule| rule.policy == RepositoryPolicy::Observe)
     }
 }

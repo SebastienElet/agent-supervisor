@@ -59,8 +59,14 @@ fn pair_row(advisory: &PairAdvisory, report: &WorktreeOverlapReport) -> Pipeline
         let _ = write!(detail, "\n  +{omitted} more path(s)");
     }
 
+    let short_pair = format!(
+        "Overlap {} ↔ {}",
+        compact_worktree_ref(&advisory.left),
+        compact_worktree_ref(&advisory.right)
+    );
     PipelineRow {
         title: format!("Worktree overlap · {}", advisory.severity.label()),
+        short_title: Some(short_pair),
         origin: format!("{} · {pair}", advisory.repository),
         status: match advisory.severity {
             OverlapSeverity::OverlappingHunks => "OVERLAP",
@@ -75,7 +81,7 @@ fn pair_row(advisory: &PairAdvisory, report: &WorktreeOverlapReport) -> Pipeline
             .clone()
             .or_else(|| advisory.right.issue_key.clone()),
         repository: Some(advisory.repository.clone()),
-        badge_hint: Some(format!("{}p", advisory.paths.len())),
+        badge_hint: Some(format!("{} f.", advisory.paths.len())),
         ..PipelineRow::default()
     }
 }
@@ -115,6 +121,15 @@ fn coverage_row(gaps: &[CoverageGap]) -> PipelineRow {
         badge_hint: Some(format!("{}g", gaps.len())),
         ..PipelineRow::default()
     }
+}
+
+fn compact_worktree_ref(reference: &WorktreeRef) -> String {
+    if let Some(issue_key) = reference.issue_key.as_deref()
+        && let Some((_, num)) = issue_key.rsplit_once('#')
+    {
+        return format!("#{num}");
+    }
+    reference.workspace_id.clone()
 }
 
 fn format_ref(reference: &WorktreeRef) -> String {

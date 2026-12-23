@@ -56,7 +56,7 @@ fn status_and_top_do_not_take_the_run_lock_or_change_existing_state() -> Result<
         assert!(output.status.success());
         if view == "top" {
             let text = String::from_utf8(output.stdout)?;
-            for panel in ["LIVE", "Work", "Inspector", "p pause/resume"] {
+            for panel in ["LIVE", "Work", "Inspector", "p pause"] {
                 assert!(text.contains(panel), "missing {panel}: {text}");
             }
         }
@@ -80,26 +80,26 @@ fn pipeline_correlates_blocked_agents_decisions_observations_and_deliveries()
         (
             "attention",
             vec![
-                "No progress · declared blocked",
+                "agent-supervisor#42 codex · blocked",
+                "BLOCKED 3h12m",
                 "Grok Bot · HTTP 202",
-                "Agent · blocked (38m)",
-                "3h12m",
-                "WATCHING",
-                "demo-org/dotfiles#23",
+                "dotfiles#23 claude · blocked",
+                "38m",
                 "https://github.com/demo-org/agent-supervisor/issues/42",
-                "PR #47 · CI failure",
-                "Deferred · debounce",
+                "agent-supervisor#47 · CI failure",
+                "DEFER",
+                "Supervisor pass · debounce",
             ],
-            vec!["PR #43 · CI cancelled"],
+            vec!["dotfiles#43", "CI cancelled"],
         ),
         (
             "observations",
             vec![
-                "PR #43 · CI cancelled",
-                "No linked decision",
-                "Agent · working",
+                "#43 · CI cancelled",
+                "No linked",
+                "term_demo3 codex · working",
             ],
-            vec!["No progress · declared blocked", "PR #47 · CI failure"],
+            vec!["agent-supervisor#42", "agent-supervisor#47"],
         ),
         (
             "webhooks",
@@ -110,7 +110,7 @@ fn pipeline_correlates_blocked_agents_decisions_observations_and_deliveries()
                 "demo-blocked",
                 "codex",
             ],
-            vec!["PR #43 · CI cancelled"],
+            vec!["CI cancelled"],
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))

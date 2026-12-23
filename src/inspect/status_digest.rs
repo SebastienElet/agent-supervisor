@@ -6,7 +6,8 @@ use agent_supervisor_runtime::self_update::SelfUpdateStatus;
 use super::{
     Snapshot,
     format::{
-        capacity_bar, compact_status, human_duration, normalize_work_key, terminal_text, truncate,
+        capacity_bar, compact_status, human_duration, normalize_work_key, short_work_id,
+        terminal_text, truncate, truncate_preserving_number,
     },
     pipeline::PipelineRow,
     rail::{self, Section},
@@ -175,7 +176,8 @@ fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
         .pipeline
         .iter()
         .filter(|row| {
-            row.status == "WATCHING" || row.title.starts_with("No progress · declared blocked")
+            !rail::is_closed_status(&row.status)
+                && (row.status == "WATCHING" || rail::is_active_declared_blocked(row))
         })
         .count();
     if blocked_agents > 0 {
@@ -240,7 +242,13 @@ fn render_items_table(out: &mut String, snapshot: &Snapshot) {
     let mut rows: Vec<&PipelineRow> = snapshot
         .pipeline
         .iter()
-        .filter(|row| !row.observation && (!row.webhook || row.status == "ERROR"))
+        .filter(|row| {
+            !row.observation
+                && (!row.webhook || row.status == "ERROR")
+                && !rail::is_closed_status(&row.status)
+                && row.status != "CLEANUP"
+                && !row.historical_pass
+        })
         .collect();
     rows.sort_by_key(|row| {
         let section = rail::classify_row(row);
@@ -282,12 +290,13 @@ fn render_items_table(out: &mut String, snapshot: &Snapshot) {
         "{:<5} {:<9} {:<32} {:<8} {:<7} NEXT / BLOCKER",
         "PRIO", "STATE", "WORK", "AGENT", "AGE"
     );
+    let _ = writeln!(out, "{}", "─".repeat(96));
     for row in rows {
         let prio = row.priority_label.as_deref().unwrap_or_else(|| {
             if matches!(
                 row.status.as_str(),
                 "ERROR" | "EXPIRED" | "ARBITRATION" | "SUSPENDED" | "AWAITING_HUMAN"
-            ) || row.title.starts_with("No progress · declared blocked")
+            ) || rail::is_active_declared_blocked(row)
             {
                 "!"
             } else {
@@ -296,26 +305,37 @@ fn render_items_table(out: &mut String, snapshot: &Snapshot) {
         });
         let state = compact_status(&row.status);
         let work_normalized = row.work_id.as_deref().map(normalize_work_key);
-        let work_raw = work_normalized.as_deref().unwrap_or(&row.title);
-        let work = truncate(work_raw, 32);
+        let work_display = match work_normalized.as_deref() {
+            Some(norm) if norm.chars().count() <= 32 => norm.to_owned(),
+            Some(norm) => truncate_preserving_number(&short_work_id(norm, true), 32),
+            None => truncate(row.short_title.as_deref().unwrap_or(&row.title), 32),
+        };
         let agent = row
             .agent_label
             .as_deref()
             .map_or_else(|| "-".to_owned(), |a| truncate(a, 8));
         let age = row.age_secs.map_or_else(|| "-".to_owned(), human_duration);
-        let next_blocker = if row.work_id.is_some() && row.title != *work_raw {
-            format!(
-                "{} · {}",
-                terminal_text(&row.title),
-                terminal_text(&row.delivery)
-            )
-        } else {
-            terminal_text(&row.delivery)
-        };
+        let next_blocker = compact_next_blocker(row, work_normalized.as_deref());
         let _ = writeln!(
             out,
-            "{prio:<5} {state:<9} {work:<32} {agent:<8} {age:<7} {next_blocker}"
+            "{prio:<5} {state:<9} {work_display:<32} {agent:<8} {age:<7} {next_blocker}"
         );
+    }
+    let _ = writeln!(out, "{}", "─".repeat(96));
+}
+
+fn compact_next_blocker(row: &PipelineRow, work_normalized: Option<&str>) -> String {
+    let delivery = terminal_text(&row.delivery);
+    let title = terminal_text(&row.title);
+    if let Some(work) = work_normalized
+        && (title.contains(work) || title == work)
+    {
+        return delivery;
+    }
+    if row.work_id.is_some() && !title.is_empty() && !delivery.contains(&title) {
+        format!("{title} · {delivery}")
+    } else {
+        delivery
     }
 }
 

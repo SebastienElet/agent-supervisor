@@ -8,6 +8,24 @@ use ratatui::{
 
 use super::{Snapshot, format::terminal_text, header::WIDE_MIN_WIDTH, tui::RenderState};
 
+fn key_hint(spans: &mut Vec<Span<'static>>, key: &'static str, label: &'static str) {
+    if !spans.is_empty() {
+        spans.push(Span::raw("  "));
+    }
+    spans.push(Span::styled(
+        key,
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    ));
+    if !label.is_empty() {
+        spans.push(Span::styled(
+            format!(" {label}"),
+            Style::default().fg(Color::Gray),
+        ));
+    }
+}
+
 pub(super) fn render(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -15,8 +33,8 @@ pub(super) fn render(
     state: &RenderState<'_>,
 ) {
     let narrow = area.width < WIDE_MIN_WIDTH;
-    let line1 = if state.filter_editing {
-        Line::from(vec![
+    if state.filter_editing {
+        let line = Line::from(vec![
             Span::styled(
                 format!("Filter: /{}_", terminal_text(state.filter)),
                 Style::default()
@@ -27,63 +45,84 @@ pub(super) fn render(
                 "  (Enter apply · Esc clear)",
                 Style::default().fg(Color::Gray),
             ),
-        ])
-    } else if narrow {
-        Line::raw(
-            "j/k sel | PgUp/Dn | Enter join | ? exp | a arb | / filt | t act | m met | q quit",
-        )
-    } else {
-        Line::raw(
-            "j/k select | PgUp/PgDn scroll | Enter join | ? explain | a arbitrate | / filter | t activity | m metrics | 1-7 views | q quit",
-        )
-    };
+        ]);
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
 
     let target = state
         .view
         .target_filtered(snapshot, state.selected, state.filter);
-    let writable = target.saved_writable(snapshot);
-    let controls = match (writable, narrow) {
-        (true, false) => {
-            "p pause/resume | P priority | n start once | i ignore | r relaunch | f force pass"
-        }
-        (true, true) => "p pause | P prio | n start | i ign | r relaunch | f force",
-        (false, false) => {
-            "DISABLED: observe / unresolved · p pause/resume | P priority | n start | i ignore | r relaunch | f force"
-        }
-        (false, true) => "DISABLED: observe · p/P/n/i/r/f blocked",
-    };
+    let observe_disabled = target.is_explicitly_observe(snapshot);
 
-    let line2 = if !state.message.is_empty() && state.message != "Read-only snapshot" {
-        Line::from(vec![
-            Span::styled(
-                terminal_text(state.message),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  │  "),
-            Span::styled(
-                controls,
-                Style::default().fg(if writable { Color::Gray } else { Color::Yellow }),
-            ),
-        ])
-    } else if !state.filter.trim().is_empty() && !state.filter_editing {
-        Line::from(vec![
-            Span::styled(
-                format!("Filter: /{} (Esc clear)  │  ", terminal_text(state.filter)),
-                Style::default().fg(Color::Cyan),
-            ),
-            Span::styled(
-                controls,
-                Style::default().fg(if writable { Color::Gray } else { Color::Yellow }),
-            ),
-        ])
+    let mut spans = Vec::new();
+    if !state.message.is_empty() && state.message != "Read-only snapshot" {
+        spans.push(Span::styled(
+            terminal_text(state.message),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
+    } else if !state.filter.trim().is_empty() {
+        spans.push(Span::styled(
+            format!("/{} (Esc)", terminal_text(state.filter)),
+            Style::default().fg(Color::Cyan),
+        ));
+        spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
+    }
+
+    if observe_disabled {
+        for (k, l) in [
+            ("j/k", "nav"),
+            ("Enter", "join"),
+            ("?", "explain"),
+            ("/", "filter"),
+            ("t", "act"),
+            ("m", "met"),
+            ("q", "quit"),
+        ] {
+            key_hint(&mut spans, k, l);
+        }
+        spans.push(Span::styled("  │  ", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(
+            "DISABLED: observe",
+            Style::default().fg(Color::Yellow),
+        ));
+    } else if narrow {
+        for (k, l) in [
+            ("j/k", "nav"),
+            ("Enter", "join"),
+            ("P", "prio"),
+            ("a", "arb"),
+            ("r", "retry"),
+            ("f", "force"),
+            ("?", "rules"),
+            ("/", "filt"),
+            ("q", "quit"),
+        ] {
+            key_hint(&mut spans, k, l);
+        }
     } else {
-        Line::styled(
-            controls,
-            Style::default().fg(if writable { Color::Gray } else { Color::Yellow }),
-        )
-    };
+        for (k, l) in [
+            ("j/k", "nav"),
+            ("Enter", "join"),
+            ("P", "prio"),
+            ("n", "start"),
+            ("a", "arb"),
+            ("r", "retry"),
+            ("i", "ign"),
+            ("p", "pause"),
+            ("f", "force"),
+            ("?", "explain"),
+            ("/", "filter"),
+            ("t", "act"),
+            ("m", "met"),
+            ("q", "quit"),
+        ] {
+            key_hint(&mut spans, k, l);
+        }
+    }
 
-    frame.render_widget(Paragraph::new(vec![line1, line2]), area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }

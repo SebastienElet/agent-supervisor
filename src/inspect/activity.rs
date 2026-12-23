@@ -3,12 +3,12 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Paragraph, Wrap},
+    widgets::{Block, BorderType, Padding, Paragraph},
 };
 
 use super::{
     Snapshot,
-    format::terminal_text,
+    format::{terminal_text, truncate},
     timeline::{self, ActivityFilter},
 };
 
@@ -20,6 +20,7 @@ pub(super) fn render(
     filter: ActivityFilter,
     query: &str,
 ) {
+    let inner_width = usize::from(area.width.saturating_sub(4));
     let pills: String = ActivityFilter::ALL
         .iter()
         .map(|candidate| {
@@ -53,19 +54,21 @@ pub(super) fn render(
         entries
             .into_iter()
             .map(|item| {
+                let clock = format!("{:<18} ", item.clock);
+                let tag = format!("{:<8} ", item.tag);
+                let budget = inner_width
+                    .saturating_sub(clock.chars().count() + tag.chars().count())
+                    .max(16);
                 Line::from(vec![
+                    Span::styled(clock, Style::default().fg(Color::DarkGray)),
                     Span::styled(
-                        format!("{}  ", item.clock),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::styled(
-                        format!("{:<8} ", item.tag),
+                        tag,
                         Style::default()
                             .fg(item.severity.color())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        terminal_text(&item.summary),
+                        truncate(&item.summary, budget),
                         Style::default().fg(item.severity.color()),
                     ),
                 ])
@@ -73,11 +76,16 @@ pub(super) fn render(
             .collect()
     };
 
-    frame.render_widget(
-        Paragraph::new(lines)
-            .scroll((scroll, 0))
-            .wrap(Wrap { trim: false })
-            .block(Block::bordered().title(title)),
-        area,
-    );
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .padding(Padding::horizontal(1))
+        .title(Line::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block), area);
 }

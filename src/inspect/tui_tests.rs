@@ -76,7 +76,8 @@ fn wide_and_narrow_snapshots_render_cleanly_without_broken_borders() -> Result<(
     let first_line = wide.lines().next().ok_or("status bar")?;
     assert!(first_line.contains("LIVE"), "{first_line}");
     assert!(first_line.contains("ACTIVE 0/3"), "{first_line}");
-    assert!(first_line.contains("PASS 10:12:00"), "{first_line}");
+    assert!(first_line.contains("pass 10:12"), "{first_line}");
+    assert!(first_line.contains("NEXT 01:30"), "{first_line}");
     assert!(!first_line.contains("ERR 0"), "{first_line}");
     assert!(!first_line.contains("INC 0"), "{first_line}");
     assert!(

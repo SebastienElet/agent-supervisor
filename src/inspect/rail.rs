@@ -1,19 +1,25 @@
-use agent_supervisor_planning::Reason;
+use std::collections::BTreeSet;
+
 use agent_supervisor_runtime::plan::PlannedItem;
 use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Paragraph},
+    symbols::merge::MergeStrategy,
+    text::Line,
+    widgets::{Block, BorderType, Padding, Paragraph},
 };
 
 use super::{
     Snapshot,
-    format::{compact_status, status_color, status_glyph, terminal_text, truncate},
+    format::terminal_text,
     pipeline::PipelineRow,
+    rail_format::{format_pipeline_line, format_queue_line},
+    timeline,
     tui::View,
 };
+
+pub(super) const MAX_ATTENTION_RECENT: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Section {
@@ -25,15 +31,26 @@ pub(super) enum Section {
 impl Section {
     const fn title(self) -> &'static str {
         match self {
-            Self::Attention => "Attention",
-            Self::AgentsAndQueue => "Agents & Queue",
-            Self::Recent => "Recent",
+            Self::Attention => "ATTENTION",
+            Self::AgentsAndQueue => "AGENTS & QUEUE",
+            Self::Recent => "RECENT",
         }
     }
 }
 
+pub(super) fn is_closed_status(status: &str) -> bool {
+    matches!(status, "OBSOLETE" | "HANDLED")
+}
+
+pub(super) fn is_active_declared_blocked(row: &PipelineRow) -> bool {
+    !is_closed_status(&row.status) && row.title.starts_with("No progress · declared blocked")
+}
+
 pub(super) fn classify_row(row: &PipelineRow) -> Section {
-    if row.title.starts_with("No progress · declared blocked") {
+    if is_closed_status(&row.status) || row.status == "CLEANUP" || row.observation {
+        return Section::Recent;
+    }
+    if is_active_declared_blocked(row) {
         return Section::Attention;
     }
     if row.status == "PENDING" && row.delivery == "READY" {
@@ -41,9 +58,10 @@ pub(super) fn classify_row(row: &PipelineRow) -> Section {
     }
     match row.status.as_str() {
         "ERROR" | "EXPIRED" | "ARBITRATION" | "SUSPENDED" | "AWAITING_HUMAN" | "BLOCKED"
-        | "NEEDS_TRIAGE" | "WARNING" | "OVERLAP" | "ADVISORY" | "WATCHING" | "DEFERRED"
-        | "PENDING" | "PROVIDER_OUTAGE" => Section::Attention,
-        "READY"
+        | "NEEDS_TRIAGE" | "WARNING" | "OVERLAP" | "ADVISORY" | "DEFERRED" | "PENDING"
+        | "PROVIDER_OUTAGE" => Section::Attention,
+        "WATCHING"
+        | "READY"
         | "SELECTED"
         | "SENT"
         | "CLAIMED"
@@ -85,13 +103,6 @@ pub(super) fn filtered_rows<'a>(
     if !query.is_empty() {
         rows.retain(|row| row_matches(row, &query));
     }
-    if matches!(view, View::Attention | View::All) {
-        rows.sort_by_key(|row| {
-            let section = classify_row(row);
-            let managed_first = usize::from(row.candidate_id.is_none());
-            (section, managed_first)
-        });
-    }
     rows
 }
 
@@ -107,6 +118,10 @@ pub(super) fn filtered_queue<'a>(snapshot: &'a Snapshot, filter: &str) -> Vec<&'
 
 fn row_matches(row: &PipelineRow, query: &str) -> bool {
     row.title.to_ascii_lowercase().contains(query)
+        || row
+            .short_title
+            .as_deref()
+            .is_some_and(|s| s.to_ascii_lowercase().contains(query))
         || row.origin.to_ascii_lowercase().contains(query)
         || row.status.to_ascii_lowercase().contains(query)
         || row.delivery.to_ascii_lowercase().contains(query)
@@ -118,6 +133,10 @@ fn row_matches(row: &PipelineRow, query: &str) -> bool {
             .repository
             .as_deref()
             .is_some_and(|r| r.to_ascii_lowercase().contains(query))
+        || row
+            .agent_label
+            .as_deref()
+            .is_some_and(|a| a.to_ascii_lowercase().contains(query))
 }
 
 fn planned_matches(item: &PlannedItem, query: &str) -> bool {
@@ -139,7 +158,7 @@ pub(super) fn render(
     selected: usize,
     filter: &str,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(2));
+    let inner_width = usize::from(area.width.saturating_sub(4));
     let inner_height = usize::from(area.height.saturating_sub(2));
     let (lines, selected_line) = if view == View::Queue {
         render_queue_lines(snapshot, selected, filter, inner_width)
@@ -157,12 +176,18 @@ pub(super) fn render(
         }
     };
     let title = rail_title(snapshot, view, filter);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .scroll((scroll, 0))
-            .block(Block::bordered().title(title)),
-        area,
-    );
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .merge_borders(MergeStrategy::Fuzzy)
+        .padding(Padding::horizontal(1))
+        .title(Line::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block), area);
 }
 
 fn rail_title(snapshot: &Snapshot, view: View, filter: &str) -> String {
@@ -190,6 +215,42 @@ fn rail_title(snapshot: &Snapshot, view: View, filter: &str) -> String {
     } else {
         format!("{base}[/{}] ", terminal_text(filter.trim()))
     }
+}
+
+fn has_multiple_repos_in_rows(rows: &[&PipelineRow]) -> bool {
+    let mut repos = BTreeSet::new();
+    for row in rows {
+        if let Some(repo) = row
+            .repository
+            .clone()
+            .or_else(|| row.work_id.as_deref().and_then(timeline::repo_from_work_id))
+        {
+            repos.insert(repo);
+            if repos.len() > 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_multiple_repos_in_queue(items: &[&PlannedItem]) -> bool {
+    let mut repos = BTreeSet::new();
+    for item in items {
+        if let Some(repo) = item
+            .candidate
+            .repository
+            .as_ref()
+            .map(ToString::to_string)
+            .or_else(|| timeline::repo_from_work_id(&item.candidate.work_id))
+        {
+            repos.insert(repo);
+            if repos.len() > 1 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn render_pipeline_lines(
@@ -223,6 +284,7 @@ fn render_pipeline_lines(
     }
 
     let grouped = matches!(view, View::Attention | View::All);
+    let multi_repo = has_multiple_repos_in_rows(&rows);
     let mut lines = Vec::new();
     let mut selected_line = None;
     let mut current_section: Option<Section> = None;
@@ -231,11 +293,14 @@ fn render_pipeline_lines(
         if grouped {
             let section = classify_row(row);
             if current_section != Some(section) {
+                if current_section.is_some() {
+                    lines.push(Line::raw(""));
+                }
                 let count = rows.iter().filter(|r| classify_row(r) == section).count();
                 lines.push(Line::styled(
                     format!("{} ({count})", section.title()),
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(Color::DarkGray)
                         .add_modifier(Modifier::BOLD),
                 ));
                 current_section = Some(section);
@@ -244,93 +309,14 @@ fn render_pipeline_lines(
         if index == selected {
             selected_line = Some(lines.len());
         }
-        lines.push(format_pipeline_line(row, index == selected, width));
+        lines.push(format_pipeline_line(
+            row,
+            index == selected,
+            multi_repo,
+            width,
+        ));
     }
     (lines, selected_line)
-}
-
-fn format_pipeline_line(row: &PipelineRow, is_selected: bool, width: usize) -> Line<'static> {
-    let narrow = width < 52;
-    let prefix = if is_selected { "› " } else { "  " };
-    let glyph = status_glyph(&row.status);
-    let state_word = if narrow {
-        compact_status(&row.status)
-    } else {
-        row.status.as_str()
-    };
-    let right_badge = match (&row.badge_hint, narrow) {
-        (Some(hint), false)
-            if !row.title.contains(hint.as_str())
-                && hint != state_word
-                && hint != compact_status(&row.status)
-                && !row.delivery.starts_with("Deferred")
-                && !row.delivery.contains(hint.as_str()) =>
-        {
-            format!(" {glyph} {hint} {state_word}")
-        }
-        _ => format!(" {glyph} {state_word}"),
-    };
-    let right_len = right_badge.chars().count();
-    let prefix_len = 2;
-    let budget = width.saturating_sub(prefix_len + right_len);
-
-    let label = build_row_label(row, budget);
-    let label_trimmed = truncate(&label, budget);
-    let label_len = label_trimmed.chars().count();
-    let padding = width.saturating_sub(prefix_len + label_len + right_len);
-
-    let status_style = Style::default().fg(status_color(&row.status));
-    let mut base_style = Style::default();
-    if is_selected {
-        base_style = base_style.add_modifier(Modifier::REVERSED);
-    }
-    let badge_style = if is_selected {
-        status_style.add_modifier(Modifier::REVERSED | Modifier::BOLD)
-    } else {
-        status_style
-    };
-
-    Line::from(vec![
-        Span::styled(prefix, base_style),
-        Span::styled(
-            label_trimmed,
-            if is_selected {
-                base_style.add_modifier(Modifier::BOLD)
-            } else {
-                base_style
-            },
-        ),
-        Span::styled(" ".repeat(padding), base_style),
-        Span::styled(right_badge, badge_style),
-    ])
-}
-
-fn build_row_label(row: &PipelineRow, budget: usize) -> String {
-    let mut label = terminal_text(&row.title);
-    if row.webhook && !row.delivery.is_empty() && !label.contains(&row.delivery) {
-        let candidate = format!("{label} · {}", terminal_text(&row.delivery));
-        if candidate.chars().count() <= budget {
-            return candidate;
-        }
-    }
-    if row.delivery.starts_with("Deferred")
-        || row.delivery.starts_with("EXCLUDED")
-        || (row.observation && !row.delivery.is_empty())
-    {
-        let candidate = format!("{label} · {}", terminal_text(&row.delivery));
-        if candidate.chars().count() <= budget {
-            return candidate;
-        }
-    }
-    if let Some(work_id) = &row.work_id
-        && !label.contains(work_id.as_str())
-    {
-        let candidate = format!("{label} · {}", terminal_text(work_id));
-        if candidate.chars().count() <= budget {
-            label = candidate;
-        }
-    }
-    label
 }
 
 fn render_queue_lines(
@@ -368,6 +354,7 @@ fn render_queue_lines(
             None,
         );
     }
+    let multi_repo = has_multiple_repos_in_queue(&items);
     let mut lines = Vec::new();
     let mut selected_line = None;
     for (index, item) in items.iter().enumerate() {
@@ -375,41 +362,7 @@ fn render_queue_lines(
         if is_selected {
             selected_line = Some(lines.len());
         }
-        let prefix = if is_selected { "› " } else { "  " };
-        let status = if item.reason == Reason::Selected {
-            "READY"
-        } else {
-            item.reason.as_str()
-        };
-        let glyph = status_glyph(status);
-        let right = format!(" {glyph} {}", terminal_text(&item.explanation));
-        let left_raw = format!(
-            "{:?} {}",
-            item.candidate.priority,
-            terminal_text(&item.candidate.work_id)
-        );
-        let max_right = width.saturating_sub(2 + left_raw.chars().count().min(22));
-        let right_trimmed = truncate(&right, max_right.max(12));
-        let left_budget = width.saturating_sub(2 + right_trimmed.chars().count());
-        let left = truncate(&left_raw, left_budget);
-        let pad = width.saturating_sub(2 + left.chars().count() + right_trimmed.chars().count());
-
-        let mut base = Style::default();
-        if is_selected {
-            base = base.add_modifier(Modifier::REVERSED);
-        }
-        let badge_style = Style::default().fg(status_color(status));
-        let badge_style = if is_selected {
-            badge_style.add_modifier(Modifier::REVERSED | Modifier::BOLD)
-        } else {
-            badge_style
-        };
-        lines.push(Line::from(vec![
-            Span::styled(prefix, base),
-            Span::styled(left, base),
-            Span::styled(" ".repeat(pad), base),
-            Span::styled(right_trimmed, badge_style),
-        ]));
+        lines.push(format_queue_line(item, is_selected, multi_repo, width));
     }
     (lines, selected_line)
 }

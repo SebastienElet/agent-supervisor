@@ -6,7 +6,10 @@ use agent_supervisor_runtime::{
 use agent_supervisor_store::store::RunMode;
 use agent_supervisor_webhook::WebhookDelivery;
 
-use super::pipeline::PipelineRow;
+use super::{
+    format::{clock_time, is_human_decision_id},
+    pipeline::PipelineRow,
+};
 
 pub(super) fn decision_receipt<'a>(
     row: &DecisionRow,
@@ -36,19 +39,34 @@ pub(super) fn delivery_label(receipt: &WebhookDelivery) -> String {
     )
 }
 
-pub(super) fn receipt_detail(receipt: &WebhookDelivery) -> String {
-    let destination = receipt
-        .destination
-        .as_deref()
-        .unwrap_or("Grok Bot (default)");
+pub(super) fn compact_receipt(receipt: &WebhookDelivery) -> String {
+    let destination = receipt.destination.as_deref().unwrap_or("Grok Bot");
     let context = receipt
         .context
         .as_deref()
-        .map_or_else(String::new, |ctx| format!("\nContext       {ctx}"));
+        .map_or_else(String::new, |ctx| format!(" · {ctx}"));
     format!(
-        "\nDestination   {destination}{context}\nHTTP status   {}\nDelivery ID   {}",
+        "{destination}{context} · HTTP {} · id={}",
         receipt.status_code, receipt.delivery_id
     )
+}
+
+fn summarize_decision_ids<S: AsRef<str>>(ids: &[S]) -> String {
+    if ids.is_empty() {
+        return "Unavailable in older observations".to_owned();
+    }
+    let human: Vec<&str> = ids
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|id| is_human_decision_id(id))
+        .collect();
+    if human.len() == ids.len() {
+        human.join(" · ")
+    } else if ids.len() == 1 {
+        "1 decision".to_owned()
+    } else {
+        format!("{} decisions", ids.len())
+    }
 }
 
 pub(super) fn webhook_rows(pass: &PassObservation, mode: RunMode) -> Vec<PipelineRow> {
@@ -56,32 +74,27 @@ pub(super) fn webhook_rows(pass: &PassObservation, mode: RunMode) -> Vec<Pipelin
     if deliveries.is_empty() {
         return vec![legacy_webhook_row(pass, mode)];
     }
+    let pass_clock = clock_time(pass.at.as_str());
     deliveries
         .into_iter()
         .map(|receipt| {
-            let decisions = if !receipt.decisions.is_empty() {
-                receipt
-                    .decisions
+            let decisions = if receipt.decisions.is_empty() {
+                let sent: Vec<&str> = pass
+                    .sent_decisions
                     .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            } else if !pass.sent_decisions.is_empty() {
-                pass.sent_decisions
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" · ")
+                    .map(agent_supervisor_store::store::DecisionId::as_str)
+                    .collect();
+                summarize_decision_ids(&sent)
             } else {
-                "Unavailable in older observations".to_owned()
+                summarize_decision_ids(&receipt.decisions)
             };
             let title = receipt.destination.as_deref().map_or_else(
                 || "Grouped wake-up".to_owned(),
                 |destination| format!("Grouped wake-up · {destination}"),
             );
             let origin = receipt.context.as_deref().map_or_else(
-                || format!("Supervisor · {}", pass.at),
-                |context| format!("Context {context} · {}", pass.at),
+                || format!("Supervisor · {pass_clock}"),
+                |context| format!("Context {context} · {pass_clock}"),
             );
             let delivery = if mode == RunMode::DryRun {
                 "Dry-run · simulated".to_owned()
@@ -94,10 +107,9 @@ pub(super) fn webhook_rows(pass: &PassObservation, mode: RunMode) -> Vec<Pipelin
                 status: "SENT".to_owned(),
                 delivery,
                 detail: format!(
-                    "Pass          {}\nAgent         {}\nDecisions     {decisions}{}\nOutcome       {}",
-                    pass.at,
+                    "Pass          {pass_clock}\nAgent         {}\nDecisions     {decisions}\nReceipt       {}\nOutcome       {}",
                     pass.recommended_agent.map_or("Unknown", Agent::as_str),
-                    receipt_detail(receipt),
+                    compact_receipt(receipt),
                     pass.outcome
                 ),
                 links: Vec::new(),
@@ -106,34 +118,27 @@ pub(super) fn webhook_rows(pass: &PassObservation, mode: RunMode) -> Vec<Pipelin
                     .first()
                     .cloned()
                     .or_else(|| pass.sent_decisions.first().map(ToString::to_string)),
-                candidate_id: None,
-                terminal_id: None,
-                work_id: None,
-                repository: None,
-                age_secs: None,
-                priority_label: None,
                 agent_label: pass.recommended_agent.map(|a| a.as_str().to_owned()),
-                badge_hint: Some(format!("HTTP {}", receipt.status_code)),
-                observation: false,
+                badge_hint: Some(pass_clock.chars().take(5).collect()),
+                timestamp: Some(pass.at.to_string()),
                 webhook: true,
+                ..PipelineRow::default()
             }
         })
         .collect()
 }
 
 fn legacy_webhook_row(pass: &PassObservation, mode: RunMode) -> PipelineRow {
-    let decisions = if pass.sent_decisions.is_empty() {
-        "Unavailable in older observations".to_owned()
-    } else {
-        pass.sent_decisions
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(" · ")
-    };
+    let sent: Vec<&str> = pass
+        .sent_decisions
+        .iter()
+        .map(agent_supervisor_store::store::DecisionId::as_str)
+        .collect();
+    let decisions = summarize_decision_ids(&sent);
+    let pass_clock = clock_time(pass.at.as_str());
     PipelineRow {
         title: "Grouped wake-up".to_owned(),
-        origin: format!("Supervisor · {}", pass.at),
+        origin: format!("Supervisor · {pass_clock}"),
         status: "SENT".to_owned(),
         delivery: if mode == RunMode::DryRun {
             "Dry-run · simulated".to_owned()
@@ -141,22 +146,15 @@ fn legacy_webhook_row(pass: &PassObservation, mode: RunMode) -> PipelineRow {
             "Grok Bot · sent".to_owned()
         },
         detail: format!(
-            "Pass          {}\nAgent         {}\nDecisions     {decisions}\nHTTP status   Not recorded\nOutcome       {}",
-            pass.at,
+            "Pass          {pass_clock}\nAgent         {}\nDecisions     {decisions}\nHTTP status   Not recorded\nOutcome       {}",
             pass.recommended_agent.map_or("Unknown", Agent::as_str),
             pass.outcome
         ),
-        links: Vec::new(),
         decision_id: pass.sent_decisions.first().map(ToString::to_string),
-        candidate_id: None,
-        terminal_id: None,
-        work_id: None,
-        repository: None,
-        age_secs: None,
-        priority_label: None,
         agent_label: pass.recommended_agent.map(|a| a.as_str().to_owned()),
         badge_hint: Some("SENT".to_owned()),
-        observation: false,
+        timestamp: Some(pass.at.to_string()),
         webhook: true,
+        ..PipelineRow::default()
     }
 }

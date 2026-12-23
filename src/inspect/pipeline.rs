@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId, Timestamp};
+use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId};
 use agent_supervisor_process::{herdr::HerdrId, route::Agent};
 use agent_supervisor_runtime::{
     observations::Observations,
@@ -12,11 +12,15 @@ use agent_supervisor_store::{
     store::{MachineState, RunMode, StateStore},
 };
 
-use super::{format::human_duration, pipeline_local, pipeline_webhooks};
+use super::{
+    format::{clock_time, human_duration, humanize_summary_text, is_human_decision_id},
+    pipeline_local, pipeline_webhooks,
+};
 
 #[derive(Default)]
 pub(super) struct PipelineRow {
     pub title: String,
+    pub short_title: Option<String>,
     pub origin: String,
     pub status: String,
     pub delivery: String,
@@ -31,6 +35,8 @@ pub(super) struct PipelineRow {
     pub priority_label: Option<String>,
     pub agent_label: Option<String>,
     pub badge_hint: Option<String>,
+    pub timestamp: Option<String>,
+    pub historical_pass: bool,
     pub observation: bool,
     pub webhook: bool,
 }
@@ -194,34 +200,49 @@ fn decision_row(
     } else {
         delivery.to_owned()
     };
-    let transition_reason = if row.reason == row.summary {
-        String::new()
+    let mut detail_lines = Vec::new();
+    let cause = humanize_summary_text(&row.summary);
+    if row.reason == row.summary {
+        detail_lines.push(format!("Cause         {cause}"));
     } else {
-        format!("\nReason        {}", row.reason)
+        detail_lines.push(format!("Cause         {cause} · {}", row.reason));
+    }
+    if is_human_decision_id(&row.id) {
+        detail_lines.push(format!("Decision      {} ({})", row.id, row.kind));
+    } else {
+        detail_lines.push(format!("Kind          {}", row.kind));
+    }
+    if let Some(tid) = &resolved.terminal_id {
+        let agent = resolved.agent_label.as_deref().unwrap_or("agent");
+        detail_lines.push(format!("Session       herdr · {agent} ({tid})"));
+    }
+    if row.sent_count > 0 || row.next_retry_at.is_some() {
+        let mut retry_parts = vec![format!("{} / {}", row.sent_count, row.retry_limit)];
+        if let Some(last) = &row.last_sent {
+            retry_parts.push(format!("last {}", clock_time(last.as_str())));
+        }
+        if let Some(next) = &row.next_retry_at {
+            retry_parts.push(format!("next {}", clock_time(next.as_str())));
+        }
+        detail_lines.push(format!("Retries       {}", retry_parts.join(" · ")));
+    }
+    if let Some(receipt) = receipt {
+        detail_lines.push(format!(
+            "Receipt       {}",
+            pipeline_webhooks::compact_receipt(receipt)
+        ));
+    }
+    let detail = detail_lines.join("\n");
+    let badge_hint = if matches!(row.status.as_str(), "obsolete" | "handled") {
+        None
+    } else {
+        age_secs
+            .map(human_duration)
+            .or_else(|| delivery.starts_with("Deferred").then(|| "DEFER".to_owned()))
     };
-    let receipt_detail = receipt.map_or_else(String::new, pipeline_webhooks::receipt_detail);
-    let detail = format!(
-        "Decision      {} ({})\nEvaluation    {}{}\nRecorded sent {} / {}\nNext retry    {}\nLast sent     {}{receipt_detail}\nUpdated       {}\nEvents        {}",
-        row.id,
-        row.kind,
-        row.summary,
-        transition_reason,
-        row.sent_count,
-        row.retry_limit,
-        row.next_retry_at.as_ref().map_or("None", Timestamp::as_str),
-        row.last_sent.as_ref().map_or("—", Timestamp::as_str),
-        row.updated_at,
-        row.event_ids
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(" · ")
-    );
-    let badge_hint = age_secs
-        .map(human_duration)
-        .or_else(|| delivery.starts_with("Deferred").then(|| "DEFER".to_owned()));
     PipelineRow {
         title,
+        short_title: None,
         origin: resolved.origin,
         status: if row.observation_only && row.status == "pending" {
             "OBSERVED".to_owned()
@@ -238,6 +259,7 @@ fn decision_row(
         age_secs,
         agent_label: resolved.agent_label,
         badge_hint,
+        timestamp: Some(row.updated_at.to_string()),
         observation: row.observation_only && row.status == "pending",
         ..PipelineRow::default()
     }
@@ -332,7 +354,7 @@ fn append_pass_rows(
     observations: &Observations,
     linked: &BTreeSet<&EventId>,
 ) {
-    for pass in observations.passes.iter().rev() {
+    for (pass_idx, pass) in observations.passes.iter().rev().enumerate() {
         if pass.counters.is_some_and(|counters| counters.wakeups > 0)
             || !pass.deliveries().is_empty()
         {
@@ -345,12 +367,13 @@ fn append_pass_rows(
                 .unwrap_or("Pass reported errors");
             result.push(PipelineRow {
                 title: if pass.failed_wakeup {
-                    "Wake-up / recovery failure"
+                    "Wake-up / recovery failure".to_owned()
+                } else if let Some(reason) = &pass.deferred_by {
+                    format!("Supervisor pass · {reason}")
                 } else {
-                    "Supervisor pass"
-                }
-                .to_owned(),
-                origin: pass.at.to_string(),
+                    "Supervisor pass".to_owned()
+                },
+                origin: clock_time(pass.at.as_str()),
                 status: if pass.errors.is_empty() {
                     "DEFERRED"
                 } else {
@@ -361,6 +384,8 @@ fn append_pass_rows(
                     || {
                         if pass.failed_wakeup {
                             "Delivery uncertain".to_owned()
+                        } else if let Some(reason) = &pass.deferred_by {
+                            format!("Deferred · {reason}")
                         } else {
                             "Pass-level information".to_owned()
                         }
@@ -368,9 +393,13 @@ fn append_pass_rows(
                     |status| format!("Grok Bot · HTTP {status}"),
                 ),
                 detail: format!(
-                    "Outcome       {}\nReason        {description}\nErrors        {}",
+                    "Outcome       {}\nReason        {description}{}",
                     pass.outcome,
-                    pass.errors.join(", ")
+                    if pass.errors.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\nErrors        {}", pass.errors.join(", "))
+                    }
                 ),
                 badge_hint: Some(
                     if pass.errors.is_empty() {
@@ -380,6 +409,8 @@ fn append_pass_rows(
                     }
                     .to_owned(),
                 ),
+                timestamp: Some(pass.at.to_string()),
+                historical_pass: pass_idx > 0 && pass.errors.is_empty() && !pass.failed_wakeup,
                 webhook: pass.failed_wakeup,
                 ..PipelineRow::default()
             });
@@ -398,8 +429,8 @@ fn append_pass_rows(
                 status: "OBSERVED".to_owned(),
                 delivery: "No linked decision".to_owned(),
                 detail: format!(
-                    "Detected      {}\nEvent         {event}\nEvaluation    {reason}",
-                    pass.at
+                    "Detected      {}\nEvaluation    {reason}",
+                    clock_time(pass.at.as_str())
                 ),
                 links: source
                     .as_ref()
@@ -408,6 +439,7 @@ fn append_pass_rows(
                     .collect(),
                 work_id: source.as_ref().map(|s| s.reference.clone()),
                 repository: source.and_then(|s| s.repository),
+                timestamp: Some(pass.at.to_string()),
                 observation: true,
                 ..PipelineRow::default()
             });
