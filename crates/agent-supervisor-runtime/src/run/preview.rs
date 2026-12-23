@@ -57,6 +57,7 @@ pub fn preview_pass_with_session_events(
         adapters,
         codexbar,
         policies.blocked,
+        Some(&policies.blocked_scope),
         &policies.planning,
     )?;
     let mut state = previous.unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
@@ -81,6 +82,7 @@ pub fn preview_pass_with_session_events(
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
+            blocked_scope: Some(&policies.blocked_scope),
             budget_policy: Some(&policies.budget),
             session_events,
         },

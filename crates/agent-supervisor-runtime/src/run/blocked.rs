@@ -6,6 +6,8 @@ pub use progress::{
 mod persistence;
 pub use persistence::{blocked_state_path, read_blocked_state};
 pub(super) use persistence::{load_blocked_state, save_blocked_state};
+mod scope;
+pub use scope::BlockedScope;
 mod pass;
 pub(super) use pass::{BlockedPassContext, baseline_state, evaluate_pass_and_apply_obsoletions};
 

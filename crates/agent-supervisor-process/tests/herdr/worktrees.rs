@@ -175,3 +175,88 @@ fn assert_unlinked_repository(
     );
     Ok(())
 }
+
+#[test]
+fn reader_resolves_bitbucket_remotes_and_repo_root_while_rejecting_foreign_hosts()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("bitbucket-and-repo-root")?;
+    let checkout = tmp.path().join("checkout");
+    let repo_root = tmp.path().join("repo-root");
+    fs::create_dir(&checkout)?;
+    fs::create_dir(&repo_root)?;
+    for args in [
+        vec!["init", "--quiet", "--initial-branch", "issue-11-status"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "git@bitbucket.org:acme-corp/service.git",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(&checkout)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let mut raw: Value = serde_json::from_str(MIXED_FIXTURE)?;
+    *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/checkout_path")
+        .ok_or("checkout path")? = json!(checkout);
+    *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/repo_root")
+        .ok_or("repo_root")? = json!(repo_root);
+    let fixture = tmp.path().join("snapshot.json");
+    fs::write(&fixture, serde_json::to_vec(&raw)?)?;
+    let program = tmp.path().join("herdr");
+    support::write_executable(
+        &program,
+        &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
+    )?;
+    let reader = HerdrSnapshotReader::with_program(program);
+
+    for (remote, expected_repo) in [
+        (
+            "git@bitbucket.org:acme-corp/service.git",
+            Some("acme-corp/service"),
+        ),
+        (
+            "https://user@bitbucket.org/acme-corp/service.git",
+            Some("acme-corp/service"),
+        ),
+        (
+            "ssh://git@bitbucket.org/acme-corp/service.git",
+            Some("acme-corp/service"),
+        ),
+        ("https://evil-bitbucket.org/acme-corp/service.git", None),
+        ("https://@bitbucket.org/acme-corp/service.git", None),
+        ("https://gitlab.com/acme-corp/service.git", None),
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(&checkout)
+                .args(["remote", "set-url", "origin", remote])
+                .status()?
+                .success()
+        );
+        let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
+        let agent = snapshot
+            .agent_by_terminal(&HerdrId::parse("term_0001")?)
+            .ok_or("agent")?;
+        assert_eq!(
+            agent.repository().map(ToString::to_string).as_deref(),
+            expected_repo,
+            "unexpected repository for remote {remote}"
+        );
+        assert!(agent.issue_key().is_none());
+        let first = worktrees.first().ok_or("first worktree")?;
+        assert_eq!(first.repo_root.as_deref(), Some(repo_root.as_path()));
+    }
+    Ok(())
+}

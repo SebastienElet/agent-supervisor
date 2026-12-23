@@ -4,6 +4,7 @@ use std::{
 };
 
 use agent_supervisor_config::{SelfUpdateConfig, SourceContexts, WorkflowConfig};
+use agent_supervisor_domain::RepositoryId;
 use agent_supervisor_planning::{RepositoryPolicy, budget::BudgetPolicy};
 use agent_supervisor_store::{
     incidents::PublicationConfig, loop_detection::LoopDetectionConfig,
@@ -11,7 +12,7 @@ use agent_supervisor_store::{
 };
 use serde::Deserialize;
 
-use super::{RunError, dispatch::DispatchConfig};
+use super::{BlockedScope, RunError, dispatch::DispatchConfig};
 use crate::{
     plan::PlanPolicy, webhook::WebhookRoutingConfig, worktree_overlaps::WorktreeOverlapConfig,
 };
@@ -51,8 +52,7 @@ pub struct RunSources {
     pub linear_team: Option<String>,
     pub linear_workspace: Option<String>,
     pub linear_assignee_id: Option<String>,
-    #[serde(rename = "contexts")]
-    _workflow_contexts: SourceContexts,
+    pub contexts: SourceContexts,
 }
 
 impl RunSources {
@@ -216,6 +216,53 @@ impl RunSources {
             merge_provider_pools(&mut self.planning.provider_pools, &provider_pools);
         }
         Ok(())
+    }
+    /// Collects the repositories and worktree roots configured for the active supervisor context.
+    #[must_use]
+    pub fn blocked_scope(&self) -> BlockedScope {
+        let mut scope = BlockedScope::default();
+        for repo in self.github_repos.iter().chain(&self.bitbucket_repos) {
+            if let Ok(parsed) = RepositoryId::parse(repo) {
+                scope.repositories.insert(parsed);
+            }
+        }
+        scope
+            .repositories
+            .extend(self.planning.repositories.keys().cloned());
+        scope
+            .repositories
+            .extend(self.planning.workflow_resolutions.keys().cloned());
+        for targets in self.planning.linear_targets.values() {
+            scope.repositories.extend(targets.iter().cloned());
+        }
+        if let Some(dispatch) = &self.dispatch {
+            for (repo, checkout) in &dispatch.repositories {
+                scope.repositories.insert(repo.clone());
+                scope.worktrees.insert(checkout.clone());
+            }
+        }
+        let active_context = self
+            .dispatch
+            .as_ref()
+            .map(|dispatch| dispatch.context.as_str())
+            .or(self.webhook_routing.active_context.as_deref());
+        if let Some(context) = active_context {
+            for contexts in [&self.contexts, &self.webhook_routing.contexts] {
+                if let Some(forges) = contexts.get(context) {
+                    for source_scope in forges.values() {
+                        for repo in &source_scope.repos {
+                            if let Ok(parsed) = RepositoryId::parse(repo) {
+                                scope.repositories.insert(parsed);
+                            }
+                        }
+                        scope
+                            .worktrees
+                            .extend(source_scope.worktrees.iter().cloned());
+                    }
+                }
+            }
+        }
+        scope
     }
 }
 

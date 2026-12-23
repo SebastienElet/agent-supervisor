@@ -3,7 +3,7 @@ use agent_supervisor_collect::{
     github::{DigestConfig, GithubRepo, GraphqlTransport, digest_github},
     linear::{LinearConfig, LinearTransport, collect_linear, collect_linear_with_previous},
 };
-use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
+use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, RepositoryId, Timestamp};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     herdr::HerdrSnapshot,
@@ -21,6 +21,10 @@ use crate::{plan::PlanPolicy, webhook::WebhookRouteTarget};
 pub trait AdapterSource {
     fn github_scope(&self) -> Option<(&[GithubRepo], bool)> {
         None
+    }
+
+    fn configured_repositories(&self) -> Vec<RepositoryId> {
+        Vec::new()
     }
 
     fn adapter_id(&self) -> AdapterId;
@@ -66,6 +70,14 @@ impl<T: GraphqlTransport> AdapterSource for GithubAdapterSource<T> {
         Some((&self.config.repositories, self.config.include_issues))
     }
 
+    fn configured_repositories(&self) -> Vec<RepositoryId> {
+        self.config
+            .repositories
+            .iter()
+            .map(|repo| repo.repository_id().clone())
+            .collect()
+    }
+
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Github
     }
@@ -98,6 +110,10 @@ impl<T: BktTransport> BitbucketAdapterSource<T> {
 }
 
 impl<T: BktTransport> AdapterSource for BitbucketAdapterSource<T> {
+    fn configured_repositories(&self) -> Vec<RepositoryId> {
+        self.config.repositories().to_vec()
+    }
+
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Bitbucket
     }

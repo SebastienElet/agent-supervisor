@@ -263,6 +263,7 @@ fn run_with_config(
             outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
+            blocked_scope: None,
             budget_policy: None,
             session_events,
         },
@@ -849,9 +850,7 @@ fn redaction_before_persistence_and_read_only_dry_run_leave_disk_clean()
         wakeup: WakeupPolicy::default(),
         budget: BudgetPolicy::default(),
         blocked: BlockedConfig::default(),
-        worktree_overlaps: None,
-        loop_detection: None,
-        outcome_metrics: None,
+        ..RunPolicies::default()
     };
 
     let preview = preview_pass_with_session_events(

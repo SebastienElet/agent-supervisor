@@ -224,11 +224,13 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     let herdr = HerdrSnapshotReader::new();
     let codexbar = SystemCodexbarRunner::new();
     let dispatcher = build_dispatcher(args, &sources, &adapters, mode, preview)?;
+    let blocked_scope = sources.blocked_scope();
     let policies = RunPolicies {
         planning: sources.planning.clone(),
         wakeup: sources.planning.wakeup,
         budget: budget_policy,
         blocked: blocked_config,
+        blocked_scope,
         worktree_overlaps: sources.worktree_overlaps,
         loop_detection: sources.loop_detection,
         outcome_metrics: sources.outcome_metrics,
@@ -257,6 +259,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
             planning: &policies.planning,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
+            blocked_scope: Some(&policies.blocked_scope),
             budget_policy: Some(&policies.budget),
             cleanup: Some(&cleanup),
             incidents: sources

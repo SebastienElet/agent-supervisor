@@ -217,7 +217,7 @@ fn make_agent(spec: &AgentSpec<'_>) -> Result<AgentSnapshot, Box<dyn Error>> {
     Ok(AgentSnapshot::new(AgentSnapshotInput {
         terminal_id: HerdrId::parse(spec.terminal_id)?,
         issue_key: None,
-        repository: None,
+        repository: Some(RepositoryId::parse("acme/service")?),
         workspace_id: HerdrId::parse("w1")?,
         tab_id: HerdrId::parse("w1:t1")?,
         pane_id: HerdrId::parse(spec.pane_id)?,
@@ -239,7 +239,11 @@ fn herdr_snapshot(agents: Vec<AgentSnapshot>) -> Result<HerdrSnapshot, Box<dyn E
     let mut blocked: u64 = 0;
     let mut done: u64 = 0;
     let mut unknown: u64 = 0;
+    let mut workspaces = std::collections::BTreeSet::new();
+    let mut tabs = std::collections::BTreeSet::new();
     for agent in &agents {
+        workspaces.insert(agent.workspace_id());
+        tabs.insert(agent.tab_id());
         match agent.status() {
             AgentStatus::Idle => idle = idle.saturating_add(1),
             AgentStatus::Working => working = working.saturating_add(1),
@@ -249,6 +253,8 @@ fn herdr_snapshot(agents: Vec<AgentSnapshot>) -> Result<HerdrSnapshot, Box<dyn E
         }
     }
     let count = u64::try_from(agents.len())?;
+    let workspace_count = u64::try_from(workspaces.len())?.max(1);
+    let tab_count = u64::try_from(tabs.len())?.max(1);
     let protocol = NonZeroU32::new(22).ok_or("non-zero protocol")?;
     Ok(HerdrSnapshot::new(HerdrSnapshotInput {
         active_issue_sessions: Vec::new(),
@@ -256,8 +262,8 @@ fn herdr_snapshot(agents: Vec<AgentSnapshot>) -> Result<HerdrSnapshot, Box<dyn E
         herdr_version: NonEmptyText::parse("0.9.5")?,
         protocol,
         counters: SnapshotCounters {
-            workspaces: 1,
-            tabs: 1,
+            workspaces: workspace_count,
+            tabs: tab_count,
             panes: count.max(1),
             agents: count,
             idle,
@@ -441,3 +447,6 @@ mod recovery;
 
 #[path = "blocked/validation.rs"]
 mod validation;
+
+#[path = "blocked/scoping.rs"]
+mod scoping;

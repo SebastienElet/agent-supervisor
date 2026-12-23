@@ -249,6 +249,7 @@ fn herdr_with_agent(
     let worktrees = vec![ActiveWorktree {
         workspace_id: HerdrId::parse(workspace)?,
         checkout_path: checkout.to_path_buf(),
+        repo_root: None,
         agent_status,
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         issue_key: Some(TicketKey::parse("acme-corp/service#42")?),
@@ -396,6 +397,7 @@ fn run_reopened_pass_with_incidents(
             outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
+            blocked_scope: Some(&policies.blocked_scope),
             budget_policy: Some(&budget),
             session_events: SessionEventConfig::default(),
         },
