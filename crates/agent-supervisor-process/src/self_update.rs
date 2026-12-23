@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command, time::Duration};
 
-use agent_supervisor_process::command::{CommandOutput, RunnerError, execute_command};
+use crate::command::{CommandOutput, RunnerError, execute_command};
 
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_DETAIL_CHARS: usize = 300;
@@ -115,7 +115,7 @@ fn run_bounded(
 }
 
 #[must_use]
-pub(super) fn summarize_output(output: &CommandOutput) -> String {
+pub fn summarize_output(output: &CommandOutput) -> String {
     let raw = if output.stderr.trim().is_empty() {
         output.stdout.trim()
     } else {

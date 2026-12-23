@@ -122,7 +122,7 @@ impl Interaction {
             self.message = priority.map_or_else(
                 || "Priority cancelled".to_owned(),
                 |priority| {
-                    super::priority::write(args, &target, priority, commands)
+                    super::actions::write_priority(args, &target, priority, commands)
                         .unwrap_or_else(|error| error)
                 },
             );

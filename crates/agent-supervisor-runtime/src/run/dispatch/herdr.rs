@@ -1,83 +1,39 @@
 use agent_supervisor_planning::Candidate;
-use agent_supervisor_process::herdr::HerdrId;
+use agent_supervisor_process::{
+    git::GitDispatchPort,
+    herdr::{DispatchSession, DispatchSnapshot, HerdrControlPort, PreparedWorktree},
+};
 use agent_supervisor_store::sha256;
-use serde_json::Value;
 
-use super::{DispatchCommand, Session, command::args, error};
+use super::{Session, error};
 use crate::run::RunError;
 
-pub(super) fn prepared_workspace(created: &Value, open: bool) -> Result<HerdrId, RunError> {
-    let expected = if open {
-        "worktree_opened"
-    } else {
-        "worktree_created"
-    };
-    if created.pointer("/result/type").and_then(Value::as_str) != Some(expected) {
-        return Err(error("missing confirmation of a new Herdr workspace"));
+pub(super) fn to_session(session: DispatchSession) -> Session {
+    Session {
+        terminal_id: session.terminal_id,
+        pane_id: session.pane_id,
+        agent: session.agent,
+        status: session.status,
+        state_change_seq: session.state_change_seq,
+        completion_seq: session.completion_seq,
     }
-    created
-        .pointer("/result/workspace/workspace_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.starts_with('-'))
-        .and_then(|id| HerdrId::parse(id).ok())
-        .ok_or_else(|| error("missing or invalid created workspace ID"))
 }
 
-pub(super) fn worktree_exists(
-    commands: &dyn DispatchCommand,
-    cwd: &std::path::Path,
-    branch: &str,
-) -> Result<bool, RunError> {
-    let output = commands.run(
-        "git",
-        &args(&[
-            "-C",
-            &cwd.to_string_lossy(),
-            "worktree",
-            "list",
-            "--porcelain",
-            "-z",
-        ]),
-    )?;
-    let listing = output
-        .as_str()
-        .filter(|listing| listing.starts_with("worktree ") && listing.ends_with("\0\0"))
-        .ok_or_else(|| error("invalid Git worktree listing"))?;
-    let expected = format!("branch refs/heads/{branch}");
-    Ok(listing.split('\0').any(|field| field == expected))
+pub(super) fn session(snapshot: &DispatchSnapshot, terminal: &str) -> Option<Session> {
+    snapshot.session(terminal).map(to_session)
 }
 
 pub(super) fn prepared_session(
-    commands: &dyn DispatchCommand,
-    created: &Value,
+    herdr: &dyn HerdrControlPort,
+    git: &dyn GitDispatchPort,
+    prepared: &PreparedWorktree,
     candidate: &Candidate,
     branch: &str,
 ) -> Result<Session, RunError> {
-    let pane = created
-        .pointer("/result/root_pane/pane_id")
-        .and_then(Value::as_str);
-    find(commands, &snapshot(commands)?, candidate, branch)?
-        .filter(|session| pane == Some(&session.pane_id))
+    let snapshot = herdr.snapshot().map_err(error)?;
+    find(git, &snapshot, candidate, branch)?
+        .filter(|session| prepared.root_pane_id.as_deref() == Some(session.pane_id.as_str()))
         .ok_or_else(|| error("prepared worktree has no observable session"))
-}
-
-pub(super) fn remove_workspace(
-    commands: &dyn DispatchCommand,
-    workspace: &HerdrId,
-) -> Result<(), RunError> {
-    let response = commands.run(
-        "herdr",
-        &args(&["worktree", "remove", "--workspace", workspace.as_str()]),
-    )?;
-    if response.pointer("/result/type").and_then(Value::as_str) != Some("worktree_removed")
-        || response
-            .pointer("/result/workspace_id")
-            .and_then(Value::as_str)
-            != Some(workspace.as_str())
-    {
-        return Err(error("worktree removal was not confirmed"));
-    }
-    Ok(())
 }
 
 pub(super) fn workspace_label(work_id: &str) -> &str {
@@ -103,48 +59,9 @@ pub(super) fn agent_name(decision_id: &str) -> String {
     name
 }
 
-pub(super) fn snapshot(commands: &dyn DispatchCommand) -> Result<Value, RunError> {
-    let value = commands.run("herdr", &args(&["api", "snapshot"]))?;
-    let snapshot = value
-        .pointer("/result/snapshot")
-        .ok_or_else(|| error("missing Herdr snapshot"))?;
-    if snapshot
-        .get("workspaces")
-        .and_then(Value::as_array)
-        .is_none()
-        || snapshot.get("panes").and_then(Value::as_array).is_none()
-        || snapshot.get("agents").and_then(Value::as_array).is_none()
-    {
-        return Err(error("incomplete Herdr snapshot"));
-    }
-    Ok(snapshot.clone())
-}
-
-pub(super) fn session(snapshot: &Value, terminal: &str) -> Option<Session> {
-    let agent = snapshot
-        .get("agents")?
-        .as_array()?
-        .iter()
-        .find(|agent| agent.get("terminal_id").and_then(Value::as_str) == Some(terminal))?;
-    Some(Session {
-        terminal_id: terminal.to_owned(),
-        pane_id: agent.get("pane_id")?.as_str()?.to_owned(),
-        agent: agent
-            .get("agent")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        status: agent.get("agent_status")?.as_str()?.to_owned(),
-        state_change_seq: agent
-            .get("state_change_seq")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        completion_seq: agent.get("completion_seq").and_then(Value::as_u64),
-    })
-}
-
 pub(super) fn find(
-    commands: &dyn DispatchCommand,
-    snapshot: &Value,
+    git: &dyn GitDispatchPort,
+    snapshot: &DispatchSnapshot,
     candidate: &Candidate,
     branch: &str,
 ) -> Result<Option<Session>, RunError> {
@@ -153,22 +70,11 @@ pub(super) fn find(
         .as_ref()
         .ok_or_else(|| error("missing repository"))?;
     let mut matches = Vec::new();
-    for workspace in snapshot
-        .get("workspaces")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(path) = workspace
-            .pointer("/worktree/checkout_path")
-            .and_then(Value::as_str)
-        else {
+    for workspace in &snapshot.workspaces {
+        let Some(path) = workspace.checkout_path.as_deref() else {
             continue;
         };
-        let current = commands.run("git", &args(&["-C", path, "branch", "--show-current"]))?;
-        let current = current
-            .as_str()
-            .ok_or_else(|| error("invalid Git branch"))?;
+        let current = git.current_branch(path).map_err(error)?;
         let issue = candidate.work_id.rsplit_once('#').map(|(_, number)| number);
         if current != branch
             && !(candidate.issue
@@ -180,20 +86,18 @@ pub(super) fn find(
         {
             continue;
         }
-        if !repository_matches(commands, path, repo.as_str())? {
+        if !git.repository_matches(path, repo.as_str()).map_err(error)? {
             continue;
         }
-        let workspace_id = workspace.get("workspace_id").and_then(Value::as_str);
+        let workspace_id = workspace.workspace_id.as_deref();
         for pane in snapshot
-            .get("panes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|pane| pane.get("workspace_id").and_then(Value::as_str) == workspace_id)
+            .panes
+            .iter()
+            .filter(|pane| pane.workspace_id.as_deref() == workspace_id)
         {
             let terminal = pane
-                .get("terminal_id")
-                .and_then(Value::as_str)
+                .terminal_id
+                .as_deref()
                 .ok_or_else(|| error("missing terminal ID"))?;
             if let Some(session) = session(snapshot, terminal) {
                 matches.push(session);
@@ -201,10 +105,9 @@ pub(super) fn find(
                 matches.push(Session {
                     terminal_id: terminal.to_owned(),
                     pane_id: pane
-                        .get("pane_id")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| error("missing pane ID"))?
-                        .to_owned(),
+                        .pane_id
+                        .clone()
+                        .ok_or_else(|| error("missing pane ID"))?,
                     agent: None,
                     status: "idle".to_owned(),
                     state_change_seq: 0,
@@ -219,58 +122,4 @@ pub(super) fn find(
         ));
     }
     Ok(matches.pop())
-}
-
-pub(super) fn repository_matches(
-    commands: &dyn DispatchCommand,
-    path: &str,
-    repository: &str,
-) -> Result<bool, RunError> {
-    let remote = commands.run(
-        "git",
-        &args(&[
-            "-C",
-            path,
-            "config",
-            "--local",
-            "--get",
-            "remote.origin.url",
-        ]),
-    )?;
-    let remote = remote.as_str().ok_or_else(|| error("invalid Git remote"))?;
-    let remote = remote
-        .strip_prefix("git@github.com:")
-        .or_else(|| remote.strip_prefix("https://github.com/"))
-        .or_else(|| remote.strip_prefix("ssh://git@github.com/"));
-    Ok(remote.map(|remote| remote.strip_suffix(".git").unwrap_or(remote)) == Some(repository))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    struct Listing(Value);
-
-    impl DispatchCommand for Listing {
-        fn run(&self, _: &str, _: &[String]) -> Result<Value, RunError> {
-            Ok(self.0.clone())
-        }
-    }
-
-    #[test]
-    fn worktree_detection_matches_exact_branch_fields() -> Result<(), RunError> {
-        let listing = Listing(json!(
-            "worktree /tmp/checkout\0HEAD abc\0branch refs/heads/task-long\0\0worktree /tmp/line\nbreak\0HEAD def\0branch refs/heads/task\0\0worktree /tmp/detached\0HEAD abc\0detached\0\0"
-        ));
-        let cwd = std::path::Path::new("/tmp/checkout");
-        assert!(worktree_exists(&listing, cwd, "task")?);
-        assert!(worktree_exists(&listing, cwd, "task-long")?);
-        assert!(!worktree_exists(&listing, cwd, "tas")?);
-        assert!(!worktree_exists(&listing, cwd, "detached")?);
-        for invalid in [Value::Null, json!(""), json!("worktree /tmp/checkout")] {
-            assert!(worktree_exists(&Listing(invalid), cwd, "task").is_err());
-        }
-        Ok(())
-    }
 }

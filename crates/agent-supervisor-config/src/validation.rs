@@ -128,9 +128,15 @@ fn validate_settings(
     settings: &Settings,
     exact_bot: bool,
 ) -> Result<(), ConfigError> {
-    if let Some(settings) = &settings.pr_fix {
+    if let Some(settings) = &settings.review {
         if !exact_bot {
-            return fail("pr-fix requires an exact repository and bot opt-in");
+            return fail("review requires an exact repository and bot opt-in");
+        }
+        if !config.document.workflows.contains_key(&settings.workflow) {
+            return fail(format!(
+                "review references unknown workflow {:?}",
+                settings.workflow
+            ));
         }
         if settings.reviewer.trim().is_empty()
             || !settings.checkout.is_absolute()
@@ -141,7 +147,7 @@ fn validate_settings(
                 .is_none_or(|command| command.trim().is_empty())
         {
             return fail(
-                "pr-fix requires a reviewer ID, absolute checkout and agent_home, and a test command",
+                "review requires a workflow name, reviewer ID, absolute checkout and agent_home, and a test command",
             );
         }
     }
@@ -182,7 +188,7 @@ fn validate_settings(
         caps: config.document.global.caps,
         workflows: config.document.workflows.clone(),
         permissions: Vec::new(),
-        pr_fix: None,
+        review: None,
     };
     apply(&mut resolved, &mut Vec::new(), settings)?;
     validate_resolved(config, &resolved)

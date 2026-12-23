@@ -11,6 +11,7 @@ publish.workspace = true
 agent-supervisor-collect.workspace = true
 agent-supervisor-config.workspace = true
 agent-supervisor-domain.workspace = true
+agent-supervisor-forge.workspace = true
 agent-supervisor-planning.workspace = true
 agent-supervisor-process.workspace = true
 agent-supervisor-store.workspace = true

@@ -1,6 +1,6 @@
 use agent_supervisor_domain::RepositoryId;
-use agent_supervisor_runtime::incidents::{GithubIssues, IssueForge};
-use agent_supervisor_runtime::run::{RunError, dispatch::DispatchCommand};
+use agent_supervisor_forge::incidents::{GithubIssues, IssueForge};
+use agent_supervisor_process::command::JsonCommandRunner;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -13,21 +13,17 @@ struct Commands {
     calls: RefCell<Vec<Vec<String>>>,
     fail: Cell<bool>,
 }
-impl DispatchCommand for Commands {
-    fn run(&self, program: &str, args: &[String]) -> Result<Value, RunError> {
+impl JsonCommandRunner for Commands {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, String> {
         assert_eq!(program, "gh");
         self.calls.borrow_mut().push(args.to_vec());
         if self.fail.get() {
-            return Err(RunError::WakeupDispatch {
-                message: "secret=synthetic-secret".into(),
-            });
+            return Err("secret=synthetic-secret".into());
         }
         self.responses
             .borrow_mut()
             .pop_front()
-            .ok_or_else(|| RunError::WakeupDispatch {
-                message: "No fixture response".into(),
-            })
+            .ok_or_else(|| "No fixture response".into())
     }
 }
 fn commands(responses: Vec<Value>) -> Commands {

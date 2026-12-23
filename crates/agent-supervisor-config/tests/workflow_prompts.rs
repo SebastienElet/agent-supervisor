@@ -2,13 +2,15 @@ mod workflow_support;
 
 use std::{collections::BTreeMap, error::Error, fs};
 
-use agent_supervisor_config::{Forge, Permission, PromptPart, PromptRequest, render_prompt};
+use agent_supervisor_config::{
+    Permission, PromptPart, PromptRequest, WorkflowForge, render_prompt,
+};
 use workflow_support::{BASE, Harness};
 
 const fn request<'a>(repository: &'a str, workflow: &'a str, step: &'a str) -> PromptRequest<'a> {
     PromptRequest {
         context: "work",
-        forge: Forge::Github,
+        forge: WorkflowForge::Github,
         repository,
         bot: Some("work-bot"),
         workflow,
@@ -357,7 +359,7 @@ permissions = ["publish"]
     assert!(
         harness
             .load()?
-            .resolve("work", Forge::Github, "acme-corp/api", None)?
+            .resolve("work", WorkflowForge::Github, "acme-corp/api", None)?
             .permissions
             .is_empty()
     );

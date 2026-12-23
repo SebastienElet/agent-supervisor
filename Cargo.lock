@@ -58,6 +58,7 @@ version = "0.4.1"
 dependencies = [
  "agent-supervisor-config",
  "agent-supervisor-domain",
+ "agent-supervisor-planning",
  "agent-supervisor-process",
  "agent-supervisor-store",
  "serde",
@@ -89,6 +90,7 @@ dependencies = [
  "agent-supervisor-collect",
  "agent-supervisor-config",
  "agent-supervisor-domain",
+ "agent-supervisor-forge",
  "agent-supervisor-planning",
  "agent-supervisor-process",
  "agent-supervisor-store",

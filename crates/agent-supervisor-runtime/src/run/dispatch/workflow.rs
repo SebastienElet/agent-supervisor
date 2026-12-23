@@ -1,16 +1,15 @@
 use std::collections::BTreeMap;
 
-use serde_json::Value;
-
 use agent_supervisor_config::{
-    Action, Forge, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step,
-    StepProfileSelection, WorkflowConfig, WorkflowResolution,
+    Action, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step, StepProfileSelection,
+    WorkflowConfig, WorkflowForge, WorkflowResolution,
 };
 use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp};
+use agent_supervisor_forge::dispatch::DispatchForgePort;
 use agent_supervisor_planning::{Candidate, CandidateKind};
 use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState};
 
-use super::{DispatchCommand, DispatchConfig, command::args, error};
+use super::{DispatchConfig, error};
 use crate::run::{RunError, WakeupBatch};
 
 pub(super) struct Launch {
@@ -24,7 +23,7 @@ pub(super) struct Launch {
 
 pub(super) fn resolve(
     config: &DispatchConfig,
-    commands: &dyn DispatchCommand,
+    forge: &dyn DispatchForgePort,
     batch: &WakeupBatch,
     candidate: &Candidate,
     state: &MachineState,
@@ -39,7 +38,7 @@ pub(super) fn resolve(
     let resolution = loaded
         .resolve_with_origins(
             &config.context,
-            Forge::Github,
+            WorkflowForge::Github,
             repo.as_str(),
             config.bot.as_deref(),
         )
@@ -55,9 +54,14 @@ pub(super) fn resolve(
             "workflow profile changed after planning; review required",
         ));
     }
-    if name == "pr-fix" {
+    if resolution
+        .resolved
+        .review
+        .as_ref()
+        .is_some_and(|settings| settings.workflow == name)
+    {
         return Err(error(
-            "pr-fix is owned by the engine; use the pr-fix command",
+            "configured review workflow is owned by the engine; use the review command",
         ));
     }
     if step.action != Some(Action::Agent) {
@@ -70,7 +74,7 @@ pub(super) fn resolve(
             branch: String::new(),
         });
     }
-    let (mut values, branch) = values(commands, batch, candidate, state)?;
+    let (mut values, branch) = values(forge, batch, candidate, state)?;
     for (key, result) in state
         .planning()
         .step_results
@@ -89,7 +93,7 @@ pub(super) fn resolve(
         .render_prompt(
             PromptRequest {
                 context: &config.context,
-                forge: Forge::Github,
+                forge: WorkflowForge::Github,
                 repository: repo.as_str(),
                 bot: config.bot.as_deref(),
                 workflow: &name,
@@ -118,13 +122,6 @@ pub(super) fn resolve(
         prompt,
         branch,
     })
-}
-
-fn string(value: &Value) -> Option<String> {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| value.as_u64().map(|value| value.to_string()))
 }
 
 fn select(
@@ -205,7 +202,7 @@ fn selected_step<'a>(
 }
 
 fn values(
-    commands: &dyn DispatchCommand,
+    forge: &dyn DispatchForgePort,
     batch: &WakeupBatch,
     candidate: &Candidate,
     state: &MachineState,
@@ -216,71 +213,45 @@ fn values(
         .ok_or_else(|| error("missing repository"))?;
     let mut values = BTreeMap::new();
     let branch = if let Some(pr) = super::ci::pull_request(batch, state) {
-        let value = commands.run(
-            "gh",
-            &args(&[
-                "pr",
-                "view",
-                &pr.number().to_string(),
-                "--repo",
-                repo.as_str(),
-                "--json",
-                "number,title,body,url,headRefOid,headRefName,baseRefName,author",
-            ]),
-        )?;
-        if value.get("headRefOid").and_then(Value::as_str) != Some(pr.head_sha().as_str()) {
+        let details = forge
+            .view_pull_request(repo, pr.number().get())
+            .map_err(error)?;
+        if details.head_ref_oid.as_deref() != Some(pr.head_sha().as_str()) {
             return Err(error("PR head changed before dispatch"));
         }
-        for (variable, field) in [
-            ("pr.id", "number"),
-            ("pr.title", "title"),
-            ("pr.description", "body"),
-            ("pr.url", "url"),
-            ("pr.head", "headRefOid"),
-            ("pr.base", "baseRefName"),
+        for (variable, value) in [
+            ("pr.id", details.number),
+            ("pr.title", details.title),
+            ("pr.description", details.body),
+            ("pr.url", details.url),
+            ("pr.head", details.head_ref_oid),
+            ("pr.base", details.base_ref_name),
+            ("pr.author", details.author),
         ] {
-            if let Some(value) = value.get(field).and_then(string) {
+            if let Some(value) = value {
                 values.insert(variable.to_owned(), value);
             }
         }
-        if let Some(author) = value.pointer("/author/login").and_then(Value::as_str) {
-            values.insert("pr.author".to_owned(), author.to_owned());
-        }
-        value
-            .get("headRefName")
-            .and_then(Value::as_str)
+        details
+            .head_ref_name
             .ok_or_else(|| error("missing PR branch"))?
-            .to_owned()
     } else {
         let number = candidate
             .work_id
             .rsplit_once('#')
             .map(|(_, number)| number)
             .ok_or_else(|| error("ticket has no forge number"))?;
-        let value = commands.run(
-            "gh",
-            &args(&[
-                "issue",
-                "view",
-                number,
-                "--repo",
-                repo.as_str(),
-                "--json",
-                "number,title,body,url",
-            ]),
-        )?;
+        let details = forge.view_issue(repo, number).map_err(error)?;
         values.insert("ticket.id".to_owned(), candidate.work_id.clone());
-        for (variable, field) in [
-            ("ticket.title", "title"),
-            ("ticket.description", "body"),
-            ("ticket.links", "url"),
+        for (variable, value) in [
+            ("ticket.title", details.title),
+            ("ticket.description", details.body),
+            ("ticket.links", details.url),
+            ("ticket.acceptance", details.body_text),
         ] {
-            if let Some(value) = value.get(field).and_then(string) {
+            if let Some(value) = value {
                 values.insert(variable.to_owned(), value);
             }
-        }
-        if let Some(body) = value.get("body").and_then(Value::as_str) {
-            values.insert("ticket.acceptance".to_owned(), body.to_owned());
         }
         format!("issue-{number}-workflow")
     };
@@ -318,7 +289,7 @@ pub(super) fn silence_waits(
         let resolved = loaded
             .resolve(
                 &config.context,
-                Forge::Github,
+                WorkflowForge::Github,
                 pr.repository().as_str(),
                 config.bot.as_deref(),
             )

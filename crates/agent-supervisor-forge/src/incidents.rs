@@ -1,13 +1,31 @@
-use agent_supervisor_collect::github::GithubRepo;
 use agent_supervisor_domain::{RepositoryId, Timestamp};
+use agent_supervisor_process::command::JsonCommandRunner;
 use agent_supervisor_store::incidents::{Action, Intent, Receipt};
 use serde_json::Value;
 
-use super::IssueForge;
-use crate::run::dispatch::DispatchCommand;
+use crate::Result;
+
+pub trait IssueForge {
+    /// # Errors
+    /// Refuses incomplete discovery; absence must be established before a retry.
+    fn find_marker(
+        &self,
+        target: &RepositoryId,
+        marker: &str,
+        issue: Option<u64>,
+    ) -> Result<Option<Receipt>>;
+
+    /// # Errors
+    /// Refuses incomplete or ambiguous fingerprint discovery.
+    fn find_open(&self, target: &RepositoryId, fingerprint: &str) -> Result<Option<u64>>;
+
+    /// # Errors
+    /// Returns uncertain or rejected writes without retrying them.
+    fn write(&self, intent: &Intent) -> Result<Receipt>;
+}
 
 pub struct GithubIssues<'a> {
-    pub commands: &'a dyn DispatchCommand,
+    pub commands: &'a dyn JsonCommandRunner,
 }
 
 impl GithubIssues<'_> {
@@ -17,8 +35,10 @@ impl GithubIssues<'_> {
         &self,
         repository: &RepositoryId,
         number: u64,
-    ) -> Result<(Timestamp, String), String> {
-        GithubRepo::from_repository_id(repository).map_err(|_| "Invalid fix repository")?;
+    ) -> Result<(Timestamp, String)> {
+        if repository.as_str().split('/').count() != 2 {
+            return Err("Invalid fix repository".into());
+        }
         if number == 0 {
             return Err("Invalid fix PR number".into());
         }
@@ -39,7 +59,7 @@ impl GithubIssues<'_> {
         Ok((merged_at, commit.into()))
     }
 
-    fn api(&self, arguments: &[String]) -> Result<Value, String> {
+    fn api(&self, arguments: &[String]) -> Result<Value> {
         let mut args = vec!["api".into(), "--hostname".into(), "github.com".into()];
         args.extend_from_slice(arguments);
         self.commands
@@ -47,7 +67,7 @@ impl GithubIssues<'_> {
             .map_err(|_| "Incident forge operation failed; reconcile before retrying".into())
     }
 
-    fn list(&self, endpoint: &str) -> Result<Vec<Value>, String> {
+    fn list(&self, endpoint: &str) -> Result<Vec<Value>> {
         let mut all = Vec::new();
         for page in 1..=100 {
             let separator = if endpoint.contains('?') { '&' } else { '?' };
@@ -61,21 +81,21 @@ impl GithubIssues<'_> {
         Err("Issue discovery limit exceeded; publication suspended".into())
     }
 
-    fn issues(&self, target: &RepositoryId, state: &str) -> Result<Vec<Value>, String> {
+    fn issues(&self, target: &RepositoryId, state: &str) -> Result<Vec<Value>> {
         self.list(&format!(
             "repos/{target}/issues?state={state}&sort=created&direction=asc"
         ))
     }
 }
 
-fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
+fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
     value
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("Missing issue {field}"))
 }
 
-fn number(value: &Value) -> Result<u64, String> {
+fn number(value: &Value) -> Result<u64> {
     value
         .get("number")
         .and_then(Value::as_u64)
@@ -83,7 +103,7 @@ fn number(value: &Value) -> Result<u64, String> {
         .ok_or_else(|| "Missing issue number".into())
 }
 
-fn content(value: &Value) -> Result<&str, String> {
+fn content(value: &Value) -> Result<&str> {
     match value.get("body") {
         Some(Value::Null) => Ok(""),
         Some(Value::String(body)) => Ok(body),
@@ -91,7 +111,7 @@ fn content(value: &Value) -> Result<&str, String> {
     }
 }
 
-fn receipt(value: &Value, issue: u64) -> Result<Receipt, String> {
+fn receipt(value: &Value, issue: u64) -> Result<Receipt> {
     let id = value
         .get("id")
         .and_then(Value::as_u64)
@@ -107,7 +127,7 @@ fn receipt(value: &Value, issue: u64) -> Result<Receipt, String> {
     })
 }
 
-fn unique<T>(values: Vec<T>) -> Result<Option<T>, String> {
+fn unique<T>(values: Vec<T>) -> Result<Option<T>> {
     if values.len() > 1 {
         return Err("Multiple incident matches; arbitration required".into());
     }
@@ -120,7 +140,7 @@ impl IssueForge for GithubIssues<'_> {
         target: &RepositoryId,
         marker: &str,
         issue: Option<u64>,
-    ) -> Result<Option<Receipt>, String> {
+    ) -> Result<Option<Receipt>> {
         let mut matches = Vec::new();
         if let Some(issue) = issue {
             let original = self.api(&[format!("repos/{target}/issues/{issue}")])?;
@@ -145,7 +165,7 @@ impl IssueForge for GithubIssues<'_> {
         unique(matches)
     }
 
-    fn find_open(&self, target: &RepositoryId, fingerprint: &str) -> Result<Option<u64>, String> {
+    fn find_open(&self, target: &RepositoryId, fingerprint: &str) -> Result<Option<u64>> {
         let marker = format!("<!-- supervisor-fingerprint:{fingerprint} -->");
         let mut matches = Vec::new();
         for issue in self.issues(target, "open")? {
@@ -159,7 +179,7 @@ impl IssueForge for GithubIssues<'_> {
         unique(matches)
     }
 
-    fn write(&self, intent: &Intent) -> Result<Receipt, String> {
+    fn write(&self, intent: &Intent) -> Result<Receipt> {
         let mut args = vec!["--method".into(), "POST".into()];
         match (intent.action, intent.issue) {
             (Action::Create, None) => {

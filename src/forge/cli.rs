@@ -1,9 +1,8 @@
 use agent_supervisor_collect::github::now_utc_timestamp;
-use agent_supervisor_config::{Forge, WorkflowConfig};
-use agent_supervisor_forge::{
-    Bitbucket, CodexAgent, ForgePort, Github, Outcome, Result, Target, advance,
-};
+use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
+use agent_supervisor_forge::{Bitbucket, CodexAgent, ForgePort, Github, Result, Target};
 use agent_supervisor_process::command::SystemJsonCommandRunner;
+use agent_supervisor_runtime::review::{Outcome, advance};
 use agent_supervisor_store::store::{
     MachineState, RunLockAcquisition, RunMode, StateStore, default_state_root,
 };
@@ -18,16 +17,16 @@ use std::{
     time::Duration,
 };
 
-fn parse_forge(value: &str) -> Result<Forge> {
+fn parse_forge(value: &str) -> Result<WorkflowForge> {
     match value {
-        "github" => Ok(Forge::Github),
-        "bitbucket" => Ok(Forge::Bitbucket),
+        "github" => Ok(WorkflowForge::Github),
+        "bitbucket" => Ok(WorkflowForge::Bitbucket),
         _ => Err(format!("unsupported forge {value:?}")),
     }
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct PrFixArgs {
+pub struct ReviewArgs {
     #[arg(long)]
     pub config_dir: PathBuf,
     #[arg(long)]
@@ -37,7 +36,7 @@ pub struct PrFixArgs {
         default_value = "github",
         value_parser = PossibleValuesParser::new(["github", "bitbucket"]).try_map(|value| parse_forge(&value))
     )]
-    pub forge: Forge,
+    pub forge: WorkflowForge,
     #[arg(long)]
     pub repo: String,
     #[arg(long)]
@@ -50,7 +49,7 @@ pub struct PrFixArgs {
     pub timeout_secs: u64,
 }
 
-fn run(args: &PrFixArgs) -> Result<Outcome> {
+fn run(args: &ReviewArgs) -> Result<Outcome> {
     let root = args
         .state_dir
         .clone()
@@ -88,7 +87,7 @@ fn run(args: &PrFixArgs) -> Result<Outcome> {
     );
     let mut progress = state
         .planning()
-        .pr_fixes
+        .reviews
         .get(&key)
         .cloned()
         .unwrap_or_default();
@@ -103,8 +102,8 @@ fn run(args: &PrFixArgs) -> Result<Outcome> {
         context: &args.context,
     };
     let forge: &dyn ForgePort = match args.forge {
-        Forge::Github => &github,
-        Forge::Bitbucket => &bitbucket,
+        WorkflowForge::Github => &github,
+        WorkflowForge::Bitbucket => &bitbucket,
     };
     let coding = CodexAgent {
         timeout: Duration::from_secs(args.timeout_secs),
@@ -120,7 +119,7 @@ fn run(args: &PrFixArgs) -> Result<Outcome> {
             &mut |progress| {
                 state
                     .planning_mut()
-                    .pr_fixes
+                    .reviews
                     .insert(key.clone(), progress.clone());
                 lock.save_state(&state).map_err(|e| e.to_string())
             },
@@ -133,14 +132,14 @@ fn run(args: &PrFixArgs) -> Result<Outcome> {
 }
 
 #[must_use]
-pub fn run_cli(args: &PrFixArgs) -> ExitCode {
+pub fn run_cli(args: &ReviewArgs) -> ExitCode {
     match run(args) {
         Ok(outcome) => match serde_json::to_writer(io::stdout().lock(), &outcome) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         },
         Err(failure) => {
-            let _ = writeln!(io::stderr().lock(), "pr-fix: {failure}");
+            let _ = writeln!(io::stderr().lock(), "review: {failure}");
             ExitCode::FAILURE
         }
     }

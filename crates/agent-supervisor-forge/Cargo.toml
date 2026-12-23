@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 agent-supervisor-config.workspace = true
 agent-supervisor-domain.workspace = true
+agent-supervisor-planning.workspace = true
 agent-supervisor-process.workspace = true
 agent-supervisor-store.workspace = true
 serde.workspace = true

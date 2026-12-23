@@ -1,10 +1,12 @@
-use super::{ConfigError, Forge, ResolvedWorkflowConfig, WorkflowConfig, fail, model::Settings};
+use super::{
+    ConfigError, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge, fail, model::Settings,
+};
 
 impl WorkflowConfig {
     pub(super) fn resolve_validated(
         &self,
         context: &str,
-        forge: Forge,
+        forge: WorkflowForge,
         repository: &str,
         bot: Option<&str>,
     ) -> Result<ResolvedWorkflowConfig, ConfigError> {
@@ -14,7 +16,7 @@ impl WorkflowConfig {
     pub(super) fn resolution(
         &self,
         context: &str,
-        forge: Forge,
+        forge: WorkflowForge,
         repository: &str,
         bot: Option<&str>,
     ) -> Result<super::WorkflowResolution, ConfigError> {
@@ -45,7 +47,7 @@ impl WorkflowConfig {
             caps: self.document.global.caps,
             workflows: self.document.workflows.clone(),
             permissions: Vec::new(),
-            pr_fix: None,
+            review: None,
         };
         let mut fields = super::provenance::initial(
             &resolved,
@@ -138,8 +140,8 @@ pub fn apply(
     if let Some(permissions) = &settings.permissions {
         resolved.permissions.clone_from(permissions);
     }
-    if let Some(pr_fix) = &settings.pr_fix {
-        resolved.pr_fix = Some(pr_fix.clone());
+    if let Some(review) = &settings.review {
+        resolved.review = Some(review.clone());
     }
     for (workflow_name, steps) in &settings.steps {
         let workflow = resolved

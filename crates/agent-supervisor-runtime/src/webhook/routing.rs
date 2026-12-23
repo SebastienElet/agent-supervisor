@@ -4,9 +4,9 @@ use std::{
 };
 
 use agent_supervisor_config::{
-    Forge as ConfigForge, SourceContexts, WebhookDestinationConfig, WorkflowConfig,
+    SourceContexts, WebhookDestinationConfig, WorkflowConfig, WorkflowForge,
 };
-use agent_supervisor_domain::{AdapterResult, EventId, Forge as DomainForge, Tracker};
+use agent_supervisor_domain::{AdapterResult, EventId, Tracker};
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::store::{DecisionRecord, MachineState, RunMode};
 use agent_supervisor_webhook::{
@@ -118,7 +118,7 @@ fn decision_repositories(
     decision: &DecisionRecord,
     state: &MachineState,
     herdr: &HerdrSnapshot,
-) -> BTreeSet<(ConfigForge, String)> {
+) -> BTreeSet<(WorkflowForge, String)> {
     let mut repositories = BTreeSet::new();
     for event in decision.event_ids() {
         match event {
@@ -127,7 +127,7 @@ fn decision_repositories(
             | EventId::Review { pr, .. }
             | EventId::Comment { pr, .. }
             | EventId::Task { pr, .. } => {
-                if let Some(forge) = to_config_forge(pr.forge()) {
+                if let Ok(forge) = WorkflowForge::try_from(pr.forge()) {
                     repositories.insert((forge, pr.repository().to_string()));
                 }
             }
@@ -145,7 +145,7 @@ fn decision_repositories(
                         .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
                         .and_then(|ticket| parse_issue_repository(ticket.key().as_str()))
                 {
-                    repositories.insert((ConfigForge::Github, repo));
+                    repositories.insert((WorkflowForge::Github, repo));
                 }
             }
             EventId::Herdr { terminal_id, .. } => {
@@ -159,7 +159,7 @@ fn decision_repositories(
                             .and_then(|key| parse_issue_repository(key.as_str()))
                     })
                 {
-                    repositories.insert((ConfigForge::Github, repo));
+                    repositories.insert((WorkflowForge::Github, repo));
                 } else if let Some(repo) = state
                     .planning()
                     .executions
@@ -175,31 +175,23 @@ fn decision_repositories(
     repositories
 }
 
-const fn to_config_forge(forge: DomainForge) -> Option<ConfigForge> {
-    match forge {
-        DomainForge::Github => Some(ConfigForge::Github),
-        DomainForge::Bitbucket => Some(ConfigForge::Bitbucket),
-        DomainForge::Gitlab => None,
-    }
-}
-
 fn parse_issue_repository(key: &str) -> Option<String> {
     let (repo, _) = key.rsplit_once('#')?;
     (!repo.is_empty()).then(|| repo.to_owned())
 }
 
-fn parse_work_repository(work_id: &str) -> Option<(ConfigForge, String)> {
+fn parse_work_repository(work_id: &str) -> Option<(WorkflowForge, String)> {
     if let Some(rest) = work_id.strip_prefix("pr:") {
         let (forge_raw, rest) = rest.split_once(':')?;
         let (repo, _) = rest.rsplit_once('#')?;
         let forge = match forge_raw {
-            "github" => ConfigForge::Github,
-            "bitbucket" => ConfigForge::Bitbucket,
+            "github" => WorkflowForge::Github,
+            "bitbucket" => WorkflowForge::Bitbucket,
             _ => return None,
         };
         return (!repo.is_empty()).then(|| (forge, repo.to_owned()));
     }
-    parse_issue_repository(work_id).map(|repo| (ConfigForge::Github, repo))
+    parse_issue_repository(work_id).map(|repo| (WorkflowForge::Github, repo))
 }
 
 #[derive(Debug, Clone)]

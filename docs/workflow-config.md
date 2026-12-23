@@ -182,7 +182,7 @@ and `top`.
 The sensitive permissions `publish`, `approve` and `merge` are separate grants,
 defaulting to none. They require both an exact repository selector and an exact
 declared bot selector. Generic grants and globally prohibited grants are rejected.
-Resolution returns configuration only. The [pr-fix engine](pr-fix.md) enforces
+Resolution returns configuration only. The [review engine](review.md) enforces
 forge permissions with revision, CI and branch-protection gates at execution.
 
 ## Prompt variables

@@ -2,7 +2,7 @@ mod workflow_support;
 
 use std::error::Error;
 
-use agent_supervisor_config::{Action, Forge, Harness as AgentHarness, Permission};
+use agent_supervisor_config::{Action, Harness as AgentHarness, Permission, WorkflowForge};
 use workflow_support::{BASE, Harness};
 
 const CONTEXT: &str = r#"
@@ -58,8 +58,18 @@ fn four_levels_resolve_fields_in_all_six_declaration_orders() -> Result<(), Box<
     ] {
         harness.write(&format!("{BASE}{}", rules.concat()))?;
         let config = harness.load()?;
-        let api = config.resolve("work", Forge::Github, "acme-corp/api", Some("work-bot"))?;
-        let web = config.resolve("work", Forge::Github, "acme-corp/web", Some("work-bot"))?;
+        let api = config.resolve(
+            "work",
+            WorkflowForge::Github,
+            "acme-corp/api",
+            Some("work-bot"),
+        )?;
+        let web = config.resolve(
+            "work",
+            WorkflowForge::Github,
+            "acme-corp/web",
+            Some("work-bot"),
+        )?;
         let start = api
             .workflows
             .get("ticket")
@@ -94,7 +104,10 @@ fn four_levels_resolve_fields_in_all_six_declaration_orders() -> Result<(), Box<
         );
         assert_eq!(start.prompt.as_deref(), Some("prompts/start.md"));
         assert!(web.permissions.is_empty());
-        for (context, forge) in [("personal", Forge::Github), ("work", Forge::Bitbucket)] {
+        for (context, forge) in [
+            ("personal", WorkflowForge::Github),
+            ("work", WorkflowForge::Bitbucket),
+        ] {
             let isolated = config.resolve(context, forge, "acme-corp/api", Some("work-bot"))?;
             assert_eq!(isolated.caps.active_agents, 3);
             assert!(isolated.permissions.is_empty());
@@ -107,7 +120,7 @@ fn four_levels_resolve_fields_in_all_six_declaration_orders() -> Result<(), Box<
                 Some(60)
             );
         }
-        let anonymous = config.resolve("work", Forge::Github, "acme-corp/api", None)?;
+        let anonymous = config.resolve("work", WorkflowForge::Github, "acme-corp/api", None)?;
         assert!(anonymous.permissions.is_empty());
         assert_eq!(
             anonymous
@@ -129,42 +142,42 @@ fn wildcard_only_covers_declared_repos_and_exact_owner() -> Result<(), Box<dyn E
     for (context, forge, repo, bot, message) in [
         (
             "work",
-            Forge::Github,
+            WorkflowForge::Github,
             "acme-corp/missing",
             None,
             "unknown repository",
         ),
         (
             "work",
-            Forge::Github,
+            WorkflowForge::Github,
             "acme-corporation/api",
             None,
             "unknown repository",
         ),
         (
             "missing",
-            Forge::Github,
+            WorkflowForge::Github,
             "acme-corp/api",
             None,
             "unknown context/forge",
         ),
         (
             "personal",
-            Forge::Bitbucket,
+            WorkflowForge::Bitbucket,
             "acme-corp/api",
             None,
             "unknown context/forge",
         ),
         (
             "work",
-            Forge::Github,
+            WorkflowForge::Github,
             "acme-corp/api",
             Some("wrong-bot"),
             "unknown bot identity",
         ),
         (
             "work",
-            Forge::Github,
+            WorkflowForge::Github,
             "acme-corp/api",
             Some("*"),
             "unknown bot identity",
@@ -198,7 +211,7 @@ fn resolve_with_origins_reports_winning_fields_and_inherited_transitions()
         harness.write(&format!("{BASE}{}", rules.concat()))?;
         let resolution = harness.load()?.resolve_with_origins(
             "work",
-            Forge::Github,
+            WorkflowForge::Github,
             "acme-corp/api",
             Some("work-bot"),
         )?;
@@ -243,7 +256,7 @@ fn resolve_with_origins_reports_winning_fields_and_inherited_transitions()
         }
         let web = harness.load()?.resolve_with_origins(
             "work",
-            Forge::Github,
+            WorkflowForge::Github,
             "acme-corp/web",
             Some("work-bot"),
         )?;
@@ -294,7 +307,7 @@ profile = "oss"
         ("acme-corp/web", "qwen", "qwen3-coder", "global.workflow"),
     ] {
         let resolved =
-            config.resolve_with_origins("work", Forge::Github, repo, Some("work-bot"))?;
+            config.resolve_with_origins("work", WorkflowForge::Github, repo, Some("work-bot"))?;
         let profile = resolved.profile("ticket", "start").ok_or("profile")?;
         assert_eq!(profile.name, name);
         assert_eq!(profile.origin, origin);
@@ -344,7 +357,7 @@ profile = "codex"
     ))?;
     let config = harness.load()?;
 
-    let api = config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+    let api = config.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/api", None)?;
     let api_profiles = api.profiles("ticket", "start");
     let api_names: Vec<_> = api_profiles.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(api_names, vec!["cursor", "codex"]);
@@ -355,14 +368,15 @@ profile = "codex"
     assert!(api.fields.contains_key("steps.ticket.start.profiles"));
     assert!(!api.fields.contains_key("steps.ticket.start.profile"));
 
-    let web = config.resolve_with_origins("work", Forge::Github, "acme-corp/web", None)?;
+    let web = config.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/web", None)?;
     let web_profile = web.profile("ticket", "start").ok_or("web profile")?;
     assert_eq!(web_profile.name, "codex");
     assert_eq!(web_profile.origin, "work / Github / acme-corp/web");
     assert!(web.fields.contains_key("steps.ticket.start.profile"));
     assert!(!web.fields.contains_key("steps.ticket.start.profiles"));
 
-    let personal = config.resolve_with_origins("personal", Forge::Github, "acme-corp/api", None)?;
+    let personal =
+        config.resolve_with_origins("personal", WorkflowForge::Github, "acme-corp/api", None)?;
     let personal_profiles = personal.profiles("ticket", "start");
     let personal_names: Vec<_> = personal_profiles.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(personal_names, vec!["agy", "codex"]);
@@ -403,7 +417,7 @@ fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invali
             "raw={raw} actual={actual}"
         );
         let resolution =
-            config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+            config.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/api", None)?;
         let field = resolution
             .fields
             .get("budget.max_grok_bot_usage_percent")
@@ -445,8 +459,12 @@ fn webhook_destinations_bind_per_context_and_default_to_none_when_omitted()
     let default_config = harness.load()?;
     assert!(default_config.webhooks().is_empty());
     assert!(default_config.context_webhooks().is_empty());
-    let default_resolution =
-        default_config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+    let default_resolution = default_config.resolve_with_origins(
+        "work",
+        WorkflowForge::Github,
+        "acme-corp/api",
+        None,
+    )?;
     assert_eq!(default_resolution.resolved.webhook, None);
     assert!(!default_resolution.fields.contains_key("webhook"));
 
@@ -472,13 +490,14 @@ webhook = "work_bot"
     );
     assert_eq!(config.context_webhooks().get("personal"), None);
 
-    let work = config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+    let work = config.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/api", None)?;
     assert_eq!(work.resolved.webhook.as_deref(), Some("work_bot"));
     let field = work.fields.get("webhook").ok_or("webhook provenance")?;
     assert_eq!(field.value, json!("work_bot"));
     assert_eq!(field.winner, "contexts.work");
 
-    let personal = config.resolve_with_origins("personal", Forge::Github, "acme-corp/api", None)?;
+    let personal =
+        config.resolve_with_origins("personal", WorkflowForge::Github, "acme-corp/api", None)?;
     assert_eq!(personal.resolved.webhook, None);
     assert!(!personal.fields.contains_key("webhook"));
     Ok(())
@@ -504,7 +523,8 @@ fn global_self_update_is_optional_validates_checkout_and_records_provenance()
         self_update.checkout.as_deref(),
         Some(PathBuf::from("/opt/agent-supervisor").as_path())
     );
-    let resolution = config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+    let resolution =
+        config.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/api", None)?;
     let enabled = resolution
         .fields
         .get("self_update.enabled")

@@ -15,8 +15,8 @@ mod workflow;
 use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use model::{
-    Action, BudgetConfig, CapOverrides, Forge, Permission, PrFix, ResolvedWorkflowConfig,
-    SelfUpdateConfig, Step, Workflow,
+    Action, BudgetConfig, CapOverrides, Permission, ResolvedWorkflowConfig, ReviewConfig,
+    SelfUpdateConfig, Step, Workflow, WorkflowForge,
 };
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
@@ -138,7 +138,7 @@ impl WorkflowConfig {
     pub fn resolve(
         &self,
         context: &str,
-        forge: Forge,
+        forge: WorkflowForge,
         repository: &str,
         bot: Option<&str>,
     ) -> Result<ResolvedWorkflowConfig, ConfigError> {

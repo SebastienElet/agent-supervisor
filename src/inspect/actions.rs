@@ -7,10 +7,13 @@ use super::{
     tui::TopArgs,
 };
 use agent_supervisor_collect::github::now_utc_timestamp;
-use agent_supervisor_config::{Forge, WorkflowConfig};
-use agent_supervisor_planning::{CandidateKind, Reason, RepositoryPolicy};
+use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
+use agent_supervisor_forge::priority::{CliPriorityAdapter, github_target};
+use agent_supervisor_planning::{CandidateKind, Priority, Reason, RepositoryPolicy};
+use agent_supervisor_process::herdr::HerdrCliAdapter;
 use agent_supervisor_runtime::{
-    control, observations::Observations, plan::plan, run::dispatch::DispatchCommand,
+    control, inspection,
+    run::dispatch::{CommandRunnerBridge, DispatchCommand},
 };
 use agent_supervisor_store::store::{DecisionId, StateStore};
 
@@ -68,6 +71,26 @@ pub(super) enum Outcome {
     Priority,
 }
 
+pub(super) fn write_priority(
+    args: &TopArgs,
+    target: &Target,
+    priority: Priority,
+    commands: &dyn DispatchCommand,
+) -> Result<String, String> {
+    let sources = action_context::sources(args)?;
+    let candidate = target.candidate()?;
+    let bridge = CommandRunnerBridge(commands);
+    let writer = CliPriorityAdapter { commands: &bridge };
+    inspection::write_priority(
+        &sources,
+        args.state.dry_run,
+        candidate,
+        target.repository.as_ref(),
+        priority,
+        &writer,
+    )
+}
+
 pub(super) fn perform(
     action: Action,
     store: &StateStore,
@@ -79,7 +102,14 @@ pub(super) fn perform(
         return explain(store, args, target).map(Outcome::Detail);
     }
     if action == Action::Join {
-        return join(store, target, commands).map(Outcome::Message);
+        let bridge = CommandRunnerBridge(commands);
+        let herdr = HerdrCliAdapter { commands: &bridge };
+        let work_id = target
+            .item
+            .as_ref()
+            .map(|item| item.candidate.work_id.as_str());
+        return inspection::join_session(store, target.terminal_id.as_deref(), work_id, &herdr)
+            .map(Outcome::Message);
     }
     let snapshot = Snapshot::read_at(store, args.state.at.as_deref())?;
     let sources = action_context::sources(args)?;
@@ -108,7 +138,7 @@ pub(super) fn perform(
         Action::Priority => {
             let candidate = target.candidate()?;
             if candidate.kind != CandidateKind::LinearIssue {
-                super::priority::github_target(candidate)?;
+                github_target(candidate)?;
             }
             if args.state.dry_run {
                 return Err("DISABLED: dry-run priority writes".to_owned());
@@ -117,23 +147,7 @@ pub(super) fn perform(
         }
         Action::Start => {
             let candidate = target.candidate()?;
-            let input = snapshot
-                .planned
-                .input
-                .as_ref()
-                .ok_or("Planning inputs unavailable")?;
-            let mut policy = sources.planning.clone();
-            policy.only_work = Some(candidate.work_id.clone());
-            let replanned = plan(&input.snapshot, &policy, &input.state, &input.evaluated_at)
-                .map_err(|error| error.to_string())?;
-            let item = replanned
-                .items
-                .iter()
-                .find(|item| item.candidate.id == candidate.id)
-                .ok_or("Selected item is no longer available")?;
-            if item.reason != Reason::Selected {
-                return Err(format!("Start blocked: {}", item.explanation));
-            }
+            inspection::check_start_candidate(&snapshot.planned, &sources.planning, candidate)?;
             if sources.dispatch.is_none() {
                 return Err("Start blocked: configure direct workflow dispatch first".to_owned());
             }
@@ -161,60 +175,6 @@ pub(super) fn perform(
             Err("Unsupported mutation".to_owned())
         }
     }
-}
-
-fn join(
-    store: &StateStore,
-    target: &Target,
-    commands: &dyn DispatchCommand,
-) -> Result<String, String> {
-    let state = store.load_state().map_err(|error| error.to_string())?;
-    let observations = Observations::load(store.paths()).map_err(|error| error.to_string())?;
-    let sessions = observations
-        .agents
-        .iter()
-        .filter(|agent| {
-            target.item.as_ref().is_some_and(|item| {
-                agent
-                    .issue_key()
-                    .is_some_and(|key| key.as_str() == item.candidate.work_id)
-            })
-        })
-        .collect::<Vec<_>>();
-    let terminal = target
-        .terminal_id
-        .as_deref()
-        .or_else(|| {
-            let work = &target.item.as_ref()?.candidate.work_id;
-            state
-                .as_ref()?
-                .planning()
-                .executions
-                .get(work)
-                .map(|execution| execution.terminal_id.as_str())
-                .filter(|id| !id.is_empty())
-        })
-        .or_else(|| {
-            if let [session] = sessions.as_slice() {
-                Some(session.terminal_id().as_str())
-            } else {
-                None
-            }
-        })
-        .ok_or("No unique known Herdr session for this item")?;
-    let pane = observations
-        .agents
-        .iter()
-        .find(|agent| agent.terminal_id().as_str() == terminal)
-        .ok_or("No observed Herdr pane for this session")?
-        .pane_id();
-    commands
-        .run(
-            "herdr",
-            &["agent".to_owned(), "focus".to_owned(), pane.to_string()],
-        )
-        .map_err(|error| error.to_string())?;
-    Ok("Joined Herdr session".to_owned())
 }
 
 fn explain(store: &StateStore, args: &TopArgs, target: &Target) -> Result<String, String> {
@@ -250,7 +210,7 @@ fn explain(store: &StateStore, args: &TopArgs, target: &Target) -> Result<String
             .and_then(|config| {
                 config.resolve_with_origins(
                     &dispatch.context,
-                    Forge::Github,
+                    WorkflowForge::Github,
                     repo.as_str(),
                     dispatch.bot.as_deref(),
                 )

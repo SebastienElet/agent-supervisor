@@ -1,11 +1,11 @@
 use agent_supervisor_domain::{AdapterResult, NonEmptyText, Timestamp};
-use agent_supervisor_process::herdr::HerdrSnapshot;
+use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrControlPort, HerdrSnapshot};
 use agent_supervisor_store::{
     derive_decision_id,
     store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLock},
 };
 
-use super::{DispatchCommand, error, herdr};
+use super::{error, herdr};
 use crate::run::RunError;
 
 pub(super) fn alert(
@@ -38,7 +38,7 @@ pub(super) fn alert(
 }
 
 pub(super) fn recover(
-    commands: &dyn DispatchCommand,
+    herdr: &dyn HerdrControlPort,
     lock: &RunLock,
     state: &mut MachineState,
     now: &Timestamp,
@@ -46,7 +46,7 @@ pub(super) fn recover(
     if state.planning().executions.is_empty() && state.planning().reservations.is_empty() {
         return Ok(());
     }
-    let snapshot = herdr::snapshot(commands)?;
+    let snapshot = herdr.snapshot().map_err(error)?;
     prune(state, now, |terminal| {
         herdr::session(&snapshot, terminal).is_some()
     })?;
@@ -88,7 +88,7 @@ pub(super) fn recover(
 }
 
 fn observe_finishes(
-    snapshot: &serde_json::Value,
+    snapshot: &DispatchSnapshot,
     state: &mut MachineState,
     now: &Timestamp,
 ) -> Result<(), RunError> {

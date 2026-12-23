@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, error::Error};
 
+use agent_supervisor_domain::Forge;
 use agent_supervisor_planning::CapacityCaps;
 
-use super::{Step, model::CapOverrides, resolve::matches_repo};
+use super::{Step, WorkflowForge, model::CapOverrides, resolve::matches_repo};
 
 #[test]
 fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()
@@ -74,4 +75,21 @@ fn owner_matching_never_admits_a_prefix_or_nested_owner() {
     assert!(!matches_repo("acme-corp/*", "acme-corporation/api"));
     assert!(!matches_repo("acme-corp/*", "nested/acme-corp/api"));
     assert!(!matches_repo("acme-corp/api", "acme-corp/web"));
+}
+
+#[test]
+fn workflow_forge_conversions_round_trip_supported_forges_and_reject_gitlab()
+-> Result<(), Box<dyn Error>> {
+    assert_eq!(Forge::from(WorkflowForge::Github), Forge::Github);
+    assert_eq!(Forge::from(WorkflowForge::Bitbucket), Forge::Bitbucket);
+    assert_eq!(
+        WorkflowForge::try_from(Forge::Github)?,
+        WorkflowForge::Github
+    );
+    assert_eq!(
+        WorkflowForge::try_from(Forge::Bitbucket)?,
+        WorkflowForge::Bitbucket
+    );
+    assert!(WorkflowForge::try_from(Forge::Gitlab).is_err());
+    Ok(())
 }

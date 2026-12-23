@@ -177,7 +177,7 @@ fn native_priority_writes_the_existing_field_and_checks_read_back() -> Result<()
         ),
         ..Default::default()
     };
-    let result = super::super::super::priority::write(&h.args, &h.target, Priority::P0, &commands)?;
+    let result = write_priority(&h.args, &h.target, Priority::P0, &commands)?;
     assert!(result.contains("native priority"));
     let calls = commands.calls.borrow();
     assert_eq!(calls.len(), 3);
@@ -203,10 +203,7 @@ fn missing_native_option_and_conflicting_sources_refuse_before_write() -> Result
             responses: RefCell::new(vec![response].into()),
             ..Default::default()
         };
-        assert!(
-            super::super::super::priority::write(&h.args, &h.target, Priority::P0, &commands)
-                .is_err()
-        );
+        assert!(write_priority(&h.args, &h.target, Priority::P0, &commands).is_err());
         assert_eq!(commands.calls.borrow().len(), 1);
     }
     Ok(())
@@ -281,7 +278,7 @@ fn priority_timeout_is_not_retried_and_policy_unavailability_refuses_mutations()
         responses: RefCell::new(responses.into()),
         ..Default::default()
     };
-    let error = super::super::super::priority::write(&h.args, &h.target, Priority::P0, &commands)
+    let error = write_priority(&h.args, &h.target, Priority::P0, &commands)
         .err()
         .ok_or("write accepted")?;
     assert!(error.contains("uncertain"));
@@ -304,10 +301,7 @@ fn linear_priority_requires_a_unique_managed_target_and_confirms_the_identifier(
     let path = h.root.join("sources.json");
     fs::write(&path, json!({"linear_team":"ACME", "planning":{"repositories":{"acme-corp/service":{"policy":"trusted","user":"work-bot"}}, "linear_targets":{"ACME-42":["acme-corp/service"]}}}).to_string())?;
     let commands = Commands { responses: RefCell::new(vec![json!({"data":{"issueUpdate":{"success":true,"issue":{"identifier":"ACME-42","priority":1}}}})].into()), ..Default::default() };
-    assert!(
-        super::super::super::priority::write(&h.args, &h.target, Priority::P0, &commands)?
-            .contains("P0")
-    );
+    assert!(write_priority(&h.args, &h.target, Priority::P0, &commands)?.contains("P0"));
     assert_eq!(
         commands
             .calls
@@ -317,9 +311,7 @@ fn linear_priority_requires_a_unique_managed_target_and_confirms_the_identifier(
         Some("linear")
     );
     h.sources("observe")?;
-    assert!(
-        super::super::super::priority::write(&h.args, &h.target, Priority::P0, &commands).is_err()
-    );
+    assert!(write_priority(&h.args, &h.target, Priority::P0, &commands).is_err());
     assert_eq!(commands.calls.borrow().len(), 1);
     Ok(())
 }
@@ -361,7 +353,7 @@ fn project_priority_updates_the_exact_project_item() -> Result<(), Box<dyn Error
     let h = Harness::new()?;
     let response = |name| json!({"data":{"repository":{"issueOrPullRequest":{"id":"issue-1","projectItems":{"nodes":[{"id":"project-item-1","project":{"id":"project-1"},"fieldValueByName":{"name":name,"field":{"id":"field-1","options":[{"id":"option-0","name":"P0"}]}}}],"pageInfo":{"hasNextPage":false}},"issueFieldValues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}});
     let commands = Commands { responses: RefCell::new(vec![response("P3"), json!({"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"project-item-1"}}}}), response("P0")].into()), ..Default::default() };
-    super::super::super::priority::write(&h.args, &h.target, Priority::P0, &commands)?;
+    write_priority(&h.args, &h.target, Priority::P0, &commands)?;
     assert!(
         commands
             .calls

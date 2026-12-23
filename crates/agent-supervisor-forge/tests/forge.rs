@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::VecDeque, error::Error};
 
-use agent_supervisor_config::{Forge, Permission};
+use agent_supervisor_config::{Permission, WorkflowForge};
 use agent_supervisor_domain::CommitSha;
 use agent_supervisor_forge::{Bitbucket, Evaluation, ForgePort, Github, Target};
 use agent_supervisor_process::command::JsonCommandRunner;
@@ -36,7 +36,7 @@ impl JsonCommandRunner for StubCommands {
 fn target() -> Target {
     Target {
         context: "work".into(),
-        forge: Forge::Github,
+        forge: WorkflowForge::Github,
         repository: "acme-corp/service".into(),
         number: 7,
         bot: "1001".into(),
