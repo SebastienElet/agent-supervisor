@@ -6,14 +6,22 @@ use std::{
 };
 
 use clap::{
-    Args, Parser, Subcommand, ValueEnum,
+    Args, Subcommand, ValueEnum,
     builder::{EnumValueParser, TypedValueParser},
 };
 
-use super::{Evidence, GithubIssues, collect::checkpoint};
-use crate::{
-    run::{RunArgs, dispatch::SystemDispatchCommand, sources::RunSources},
-    store::{RunLockAcquisition, RunMode, StateStore},
+use agent_supervisor_collect::github::GithubRepo;
+use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_runtime::{
+    incidents::{GithubIssues, publish_checkpoint as checkpoint},
+    run::{
+        dispatch::SystemDispatchCommand,
+        sources::{RunSources, SourceOverrides},
+    },
+};
+use agent_supervisor_store::{
+    incidents::{Evidence, FixScope, ValidatedFix},
+    store::{MachineState, RunLockAcquisition, RunMode, StateStore},
 };
 
 #[derive(Debug, Args)]
@@ -50,16 +58,10 @@ pub struct FixArgs {
     pull_request: String,
     #[arg(long)]
     regression_test: String,
-    #[arg(long, value_parser = EnumValueParser::<ScopeArg>::new().map(super::FixScope::from))]
-    scope: super::FixScope,
+    #[arg(long, value_parser = EnumValueParser::<ScopeArg>::new().map(FixScope::from))]
+    scope: FixScope,
     #[arg(long)]
     fixed_version: String,
-}
-
-#[derive(Parser)]
-struct RunOptions {
-    #[command(flatten)]
-    run: RunArgs,
 }
 
 fn execute(args: &IncidentArgs) -> Result<String, String> {
@@ -101,11 +103,11 @@ fn execute(args: &IncidentArgs) -> Result<String, String> {
             if args.dry_run {
                 return Err("Dry-run publication is disabled".into());
             }
-            let mut run = RunOptions::try_parse_from(["run"])
-                .map_err(|error| error.to_string())?
-                .run;
-            run.config.clone_from(&args.config);
-            let sources = RunSources::load(&run).map_err(|error| error.to_string())?;
+            let sources = RunSources::load(&SourceOverrides {
+                config: args.config.clone(),
+                ..SourceOverrides::default()
+            })
+            .map_err(|error| error.to_string())?;
             let config = sources
                 .incidents
                 .as_ref()
@@ -129,7 +131,7 @@ fn execute(args: &IncidentArgs) -> Result<String, String> {
     Ok(output)
 }
 
-fn record_fix(state: &mut crate::store::MachineState, args: &FixArgs) -> Result<(), String> {
+fn record_fix(state: &mut MachineState, args: &FixArgs) -> Result<(), String> {
     let FixArgs {
         id,
         pull_request,
@@ -140,10 +142,8 @@ fn record_fix(state: &mut crate::store::MachineState, args: &FixArgs) -> Result<
     let (repo, number) = pull_request
         .rsplit_once('#')
         .ok_or("Fix requires OWNER/REPO#NUMBER")?;
-    let repository =
-        crate::state::RepositoryId::parse(repo).map_err(|_| "Invalid fix repository")?;
-    crate::digest::GithubRepo::from_repository_id(&repository)
-        .map_err(|_| "Invalid fix repository")?;
+    let repository = RepositoryId::parse(repo).map_err(|_| "Invalid fix repository")?;
+    GithubRepo::from_repository_id(&repository).map_err(|_| "Invalid fix repository")?;
     if number.starts_with('0') {
         return Err("Invalid fix PR number".into());
     }
@@ -167,7 +167,7 @@ fn record_fix(state: &mut crate::store::MachineState, args: &FixArgs) -> Result<
         },
     }
     .verify_merge(&repository, number)?;
-    let fix = super::ValidatedFix {
+    let fix = ValidatedFix {
         fingerprint: incident.fingerprint.clone(),
         step: incident.step.clone(),
         component: incident.evidence.component().into(),
@@ -224,7 +224,7 @@ enum ScopeArg {
     Repository,
 }
 
-impl From<ScopeArg> for super::FixScope {
+impl From<ScopeArg> for FixScope {
     fn from(value: ScopeArg) -> Self {
         match value {
             ScopeArg::Harness => Self::Harness,

@@ -46,7 +46,7 @@ fn health_keeps_http_status_but_never_copies_raw_error_bodies() -> Result<(), Bo
 
 #[test]
 fn operator_requests_keep_active_and_expired_leases_intact() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::claims::{ClaimStore, ExecutionId, ManualClock};
+    use agent_supervisor_store::claims::{ClaimStore, ExecutionId, ManualClock};
     let tmp = TempDir::new("operator-lease")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
     let dispatcher = RecordingDispatcher::accepting();
@@ -90,8 +90,8 @@ fn operator_requests_keep_active_and_expired_leases_intact() -> Result<(), Box<d
         &ManualClock::new(ts("2026-12-15T14:03:00Z")?),
     )?;
     let lease = fs::read(store.paths().claim_path(id))?;
-    agent_supervisor::control::ignore(&store, id)?;
-    agent_supervisor::control::ignore(&store, id)?;
+    agent_supervisor_runtime::control::ignore(&store, id)?;
+    agent_supervisor_runtime::control::ignore(&store, id)?;
     fs::write(tmp.path().join("ignored/.request-partial"), b"[")?;
     let ignored = run_with_result(
         &store,
@@ -111,9 +111,12 @@ fn operator_requests_keep_active_and_expired_leases_intact() -> Result<(), Box<d
             .status(),
         DecisionStatus::Sent
     );
-    agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:04:00Z")?)?;
-    agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:04:00Z")?)?;
-    assert!(agent_supervisor::control::relaunch(&store, id, &ts("2026-12-15T14:04:01Z")?).is_err());
+    agent_supervisor_runtime::control::relaunch(&store, id, &ts("2026-12-15T14:04:00Z")?)?;
+    agent_supervisor_runtime::control::relaunch(&store, id, &ts("2026-12-15T14:04:00Z")?)?;
+    assert!(
+        agent_supervisor_runtime::control::relaunch(&store, id, &ts("2026-12-15T14:04:01Z")?)
+            .is_err()
+    );
     assert_eq!(
         fs::read_to_string(tmp.path().join("relaunch").join(id.as_str()))?,
         "2026-12-15T14:04:00Z"

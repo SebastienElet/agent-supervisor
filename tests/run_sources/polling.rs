@@ -3,16 +3,16 @@ use super::*;
 #[test]
 fn linear_keeps_polling_while_bitbucket_waits_until_its_exact_interval()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        bitbucket::{BitbucketConfig, BktCliTransport},
-        herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
-        linear::{LinearAdapterSource, LinearCliTransport, LinearConfig},
-        route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
-        run::{
-            BitbucketAdapterSource, DisabledWakeupDispatcher, HerdrSource, RunPolicies,
-            run_pass_with_sources,
-        },
-        state::Timestamp,
+    use agent_supervisor_collect::bitbucket::{BitbucketConfig, BktCliTransport};
+    use agent_supervisor_collect::linear::{LinearCliTransport, LinearConfig};
+    use agent_supervisor_domain::Timestamp;
+    use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
+    use agent_supervisor_process::route::{
+        CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
+    };
+    use agent_supervisor_runtime::run::{
+        BitbucketAdapterSource, DisabledWakeupDispatcher, HerdrSource, LinearAdapterSource,
+        RunPolicies, run_pass_with_sources,
     };
     struct Herdr;
     impl HerdrSource for Herdr {
@@ -49,7 +49,7 @@ fn linear_keeps_polling_while_bitbucket_waits_until_its_exact_interval()
     let collect = |at: &str| {
         run_pass_with_sources(
             &store,
-            Timestamp::parse(at).map_err(agent_supervisor::run::RunError::Validation)?,
+            Timestamp::parse(at).map_err(agent_supervisor_runtime::run::RunError::Validation)?,
             &Herdr,
             &[&bitbucket, &linear],
             &Codexbar,

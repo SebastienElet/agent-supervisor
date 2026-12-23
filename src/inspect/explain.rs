@@ -8,7 +8,7 @@ use clap::Args;
 use serde_json::json;
 
 use super::{Snapshot, StateArgs};
-use crate::config::{Forge, WorkflowConfig};
+use agent_supervisor_config::{Forge, WorkflowConfig};
 
 #[derive(Debug, Clone, Args)]
 pub struct ExplainArgs {

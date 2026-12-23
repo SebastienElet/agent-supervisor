@@ -7,16 +7,14 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use agent_supervisor::{
-    bitbucket::{
-        BitbucketConfig, BitbucketEdition, BitbucketError, BktCliTransport, BktTransport,
-        digest_bitbucket,
-    },
-    digest::{DigestSnapshot, reconcile_snapshot},
-    state::{
-        AdapterResult, CiConclusion, CiStatus, ConsumptionUnit, EventId, PartialErrorScope,
-        RepositoryId, TaskState, Timestamp,
-    },
+use agent_supervisor_collect::bitbucket::{
+    BitbucketConfig, BitbucketEdition, BitbucketError, BktCliTransport, BktTransport,
+    digest_bitbucket,
+};
+use agent_supervisor_collect::github::{DigestSnapshot, reconcile_snapshot};
+use agent_supervisor_domain::{
+    AdapterResult, CiConclusion, CiStatus, ConsumptionUnit, EventId, PartialErrorScope,
+    RepositoryId, TaskState, Timestamp,
 };
 
 const PRS: &str = "/repositories/acme/service/pullrequests?state=OPEN&pagelen=100";
@@ -131,7 +129,7 @@ fn data_center_uses_native_endpoints_without_cloud_pipelines() -> Result<(), Box
     assert_eq!(
         pr.tasks()
             .first()
-            .map(agent_supervisor::state::PullRequestTask::state),
+            .map(agent_supervisor_domain::PullRequestTask::state),
         Some(TaskState::Open)
     );
     assert!(
@@ -145,7 +143,7 @@ fn data_center_uses_native_endpoints_without_cloud_pipelines() -> Result<(), Box
     assert_eq!(
         pr.ci_runs()
             .first()
-            .and_then(agent_supervisor::state::CiRun::conclusion),
+            .and_then(agent_supervisor_domain::CiRun::conclusion),
         Some(CiConclusion::Success)
     );
     Ok(())
@@ -168,7 +166,7 @@ fn one_failed_pr_does_not_discard_healthy_prs() -> Result<(), Box<dyn Error>> {
     assert_eq!(result.pull_requests().len(), 1);
     assert_eq!(result.partial_errors().len(), 1);
     assert!(
-        matches!(result.partial_errors().first().map(agent_supervisor::state::PartialError::scope), Some(PartialErrorScope::PullRequest {number,..}) if number.get() == 43)
+        matches!(result.partial_errors().first().map(agent_supervisor_domain::PartialError::scope), Some(PartialErrorScope::PullRequest {number,..}) if number.get() == 43)
     );
     assert_eq!(result.api_consumption().consumed(), 6);
     Ok(())

@@ -1,8 +1,6 @@
 use super::*;
-use agent_supervisor::{
-    claims::{ClaimAcquisition, ClaimStore, ExecutionId, ManualClock},
-    run::RunStatus,
-};
+use agent_supervisor_runtime::run::RunStatus;
+use agent_supervisor_store::claims::{ClaimAcquisition, ClaimStore, ExecutionId, ManualClock};
 use std::{
     process::{Command, Stdio},
     sync::{Arc, Barrier, atomic::AtomicUsize, mpsc},
@@ -39,7 +37,7 @@ fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
     h.pass(
         0,
         &Source::new(),
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
     )?;
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
@@ -67,7 +65,7 @@ fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
     let concurrent = h.pass(
         2,
         &Source::new(),
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
     )?;
     assert_eq!(concurrent.status, RunStatus::LockedBusy);
     release_tx.send(())?;
@@ -80,7 +78,7 @@ fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
         &EmptyHerdr,
         &[&Source::new()],
         &Quota,
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
         &h.policies,
     )?;
     assert!(report.sent_decisions.is_empty());
@@ -152,7 +150,7 @@ fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
     h.pass(
         0,
         &Source::new(),
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
     )?;
     let mut child = Command::new(std::env::current_exe()?)
         .args(["--exact", "resilience::cut_after_send_child", "--nocapture"])
@@ -192,7 +190,11 @@ fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
     )?;
     assert!(held.sent_decisions.is_empty());
     let id = state.decisions().first().ok_or("decision")?.id();
-    agent_supervisor::control::relaunch(&restart, id, &Timestamp::parse("2026-12-15T14:15:00Z")?)?;
+    agent_supervisor_runtime::control::relaunch(
+        &restart,
+        id,
+        &Timestamp::parse("2026-12-15T14:15:00Z")?,
+    )?;
     let herdr = SessionHerdr {
         reads: Cell::new(0),
         appears_at: 1,
@@ -243,11 +245,11 @@ impl AdapterSource for OfflineForge {
     }
     fn collect(
         &self,
-        _previous: Option<&agent_supervisor::state::ApiConsumption>,
+        _previous: Option<&agent_supervisor_domain::ApiConsumption>,
         _now: Timestamp,
     ) -> Result<AdapterResult, RunError> {
         Err(RunError::Digest(
-            agent_supervisor::digest::DigestError::HttpStatus {
+            agent_supervisor_collect::github::DigestError::HttpStatus {
                 status: 503,
                 body: "temporarily unavailable".into(),
             },

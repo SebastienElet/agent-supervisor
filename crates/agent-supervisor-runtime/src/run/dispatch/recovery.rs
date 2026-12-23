@@ -1,0 +1,260 @@
+use agent_supervisor_domain::{AdapterResult, NonEmptyText, Timestamp};
+use agent_supervisor_process::herdr::HerdrSnapshot;
+use agent_supervisor_store::{
+    derive_decision_id,
+    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLock},
+};
+
+use super::{DispatchCommand, error, herdr};
+use crate::run::RunError;
+
+pub(super) fn alert(
+    state: &mut MachineState,
+    decisions: &[DecisionRecord],
+    kind: &str,
+    message: &str,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    let events = decisions
+        .iter()
+        .flat_map(|decision| decision.event_ids().iter().cloned())
+        .collect::<Vec<_>>();
+    let kind = DecisionKind::parse(kind).map_err(RunError::Store)?;
+    let id = derive_decision_id(&kind, &events).map_err(RunError::Store)?;
+    if state.find_decision(&id).is_none() {
+        let decision = DecisionRecord::new_pending(
+            id,
+            kind,
+            events,
+            NonEmptyText::parse(message).map_err(RunError::Validation)?,
+            now.clone(),
+        )
+        .map_err(RunError::Store)?;
+        state
+            .insert_pending_decision(decision)
+            .map_err(RunError::Store)?;
+    }
+    Ok(())
+}
+
+pub(super) fn recover(
+    commands: &dyn DispatchCommand,
+    lock: &RunLock,
+    state: &mut MachineState,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    if state.planning().executions.is_empty() && state.planning().reservations.is_empty() {
+        return Ok(());
+    }
+    let snapshot = herdr::snapshot(commands)?;
+    prune(state, now, |terminal| {
+        herdr::session(&snapshot, terminal).is_some()
+    })?;
+    let incomplete = state.planning().executions.clone();
+    for (key, execution) in incomplete {
+        if execution.verified {
+            continue;
+        }
+        let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
+        if herdr::session(&snapshot, &execution.terminal_id)
+            .is_some_and(|session| session.started(&execution))
+        {
+            if state
+                .active_decision(&id)
+                .is_some_and(|decision| decision.status() == DecisionStatus::Pending)
+            {
+                state
+                    .mark_decision_sent(&id, now.clone())
+                    .map_err(RunError::Store)?;
+            }
+            if let Some(execution) = state.planning_mut().executions.get_mut(&key) {
+                execution.verified = true;
+            }
+        } else if let Some(decision) = state.find_decision(&id).cloned() {
+            alert(
+                state,
+                &[decision],
+                "dispatch_start_unverified",
+                "Agent start is unverified; inspect the existing session before retrying",
+                now,
+            )?;
+        }
+    }
+    observe_finishes(&snapshot, state, now)?;
+    prune(state, now, |terminal| {
+        herdr::session(&snapshot, terminal).is_some()
+    })?;
+    lock.save_state(state).map_err(RunError::Store)
+}
+
+fn observe_finishes(
+    snapshot: &serde_json::Value,
+    state: &mut MachineState,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    let executions = state.planning().executions.clone();
+    for (work, execution) in executions {
+        if !execution.verified {
+            continue;
+        }
+        let Some(session) = herdr::session(snapshot, &execution.terminal_id) else {
+            continue;
+        };
+        if !matches!(session.status.as_str(), "done" | "idle")
+            || session.completion_seq <= execution.before_completion
+        {
+            continue;
+        }
+        state
+            .planning_mut()
+            .step_results
+            .entry(work.clone())
+            .or_default()
+            .insert(
+                format!("steps.{}.{}.result", execution.workflow, execution.step),
+                "completed".to_owned(),
+            );
+        let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
+        if state.active_decision(&id).is_some() {
+            state
+                .mark_decision_obsolete(
+                    &id,
+                    now.clone(),
+                    NonEmptyText::parse("Workflow step completed").map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
+        }
+        if execution.expects_pr
+            && state
+                .adapters()
+                .values()
+                .all(|adapter| adapter.partial_errors().is_empty())
+        {
+            let ticket = state
+                .adapters()
+                .values()
+                .flat_map(AdapterResult::tickets)
+                .find(|ticket| ticket.key().as_str() == work);
+            let Some(ticket) = ticket else { continue };
+            if !matches!(ticket.state().as_str(), "open" | "todo" | "in_progress")
+                || ticket.has_open_pull_request()
+                || !ticket.scheduling().linked_pull_requests.is_empty()
+            {
+                continue;
+            }
+            let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
+            let decision = state
+                .find_decision(&id)
+                .cloned()
+                .ok_or_else(|| error("execution has no decision"))?;
+            alert(
+                state,
+                &[decision],
+                "finished_without_pr",
+                "Agent finished without the expected pull request; human intervention required",
+                now,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::run) fn prune_bindings(
+    state: &mut MachineState,
+    snapshot: &HerdrSnapshot,
+    now: &Timestamp,
+) -> Result<Vec<DecisionId>, RunError> {
+    prune(state, now, |terminal| {
+        snapshot
+            .agents()
+            .iter()
+            .any(|agent| agent.terminal_id().as_str() == terminal)
+    })
+}
+
+pub(super) fn prune(
+    state: &mut MachineState,
+    now: &Timestamp,
+    terminal_exists: impl Fn(&str) -> bool,
+) -> Result<Vec<DecisionId>, RunError> {
+    let dead: Vec<_> = state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| !execution.submitted || !terminal_exists(&execution.terminal_id))
+        .map(|(work, execution)| (work.clone(), execution.clone()))
+        .collect();
+    let mut retired = Vec::new();
+    for (work, execution) in dead {
+        state.planning_mut().executions.remove(&work);
+        if let Some(origin) = state
+            .decisions()
+            .iter()
+            .find(|decision| decision.id().as_str() == execution.decision_id)
+            && origin.status() != DecisionStatus::Pending
+        {
+            retired.push(origin.id().clone());
+        }
+    }
+    let legacy = std::mem::take(&mut state.planning_mut().reservations);
+    for reservation in legacy.values().filter(|reservation| reservation.active) {
+        if !state
+            .planning()
+            .executions
+            .contains_key(&reservation.work_id)
+            && let Ok(id) = DecisionId::parse(&reservation.candidate_id)
+            && state
+                .active_decision(&id)
+                .is_some_and(|decision| decision.status() != DecisionStatus::Pending)
+            && !retired.contains(&id)
+        {
+            retired.push(id);
+        }
+    }
+    for decision in state.decisions().iter().filter(|decision| {
+        matches!(
+            decision.kind().as_str(),
+            "dispatch_start_unverified" | "finished_without_pr"
+        )
+    }) {
+        let live = state.planning().executions.iter().any(|(work, execution)| {
+            DecisionId::parse(&execution.decision_id)
+                .ok()
+                .and_then(|id| state.find_decision(&id))
+                .is_some_and(|origin| origin.event_ids() == decision.event_ids())
+                && match decision.kind().as_str() {
+                    "dispatch_start_unverified" => !execution.verified,
+                    "finished_without_pr" => {
+                        execution.verified
+                            && state
+                                .adapters()
+                                .values()
+                                .flat_map(AdapterResult::tickets)
+                                .all(|ticket| {
+                                    ticket.key().as_str() != work
+                                        || matches!(
+                                            ticket.state().as_str(),
+                                            "open" | "todo" | "in_progress"
+                                        ) && !ticket.has_open_pull_request()
+                                            && ticket.scheduling().linked_pull_requests.is_empty()
+                                })
+                    }
+                    _ => false,
+                }
+        });
+        if !live {
+            retired.push(decision.id().clone());
+        }
+    }
+    for id in &retired {
+        state
+            .mark_decision_obsolete(
+                id,
+                now.clone(),
+                NonEmptyText::parse("Workflow session is no longer active")
+                    .map_err(RunError::Validation)?,
+            )
+            .map_err(RunError::Store)?;
+    }
+    Ok(retired)
+}

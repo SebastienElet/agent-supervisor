@@ -1,4 +1,6 @@
-use agent_supervisor::plan::{CandidateKind, PlanState, plan};
+use agent_supervisor_planning::CandidateKind;
+use agent_supervisor_runtime::plan::plan;
+use agent_supervisor_store::planning::PlanState;
 use std::error::Error;
 mod queue_support;
 use queue_support::{candidate, now, policy, snapshot};
@@ -30,10 +32,8 @@ fn one_launch_per_pass_includes_resumes_and_ci_fixes() -> Result<(), Box<dyn Err
 #[test]
 fn review_precedes_ticket_and_busy_review_yields_to_another_repository()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        plan::{Reason, Workload},
-        state::RepositoryId,
-    };
+    use agent_supervisor_domain::RepositoryId;
+    use agent_supervisor_planning::{Reason, Workload};
     let review = queue_support::review("review")?;
     let mut ticket = candidate("ticket")?;
     let web = RepositoryId::parse("acme-corp/web")?;
@@ -77,10 +77,8 @@ fn review_precedes_ticket_and_busy_review_yields_to_another_repository()
 #[test]
 fn all_ordering_keys_are_lexicographic_and_simulation_is_deterministic()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        plan::{ForgeRequest, Priority},
-        state::{ExternalId, Forge, RepositoryId, Timestamp},
-    };
+    use agent_supervisor_domain::{ExternalId, Forge, RepositoryId, Timestamp};
+    use agent_supervisor_planning::{ForgeRequest, Priority};
     let mut human = candidate("human")?;
     human.priority = Priority::P3;
     human.human_request = Some(ForgeRequest {
@@ -141,7 +139,7 @@ fn all_ordering_keys_are_lexicographic_and_simulation_is_deterministic()
 
 #[test]
 fn configurable_scores_and_resolved_step_scores_change_selection() -> Result<(), Box<dyn Error>> {
-    let mut policy: agent_supervisor::plan::PlanPolicy =
+    let mut policy: agent_supervisor_runtime::plan::PlanPolicy =
         serde_json::from_str(r#"{"step_scores":{"github_ticket":101}}"#)?;
     policy.repositories = queue_support::policy()?.repositories;
     let mut input = snapshot(vec![queue_support::review("review")?, candidate("ticket")?]);
@@ -174,7 +172,7 @@ fn configurable_scores_and_resolved_step_scores_change_selection() -> Result<(),
         "review"
     );
     assert!(
-        serde_json::from_str::<agent_supervisor::plan::PlanPolicy>(
+        serde_json::from_str::<agent_supervisor_runtime::plan::PlanPolicy>(
             r#"{"step_scores":{"unknown":4}}"#
         )
         .is_err()
@@ -184,10 +182,8 @@ fn configurable_scores_and_resolved_step_scores_change_selection() -> Result<(),
 
 #[test]
 fn linear_requires_one_target_and_ambiguity_requests_arbitration() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        plan::{Reason, RepositoryPolicy},
-        state::RepositoryId,
-    };
+    use agent_supervisor_domain::RepositoryId;
+    use agent_supervisor_planning::{Reason, RepositoryPolicy};
     let mut linear = candidate("linear")?;
     linear.kind = CandidateKind::LinearIssue;
     linear.repository = None;
@@ -250,7 +246,7 @@ fn several_events_for_one_workflow_share_one_launch() -> Result<(), Box<dyn Erro
 #[test]
 fn legacy_snapshot_fields_default_safely_and_invalid_request_facts_are_rejected()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::{Candidate, Priority, Readiness, StepTrigger};
+    use agent_supervisor_planning::{Candidate, Priority, Readiness, StepTrigger};
     use serde_json::json;
     let mut value = serde_json::to_value(candidate("legacy")?)?;
     let fields = value.as_object_mut().ok_or("candidate")?;

@@ -3,25 +3,7 @@ use std::{
     process::ExitCode,
 };
 
-pub use agent_supervisor_process::route::*;
-
-pub(crate) fn route_for_policy(
-    runner: &dyn CodexbarRunner,
-    policy: &crate::plan::PlanPolicy,
-) -> RouteDecision {
-    route_with_provider_pools(runner, |pool| {
-        policy.workflow_resolutions.values().any(|resolution| {
-            resolution
-                .resolved
-                .workflows
-                .values()
-                .flat_map(|workflow| workflow.steps.values())
-                .flat_map(crate::config::Step::profile_names)
-                .filter_map(|name| resolution.resolved.profiles.get(name))
-                .any(|profile| profile.provider_pool == pool)
-        })
-    })
-}
+use agent_supervisor_process::route::route_default;
 
 #[must_use]
 pub fn run_cli(json: bool) -> ExitCode {

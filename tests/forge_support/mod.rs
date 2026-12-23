@@ -1,8 +1,6 @@
-use agent_supervisor::{
-    config::{Forge, Permission, WorkflowConfig},
-    forge::{CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target},
-    state::CommitSha,
-};
+use agent_supervisor_config::{Forge, Permission, WorkflowConfig};
+use agent_supervisor_domain::CommitSha;
+use agent_supervisor_forge::{CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target};
 use std::{
     cell::{Cell, RefCell},
     error::Error,

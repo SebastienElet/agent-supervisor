@@ -141,7 +141,7 @@ fn issue_22_sequence_detects_four_events_sends_two_batches_and_never_relays_stal
     )?;
     assert_eq!(
         baseline.counters,
-        agent_supervisor::run::RunCounters::default()
+        agent_supervisor_runtime::run::RunCounters::default()
     );
 
     let mut ci_runs = Vec::new();
@@ -243,7 +243,7 @@ fn assert_issue_22_deliveries(h: &RunHarness) -> Result<(), Box<dyn Error>> {
         let mut sent_events: Vec<String> = batch
             .decisions
             .iter()
-            .flat_map(agent_supervisor::store::DecisionRecord::event_ids)
+            .flat_map(agent_supervisor_store::store::DecisionRecord::event_ids)
             .map(ToString::to_string)
             .collect();
         sent_events.sort();

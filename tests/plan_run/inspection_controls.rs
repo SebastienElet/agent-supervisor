@@ -24,13 +24,13 @@ fn inspection_applies_live_controls_and_delivery_history() -> Result<(), Box<dyn
         outcome: Some(WakeupOutcome::Sent),
     };
     h.pass(0, &source, &dispatcher)?;
-    agent_supervisor::control::set_paused(h.store.paths(), true)?;
+    agent_supervisor_runtime::control::set_paused(h.store.paths(), true)?;
     let paused = status(&h, "2026-12-15T14:01:00Z")?;
     assert_eq!(
         paused.pointer("/plan/items/0/reason"),
         Some(&json!("PAUSED"))
     );
-    agent_supervisor::control::set_paused(h.store.paths(), false)?;
+    agent_supervisor_runtime::control::set_paused(h.store.paths(), false)?;
     h.pass(2, &source, &dispatcher)?;
     let reserved = status(&h, "2026-12-15T14:14:00Z")?;
     assert_eq!(
@@ -46,7 +46,10 @@ fn inspection_applies_live_controls_and_delivery_history() -> Result<(), Box<dyn
         Some(&json!("2026-12-15T14:02:00Z"))
     );
     let state = h.store.load_state()?.ok_or("state")?;
-    agent_supervisor::control::ignore(&h.store, state.decisions().first().ok_or("decision")?.id())?;
+    agent_supervisor_runtime::control::ignore(
+        &h.store,
+        state.decisions().first().ok_or("decision")?.id(),
+    )?;
     assert_eq!(
         status(&h, "2026-12-15T14:14:00Z")?.pointer("/plan/items/0/reason"),
         Some(&json!("IGNORED"))
@@ -68,7 +71,7 @@ fn stale_observations_are_degraded_and_invalid_inspection_is_read_only()
     h.pass(
         0,
         &Source::new(),
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
     )?;
     let result = run_pass_with_planning(
         &h.store,
@@ -76,7 +79,7 @@ fn stale_observations_are_degraded_and_invalid_inspection_is_read_only()
         &Offline,
         &[&Source::new()],
         &Quota,
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
         &h.policies,
     );
     assert!(result.is_err());
@@ -114,7 +117,7 @@ fn observe_queue_visibly_disables_all_mutating_keys() -> Result<(), Box<dyn Erro
     h.pass(
         0,
         &Source::new(),
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args([
@@ -164,7 +167,11 @@ fn one_off_pass_launches_only_the_selected_work_and_never_falls_back() -> Result
         calls: Cell::new(0),
         outcome: Some(WakeupOutcome::Sent),
     };
-    h.pass(0, &source, &agent_supervisor::run::DisabledWakeupDispatcher)?;
+    h.pass(
+        0,
+        &source,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
+    )?;
     h.policies.planning.only_work = Some("acme-corp/service#2".into());
     let report = h.pass(2, &source, &dispatcher)?;
     assert_eq!(dispatcher.calls.get(), 1);
@@ -174,7 +181,9 @@ fn one_off_pass_launches_only_the_selected_work_and_never_falls_back() -> Result
         state
             .decisions()
             .iter()
-            .filter(|decision| decision.status() == agent_supervisor::store::DecisionStatus::Sent)
+            .filter(
+                |decision| decision.status() == agent_supervisor_store::store::DecisionStatus::Sent
+            )
             .count(),
         1
     );

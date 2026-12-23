@@ -1,26 +1,19 @@
-use clap::Parser;
-
-use crate::{
-    plan::{Candidate, PlannedItem, RepositoryPolicy},
-    run::{RunArgs, sources::RunSources},
-    state::RepositoryId,
+use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_planning::{Candidate, RepositoryPolicy};
+use agent_supervisor_runtime::{
+    plan::{PlanPolicy, PlannedItem},
+    run::sources::{RunSources, SourceOverrides},
 };
 
 use super::{Snapshot, tui::TopArgs};
 
-#[derive(Parser)]
-struct RunOptions {
-    #[command(flatten)]
-    run: RunArgs,
-}
-
 pub(super) fn sources(args: &TopArgs) -> Result<RunSources, String> {
-    let mut run = RunOptions::try_parse_from(["run"])
-        .map_err(|error| error.to_string())?
-        .run;
-    run.config.clone_from(&args.config);
-    run.repos.clone_from(&args.repos);
-    let mut sources = RunSources::load(&run).map_err(|error| error.to_string())?;
+    let mut sources = RunSources::load(&SourceOverrides {
+        config: args.config.clone(),
+        repos: args.repos.clone(),
+        ..SourceOverrides::default()
+    })
+    .map_err(|error| error.to_string())?;
     if let Some(dispatch) = &sources.dispatch {
         dispatch
             .configure_policy(&mut sources.planning)
@@ -29,10 +22,7 @@ pub(super) fn sources(args: &TopArgs) -> Result<RunSources, String> {
     Ok(sources)
 }
 
-pub(super) fn writable(
-    policy: &crate::plan::PlanPolicy,
-    repository: Option<&RepositoryId>,
-) -> bool {
+pub(super) fn writable(policy: &PlanPolicy, repository: Option<&RepositoryId>) -> bool {
     repository
         .and_then(|repo| policy.repositories.get(repo))
         .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)

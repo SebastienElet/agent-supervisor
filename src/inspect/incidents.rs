@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use super::pipeline::PipelineRow;
-use crate::{
+use agent_supervisor_store::{
     incidents::{Incident, Publication},
     store::MachineState,
 };

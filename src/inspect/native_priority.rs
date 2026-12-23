@@ -1,4 +1,5 @@
-use crate::{plan::Priority, run::dispatch::DispatchCommand};
+use agent_supervisor_planning::Priority;
+use agent_supervisor_runtime::run::dispatch::DispatchCommand;
 use serde_json::Value;
 
 fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str, String> {

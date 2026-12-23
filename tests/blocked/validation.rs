@@ -247,7 +247,7 @@ fn reported_blocked_wakes_without_quota_and_respects_the_usual_debounce()
     assert_eq!(incident.blocked_seconds, 600);
     assert_eq!(
         incident.publication,
-        agent_supervisor::incidents::Publication::Arbitration
+        agent_supervisor_store::incidents::Publication::Arbitration
     );
     Ok(())
 }

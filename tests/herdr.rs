@@ -7,13 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_supervisor::{
-    herdr::{
-        AgentSnapshot, AgentSnapshotInput, AgentStatus, HerdrError, HerdrId, HerdrSnapshot,
-        HerdrSnapshotInput, HerdrSnapshotReader, MAX_SNAPSHOT_BYTES, READ_ONLY_ARGS,
-        SnapshotCounters, parse_snapshot, parse_snapshot_str,
-    },
-    state::{NonEmptyText, SCHEMA_VERSION, ValidationError},
+use agent_supervisor_domain::{NonEmptyText, SCHEMA_VERSION, ValidationError};
+use agent_supervisor_process::herdr::{
+    AgentSnapshot, AgentSnapshotInput, AgentStatus, HerdrError, HerdrId, HerdrSnapshot,
+    HerdrSnapshotInput, HerdrSnapshotReader, MAX_SNAPSHOT_BYTES, READ_ONLY_ARGS, SnapshotCounters,
+    parse_snapshot, parse_snapshot_str,
 };
 use serde_json::{Map, Value, json};
 

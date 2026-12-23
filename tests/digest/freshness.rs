@@ -1,9 +1,7 @@
 use super::*;
-use agent_supervisor::{
-    digest::{DigestSnapshot, reconcile_snapshot},
-    plan::{DependencyResolution, Priority},
-    state::{CiConclusion, EventId, ThreadStatus},
-};
+use agent_supervisor_collect::github::{DigestSnapshot, reconcile_snapshot};
+use agent_supervisor_domain::{CiConclusion, EventId, ThreadStatus};
+use agent_supervisor_planning::{DependencyResolution, Priority};
 
 fn linked(updated: bool) -> TestResult<Value> {
     let mut response = page(0, true)?;

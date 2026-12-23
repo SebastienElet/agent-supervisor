@@ -34,10 +34,8 @@ fn temporary_root(name: &str) -> Result<PathBuf, Box<dyn Error>> {
 #[test]
 fn status_and_top_do_not_take_the_run_lock_or_change_existing_state() -> Result<(), Box<dyn Error>>
 {
-    use agent_supervisor::{
-        state::Timestamp,
-        store::{MachineState, RunLockAcquisition, RunMode, StateStore},
-    };
+    use agent_supervisor_domain::Timestamp;
+    use agent_supervisor_store::store::{MachineState, RunLockAcquisition, RunMode, StateStore};
     let root = temporary_root("locked")?;
     let store = StateStore::new(&root, RunMode::Live);
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {

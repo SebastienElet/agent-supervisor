@@ -216,9 +216,9 @@ fn renewed_lease_expired_lease_and_handled_record_block_30_min_resend() -> Resul
     let exec_id = ExecutionId::parse("routine-run-1")?;
     let acq = claims.try_acquire(&decision_id, ClaimNumber::first(), &exec_id, &clock)?;
     let lease = match acq {
-        agent_supervisor::claims::ClaimAcquisition::Acquired(lease) => lease,
-        agent_supervisor::claims::ClaimAcquisition::AlreadyClaimed { .. }
-        | agent_supervisor::claims::ClaimAcquisition::AlreadyHandled(_) => {
+        agent_supervisor_store::claims::ClaimAcquisition::Acquired(lease) => lease,
+        agent_supervisor_store::claims::ClaimAcquisition::AlreadyClaimed { .. }
+        | agent_supervisor_store::claims::ClaimAcquisition::AlreadyHandled(_) => {
             return Err(format!("expected Acquired, got {acq:?}").into());
         }
     };
@@ -363,10 +363,10 @@ fn corrupt_claim_or_handled_record_fails_closed_during_sent_reconciliation()
     let t0 = ts("2026-12-15T14:00:00Z")?;
     let t_later = ts("2026-12-15T14:40:00Z")?;
     let event = comment("c-1", "alice", &t0)?.id().as_str().to_owned();
-    let event_id: agent_supervisor::state::EventId =
+    let event_id: agent_supervisor_domain::EventId =
         format!("github:acme/service#42:comment={event}").parse()?;
     let decision_id = DecisionId::parse("pr_comment-0123456789abcdef0123456789abcdef")?;
-    let mut state = agent_supervisor::store::MachineState::empty(RunMode::Live, t0.clone());
+    let mut state = agent_supervisor_store::store::MachineState::empty(RunMode::Live, t0.clone());
     state.insert_pending_decision(DecisionRecord::new_pending(
         decision_id.clone(),
         DecisionKind::parse(KIND_PR_COMMENT)?,

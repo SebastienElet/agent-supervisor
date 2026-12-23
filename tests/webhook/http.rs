@@ -384,6 +384,6 @@ fn non_2xx_redirect_network_error_and_timeout_keep_decision_pending() -> Result<
 fn relaunch_pending(store: &StateStore, at: &str) -> Result<(), Box<dyn Error>> {
     let state = store.load_state()?.ok_or("state")?;
     let pending = state.decisions().first().ok_or("pending")?.id();
-    agent_supervisor::control::relaunch(store, pending, &ts(at)?)?;
+    agent_supervisor_runtime::control::relaunch(store, pending, &ts(at)?)?;
     Ok(())
 }

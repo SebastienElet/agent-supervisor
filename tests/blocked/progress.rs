@@ -77,7 +77,7 @@ fn default_threshold_is_three_hours_and_config_is_adjustable_with_strict_validat
 
 fn claim_sent_decisions(
     store: &StateStore,
-    decision_ids: &[agent_supervisor::store::DecisionId],
+    decision_ids: &[agent_supervisor_store::store::DecisionId],
     clock: &ManualClock,
 ) -> Result<(), Box<dyn Error>> {
     let claims = ClaimStore::from_store(store);
@@ -408,7 +408,7 @@ fn non_progress_changes_and_reordered_lists_do_not_reset_timer() -> Result<(), B
 
 #[test]
 fn observed_pr_stall_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::plan::{Reservation, ReservationDelivery};
+    use agent_supervisor_store::planning::{Reservation, ReservationDelivery};
 
     let tmp = TempDir::new("observed-stall")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
@@ -419,7 +419,7 @@ fn observed_pr_stall_notifications_never_reserve_an_agent() -> Result<(), Box<dy
     let dispatcher = RecordingDispatcher::accepting();
     let pass = || -> Result<RunReport, Box<dyn Error>> {
         let adapter = StubAdapter::new(adapter_result(clock.now()?, vec![pr.clone()], vec![])?);
-        Ok(agent_supervisor::run::run_pass(
+        Ok(agent_supervisor_runtime::run::run_pass(
             &store,
             clock.now()?,
             &herdr,

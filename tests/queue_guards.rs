@@ -1,7 +1,9 @@
-use agent_supervisor::{
-    plan::{CandidateKind, PlanState, Priority, Readiness, Reason, StepTrigger, Workload, plan},
-    state::RepositoryId,
+use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_planning::{
+    CandidateKind, Priority, Readiness, Reason, StepTrigger, Workload,
 };
+use agent_supervisor_runtime::plan::plan;
+use agent_supervisor_store::planning::PlanState;
 use std::error::Error;
 mod queue_support;
 use queue_support::{candidate, now, policy, review, snapshot};
@@ -43,9 +45,9 @@ fn review_trigger_is_distinct_from_review_results_and_ci_wait_uses_no_compute()
 #[test]
 fn blocked_p0_and_observed_human_requests_never_bypass_readiness_or_policy()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        plan::{Dependency, DependencyResolution, ForgeRequest, RepositoryPolicy},
-        state::{ExternalId, Forge},
+    use agent_supervisor_domain::{ExternalId, Forge};
+    use agent_supervisor_planning::{
+        Dependency, DependencyResolution, ForgeRequest, RepositoryPolicy,
     };
     let mut p0 = review("p0")?;
     p0.priority = Priority::P0;
@@ -154,10 +156,8 @@ fn review_and_resume_respect_active_open_and_repository_capacity() -> Result<(),
 
 #[test]
 fn even_human_review_requests_respect_quota_and_time_guards() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        plan::ForgeRequest,
-        state::{ExternalId, Forge, Timestamp},
-    };
+    use agent_supervisor_domain::{ExternalId, Forge, Timestamp};
+    use agent_supervisor_planning::ForgeRequest;
     let mut review = review("human")?;
     review.priority = Priority::P0;
     review.human_request = Some(ForgeRequest {

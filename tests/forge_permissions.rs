@@ -1,8 +1,6 @@
 mod forge_support;
-use agent_supervisor::{
-    config::Permission,
-    forge::{Outcome, Progress, advance},
-};
+use agent_supervisor_config::Permission;
+use agent_supervisor_forge::{Outcome, Progress, advance};
 use forge_support::{AgentStub, ForgeStub, Harness, NEXT, SHA, TestResult, target};
 
 #[test]
@@ -111,7 +109,7 @@ fn wrong_account_ids_display_names_and_personal_context_never_approve_or_merge()
             forge.current.borrow_mut().bot = "work-bot".into();
         }
         if scenario == "wrong_forge" {
-            target.forge = agent_supervisor::config::Forge::Bitbucket;
+            target.forge = agent_supervisor_config::Forge::Bitbucket;
             target.bot = "{11111111-1111-1111-1111-111111111111}".into();
         }
         if scenario == "wrong_authenticated_id" {
@@ -400,10 +398,8 @@ fn failed_checkpoint_prevents_external_write() -> TestResult {
 
 #[test]
 fn historical_machine_state_defaults_to_no_forge_progress() -> TestResult {
-    use agent_supervisor::{
-        state::Timestamp,
-        store::{MachineState, RunMode},
-    };
+    use agent_supervisor_domain::Timestamp;
+    use agent_supervisor_store::store::{MachineState, RunMode};
     let state = MachineState::empty(RunMode::Live, Timestamp::parse("2026-12-15T14:00:00Z")?);
     let mut historical = serde_json::to_value(state)?;
     historical

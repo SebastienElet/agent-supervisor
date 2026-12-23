@@ -31,7 +31,7 @@ fn bind_execution(
     let mut state = lock.load_state()?.ok_or("state")?;
     state.planning_mut().executions.insert(
         work_id.to_owned(),
-        agent_supervisor::run::dispatch::Execution {
+        agent_supervisor_runtime::run::dispatch::Execution {
             profile: None,
             decision_id: format!("decision-{terminal_id}"),
             workflow: "ticket".into(),
@@ -183,7 +183,11 @@ fn run_counts_supervisor_unknown_and_blocked_sessions_as_active() -> Result<(), 
         outcome: Some(WakeupOutcome::Sent),
     };
     let herdr = agents()?;
-    h.pass(0, &source, &agent_supervisor::run::DisabledWakeupDispatcher)?;
+    h.pass(
+        0,
+        &source,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
+    )?;
     for id in 0..3 {
         bind_execution(&h.store, &format!("other/repo#{id}"), &format!("term-{id}"))?;
     }
@@ -193,7 +197,7 @@ fn run_counts_supervisor_unknown_and_blocked_sessions_as_active() -> Result<(), 
         &herdr,
         &[&source],
         &Quota,
-        &agent_supervisor::run::DisabledWakeupDispatcher,
+        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
         &h.policies,
     )?;
     let plan = report.plan.ok_or("plan")?;
@@ -213,7 +217,7 @@ fn repository_capacity_tracks_live_agent_repository_and_releases_when_closed()
 -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     let source = Source::new();
-    let dispatcher = agent_supervisor::run::DisabledWakeupDispatcher;
+    let dispatcher = agent_supervisor_runtime::run::DisabledWakeupDispatcher;
     let herdr = Herdr(serde_json::from_value(json!({
         "schema_version":1,"herdr_version":"0.9.5","protocol":22,
         "counters":{"workspaces":1,"tabs":1,"panes":1,"agents":1,"idle":0,"working":1,"blocked":0,"done":0,"unknown":0},
@@ -267,11 +271,11 @@ impl AdapterSource for Linear {
     }
     fn collect(
         &self,
-        _previous: Option<&agent_supervisor::state::ApiConsumption>,
+        _previous: Option<&agent_supervisor_domain::ApiConsumption>,
         now: Timestamp,
     ) -> Result<AdapterResult, RunError> {
         let conn = |nodes| json!({"nodes":nodes,"pageInfo":{"hasNextPage":false}});
-        agent_supervisor::linear::parse_response(&json!({"data":{"issues":conn(json!([{
+        agent_supervisor_collect::linear::parse_response(&json!({"data":{"issues":conn(json!([{
             "id":"linear-1", "identifier":"ACME-1", "title":"Expose the result", "state":{"type":"unstarted"},
             "createdAt":"2026-12-14T14:00:00Z", "updatedAt":"2026-12-15T14:00:00Z", "priority":3,
             "description":"Expose a result and run the regression.",
@@ -319,7 +323,7 @@ fn run_retains_linear_for_arbitration_and_resolves_only_one_target() -> Result<(
         assert_eq!(item.reason, expected);
         assert_eq!(
             item.candidate.kind,
-            agent_supervisor::plan::CandidateKind::LinearIssue
+            agent_supervisor_planning::CandidateKind::LinearIssue
         );
     }
     assert_eq!(dispatcher.calls.get(), 0);

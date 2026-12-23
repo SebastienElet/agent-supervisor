@@ -1,9 +1,7 @@
 use super::*;
 
-use agent_supervisor::{
-    run::{AdapterSource, RunError, RunPolicies, run_pass_with_planning},
-    state::{AdapterId, AdapterResult, ApiConsumption, Timestamp},
-};
+use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
+use agent_supervisor_runtime::run::{AdapterSource, RunError, RunPolicies, run_pass_with_planning};
 use std::cell::RefCell;
 
 struct Source(RefCell<AdapterResult>);
@@ -21,7 +19,7 @@ fn pass(
     source: &Source,
     dispatcher: &WorkflowDispatcher<Commands>,
     minute: u8,
-) -> Result<agent_supervisor::run::RunReport, RunError> {
+) -> Result<agent_supervisor_runtime::run::RunReport, RunError> {
     run_pass_with_planning(
         &h.store,
         Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z")).map_err(RunError::Validation)?,
@@ -68,7 +66,7 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
             .ok_or("plan")?
             .items
             .iter()
-            .any(|item| item.reason == agent_supervisor::plan::Reason::ActiveSession)
+            .any(|item| item.reason == agent_supervisor_planning::Reason::ActiveSession)
     );
     assert!(report.sent_decisions.is_empty());
 

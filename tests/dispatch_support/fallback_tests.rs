@@ -1,11 +1,9 @@
 use super::*;
-use agent_supervisor::{
-    herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
-    plan::Reason,
-    run::{
-        AdapterSource, HerdrSource, RunError, RunPolicies, preview_pass, run_pass_with_planning,
-    },
-    state::{AdapterId, AdapterResult, ApiConsumption, Timestamp},
+use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
+use agent_supervisor_planning::Reason;
+use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
+use agent_supervisor_runtime::run::{
+    AdapterSource, HerdrSource, RunError, RunPolicies, preview_pass, run_pass_with_planning,
 };
 
 struct EmptyHerdr;
@@ -214,7 +212,7 @@ fn run_two_passes(
     h: &Harness,
     quota: &dyn CodexbarRunner,
     dispatcher: &WorkflowDispatcher<Commands>,
-) -> Result<(agent_supervisor::run::RunReport, Timestamp), Box<dyn std::error::Error>> {
+) -> Result<(agent_supervisor_runtime::run::RunReport, Timestamp), Box<dyn std::error::Error>> {
     let adapter = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
     let policies = RunPolicies {
         planning: h.policy.clone(),
@@ -576,7 +574,7 @@ fn preview_pass_and_legacy_step_without_profile_list_preserve_existing_routing()
     let report = preview_pass(&h.store, now()?, &EmptyHerdr, &[&source], &quota, &policies)?;
     assert_eq!(
         report.route.as_ref().map(|route| route.agent),
-        Some(agent_supervisor::route::Agent::Agy)
+        Some(agent_supervisor_process::route::Agent::Agy)
     );
     let plan = report.plan.ok_or("plan")?;
     let item = plan

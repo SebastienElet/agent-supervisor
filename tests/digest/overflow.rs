@@ -1,5 +1,6 @@
 use super::*;
-use agent_supervisor::{digest::is_rate_limit_skipped, state::PartialErrorScope};
+use agent_supervisor_collect::github::is_rate_limit_skipped;
+use agent_supervisor_domain::PartialErrorScope;
 
 fn overflowing() -> TestResult<(Value, Value)> {
     let mut initial = page(0, true)?;
@@ -94,7 +95,7 @@ fn inconsistent_or_incomplete_detail_defers_only_that_pr() -> TestResult {
         assert_eq!(result.tickets().len(), 2);
         assert_eq!(result.api_consumption().consumed(), 6);
         assert!(
-            matches!(result.partial_errors().first().map(agent_supervisor::state::PartialError::scope),Some(PartialErrorScope::PullRequest{number,..}) if number.get()==41)
+            matches!(result.partial_errors().first().map(agent_supervisor_domain::PartialError::scope),Some(PartialErrorScope::PullRequest{number,..}) if number.get()==41)
         );
     }
     Ok(())
@@ -124,7 +125,7 @@ fn low_quota_stops_before_details_continuations_and_unvisited_repositories() -> 
             matches!(pending, "detail" | "pullRequests")
         );
         let previous = Recording::new([page(0, true)?, page(1, true)?]).collect(2, true)?;
-        let scopes = agent_supervisor::run::DegradedScopes::from_adapter_result(&result);
+        let scopes = agent_supervisor_runtime::run::DegradedScopes::from_adapter_result(&result);
         for ticket in previous.tickets() {
             assert_eq!(
                 scopes.covers_ticket(ticket.tracker(), ticket.id(), Some(ticket)),

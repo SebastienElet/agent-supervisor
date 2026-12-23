@@ -15,24 +15,24 @@ fn resolved_step_priority_orders_the_common_queue_and_caps_are_tightened() -> Te
     let mut other = h.candidate.clone();
     other.id = "a-web".to_owned();
     other.work_id = "acme-corp/web#2".to_owned();
-    other.repository = Some(agent_supervisor::state::RepositoryId::parse(
+    other.repository = Some(agent_supervisor_domain::RepositoryId::parse(
         "acme-corp/web",
     )?);
     h.policy.repositories.insert(
         other.repository.clone().ok_or("repo")?,
         h.policy.repositories.values().next().ok_or("rule")?.clone(),
     );
-    let snapshot = agent_supervisor::plan::PlanSnapshot {
+    let snapshot = agent_supervisor_runtime::plan::PlanSnapshot {
         profile_routes: std::collections::BTreeMap::new(),
         unresolved_workflow_events: std::collections::BTreeMap::new(),
         candidates: vec![other, h.candidate.clone()],
         workload: vec![],
         quota_used_percent: Some(10.0),
     };
-    let result = agent_supervisor::plan::plan(
+    let result = agent_supervisor_runtime::plan::plan(
         &snapshot,
         &h.policy,
-        &agent_supervisor::plan::PlanState::default(),
+        &agent_supervisor_store::planning::PlanState::default(),
         &now()?,
     )?;
     assert_eq!(
@@ -55,8 +55,8 @@ fn resolved_step_priority_orders_the_common_queue_and_caps_are_tightened() -> Te
 #[test]
 fn preview_resolves_the_selected_profile_and_checks_its_own_pool() -> TestResult {
     for (pool, expected) in [
-        ("local", agent_supervisor::plan::Reason::QuotaUnknown),
-        ("cursor", agent_supervisor::plan::Reason::Selected),
+        ("local", agent_supervisor_planning::Reason::QuotaUnknown),
+        ("cursor", agent_supervisor_planning::Reason::Selected),
     ] {
         let mut h = Harness::new(false)?;
         configure_profile(&mut h, "qwen3-coder", pool)?;
@@ -69,7 +69,7 @@ fn preview_resolves_the_selected_profile_and_checks_its_own_pool() -> TestResult
             planning: h.policy.clone(),
             ..RunPolicies::default()
         };
-        let report = agent_supervisor::run::preview_pass(
+        let report = agent_supervisor_runtime::run::preview_pass(
             &h.store,
             now()?,
             &Herdr,
@@ -80,7 +80,7 @@ fn preview_resolves_the_selected_profile_and_checks_its_own_pool() -> TestResult
         assert!(report.preview);
         assert_eq!(
             report.route.as_ref().map(|route| route.agent),
-            Some(agent_supervisor::route::Agent::Codex)
+            Some(agent_supervisor_process::route::Agent::Codex)
         );
         let plan = report.plan.ok_or("plan")?;
         let item = plan
@@ -199,7 +199,7 @@ fn undeclared_resume_excludes_review_comment_and_dispatches_next_candidate() -> 
         .ok_or("review comment candidate")?;
     assert_eq!(
         excluded.reason,
-        agent_supervisor::plan::Reason::UnresolvedWorkflowStep
+        agent_supervisor_planning::Reason::UnresolvedWorkflowStep
     );
     assert!(excluded.excluded());
     assert!(excluded.explanation.contains("resume"));
@@ -211,7 +211,7 @@ fn undeclared_resume_excludes_review_comment_and_dispatches_next_candidate() -> 
         report
             .sent_decisions
             .first()
-            .map(agent_supervisor::store::DecisionId::as_str),
+            .map(agent_supervisor_store::store::DecisionId::as_str),
         Some(selected.id.as_str())
     );
     let top = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))

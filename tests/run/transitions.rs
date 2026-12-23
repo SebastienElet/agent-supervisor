@@ -272,7 +272,7 @@ fn dry_run_then_switch_to_live_starts_from_current_snapshot_with_zero_simulated_
             .map(|memory| memory
                 .events
                 .keys()
-                .filter(|event| matches!(event, agent_supervisor::state::EventId::Comment { .. }))
+                .filter(|event| matches!(event, agent_supervisor_domain::EventId::Comment { .. }))
                 .count()),
         Some(1)
     );

@@ -50,12 +50,12 @@ fn partial_data_without_errors_array_omits_truncated_mismatched_and_null_prs()
     };
     assert!(partial.partial_errors().iter().any(|e| {
         e.scope() == &pr42_scope
-            && e.code().map(agent_supervisor::state::ErrorCode::as_str)
+            && e.code().map(agent_supervisor_domain::ErrorCode::as_str)
                 == Some(GRAPHQL_TRUNCATED_CODE)
     }));
     assert!(partial.partial_errors().iter().any(|e| {
         e.scope() == &pr43_scope
-            && e.code().map(agent_supervisor::state::ErrorCode::as_str)
+            && e.code().map(agent_supervisor_domain::ErrorCode::as_str)
                 == Some(GRAPHQL_PARTIAL_CODE)
     }));
     assert!(
@@ -195,7 +195,7 @@ fn rate_limit_below_20_percent_skips_pass_until_reset_at() -> Result<(), Box<dyn
     assert!(skipped.tickets().is_empty());
     assert!(skipped.partial_errors().iter().any(|e| {
         e.scope() == &PartialErrorScope::Adapter
-            && e.code().map(agent_supervisor::state::ErrorCode::as_str) == Some(RATE_LIMIT_LOW_CODE)
+            && e.code().map(agent_supervisor_domain::ErrorCode::as_str) == Some(RATE_LIMIT_LOW_CODE)
     }));
 
     let reconciled_skip = reconcile_snapshot(&previous, &skipped);

@@ -279,7 +279,7 @@ fn decision_attempt_and_last_claim_number_are_reflected_in_payload_metadata()
     let t1 = ts("2026-12-15T10:01:00Z")?;
     let t2 = ts("2026-12-15T10:02:00Z")?;
     let t3 = ts("2026-12-15T10:35:00Z")?;
-    let event_id: agent_supervisor::state::EventId =
+    let event_id: agent_supervisor_domain::EventId =
         "github:acme/service#42:comment=c-1".parse()?;
     let mut record = DecisionRecord::new_pending(
         DecisionId::parse("pr_comment-0123456789abcdef0123456789abcdef")?,
@@ -295,7 +295,7 @@ fn decision_attempt_and_last_claim_number_are_reflected_in_payload_metadata()
 
     let batch = WakeupBatch {
         evaluated_at: t3,
-        route: agent_supervisor::route::RouteDecision {
+        route: agent_supervisor_process::route::RouteDecision {
             agent: Agent::Codex,
             provider: Some(Provider::Codex),
             command: None,

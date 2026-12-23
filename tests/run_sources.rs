@@ -1,10 +1,8 @@
 mod support;
 
-use agent_supervisor::{
-    run::RunReport,
-    state::AdapterId,
-    store::{RunMode, StateStore},
-};
+use agent_supervisor_domain::AdapterId;
+use agent_supervisor_runtime::run::RunReport;
+use agent_supervisor_store::store::{RunMode, StateStore};
 use serde_json::{Value, json};
 use std::{
     error::Error,

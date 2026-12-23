@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_supervisor::route::{
+use agent_supervisor_process::route::{
     Agent, CandidateEvaluation, CandidateStatus, CodexbarRunner, CommandOutput, GuardStatus,
     GuardWindow, Provider, RouteDecision, RunnerError, SystemCodexbarRunner, route_with_runner,
 };

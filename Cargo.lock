@@ -12,6 +12,7 @@ dependencies = [
  "agent-supervisor-forge",
  "agent-supervisor-planning",
  "agent-supervisor-process",
+ "agent-supervisor-runtime",
  "agent-supervisor-store",
  "agent-supervisor-webhook",
  "clap",
@@ -77,6 +78,21 @@ version = "0.4.1"
 dependencies = [
  "agent-supervisor-domain",
  "agent-supervisor-planning",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-supervisor-runtime"
+version = "0.4.1"
+dependencies = [
+ "agent-supervisor-collect",
+ "agent-supervisor-config",
+ "agent-supervisor-domain",
+ "agent-supervisor-planning",
+ "agent-supervisor-process",
+ "agent-supervisor-store",
+ "agent-supervisor-webhook",
  "serde",
  "serde_json",
 ]

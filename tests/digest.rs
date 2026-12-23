@@ -9,19 +9,17 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use agent_supervisor::{
-    digest::{
-        DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, DigestError, DigestSnapshot,
-        GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_PARTIAL_CODE, GRAPHQL_TRUNCATED_CODE, GhCliTransport,
-        GithubRepo, GraphqlRequest, GraphqlTransport, RATE_LIMIT_LOW_CODE, RawGraphqlResponse,
-        build_graphql_request, digest_github, is_rate_limit_skipped, parse_graphql_response,
-        parse_http_response, reconcile_snapshot, timestamp_from_unix_secs,
-    },
-    state::{
-        AdapterId, AdapterResult, ApiConsumption, CiConclusion, CiStatus, ConsumptionUnit, Forge,
-        PartialErrorScope, PullRequestNumber, RepositoryId, ReviewDecision, SCHEMA_VERSION,
-        ThreadStatus, Timestamp, Tracker,
-    },
+use agent_supervisor_collect::github::{
+    DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, DigestError, DigestSnapshot,
+    GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_PARTIAL_CODE, GRAPHQL_TRUNCATED_CODE, GhCliTransport,
+    GithubRepo, GraphqlRequest, GraphqlTransport, RATE_LIMIT_LOW_CODE, RawGraphqlResponse,
+    build_graphql_request, digest_github, is_rate_limit_skipped, parse_graphql_response,
+    parse_http_response, reconcile_snapshot, timestamp_from_unix_secs,
+};
+use agent_supervisor_domain::{
+    AdapterId, AdapterResult, ApiConsumption, CiConclusion, CiStatus, ConsumptionUnit, Forge,
+    PartialErrorScope, PullRequestNumber, RepositoryId, ReviewDecision, SCHEMA_VERSION,
+    ThreadStatus, Timestamp, Tracker,
 };
 
 const COMPLETE_FIXTURE: &str = include_str!("fixtures/github_graphql_complete.json");
@@ -326,7 +324,7 @@ fn assert_partial_errors_adapter_result(partial: &AdapterResult) -> Result<(), B
     };
     assert!(partial.partial_errors().iter().any(|e| {
         e.scope() == &pr42_scope
-            && e.code().map(agent_supervisor::state::ErrorCode::as_str)
+            && e.code().map(agent_supervisor_domain::ErrorCode::as_str)
                 == Some(GRAPHQL_PARTIAL_CODE)
     }));
     assert!(

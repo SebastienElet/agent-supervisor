@@ -3,13 +3,15 @@ use super::*;
 #[test]
 fn supervisor_deduplicates_comments_and_obsoletes_them_after_dot_transfer()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str},
-        linear::LinearAdapterSource,
-        route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
-        run::{DisabledWakeupDispatcher, HerdrSource, KIND_TICKET_COMMENT, RunStatus, run_pass},
-        store::{RunMode, StateStore},
+    use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
+    use agent_supervisor_process::route::{
+        CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
     };
+    use agent_supervisor_runtime::run::{
+        DisabledWakeupDispatcher, HerdrSource, KIND_TICKET_COMMENT, LinearAdapterSource, RunStatus,
+        run_pass,
+    };
+    use agent_supervisor_store::store::{RunMode, StateStore};
     struct Herdr;
     impl HerdrSource for Herdr {
         fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
@@ -93,7 +95,7 @@ fn supervisor_deduplicates_comments_and_obsoletes_them_after_dot_transfer()
 
 #[test]
 fn run_source_enforces_poll_interval_without_sliding_after_skips() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{linear::LinearAdapterSource, run::AdapterSource};
+    use agent_supervisor_runtime::run::{AdapterSource, LinearAdapterSource};
     let source = LinearAdapterSource::new(
         LinearConfig::new("ENG".to_owned())?,
         RecordingTransport::complete(),
@@ -149,7 +151,7 @@ fn depleted_quota_is_honored_without_a_cost_or_limit_header() -> Result<(), Box<
         )?;
         assert!(pass.result.event_ids().is_empty(), "{prefix}");
         assert!(
-            agent_supervisor::digest::is_rate_limit_skipped(&pass.result),
+            agent_supervisor_collect::github::is_rate_limit_skipped(&pass.result),
             "{prefix}"
         );
         assert_eq!(
@@ -173,7 +175,8 @@ fn depleted_quota_is_honored_without_a_cost_or_limit_header() -> Result<(), Box<
 
 #[test]
 fn run_persists_retry_after_across_source_restarts() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{linear::LinearAdapterSource, run::AdapterSource, state::AdapterResult};
+    use agent_supervisor_domain::AdapterResult;
+    use agent_supervisor_runtime::run::{AdapterSource, LinearAdapterSource};
     let mut transport = RecordingTransport::complete();
     transport.response.status_code = 429;
     transport.response.body = include_str!("../fixtures/linear/rate_limited.json").to_owned();
@@ -205,7 +208,8 @@ fn run_persists_retry_after_across_source_restarts() -> Result<(), Box<dyn Error
 
 #[test]
 fn run_persists_complexity_and_endpoint_reset_deadlines() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{linear::LinearAdapterSource, run::AdapterSource, state::AdapterResult};
+    use agent_supervisor_domain::AdapterResult;
+    use agent_supervisor_runtime::run::{AdapterSource, LinearAdapterSource};
     for prefix in ["Complexity", "Endpoint-Requests"] {
         let mut transport = RecordingTransport::complete();
         transport
@@ -237,7 +241,7 @@ fn run_persists_complexity_and_endpoint_reset_deadlines() -> Result<(), Box<dyn 
 #[test]
 fn polling_metadata_accepts_historical_state_and_rejects_bad_deadlines()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::state::ApiConsumption;
+    use agent_supervisor_domain::ApiConsumption;
     let old = serde_json::json!({"unit":"requests", "consumed":1,"remaining":null,"limit":null,"reset_at":null});
     let consumption: ApiConsumption = serde_json::from_value(old.clone())?;
     assert!(consumption.next_poll_at().is_none());

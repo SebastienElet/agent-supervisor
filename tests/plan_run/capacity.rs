@@ -91,7 +91,10 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
     };
     h.pass(0, &source, &dispatcher)?;
     let state = h.store.load_state()?.ok_or("state")?;
-    agent_supervisor::control::ignore(&h.store, state.decisions().first().ok_or("decision")?.id())?;
+    agent_supervisor_runtime::control::ignore(
+        &h.store,
+        state.decisions().first().ok_or("decision")?.id(),
+    )?;
     let report = h.pass(2, &source, &dispatcher)?;
     assert_eq!(report.sent_decisions.len(), 1);
     assert!(
@@ -116,10 +119,10 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
 #[test]
 fn an_incomplete_repository_does_not_suspend_another_issue_or_allow_a_duplicate_launch()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor::{
-        digest::{DigestConfig, DigestError, GraphqlRequest, GraphqlTransport},
-        run::GithubAdapterSource,
+    use agent_supervisor_collect::github::{
+        DigestConfig, DigestError, GraphqlRequest, GraphqlTransport,
     };
+    use agent_supervisor_runtime::run::GithubAdapterSource;
 
     struct Repositories<'a> {
         incomplete: &'a Cell<bool>,

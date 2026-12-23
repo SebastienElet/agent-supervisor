@@ -1,15 +1,20 @@
 use std::collections::BTreeSet;
 
-use crate::{
-    herdr::AgentStatus,
-    run::{BlockedTrackerState, RunError, WorkKey, read_blocked_state},
-    state::EventId,
-    store::{MachineState, RunMode, StateStore},
+use agent_supervisor_domain::{
+    EventId, Forge, NonEmptyText, PullRequestKey, RepositoryId, Timestamp,
 };
-
-use super::{
-    observations::Observations,
-    projection::{DecisionRow, Source, event_source},
+use agent_supervisor_process::{
+    herdr::{AgentStatus, HerdrId},
+    route::Agent,
+};
+use agent_supervisor_runtime::{
+    observations::{Observations, PassObservation},
+    projection::{DecisionRow, Source, event_source, pr_source},
+    run::{BlockedTrackerState, RunError, WorkKey, read_blocked_state},
+};
+use agent_supervisor_store::{
+    claims::elapsed_seconds,
+    store::{MachineState, RunMode, StateStore},
 };
 
 pub(super) struct PipelineRow {
@@ -71,9 +76,7 @@ fn decision_title(row: &DecisionRow, blocked: Option<&BlockedTrackerState>) -> S
                         .as_ref()
                         .is_some_and(|id| id.as_str() == row.id)
                 })
-                .and_then(|work| {
-                    crate::claims::elapsed_seconds(&work.last_progress_at, state.updated_at())
-                })
+                .and_then(|work| elapsed_seconds(&work.last_progress_at, state.updated_at()))
         });
         duration.map_or_else(
             || "No progress · declared blocked".to_owned(),
@@ -107,7 +110,7 @@ fn pending_delivery(row: &DecisionRow, observations: &Observations) -> String {
         if pass.delivery_skipped {
             return "Dispatcher skipped wake-up".to_owned();
         }
-        if pass.recommended_agent == Some(crate::route::Agent::None) {
+        if pass.recommended_agent == Some(Agent::None) {
             return "No eligible agent".to_owned();
         }
     }
@@ -190,12 +193,8 @@ fn decision_row(
         transition_reason,
         row.sent_count,
         row.retry_limit,
-        row.next_retry_at
-            .as_ref()
-            .map_or("None", crate::state::Timestamp::as_str),
-        row.last_sent
-            .as_ref()
-            .map_or("—", crate::state::Timestamp::as_str),
+        row.next_retry_at.as_ref().map_or("None", Timestamp::as_str),
+        row.last_sent.as_ref().map_or("—", Timestamp::as_str),
         row.updated_at,
         row.event_ids
             .iter()
@@ -222,7 +221,7 @@ fn decision_row(
     }
 }
 
-fn agent_origin(id: &crate::herdr::HerdrId, seq: u64, observations: &Observations) -> String {
+fn agent_origin(id: &HerdrId, seq: u64, observations: &Observations) -> String {
     observations
         .agents
         .iter()
@@ -230,9 +229,7 @@ fn agent_origin(id: &crate::herdr::HerdrId, seq: u64, observations: &Observation
         .map_or_else(
             || format!("Herdr · terminal {id}"),
             |agent| {
-                let name = agent
-                    .agent()
-                    .map_or("agent", crate::state::NonEmptyText::as_str);
+                let name = agent.agent().map_or("agent", NonEmptyText::as_str);
                 let work = agent.issue_key().map_or_else(
                     || format!("workspace {} · terminal {id}", agent.workspace_id()),
                     ToString::to_string,
@@ -242,18 +239,14 @@ fn agent_origin(id: &crate::herdr::HerdrId, seq: u64, observations: &Observation
         )
 }
 
-fn agent_issue_link(
-    id: &crate::herdr::HerdrId,
-    seq: u64,
-    observations: &Observations,
-) -> Option<String> {
+fn agent_issue_link(id: &HerdrId, seq: u64, observations: &Observations) -> Option<String> {
     let key = observations
         .agents
         .iter()
         .find(|agent| agent.terminal_id() == id && agent.state_change_seq() == seq)?
         .issue_key()?;
     let (repo, number) = key.as_str().rsplit_once('#')?;
-    crate::state::RepositoryId::parse(repo).ok()?;
+    RepositoryId::parse(repo).ok()?;
     let number = number.parse::<u64>().ok()?;
     Some(format!("https://github.com/{repo}/issues/{number}"))
 }
@@ -285,7 +278,7 @@ fn tracked_agents(
                     .blocked_threshold_secs
                     .map_or_else(|| "Unknown (not recorded)".to_owned(), human_duration);
                 result.push(PipelineRow {
-                    title: if is_blocked { crate::claims::elapsed_seconds(&tracked.last_progress_at, blocked.updated_at()).map_or_else(|| "Agent · blocked".to_owned(), |seconds| format!("Agent · blocked ({})", human_duration(seconds))) } else { format!("Agent · {}", progress.status) }, origin: agent_origin(id, progress.state_change_seq, observations), status: if is_blocked { "WATCHING" } else { "OBSERVED" }.to_owned(), delivery: "No recorded decision".to_owned(),
+                    title: if is_blocked { elapsed_seconds(&tracked.last_progress_at, blocked.updated_at()).map_or_else(|| "Agent · blocked".to_owned(), |seconds| format!("Agent · blocked ({})", human_duration(seconds))) } else { format!("Agent · {}", progress.status) }, origin: agent_origin(id, progress.state_change_seq, observations), status: if is_blocked { "WATCHING" } else { "OBSERVED" }.to_owned(), delivery: "No recorded decision".to_owned(),
                     detail: format!("Herdr terminal {id}\nHerdr status  {}\nLast progress {}\nObserved at   {}\nThreshold     {threshold}\nEvaluation    No retained decision for this tracked agent", progress.status, tracked.last_progress_at, blocked.updated_at()),
                     links: agent_issue_link(id, progress.state_change_seq, observations).into_iter().collect(), decision_id: None, candidate_id: None, terminal_id: Some(id.to_string()), observation: !is_blocked, webhook: false,
                 });
@@ -315,8 +308,8 @@ fn cleanup_rows(state: Option<&MachineState>) -> impl Iterator<Item = PipelineRo
         .flat_map(MachineState::cleanups)
         .filter_map(|record| {
             let event = record.events.last()?;
-            let source = super::projection::pr_source(&crate::state::PullRequestKey::new(
-                crate::state::Forge::Github,
+            let source = pr_source(&PullRequestKey::new(
+                Forge::Github,
                 record.repository.clone(),
                 record.number,
             ));
@@ -452,7 +445,7 @@ pub(super) fn rows(
     result
 }
 
-fn webhook_row(pass: &super::observations::PassObservation, mode: RunMode) -> PipelineRow {
+fn webhook_row(pass: &PassObservation, mode: RunMode) -> PipelineRow {
     let decisions = if pass.sent_decisions.is_empty() {
         "Unavailable in older observations".to_owned()
     } else {
@@ -485,8 +478,7 @@ fn webhook_row(pass: &super::observations::PassObservation, mode: RunMode) -> Pi
         detail: format!(
             "Pass          {}\nAgent         {}\nDecisions     {decisions}\n{receipt}\nOutcome       {}",
             pass.at,
-            pass.recommended_agent
-                .map_or("Unknown", crate::route::Agent::as_str),
+            pass.recommended_agent.map_or("Unknown", Agent::as_str),
             pass.outcome
         ),
         links: Vec::new(),

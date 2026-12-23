@@ -1,4 +1,4 @@
-use agent_supervisor::digest::{DigestError, RawGraphqlResponse};
+use agent_supervisor_collect::github::{DigestError, RawGraphqlResponse};
 use serde_json::{Value, json};
 
 pub fn response(body: &str, name: &str) -> Result<RawGraphqlResponse, DigestError> {
