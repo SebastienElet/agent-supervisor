@@ -5,7 +5,10 @@ use agent_supervisor_collect::{
 };
 use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
 use agent_supervisor_planning::Candidate;
-use agent_supervisor_process::route::{Agent, RouteDecision};
+use agent_supervisor_process::{
+    herdr::HerdrSnapshot,
+    route::{Agent, RouteDecision},
+};
 use agent_supervisor_store::store::{DecisionRecord, MachineState, RunLock};
 use agent_supervisor_webhook::{WebhookBatch, WebhookDelivery};
 use serde::{Deserialize, Serialize};
@@ -13,7 +16,7 @@ use serde::{Deserialize, Serialize};
 pub use agent_supervisor_process::herdr::HerdrSource;
 
 use super::RunError;
-use crate::plan::PlanPolicy;
+use crate::{plan::PlanPolicy, webhook::WebhookRouteTarget};
 
 pub trait AdapterSource {
     fn github_scope(&self) -> Option<(&[GithubRepo], bool)> {
@@ -236,6 +239,36 @@ pub trait WakeupDispatcher {
         batch: &WakeupBatch,
     ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
         self.dispatch(batch).map(|outcome| (outcome, None))
+    }
+
+    /// Resolves which webhook destination should receive `decision`.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if routing is ambiguous or invalid.
+    fn resolve_webhook_target(
+        &self,
+        _decision: &DecisionRecord,
+        _state: &MachineState,
+        _herdr: &HerdrSnapshot,
+    ) -> Result<WebhookRouteTarget, RunError> {
+        Ok(WebhookRouteTarget::Legacy)
+    }
+
+    /// Dispatches a grouped wake-up to the resolved webhook destination.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if delivery fails or the target destination is unavailable.
+    fn dispatch_to_target(
+        &self,
+        target: &WebhookRouteTarget,
+        batch: &WakeupBatch,
+    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
+        match target {
+            WebhookRouteTarget::Legacy => self.dispatch_with_receipt(batch),
+            WebhookRouteTarget::Named { destination, .. } => Err(RunError::WakeupDispatch {
+                message: format!("unknown webhook destination `{destination}`"),
+            }),
+        }
     }
 }
 

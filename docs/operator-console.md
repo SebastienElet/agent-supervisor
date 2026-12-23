@@ -55,7 +55,8 @@ next to `state.json`. Observation-write failures are reported without changing
 pass results or delivery. Health retains the last 20 attempts; earlier failures
 are unknown when upgrading an existing installation. Decision summaries and transitions retain their reasons. Each successful grouped
 wake-up records its decision IDs, recommended agent and, for the HTTP transport,
-the response status and delivery ID. HTTP rejections record the status. Generic
+the response status, delivery ID and destination name (when routed per context).
+HTTP rejections record the status. Generic
 delivery or recovery failures retain a diagnostic code, and delivery can remain
 uncertain after a timeout or interrupted pass. Dry-run sends are marked simulated.
 Raw adapter diagnostics, webhook bodies, headers, URLs and secrets are excluded.

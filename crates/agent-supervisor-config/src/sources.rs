@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::{ConfigError, Forge, fail};
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SourceScope {
     pub repos: Vec<String>,

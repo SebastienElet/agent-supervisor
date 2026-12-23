@@ -9,7 +9,7 @@ use agent_supervisor_store::incidents::PublicationConfig;
 use serde::Deserialize;
 
 use super::{RunError, dispatch::DispatchConfig};
-use crate::plan::PlanPolicy;
+use crate::{plan::PlanPolicy, webhook::WebhookRoutingConfig};
 
 #[derive(Debug, Clone, Default)]
 pub struct SourceOverrides {
@@ -33,6 +33,8 @@ pub struct RunSources {
     pub cleanup_repos: Vec<String>,
     #[serde(skip)]
     pub config_dir: Option<PathBuf>,
+    #[serde(skip)]
+    pub webhook_routing: WebhookRoutingConfig,
     pub bitbucket_repos: Vec<String>,
     pub bitbucket_discover: bool,
     pub linear_team: Option<String>,
@@ -154,19 +156,18 @@ impl RunSources {
         budget: &mut BudgetPolicy,
     ) -> Result<(), RunError> {
         if let Some(config) = &self.dispatch {
-            config.configure_policies(&mut self.planning, budget)
+            self.webhook_routing = config.configure_policies(&mut self.planning, budget)?;
         } else if let Some(config_dir) = self.config_dir.as_deref() {
-            load_optional_workflow_budget(config_dir, budget)
-        } else {
-            Ok(())
+            self.webhook_routing = load_optional_workflow_config(config_dir, budget)?;
         }
+        Ok(())
     }
 }
 
-fn load_optional_workflow_budget(
+fn load_optional_workflow_config(
     config_dir: &Path,
     budget: &mut BudgetPolicy,
-) -> Result<(), RunError> {
+) -> Result<WebhookRoutingConfig, RunError> {
     let workflow_path = config_dir.join("workflows.toml");
     match fs::symlink_metadata(&workflow_path) {
         Ok(_) => {
@@ -179,9 +180,11 @@ fn load_optional_workflow_budget(
                     .with_max_grok_bot_usage_percent(limit)
                     .map_err(RunError::Budget)?;
             }
-            Ok(())
+            Ok(WebhookRoutingConfig::from_workflow_config(&loaded, None))
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(WebhookRoutingConfig::default())
+        }
         Err(error) => Err(RunError::SourceConfig {
             message: format!("cannot inspect {}: {error}", workflow_path.display()),
         }),

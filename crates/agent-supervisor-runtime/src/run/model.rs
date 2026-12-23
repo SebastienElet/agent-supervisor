@@ -188,8 +188,8 @@ pub struct RunReport {
     pub(crate) observed_adapters: Vec<AdapterResult>,
     #[serde(skip)]
     pub(crate) blocked_threshold_secs: Option<u64>,
-    #[serde(skip)]
-    pub(crate) webhook_delivery: Option<WebhookDelivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhook_deliveries: Vec<WebhookDelivery>,
     #[serde(skip)]
     pub(crate) eligible_decisions: Vec<DecisionId>,
     #[serde(skip)]

@@ -231,6 +231,72 @@ fn validate_cli_reports_diagnostics_for_untrusted_paths_rules_and_budget()
 }
 
 #[test]
+fn validate_rejects_unknown_context_webhook_and_explain_reports_bound_destination()
+-> Result<(), Box<dyn Error>> {
+    let harness = CliHarness::new()?;
+    harness.write(&format!(
+        r#"{BASE}
+[webhooks.work_bot]
+url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
+secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
+
+[contexts.work]
+webhook = "unknown_bot"
+"#
+    ))?;
+    harness.assert_validate_rejects("unknown webhook destination")?;
+
+    harness.write(&format!(
+        r#"{BASE}
+[webhooks.work_bot]
+url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
+secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
+
+[contexts.work]
+webhook = "work_bot"
+"#
+    ))?;
+    let valid = harness.validate()?;
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+
+    let explain = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--json", "--config-dir"])
+        .arg(&harness.0)
+        .args([
+            "--context",
+            "work",
+            "--repo",
+            "acme-corp/api",
+            "--state-dir",
+        ])
+        .arg(harness.0.join("state"))
+        .output()?;
+    assert!(
+        explain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explain.stderr)
+    );
+    let result: Value = serde_json::from_slice(&explain.stdout)?;
+    assert_eq!(
+        result.pointer("/resolution/resolved/webhook"),
+        Some(&json!("work_bot"))
+    );
+    assert_eq!(
+        result.pointer("/resolution/fields/webhook/value"),
+        Some(&json!("work_bot"))
+    );
+    assert_eq!(
+        result.pointer("/resolution/fields/webhook/winner"),
+        Some(&json!("contexts.work"))
+    );
+    Ok(())
+}
+
+#[test]
 fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<dyn Error>> {
     let harness = CliHarness::new()?;
     for rules in [[CONTEXT, OWNER, EXACT], [EXACT, CONTEXT, OWNER]] {

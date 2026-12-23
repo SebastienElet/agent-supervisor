@@ -258,3 +258,26 @@ pub(super) fn prune(
     }
     Ok(retired)
 }
+
+pub(super) fn verify_session_profile(
+    state: &MachineState,
+    candidate: &agent_supervisor_planning::Candidate,
+    existing: Option<&super::Session>,
+    profile: Option<&agent_supervisor_config::ResolvedProfile>,
+) -> Result<(), RunError> {
+    let Some(session) = existing.filter(|session| session.agent.is_some()) else {
+        return Ok(());
+    };
+    let previous = state.planning().executions.get(&candidate.work_id);
+    let original = previous.filter(|execution| execution.terminal_id == session.terminal_id);
+    if (profile.is_some()
+        || previous.is_some_and(|execution| execution.profile.is_some())
+        || state.planning().profiled_work.contains(&candidate.work_id))
+        && original.is_none_or(|execution| execution.profile.as_ref() != profile)
+    {
+        return Err(super::error(
+            "existing session profile is incompatible or unverified; human review required",
+        ));
+    }
+    Ok(())
+}

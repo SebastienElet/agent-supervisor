@@ -4,9 +4,10 @@ mod herdr;
 mod model;
 mod notifications;
 mod policy;
-pub(super) use notifications::{is_notification, notify};
+pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
 pub(in crate::run) use recovery::prune_bindings;
+use recovery::verify_session_profile;
 mod workflow;
 pub(super) use workflow::profile_selection_for_candidate;
 
@@ -17,13 +18,14 @@ pub use model::{DispatchConfig, Execution, Session};
 use agent_supervisor_config::{Action, ResolvedProfile};
 use agent_supervisor_domain::{NonEmptyText, Timestamp};
 use agent_supervisor_planning::{Candidate, CandidateKind, RepositoryPolicy};
-use agent_supervisor_process::route::Agent;
-use agent_supervisor_store::store::{DecisionStatus, MachineState, RunLock};
+use agent_supervisor_process::{herdr::HerdrSnapshot, route::Agent};
+use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState, RunLock};
 use agent_supervisor_webhook::WebhookDelivery;
 
 use crate::{
     plan::PlanPolicy,
     run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome},
+    webhook::WebhookRouteTarget,
 };
 use command::args;
 
@@ -37,29 +39,6 @@ fn error(message: impl Into<String>) -> RunError {
     RunError::WakeupDispatch {
         message: message.into(),
     }
-}
-
-fn verify_session_profile(
-    state: &MachineState,
-    candidate: &Candidate,
-    existing: Option<&Session>,
-    profile: Option<&ResolvedProfile>,
-) -> Result<(), RunError> {
-    let Some(session) = existing.filter(|session| session.agent.is_some()) else {
-        return Ok(());
-    };
-    let previous = state.planning().executions.get(&candidate.work_id);
-    let original = previous.filter(|execution| execution.terminal_id == session.terminal_id);
-    if (profile.is_some()
-        || previous.is_some_and(|execution| execution.profile.is_some())
-        || state.planning().profiled_work.contains(&candidate.work_id))
-        && original.is_none_or(|execution| execution.profile.as_ref() != profile)
-    {
-        return Err(error(
-            "existing session profile is incompatible or unverified; human review required",
-        ));
-    }
-    Ok(())
 }
 
 impl<C: DispatchCommand> WorkflowDispatcher<C> {
@@ -408,6 +387,28 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
 
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
         self.notifications.dispatch(batch)
+    }
+    fn dispatch_with_receipt(
+        &self,
+        batch: &WakeupBatch,
+    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
+        self.notifications.dispatch_with_receipt(batch)
+    }
+    fn resolve_webhook_target(
+        &self,
+        decision: &DecisionRecord,
+        state: &MachineState,
+        herdr: &HerdrSnapshot,
+    ) -> Result<WebhookRouteTarget, RunError> {
+        self.notifications
+            .resolve_webhook_target(decision, state, herdr)
+    }
+    fn dispatch_to_target(
+        &self,
+        target: &WebhookRouteTarget,
+        batch: &WakeupBatch,
+    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
+        self.notifications.dispatch_to_target(target, batch)
     }
 
     fn recover(

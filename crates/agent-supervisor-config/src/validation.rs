@@ -31,6 +31,7 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
     for (name, profile) in &document.profiles {
         super::profile::validate(config, name, profile)?;
     }
+    super::webhook::validate(config)?;
     for (name, workflow) in &document.workflows {
         if !identifier(name) {
             return fail(format!("invalid workflow identity {name:?}"));
@@ -162,6 +163,7 @@ fn validate_settings(
     }
     let mut resolved = ResolvedWorkflowConfig {
         profiles: config.document.profiles.clone(),
+        webhook: None,
         caps: config.document.global.caps,
         workflows: config.document.workflows.clone(),
         permissions: Vec::new(),

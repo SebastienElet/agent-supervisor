@@ -138,7 +138,7 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         observed_agents: Vec::new(),
         observed_adapters: Vec::new(),
         blocked_threshold_secs: None,
-        webhook_delivery: None,
+        webhook_deliveries: Vec::new(),
         eligible_decisions: Vec::new(),
         delivery_skipped: false,
         event_reasons: BTreeMap::new(),
@@ -219,7 +219,7 @@ pub(super) fn initialize_baseline_pass(
         observed_agents: inputs.herdr_snapshot.agents().to_vec(),
         observed_adapters: inputs.adapter_results.clone(),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
-        webhook_delivery: None,
+        webhook_deliveries: Vec::new(),
         eligible_decisions: Vec::new(),
         delivery_skipped: false,
         event_reasons: BTreeMap::new(),
@@ -315,7 +315,7 @@ pub(super) fn evaluate_diff_pass(
         observed_agents: observed_herdr.agents().to_vec(),
         observed_adapters: dispatch.adapters.unwrap_or(inputs.adapter_results),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
-        webhook_delivery: dispatch.webhook_delivery,
+        webhook_deliveries: dispatch.webhook_deliveries,
         eligible_decisions: justified_pending
             .iter()
             .map(|record| record.id().clone())

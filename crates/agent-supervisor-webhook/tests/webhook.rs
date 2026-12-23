@@ -107,3 +107,63 @@ fn url_and_http_status_validation_fail_closed() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn named_destination_env_vars_fail_closed_and_delivery_tracks_route_metadata() -> TestResult {
+    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let decision = sample_decision(&at)?;
+    let batch = WebhookBatchInput {
+        evaluated_at: &at,
+        recommended_agent: Agent::Codex,
+        decisions: std::slice::from_ref(&decision),
+    };
+
+    assert!(
+        WebhookConfig::optional_from_env_vars_with("work", "WORK_URL", "WORK_SECRET", |_| None)?
+            .is_none()
+    );
+
+    let missing_secret =
+        WebhookConfig::optional_from_env_vars_with("work", "WORK_URL", "WORK_SECRET", |key| {
+            (key == "WORK_URL").then(|| "https://hooks.example.com/work".to_owned())
+        });
+    let Err(err) = missing_secret else {
+        return Err("expected missing secret error".into());
+    };
+    assert!(err.to_string().contains("work"));
+    assert!(err.to_string().contains("WORK_SECRET"));
+
+    let secret = "super-secret-work-token";
+    let missing_url =
+        WebhookConfig::optional_from_env_vars_with("work", "WORK_URL", "WORK_SECRET", |key| {
+            (key == "WORK_SECRET").then(|| secret.to_owned())
+        });
+    let Err(err) = missing_url else {
+        return Err("expected missing url error".into());
+    };
+    assert!(err.to_string().contains("WORK_URL"));
+    assert!(!err.to_string().contains(secret));
+
+    let config =
+        WebhookConfig::optional_from_env_vars_with("work", "WORK_URL", "WORK_SECRET", |key| {
+            match key {
+                "WORK_URL" => Some("https://hooks.example.com/work".to_owned()),
+                "WORK_SECRET" => Some(secret.to_owned()),
+                _ => None,
+            }
+        })?
+        .ok_or("expected configured destination")?;
+    let delivery = WebhookWakeupDispatcher::new(config, RecordingTransport { status_code: 200 })
+        .send_batch(&batch)?
+        .with_route("work", "work_bot");
+    assert_eq!(delivery.destination.as_deref(), Some("work_bot"));
+    assert_eq!(delivery.context.as_deref(), Some("work"));
+    assert_eq!(delivery.decisions, vec![decision.id().clone()]);
+
+    let legacy: agent_supervisor_webhook::WebhookDelivery =
+        serde_json::from_str(r#"{"status_code":202,"delivery_id":"demo"}"#)?;
+    assert_eq!(legacy.destination, None);
+    assert_eq!(legacy.context, None);
+    assert!(legacy.decisions.is_empty());
+    Ok(())
+}

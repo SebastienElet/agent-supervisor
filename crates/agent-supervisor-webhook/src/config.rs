@@ -348,6 +348,72 @@ impl WebhookConfig {
         }
     }
 
+    /// Loads an optional named destination [`WebhookConfig`] from process environment variables.
+    ///
+    /// Returns `Ok(None)` only when neither `url_env` nor `secret_env` is set. Partial or invalid
+    /// configuration fails closed without exposing secret values.
+    ///
+    /// # Errors
+    /// Returns [`WebhookError`] if only one variable is set, is non-UTF-8, or fails validation.
+    pub fn optional_from_env_vars(
+        destination: &str,
+        url_env: &str,
+        secret_env: &str,
+    ) -> Result<Option<Self>, WebhookError> {
+        let raw_url = read_env_utf8(url_env, "url")?;
+        let raw_secret = read_env_utf8(secret_env, "secret")?;
+        Self::parse_optional_destination_pair(destination, url_env, secret_env, raw_url, raw_secret)
+    }
+
+    /// Loads an optional named destination [`WebhookConfig`] using an explicit environment reader.
+    ///
+    /// # Errors
+    /// Returns [`WebhookError`] if only one variable is set or either value fails validation.
+    pub fn optional_from_env_vars_with<F>(
+        destination: &str,
+        url_env: &str,
+        secret_env: &str,
+        mut lookup: F,
+    ) -> Result<Option<Self>, WebhookError>
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        Self::parse_optional_destination_pair(
+            destination,
+            url_env,
+            secret_env,
+            lookup(url_env),
+            lookup(secret_env),
+        )
+    }
+
+    fn parse_optional_destination_pair(
+        destination: &str,
+        url_env: &str,
+        secret_env: &str,
+        raw_url: Option<String>,
+        raw_secret: Option<String>,
+    ) -> Result<Option<Self>, WebhookError> {
+        match (raw_url, raw_secret) {
+            (None, None) => Ok(None),
+            (Some(_), None) => Err(WebhookError::MissingDestinationEnv {
+                destination: destination.to_owned(),
+                field: "secret",
+                env_var: secret_env.to_owned(),
+            }),
+            (None, Some(_)) => Err(WebhookError::MissingDestinationEnv {
+                destination: destination.to_owned(),
+                field: "URL",
+                env_var: url_env.to_owned(),
+            }),
+            (Some(url_str), Some(secret_str)) => {
+                let url = WebhookUrl::parse(url_str)?;
+                let secret = WebhookSecret::parse(secret_str)?;
+                Ok(Some(Self::new(url, secret)))
+            }
+        }
+    }
+
     /// Overrides the HTTP request timeout.
     ///
     /// # Errors

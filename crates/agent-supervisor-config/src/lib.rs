@@ -9,9 +9,10 @@ mod template;
 #[cfg(test)]
 mod tests;
 mod validation;
+mod webhook;
 mod workflow;
 
-use std::{fmt, path::Path};
+use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use model::{
     Action, BudgetConfig, CapOverrides, Forge, Permission, PrFix, ResolvedWorkflowConfig, Step,
@@ -21,6 +22,7 @@ pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use provenance::{FieldResolution, WorkflowResolution};
 pub use sources::{SourceContexts, SourceScope};
+pub use webhook::{ContextConfig, WebhookDestinationConfig};
 
 use model::Document;
 use paths::TrustedDirectory;
@@ -98,6 +100,30 @@ impl WorkflowConfig {
     #[must_use]
     pub const fn max_grok_bot_usage_percent(&self) -> Option<f64> {
         self.document.global.budget.max_grok_bot_usage_percent
+    }
+
+    #[must_use]
+    pub const fn webhooks(&self) -> &BTreeMap<String, WebhookDestinationConfig> {
+        &self.document.webhooks
+    }
+
+    #[must_use]
+    pub fn context_webhooks(&self) -> BTreeMap<String, String> {
+        self.document
+            .contexts
+            .iter()
+            .filter_map(|(context, settings)| {
+                settings
+                    .webhook
+                    .as_ref()
+                    .map(|destination| (context.clone(), destination.clone()))
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub const fn source_contexts(&self) -> &SourceContexts {
+        &self.sources.contexts
     }
 
     /// Resolves global, context/forge, owner and repository fields in that order.
