@@ -2,12 +2,8 @@ use agent_supervisor_runtime::{
     observations::SelfUpdateObservation,
     self_update::{SelfUpdateReport, SelfUpdateStatus},
 };
-use ratatui::{
-    style::{Color, Style},
-    text::{Line, Span},
-};
 
-use super::{pipeline::PipelineRow, terminal_text};
+use super::pipeline::PipelineRow;
 
 pub(super) fn summary(report: &SelfUpdateReport) -> String {
     match report.status {
@@ -23,23 +19,6 @@ pub(super) fn summary(report: &SelfUpdateReport) -> String {
             }
         }
     }
-}
-
-pub(super) fn header_line(update: &SelfUpdateObservation) -> Option<Line<'static>> {
-    let color = match update.report.status {
-        SelfUpdateStatus::Failed => Color::Red,
-        SelfUpdateStatus::Skipped => Color::Yellow,
-        SelfUpdateStatus::UpToDate | SelfUpdateStatus::Updated => return None,
-    };
-    let text = format!(
-        " Self-update {}: {} · keeping current binary",
-        update.report.status,
-        summary(&update.report)
-    );
-    Some(Line::from(Span::styled(
-        terminal_text(&text),
-        Style::default().fg(color),
-    )))
 }
 
 pub(super) fn pipeline_row(update: &SelfUpdateObservation) -> Option<PipelineRow> {
@@ -95,6 +74,20 @@ pub(super) fn pipeline_row(update: &SelfUpdateObservation) -> Option<PipelineRow
         decision_id: None,
         candidate_id: None,
         terminal_id: None,
+        work_id: None,
+        repository: None,
+        age_secs: None,
+        priority_label: None,
+        agent_label: None,
+        badge_hint: Some(
+            match report.status {
+                SelfUpdateStatus::Failed => "ERR",
+                SelfUpdateStatus::Skipped => "DEFER",
+                SelfUpdateStatus::Updated => "UPD",
+                SelfUpdateStatus::UpToDate => "OK",
+            }
+            .to_owned(),
+        ),
         observation,
         webhook: false,
     })

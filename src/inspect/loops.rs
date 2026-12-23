@@ -62,6 +62,15 @@ fn warning_row(warning: &LoopWarning) -> PipelineRow {
         decision_id: None,
         candidate_id: None,
         terminal_id: warning.terminal_id.as_ref().map(ToString::to_string),
+        work_id: warning.task.clone(),
+        repository: warning
+            .task
+            .as_deref()
+            .and_then(super::timeline::repo_from_work_id),
+        age_secs: None,
+        priority_label: None,
+        agent_label: None,
+        badge_hint: Some(format!("{}x", warning.count)),
         observation: false,
         webhook: false,
     }

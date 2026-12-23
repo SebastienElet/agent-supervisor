@@ -5,11 +5,17 @@ use agent_supervisor_runtime::plan::{Plan, PlannedItem};
 pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, plan: &Plan) {
     for item in &plan.items {
         let route_detail = route_detail_lines(item);
+        let priority_label = Some(format!("{:?}", item.candidate.priority));
         if let Some(row) = rows
             .iter_mut()
             .find(|row| row.decision_id.as_deref() == Some(&item.candidate.id))
         {
             row.candidate_id = Some(item.candidate.id.clone());
+            row.work_id = Some(item.candidate.work_id.clone());
+            if row.repository.is_none() {
+                row.repository = item.candidate.repository.as_ref().map(ToString::to_string);
+            }
+            row.priority_label = priority_label;
             row.observation |= item.excluded();
             row.delivery.clone_from(&item.explanation);
             row.detail.push_str("\nPlanning      ");
@@ -32,6 +38,12 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
                 decision_id: None,
                 candidate_id: Some(item.candidate.id.clone()),
                 terminal_id: None,
+                work_id: Some(item.candidate.work_id.clone()),
+                repository: item.candidate.repository.as_ref().map(ToString::to_string),
+                age_secs: None,
+                priority_label,
+                agent_label: None,
+                badge_hint: None,
                 observation: item.excluded(),
                 webhook: false,
             });

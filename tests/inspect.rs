@@ -56,7 +56,7 @@ fn status_and_top_do_not_take_the_run_lock_or_change_existing_state() -> Result<
         assert!(output.status.success());
         if view == "top" {
             let text = String::from_utf8(output.stdout)?;
-            for panel in ["Pipeline", "Observations", "Queue", "p pause/resume"] {
+            for panel in ["LIVE", "Work", "Inspector", "p pause/resume"] {
                 assert!(text.contains(panel), "missing {panel}: {text}");
             }
         }
@@ -83,7 +83,7 @@ fn pipeline_correlates_blocked_agents_decisions_observations_and_deliveries()
                 "No progress · declared blocked",
                 "Grok Bot · HTTP 202",
                 "Agent · blocked (38m)",
-                "3h 12m",
+                "3h12m",
                 "WATCHING",
                 "demo-org/dotfiles#23",
                 "https://github.com/demo-org/agent-supervisor/issues/42",
@@ -175,6 +175,92 @@ fn work_source_decisions_are_observations_in_the_pipeline() -> Result<(), Box<dy
     assert!(frame.contains("Work source · no wake-up"));
     assert!(frame.contains("https://bitbucket.org/demo-team/backend/pull-requests/18"));
     assert!(!frame.contains("PR #47 · CI failure"));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn human_readable_status_digest_works_without_json_and_never_takes_run_lock()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::Timestamp;
+    use agent_supervisor_store::store::{MachineState, RunLockAcquisition, RunMode, StateStore};
+
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inspect");
+    let human_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "status",
+            "--state-dir",
+            fixture.to_str().ok_or("fixture path")?,
+            "--at",
+            "2026-12-01T10:12:30Z",
+        ])
+        .env_clear()
+        .output()?;
+    assert!(
+        human_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human_out.stderr)
+    );
+    let digest = String::from_utf8(human_out.stdout)?;
+    for expected in [
+        "AGENT SUPERVISOR [LIVE]",
+        "Capacity",
+        "Alerts",
+        "Activity",
+        "PRIO",
+        "STATE",
+        "WORK",
+        "AGENT",
+        "AGE",
+        "NEXT / BLOCKER",
+        "demo-org/agent-supervisor#42",
+        "3h12m",
+        "Events",
+        "Passes",
+        "Decisions",
+        "Webhooks",
+    ] {
+        assert!(digest.contains(expected), "missing {expected}:\n{digest}");
+    }
+
+    let json_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "status",
+            "--json",
+            "--state-dir",
+            fixture.to_str().ok_or("fixture path")?,
+            "--at",
+            "2026-12-01T10:12:30Z",
+        ])
+        .env_clear()
+        .output()?;
+    assert!(json_out.status.success());
+    let json_value: serde_json::Value = serde_json::from_slice(&json_out.stdout)?;
+    assert_eq!(json_value.get("mode"), Some(&serde_json::json!("live")));
+    assert!(json_value.get("decisions").is_some());
+    assert!(json_value.get("capacity").is_some());
+    assert!(json_value.get("metrics").is_some());
+
+    let root = temporary_root("status-digest-locked")?;
+    let store = StateStore::new(&root, RunMode::Live);
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("test lock busy".into());
+    };
+    lock.save_state(&MachineState::empty(
+        RunMode::Live,
+        Timestamp::parse("2026-12-01T10:00:00Z")?,
+    ))?;
+    let before = fs::read(store.paths().state_file())?;
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["status", "--state-dir"])
+        .arg(&root)
+        .env_clear()
+        .output()?;
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout)?;
+    assert!(text.contains("AGENT SUPERVISOR [LIVE]"), "{text}");
+    assert_eq!(fs::read(store.paths().state_file())?, before);
+    lock.release()?;
     fs::remove_dir_all(root)?;
     Ok(())
 }

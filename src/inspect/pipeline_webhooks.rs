@@ -101,9 +101,19 @@ pub(super) fn webhook_rows(pass: &PassObservation, mode: RunMode) -> Vec<Pipelin
                     pass.outcome
                 ),
                 links: Vec::new(),
-                decision_id: None,
+                decision_id: receipt
+                    .decisions
+                    .first()
+                    .cloned()
+                    .or_else(|| pass.sent_decisions.first().map(ToString::to_string)),
                 candidate_id: None,
                 terminal_id: None,
+                work_id: None,
+                repository: None,
+                age_secs: None,
+                priority_label: None,
+                agent_label: pass.recommended_agent.map(|a| a.as_str().to_owned()),
+                badge_hint: Some(format!("HTTP {}", receipt.status_code)),
                 observation: false,
                 webhook: true,
             }
@@ -137,9 +147,15 @@ fn legacy_webhook_row(pass: &PassObservation, mode: RunMode) -> PipelineRow {
             pass.outcome
         ),
         links: Vec::new(),
-        decision_id: None,
+        decision_id: pass.sent_decisions.first().map(ToString::to_string),
         candidate_id: None,
         terminal_id: None,
+        work_id: None,
+        repository: None,
+        age_secs: None,
+        priority_label: None,
+        agent_label: pass.recommended_agent.map(|a| a.as_str().to_owned()),
+        badge_hint: Some("SENT".to_owned()),
         observation: false,
         webhook: true,
     }

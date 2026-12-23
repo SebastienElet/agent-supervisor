@@ -1,42 +1,56 @@
+use std::{io, process::Child};
+
+use agent_supervisor_planning::Priority;
+use agent_supervisor_runtime::run::dispatch::DispatchCommand;
+use agent_supervisor_store::store::StateStore;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::Frame;
+
 use super::{
     Snapshot,
     action_context::Target,
     actions::{Action, Outcome},
-    terminal_text,
-    tui::{TopArgs, View, force_pass, render},
+    inspector::InspectorMode,
+    timeline::ActivityFilter,
+    tui::{RenderState, TopArgs, View, force_pass, render},
 };
-use agent_supervisor_planning::Priority;
-use agent_supervisor_runtime::run::dispatch::DispatchCommand;
-use agent_supervisor_store::store::StateStore;
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use ratatui::{
-    Frame,
-    widgets::{Block, Clear, Paragraph, Wrap},
-};
-use std::{io, process::Child};
 
 pub(super) struct Interaction {
     pub selected: usize,
     pub view: View,
+    pub previous_view: View,
     pub scroll: u16,
     pub message: String,
     pub child: Option<Child>,
-    detail: Option<String>,
-    modal_target: Option<Target>,
+    pub filter: String,
+    pub filter_editing: bool,
+    pub inspector_mode: InspectorMode,
+    pub activity_filter: ActivityFilter,
+    overlay_text: Option<String>,
+    overlay_target: Option<Target>,
     priority_target: Option<Target>,
     selection: Option<String>,
 }
 
 impl Interaction {
     pub const fn new(view: View) -> Self {
+        let previous = match view {
+            View::Log => View::Attention,
+            View::Attention | View::Observations | View::All | View::Queue | View::Webhooks => view,
+        };
         Self {
             selected: 0,
             view,
+            previous_view: previous,
             scroll: 0,
             message: String::new(),
             child: None,
-            detail: None,
-            modal_target: None,
+            filter: String::new(),
+            filter_editing: false,
+            inspector_mode: InspectorMode::Detail,
+            activity_filter: ActivityFilter::All,
+            overlay_text: None,
+            overlay_target: None,
             priority_target: None,
             selection: None,
         }
@@ -53,15 +67,21 @@ impl Interaction {
     }
 
     pub fn refresh(&mut self, snapshot: &Snapshot) {
+        let len = self.view.len_filtered(snapshot, &self.filter);
         if let Some(identity) = &self.selection
-            && let Some(index) = (0..self.view.len(snapshot)).find(|index| {
-                Self::identity(&self.view.target(snapshot, *index)).as_ref() == Some(identity)
+            && let Some(index) = (0..len).find(|index| {
+                Self::identity(&self.view.target_filtered(snapshot, *index, &self.filter)).as_ref()
+                    == Some(identity)
             })
         {
             self.selected = index;
         }
-        self.selected = self.selected.min(self.view.len(snapshot).saturating_sub(1));
-        self.selection = Self::identity(&self.view.target(snapshot, self.selected));
+        self.selected = self.selected.min(len.saturating_sub(1));
+        self.selection = Self::identity(&self.view.target_filtered(
+            snapshot,
+            self.selected,
+            &self.filter,
+        ));
     }
 
     fn identity(target: &Target) -> Option<String> {
@@ -74,32 +94,18 @@ impl Interaction {
     }
 
     pub fn render(&self, frame: &mut Frame<'_>, snapshot: &Snapshot) {
-        render(
-            frame,
-            snapshot,
-            self.view,
-            self.selected,
-            self.scroll,
-            &self.message,
-        );
-        if let Some(detail) = &self.detail {
-            frame.render_widget(Clear, frame.area());
-            frame.render_widget(
-                Paragraph::new(
-                    detail
-                        .lines()
-                        .map(terminal_text)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                )
-                .scroll((self.scroll, 0))
-                .wrap(Wrap { trim: false })
-                .block(Block::bordered().title(
-                    "Decision / arbitration · Esc closes · Enter join · i ignore · r relaunch",
-                )),
-                frame.area(),
-            );
-        }
+        let state = RenderState {
+            view: self.view,
+            selected: self.selected,
+            scroll: self.scroll,
+            message: &self.message,
+            filter: &self.filter,
+            filter_editing: self.filter_editing,
+            inspector_mode: self.inspector_mode,
+            overlay_text: self.overlay_text.as_deref(),
+            activity_filter: self.activity_filter,
+        };
+        render(frame, snapshot, &state);
     }
 
     pub fn key(
@@ -128,31 +134,145 @@ impl Interaction {
             );
             return false;
         }
-        if self.detail.is_some() {
-            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
-                self.detail = None;
-                self.modal_target = None;
-                self.scroll = 0;
-            } else if key.code == KeyCode::PageDown {
-                self.scroll = self.scroll.saturating_add(5);
-            } else if key.code == KeyCode::PageUp {
-                self.scroll = self.scroll.saturating_sub(5);
-            } else if let Some(action) = Action::key(key)
-                && matches!(action, Action::Join | Action::Ignore | Action::Relaunch)
-            {
-                let target = self.modal_target.clone().unwrap_or_default();
-                self.execute(action, &target, store, args, commands);
-                if let Some(detail) = &mut self.detail {
-                    detail.push('\n');
-                    detail.push_str(&self.message);
-                }
-            }
+        if self.filter_editing {
+            self.handle_filter_key(key, snapshot);
+            return false;
+        }
+        if self.handle_overlay_or_escape(key, snapshot, store, args, commands) {
             return false;
         }
         if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) && self.child.is_none() {
             return true;
         }
-        if let KeyCode::Char(character) = key.code {
+        if self.handle_navigation_and_modes(key, snapshot, store, args, commands) {
+            return false;
+        }
+        if let Some(action) = Action::key(key) {
+            let target = snapshot.map_or_else(Target::default, |snapshot| {
+                self.view
+                    .target_filtered(snapshot, self.selected, &self.filter)
+            });
+            self.execute(action, &target, store, args, commands);
+        }
+        false
+    }
+
+    fn handle_filter_key(&mut self, key: KeyEvent, snapshot: Option<&Snapshot>) {
+        if key.code == KeyCode::Enter {
+            self.filter_editing = false;
+        } else if key.code == KeyCode::Esc {
+            self.filter.clear();
+            self.filter_editing = false;
+            self.selected = 0;
+            self.selection = None;
+            self.scroll = 0;
+        } else if key.code == KeyCode::Backspace {
+            self.filter.pop();
+            self.selected = 0;
+            self.selection = None;
+            self.scroll = 0;
+        } else if let KeyCode::Char(c) = key.code
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            self.filter.push(c);
+            self.selected = 0;
+            self.selection = None;
+            self.scroll = 0;
+        }
+        if let Some(snapshot) = snapshot {
+            self.refresh(snapshot);
+        }
+    }
+
+    fn handle_overlay_or_escape(
+        &mut self,
+        key: KeyEvent,
+        snapshot: Option<&Snapshot>,
+        store: &StateStore,
+        args: &TopArgs,
+        commands: &dyn DispatchCommand,
+    ) -> bool {
+        if self.inspector_mode != InspectorMode::Detail {
+            if key.code == KeyCode::Esc
+                || (self.inspector_mode == InspectorMode::Rules && key.code == KeyCode::Char('?'))
+            {
+                self.close_overlay();
+                return true;
+            }
+            if self.inspector_mode == InspectorMode::Arbitrate
+                && let Some(action) = Action::key(key)
+                && matches!(action, Action::Join | Action::Ignore | Action::Relaunch)
+            {
+                let target = self
+                    .overlay_target
+                    .clone()
+                    .or_else(|| {
+                        snapshot.map(|s| self.view.target_filtered(s, self.selected, &self.filter))
+                    })
+                    .unwrap_or_default();
+                self.execute(action, &target, store, args, commands);
+                if let Some(text) = &mut self.overlay_text {
+                    text.push('\n');
+                    text.push_str(&self.message);
+                }
+                return true;
+            }
+        }
+        if key.code == KeyCode::Esc && !self.filter.is_empty() {
+            self.filter.clear();
+            self.selected = 0;
+            self.selection = None;
+            self.scroll = 0;
+            if let Some(snapshot) = snapshot {
+                self.refresh(snapshot);
+            }
+            return true;
+        }
+        if key.code == KeyCode::Esc && self.view == View::Log {
+            self.view = self.previous_view;
+            self.scroll = 0;
+            return true;
+        }
+        false
+    }
+
+    fn handle_navigation_and_modes(
+        &mut self,
+        key: KeyEvent,
+        snapshot: Option<&Snapshot>,
+        store: &StateStore,
+        args: &TopArgs,
+        commands: &dyn DispatchCommand,
+    ) -> bool {
+        let unmodified = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        if unmodified && key.code == KeyCode::Char('/') {
+            self.filter_editing = true;
+            return true;
+        }
+        if unmodified && key.code == KeyCode::Char('t') {
+            if self.view == View::Log {
+                self.view = self.previous_view;
+            } else {
+                self.previous_view = self.view;
+                self.view = View::Log;
+                self.close_overlay();
+            }
+            self.scroll = 0;
+            return true;
+        }
+        if unmodified
+            && self.view == View::Log
+            && matches!(key.code, KeyCode::Char('c') | KeyCode::Tab)
+        {
+            self.activity_filter = self.activity_filter.next();
+            self.scroll = 0;
+            return true;
+        }
+        if unmodified && let KeyCode::Char(character) = key.code {
             let view = match character {
                 '1' => Some(View::Attention),
                 '2' => Some(View::Observations),
@@ -163,36 +283,81 @@ impl Interaction {
                 _ => None,
             };
             if let Some(view) = view {
+                if view != View::Log {
+                    self.previous_view = view;
+                }
                 self.view = view;
                 self.selected = 0;
                 self.selection = None;
                 self.scroll = 0;
-                return false;
+                self.close_overlay();
+                return true;
             }
         }
         if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) {
             self.scroll = 0;
             self.selected = self.selected.saturating_add(1);
             self.selection = None;
+            if let Some(snapshot) = snapshot {
+                self.refresh(snapshot);
+                self.refresh_overlay(snapshot, store, args, commands);
+            }
+            return true;
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Char('k')) {
             self.scroll = 0;
             self.selected = self.selected.saturating_sub(1);
             self.selection = None;
+            if let Some(snapshot) = snapshot {
+                self.refresh(snapshot);
+                self.refresh_overlay(snapshot, store, args, commands);
+            }
+            return true;
         }
         if key.code == KeyCode::PageDown {
             self.scroll = self.scroll.saturating_add(5);
+            return true;
         }
         if key.code == KeyCode::PageUp {
             self.scroll = self.scroll.saturating_sub(5);
-        }
-        if let Some(action) = Action::key(key) {
-            let target = snapshot.map_or_else(Target::default, |snapshot| {
-                self.view.target(snapshot, self.selected)
-            });
-            self.execute(action, &target, store, args, commands);
+            return true;
         }
         false
+    }
+
+    fn refresh_overlay(
+        &mut self,
+        snapshot: &Snapshot,
+        store: &StateStore,
+        args: &TopArgs,
+        commands: &dyn DispatchCommand,
+    ) {
+        let action = match self.inspector_mode {
+            InspectorMode::Detail => return,
+            InspectorMode::Rules => Action::Explain,
+            InspectorMode::Arbitrate => Action::Arbitrate,
+        };
+        let target = self
+            .view
+            .target_filtered(snapshot, self.selected, &self.filter);
+        match super::actions::perform(action, store, args, &target, commands) {
+            Ok(Outcome::Detail(result)) => {
+                self.overlay_text = Some(result);
+                self.overlay_target = Some(target);
+            }
+            Err(error) => {
+                self.overlay_text = Some(error);
+                self.overlay_target = Some(target);
+            }
+            Ok(_) => {}
+        }
+    }
+
+    fn close_overlay(&mut self) {
+        self.inspector_mode = InspectorMode::Detail;
+        self.overlay_text = None;
+        self.overlay_target = None;
+        self.scroll = 0;
     }
 
     fn execute(
@@ -210,8 +375,13 @@ impl Interaction {
         match super::actions::perform(action, store, args, target, commands) {
             Ok(Outcome::Message(result)) => self.message = result,
             Ok(Outcome::Detail(result)) => {
-                self.detail = Some(result);
-                self.modal_target = Some(target.clone());
+                self.inspector_mode = if action == Action::Explain {
+                    InspectorMode::Rules
+                } else {
+                    InspectorMode::Arbitrate
+                };
+                self.overlay_text = Some(result);
+                self.overlay_target = Some(target.clone());
                 self.scroll = 0;
             }
             Ok(Outcome::Priority) => {

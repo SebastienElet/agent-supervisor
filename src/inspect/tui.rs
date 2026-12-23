@@ -10,13 +10,23 @@ use crossterm::event::{self, Event};
 use ratatui::{
     Frame, Terminal,
     backend::TestBackend,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 
-use super::{Snapshot, StateArgs, action_context::Target, pipeline::PipelineRow, terminal_text};
+use super::{
+    Snapshot, StateArgs,
+    action_context::Target,
+    activity,
+    format::terminal_text,
+    header::{self, WIDE_MIN_WIDTH},
+    inspector::{self, InspectorMode},
+    pipeline::PipelineRow,
+    rail,
+    timeline::ActivityFilter,
+};
 use agent_supervisor_domain::{EventId, RepositoryId};
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_runtime::{plan::PlanPolicy, run::dispatch::SystemDispatchCommand};
@@ -45,17 +55,32 @@ impl View {
                 Self::Queue | Self::Log => false,
             })
             .collect();
-        if self == Self::Attention {
-            rows.sort_by_key(|row| row.candidate_id.is_none());
+        if matches!(self, Self::Attention | Self::All) {
+            rows.sort_by_key(|row| {
+                (
+                    rail::classify_row(row),
+                    usize::from(row.candidate_id.is_none()),
+                )
+            });
         }
         rows
     }
+
+    #[cfg(test)]
     pub(super) fn target(self, snapshot: &Snapshot, selected: usize) -> Target {
+        self.target_filtered(snapshot, selected, "")
+    }
+
+    pub(super) fn target_filtered(
+        self,
+        snapshot: &Snapshot,
+        selected: usize,
+        filter: &str,
+    ) -> Target {
         if self == Self::Queue {
-            return snapshot
-                .planned
-                .items
+            return rail::filtered_queue(snapshot, filter)
                 .get(selected)
+                .copied()
                 .map_or_else(Target::default, |item| {
                     let decision = snapshot
                         .decisions
@@ -65,7 +90,10 @@ impl View {
                     Target::from_item(item, decision)
                 });
         }
-        let Some(row) = self.rows(snapshot).get(selected).copied() else {
+        let Some(row) = rail::filtered_rows(snapshot, self, filter)
+            .get(selected)
+            .copied()
+        else {
             return Target::default();
         };
         let mut target = row
@@ -123,11 +151,44 @@ impl View {
         target
     }
 
-    pub(super) fn len(self, snapshot: &Snapshot) -> usize {
+    pub(super) fn len_filtered(self, snapshot: &Snapshot, filter: &str) -> usize {
         if self == Self::Queue {
-            snapshot.planned.items.len()
+            rail::filtered_queue(snapshot, filter).len()
         } else {
-            self.rows(snapshot).len()
+            rail::filtered_rows(snapshot, self, filter).len()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(self, snapshot: &Snapshot) -> usize {
+        self.len_filtered(snapshot, "")
+    }
+}
+
+pub(super) struct RenderState<'a> {
+    pub view: View,
+    pub selected: usize,
+    pub scroll: u16,
+    pub message: &'a str,
+    pub filter: &'a str,
+    pub filter_editing: bool,
+    pub inspector_mode: InspectorMode,
+    pub overlay_text: Option<&'a str>,
+    pub activity_filter: ActivityFilter,
+}
+
+impl Default for RenderState<'_> {
+    fn default() -> Self {
+        Self {
+            view: View::Attention,
+            selected: 0,
+            scroll: 0,
+            message: "",
+            filter: "",
+            filter_editing: false,
+            inspector_mode: InspectorMode::Detail,
+            overlay_text: None,
+            activity_filter: ActivityFilter::All,
         }
     }
 }
@@ -167,23 +228,12 @@ pub fn run_top(args: &TopArgs) -> ExitCode {
             if args.snapshot {
                 let snapshot = Snapshot::read_at(&store, args.state.at.as_deref())
                     .map_err(io::Error::other)?;
-                let mut terminal =
-                    Terminal::new(TestBackend::new(132, 38)).map_err(io::Error::other)?;
-                terminal
-                    .draw(|frame| render(frame, &snapshot, args.view, 0, 0, "Read-only snapshot"))
-                    .map_err(io::Error::other)?;
-                let buffer = terminal.backend().buffer();
-                let mut output = String::new();
-                for y in 0..38 {
-                    let mut line = String::new();
-                    for x in 0..132 {
-                        if let Some(cell) = buffer.cell((x, y)) {
-                            line.push_str(cell.symbol());
-                        }
-                    }
-                    output.push_str(line.trim_end());
-                    output.push('\n');
-                }
+                let state = RenderState {
+                    view: args.view,
+                    message: "Read-only snapshot",
+                    ..RenderState::default()
+                };
+                let output = render_to_string(&snapshot, &state, 132, 38)?;
                 io::stdout().lock().write_all(output.as_bytes())
             } else {
                 ratatui::run(|terminal| interact(terminal, &store, args))
@@ -198,6 +248,43 @@ pub fn run_top(args: &TopArgs) -> ExitCode {
         );
         ExitCode::FAILURE
     }
+}
+
+pub(super) fn render_to_string(
+    snapshot: &Snapshot,
+    state: &RenderState<'_>,
+    width: u16,
+    height: u16,
+) -> io::Result<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| render(frame, snapshot, state))
+        .map_err(io::Error::other)?;
+    Ok(buffer_to_string(terminal.backend().buffer(), width, height))
+}
+
+#[cfg(test)]
+pub(super) fn render_error_to_string(error: &str, width: u16, height: u16) -> io::Result<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).map_err(io::Error::other)?;
+    terminal
+        .draw(|frame| render_error(frame, error))
+        .map_err(io::Error::other)?;
+    Ok(buffer_to_string(terminal.backend().buffer(), width, height))
+}
+
+fn buffer_to_string(buffer: &ratatui::buffer::Buffer, width: u16, height: u16) -> String {
+    let mut output = String::new();
+    for y in 0..height {
+        let mut line = String::new();
+        for x in 0..width {
+            if let Some(cell) = buffer.cell((x, y)) {
+                line.push_str(cell.symbol());
+            }
+        }
+        output.push_str(line.trim_end());
+        output.push('\n');
+    }
+    output
 }
 
 fn interact(
@@ -225,14 +312,7 @@ fn interact(
                 terminal.draw(|frame| interaction.render(frame, snapshot))?;
             }
             Err(error) => {
-                terminal.draw(|frame| {
-                    frame.render_widget(
-                        Paragraph::new(format!(
-                            "State unavailable: {error}\nq quit; state will be retried"
-                        )),
-                        frame.area(),
-                    );
-                })?;
+                terminal.draw(|frame| render_error(frame, error))?;
             }
         }
         if !event::poll(Duration::from_secs(1))? {
@@ -244,6 +324,34 @@ fn interact(
             return Ok(());
         }
     }
+}
+
+pub(super) fn render_error(frame: &mut Frame<'_>, error: &str) {
+    let area = frame.area();
+    let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " ERROR ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Red)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" State unavailable"),
+        ]))
+        .style(Style::default().bg(Color::DarkGray)),
+        bar,
+    );
+    frame.render_widget(
+        Paragraph::new(format!(
+            "State unavailable: {}\n\nPress q to quit. The console retries every second.",
+            terminal_text(error)
+        ))
+        .wrap(Wrap { trim: false })
+        .block(Block::bordered().title(" Supervisor State Error ")),
+        body,
+    );
 }
 
 pub(super) fn force_pass(
@@ -273,222 +381,119 @@ pub(super) fn force_pass(
     command.spawn()
 }
 
-pub(super) fn render(
-    frame: &mut Frame<'_>,
-    snapshot: &Snapshot,
-    view: View,
-    selected: usize,
-    scroll: u16,
-    message: &str,
-) {
-    let area = ratatui::layout::Rect {
-        width: frame.area().width.min(132),
-        ..frame.area()
-    };
-    let [header, tabs, content, footer] = Layout::vertical([
-        Constraint::Length(super::header::height(snapshot)),
+pub(super) fn render(frame: &mut Frame<'_>, snapshot: &Snapshot, state: &RenderState<'_>) {
+    let area = frame.area();
+    let [bar, content, footer] = Layout::vertical([
+        Constraint::Length(header::height(snapshot)),
+        Constraint::Min(6),
         Constraint::Length(2),
-        Constraint::Min(0),
-        Constraint::Length(3),
     ])
     .areas(area);
-    super::header::render(frame, header, snapshot, message);
-    render_tabs(frame, tabs, snapshot, view);
-    match view {
-        View::Queue => render_queue(frame, content, snapshot, selected, scroll),
-        View::Log => frame.render_widget(
-            Paragraph::new(
-                snapshot
-                    .events
-                    .iter()
-                    .map(|event| terminal_text(event))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-            .scroll((scroll, 0))
-            .wrap(Wrap { trim: false })
-            .block(Block::bordered().title("Live event stream")),
+
+    header::render(frame, bar, snapshot);
+    if state.view == View::Log {
+        activity::render(
+            frame,
             content,
-        ),
-        View::Attention | View::Observations | View::All | View::Webhooks => {
-            render_pipeline(frame, content, &view.rows(snapshot), selected, scroll);
-        }
-    }
-    let target = view.target(snapshot, selected);
-    let controls = if target.saved_writable(snapshot) {
-        "p pause/resume | P priority | n start once | i ignore | r relaunch | f force pass"
+            snapshot,
+            state.scroll,
+            state.activity_filter,
+            state.filter,
+        );
     } else {
-        "DISABLED: observe / unresolved · p pause/resume | P priority | n start | i ignore | r relaunch | f force"
-    };
-    frame.render_widget(Paragraph::new(format!("j/k select | PgUp/PgDn scroll | Enter join | ? explain | a arbitrate | q quit\n{controls}")), footer);
+        let [rail_area, inspector_area] = if area.width >= WIDE_MIN_WIDTH {
+            Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)])
+                .areas(content)
+        } else {
+            let rail_height = content
+                .height
+                .saturating_mul(42)
+                .div_euclid(100)
+                .clamp(5, 10);
+            Layout::vertical([Constraint::Length(rail_height), Constraint::Min(6)]).areas(content)
+        };
+        rail::render(
+            frame,
+            rail_area,
+            snapshot,
+            state.view,
+            state.selected,
+            state.filter,
+        );
+        inspector::render(frame, inspector_area, snapshot, state);
+    }
+    render_footer(frame, footer, snapshot, state);
 }
 
-fn render_tabs(
-    frame: &mut Frame<'_>,
-    tabs: ratatui::layout::Rect,
-    snapshot: &Snapshot,
-    view: View,
-) {
-    let attention = View::Attention.rows(snapshot).len();
-    let observed = View::Observations.rows(snapshot).len();
-    let cyan = Style::default().fg(Color::Cyan);
-    let mut tab_spans = Vec::new();
-    for (tab, label) in [
-        (View::Attention, format!("1 Attention ({attention})")),
-        (View::Observations, format!("2 Observations ({observed})")),
-        (View::All, "3 All".to_owned()),
-        (View::Queue, "4 Queue".to_owned()),
-        (View::Log, "5 Log".to_owned()),
-        (View::Webhooks, "6 Webhooks".to_owned()),
-    ] {
-        tab_spans.push(Span::raw("  "));
-        tab_spans.push(Span::styled(
-            label,
-            if view == tab {
-                cyan.add_modifier(Modifier::REVERSED)
-            } else {
+fn render_footer(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot, state: &RenderState<'_>) {
+    let narrow = area.width < WIDE_MIN_WIDTH;
+    let line1 = if state.filter_editing {
+        Line::from(vec![
+            Span::styled(
+                format!("Filter: /{}_", terminal_text(state.filter)),
                 Style::default()
-            },
-        ));
-    }
-    frame.render_widget(Paragraph::new(Line::from(tab_spans)), tabs);
-}
-
-fn render_pipeline(
-    frame: &mut Frame<'_>,
-    area: ratatui::layout::Rect,
-    rows: &[&PipelineRow],
-    selected: usize,
-    scroll: u16,
-) {
-    let table_height = u16::try_from(rows.len().saturating_mul(3).saturating_add(4))
-        .unwrap_or(u16::MAX)
-        .min(area.height.saturating_sub(13))
-        .max(4);
-    let [table_area, detail_area] =
-        Layout::vertical([Constraint::Length(table_height), Constraint::Min(0)]).areas(area);
-    let cyan = Style::default().fg(Color::Cyan);
-    let items = rows.iter().map(|row| {
-        let status_color = super::header::status_color(&row.status);
-        Row::new([
-            Cell::from(vec![
-                Line::styled(
-                    terminal_text(&row.title),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-                Line::styled(terminal_text(&row.origin), Style::default().fg(Color::Gray)),
-            ]),
-            Cell::from(Line::styled(
-                terminal_text(&row.status),
-                Style::default().fg(status_color),
-            )),
-            Cell::from(terminal_text(&row.delivery)),
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "  (Enter apply · Esc clear)",
+                Style::default().fg(Color::Gray),
+            ),
         ])
-        .height(2)
-        .bottom_margin(1)
-    });
-    let table = Table::new(
-        items,
-        [
-            Constraint::Percentage(48),
-            Constraint::Percentage(22),
-            Constraint::Percentage(30),
-        ],
-    )
-    .header(
-        Row::new(["SOURCE / WORK ITEM", "→ SUPERVISOR", "→ BOT / DESTINATION"])
-            .style(cyan.add_modifier(Modifier::BOLD))
-            .bottom_margin(1),
-    )
-    .block(Block::bordered().title(" Pipeline "))
-    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-    .highlight_symbol("› ");
-    let mut selection = TableState::default().with_selected((!rows.is_empty()).then_some(selected));
-    frame.render_stateful_widget(table, table_area, &mut selection);
-    let detail = rows.get(selected).map_or_else(
-        || "No matching events or decisions recorded.".to_owned(),
-        |row| {
-            let links = if row.links.is_empty() {
-                "Unavailable".to_owned()
-            } else {
-                row.links
-                    .iter()
-                    .map(|link| terminal_text(link))
-                    .collect::<Vec<_>>()
-                    .join("\n              ")
-            };
-            format!(
-                "Source        {}\nLink          {}\n\n{}\nDelivery      {}",
-                terminal_text(&row.origin),
-                links,
-                row.detail
-                    .lines()
-                    .map(terminal_text)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                terminal_text(&row.delivery)
-            )
-        },
-    );
-    let title = rows.get(selected).map_or_else(
-        || " Detail ".to_owned(),
-        |row| format!(" Detail / {} ", terminal_text(&row.title)),
-    );
-    frame.render_widget(
-        Paragraph::new(detail)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0))
-            .block(Block::bordered().title(title)),
-        detail_area,
-    );
-}
-
-fn render_queue(
-    frame: &mut Frame<'_>,
-    area: ratatui::layout::Rect,
-    snapshot: &Snapshot,
-    selected: usize,
-    scroll: u16,
-) {
-    let queue_text = if snapshot
-        .status
-        .get("planning_inputs_available")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
-    {
-        snapshot
-            .planned
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                format!(
-                    "{}{}. {} · {:?} · {:?}\n   {}",
-                    if index == selected { "› " } else { "  " },
-                    index + 1,
-                    terminal_text(&item.candidate.work_id),
-                    item.candidate.kind,
-                    item.candidate.priority,
-                    terminal_text(&item.explanation)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+    } else if narrow {
+        Line::raw("j/k sel | PgUp/Dn | Enter join | ? explain | a arb | / filt | t act | q quit")
     } else {
-        "Planning inputs unavailable; run a successful pass to capture them.".to_owned()
+        Line::raw(
+            "j/k select | PgUp/PgDn scroll | Enter join | ? explain | a arbitrate | / filter | t activity | 1-6 views | q quit",
+        )
     };
-    frame.render_widget(
-        Paragraph::new(queue_text)
-            .scroll((
-                scroll.max(
-                    u16::try_from(selected.saturating_mul(2))
-                        .unwrap_or(u16::MAX)
-                        .saturating_sub(area.height.saturating_sub(4)),
-                ),
-                0,
-            ))
-            .wrap(Wrap { trim: false })
-            .block(Block::bordered().title("Queue by priority")),
-        area,
-    );
+
+    let target = state
+        .view
+        .target_filtered(snapshot, state.selected, state.filter);
+    let writable = target.saved_writable(snapshot);
+    let controls = match (writable, narrow) {
+        (true, false) => {
+            "p pause/resume | P priority | n start once | i ignore | r relaunch | f force pass"
+        }
+        (true, true) => "p pause | P prio | n start | i ign | r relaunch | f force",
+        (false, false) => {
+            "DISABLED: observe / unresolved · p pause/resume | P priority | n start | i ignore | r relaunch | f force"
+        }
+        (false, true) => "DISABLED: observe · p/P/n/i/r/f blocked",
+    };
+
+    let line2 = if !state.message.is_empty() && state.message != "Read-only snapshot" {
+        Line::from(vec![
+            Span::styled(
+                terminal_text(state.message),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  │  "),
+            Span::styled(
+                controls,
+                Style::default().fg(if writable { Color::Gray } else { Color::Yellow }),
+            ),
+        ])
+    } else if !state.filter.trim().is_empty() && !state.filter_editing {
+        Line::from(vec![
+            Span::styled(
+                format!("Filter: /{} (Esc clear)  │  ", terminal_text(state.filter)),
+                Style::default().fg(Color::Cyan),
+            ),
+            Span::styled(
+                controls,
+                Style::default().fg(if writable { Color::Gray } else { Color::Yellow }),
+            ),
+        ])
+    } else {
+        Line::styled(
+            controls,
+            Style::default().fg(if writable { Color::Gray } else { Color::Yellow }),
+        )
+    };
+
+    frame.render_widget(Paragraph::new(vec![line1, line2]), area);
 }

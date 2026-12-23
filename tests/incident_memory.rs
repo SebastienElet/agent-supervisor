@@ -179,10 +179,9 @@ fn top_reports_distinct_incidents_time_recurrences_and_version_rates() -> TestRe
         .output()?;
     assert!(output.status.success());
     let frame = String::from_utf8(output.stdout)?;
-    assert!(frame.contains("Incidents 1"));
-    assert!(frame.contains("Blocked 120s"));
-    assert!(frame.contains("Recurrences 0"));
-    assert!(frame.contains("0.3.0: 50.00/100 tasks (2 tasks)"));
+    assert!(frame.contains("INC 1 (2m)"), "{frame}");
+    assert!(!frame.contains("Blocked 120s"), "{frame}");
+    assert!(!frame.contains("Recurrences 0"), "{frame}");
     fs::remove_dir_all(root)?;
     Ok(())
 }

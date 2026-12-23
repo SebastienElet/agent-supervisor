@@ -56,11 +56,14 @@ fn inspection_recomputes_instead_of_trusting_cached_queue_and_counts() -> Result
         "WAKEUPS 0/4",
         "NEXT 01:00",
         "READY",
-        "Review wait 0s",
-        "PRs reviewed then merged 0",
     ] {
         assert!(top.contains(text), "missing {text}: {top}");
     }
+    assert!(
+        !top.contains("Review wait 0s"),
+        "unexpected zero wait: {top}"
+    );
+    assert!(!top.contains("WAIT 0s"), "unexpected zero wait: {top}");
     assert_eq!(fs::read(path)?, before);
     Ok(())
 }
@@ -203,10 +206,11 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
         "BLOCKED",
         "REVIEW",
         "NEEDS_TRIAGE",
-        "Review wait 3660s",
+        "WAIT 1h01m",
     ] {
         assert!(frame.contains(text), "missing {text}: {frame}");
     }
+    assert!(!frame.contains("3660s"), "unexpected raw seconds: {frame}");
     let status: Value = serde_json::from_str(&inspect(&h, &["status", "--json"])?)?;
     for (pointer, expected) in [
         ("/capacity/active/used", json!(2)),
