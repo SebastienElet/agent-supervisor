@@ -2,16 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{PlanPolicy, PlanSnapshot, PlanState, PlannedItem, Reason, capacity::Capacity};
-use crate::state::{RepositoryId, Timestamp};
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PlanInput {
-    pub snapshot: PlanSnapshot,
-    pub policy: PlanPolicy,
-    pub state: PlanState,
-    pub evaluated_at: Timestamp,
-}
+use super::{PlanPolicy, PlanSnapshot, PlannedItem, Reason, capacity::Capacity};
+use agent_supervisor_domain::RepositoryId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Counter {
@@ -27,18 +19,18 @@ pub struct CapacityCounters {
     pub repositories: BTreeMap<RepositoryId, Counter>,
 }
 
-pub(super) fn counters(
+pub fn counters(
     capacity: &Capacity,
     policy: &PlanPolicy,
-    gate: &crate::run::WakeupGate,
+    gate: &crate::wakeup::WakeupGate,
 ) -> CapacityCounters {
     let (wakeups, hourly_cap) = match gate {
-        crate::run::WakeupGate::Allow {
+        crate::wakeup::WakeupGate::Allow {
             wakeups_in_last_hour,
             hourly_cap,
             ..
         } => (*wakeups_in_last_hour, *hourly_cap),
-        crate::run::WakeupGate::Defer(deferral) => {
+        crate::wakeup::WakeupGate::Defer(deferral) => {
             (deferral.wakeups_in_last_hour, deferral.hourly_cap)
         }
     };
@@ -72,9 +64,9 @@ pub(super) fn counters(
     }
 }
 
-pub(super) fn explanation(
-    item: &PlannedItem,
-    snapshot: &PlanSnapshot,
+pub fn explanation<P>(
+    item: &PlannedItem<P>,
+    snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy,
     capacity: &Capacity,
 ) -> String {
@@ -147,7 +139,7 @@ pub(super) fn explanation(
     }
 }
 
-impl PlannedItem {
+impl<P> PlannedItem<P> {
     #[must_use]
     pub const fn excluded(&self) -> bool {
         matches!(

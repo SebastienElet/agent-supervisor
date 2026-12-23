@@ -433,31 +433,31 @@ fn wakeup_history_persists_across_handled_requeue_and_suppresses_obsolete_wakeup
 fn invalid_policy_and_future_wakeup_timestamps_fail_closed() -> Result<(), Box<dyn Error>> {
     assert!(matches!(
         UtcOffset::from_minutes(-841),
-        Err(RunError::InvalidConfig { .. })
+        Err(agent_supervisor_planning::PlanningError::InvalidConfig { .. })
     ));
     assert!(matches!(
         UtcOffset::from_minutes(841),
-        Err(RunError::InvalidConfig { .. })
+        Err(agent_supervisor_planning::PlanningError::InvalidConfig { .. })
     ));
     assert!(matches!(
         WakeupPolicy::default().with_max_wakeups_per_hour(0),
-        Err(RunError::InvalidConfig { .. })
+        Err(agent_supervisor_planning::PlanningError::InvalidConfig { .. })
     ));
     assert!(matches!(
         WakeupPolicy::default().with_hourly_window(Duration::ZERO),
-        Err(RunError::InvalidConfig { .. })
+        Err(agent_supervisor_planning::PlanningError::InvalidConfig { .. })
     ));
     assert!(matches!(
         WakeupPolicy::default().with_weekday_hours(18, 18),
-        Err(RunError::InvalidConfig { .. })
+        Err(agent_supervisor_planning::PlanningError::InvalidConfig { .. })
     ));
     assert!(matches!(
         WakeupPolicy::default().with_weekday_hours(18, 8),
-        Err(RunError::InvalidConfig { .. })
+        Err(agent_supervisor_planning::PlanningError::InvalidConfig { .. })
     ));
     assert!(matches!(
         WakeupPolicy::default().with_weekday_hours(8, 25),
-        Err(RunError::InvalidConfig { .. })
+        Err(agent_supervisor_planning::PlanningError::InvalidConfig { .. })
     ));
 
     let future_history = vec![ts("2026-12-15T14:05:00Z")?];

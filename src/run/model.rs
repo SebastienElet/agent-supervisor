@@ -44,6 +44,19 @@ pub enum RunError {
     },
 }
 
+impl From<agent_supervisor_planning::PlanningError> for RunError {
+    fn from(error: agent_supervisor_planning::PlanningError) -> Self {
+        use agent_supervisor_planning::PlanningError;
+        match error {
+            PlanningError::InvalidConfig { reason } => Self::InvalidConfig { reason },
+            PlanningError::ClockRegression { previous, current } => {
+                Self::ClockRegression { previous, current }
+            }
+            PlanningError::Validation(error) => Self::Validation(error),
+        }
+    }
+}
+
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
