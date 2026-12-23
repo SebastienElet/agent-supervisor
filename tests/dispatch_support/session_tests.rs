@@ -251,9 +251,8 @@ fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestRes
 fn closed_worktree_is_opened_and_prompt_targets_its_pane() -> TestResult {
     let mut h = Harness::new(false)?;
     let commands = Commands {
-        worktrees: serde_json::json!(
-            "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
-        ),
+        worktrees: "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
+            .to_owned(),
         creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
         ..Commands::default()
     };
@@ -305,9 +304,8 @@ fn closed_worktree_is_opened_and_prompt_targets_its_pane() -> TestResult {
 #[test]
 fn opened_worktree_is_preserved_if_start_fails() -> TestResult {
     let commands = Commands {
-        worktrees: serde_json::json!(
-            "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
-        ),
+        worktrees: "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
+            .to_owned(),
         creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
         ..Commands::default()
     };

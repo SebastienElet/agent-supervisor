@@ -1,14 +1,13 @@
-use std::{
-    io::{ErrorKind, Read, Write},
-    path::PathBuf,
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+use std::{path::PathBuf, process::Command, time::Duration};
+
+use agent_supervisor_process::command::{
+    CommandOptions, ProcessError, StreamPolicy, execute_command_raw,
 };
 
 use super::{DigestError, GraphqlRequest};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawGraphqlResponse {
@@ -51,86 +50,45 @@ impl GraphqlTransport for GhCliTransport {
             message: format!("failed to serialize GraphQL request: {err}"),
         })?;
 
-        let mut child = Command::new(&self.binary)
-            .args(["api", "graphql", "--include", "--input", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| DigestError::SpawnFailed {
-                message: format!("failed to execute `{}`: {err}", self.binary.display()),
-            })?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            if let Err(err) = stdin.write_all(&payload)
-                && err.kind() != ErrorKind::BrokenPipe
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(DigestError::CommandFailed {
-                    exit_code: None,
-                    stderr: format!("failed to write request to gh stdin: {err}"),
-                });
-            }
-            drop(stdin);
-        }
-
-        let stdout_handle = child.stdout.take().map(|mut reader| {
-            thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = reader.read_to_end(&mut buf);
-                buf
+        let mut command = Command::new(&self.binary);
+        command.args(["api", "graphql", "--include", "--input", "-"]);
+        let options = CommandOptions::new(self.timeout)
+            .with_stdout(StreamPolicy::Reject {
+                max_bytes: MAX_STDOUT_BYTES,
             })
-        });
-        let stderr_handle = child.stderr.take().map(|mut reader| {
-            thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = reader.read_to_end(&mut buf);
-                buf
-            })
-        });
+            .with_stderr(StreamPolicy::Truncate {
+                max_bytes: MAX_STDERR_BYTES,
+            });
 
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        drop(stdout_handle);
-                        drop(stderr_handle);
-                        return Err(DigestError::Timeout {
-                            timeout_secs: self.timeout.as_secs(),
-                        });
-                    }
-                    thread::sleep(POLL_INTERVAL);
-                }
-                Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    drop(stdout_handle);
-                    drop(stderr_handle);
-                    return Err(DigestError::CommandFailed {
+        let output =
+            execute_command_raw(&mut command, Some(&payload), options).map_err(
+                |err| match err {
+                    ProcessError::SpawnFailed(source) => DigestError::SpawnFailed {
+                        message: format!("failed to execute `{}`: {source}", self.binary.display()),
+                    },
+                    ProcessError::TimedOut { .. } => DigestError::Timeout {
+                        timeout_secs: self.timeout.as_secs(),
+                    },
+                    ProcessError::OutputTooLarge { limit_bytes } => DigestError::CommandFailed {
                         exit_code: None,
-                        stderr: format!("failed while waiting for gh: {err}"),
-                    });
-                }
-            }
-        };
-
-        let stdout_bytes = stdout_handle
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
-        let stderr_bytes = stderr_handle
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
+                        stderr: format!("gh output exceeded {limit_bytes} bytes"),
+                    },
+                    ProcessError::StdinWrite(source) => DigestError::CommandFailed {
+                        exit_code: None,
+                        stderr: format!("failed to write request to gh stdin: {source}"),
+                    },
+                    ProcessError::Io(source) => DigestError::CommandFailed {
+                        exit_code: None,
+                        stderr: format!("failed while waiting for gh: {source}"),
+                    },
+                },
+            )?;
 
         let stdout =
-            String::from_utf8(stdout_bytes).map_err(|_| DigestError::MalformedHttpResponse {
+            String::from_utf8(output.stdout).map_err(|_| DigestError::MalformedHttpResponse {
                 reason: "gh stdout was not valid UTF-8",
             })?;
-        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
 
         // `gh api graphql` exits with code 1 on HTTP 200 responses that include a GraphQL `errors`
         // array, while still writing the full HTTP status, headers, and JSON body to stdout.
@@ -138,9 +96,9 @@ impl GraphqlTransport for GhCliTransport {
             return parse_http_response(&stdout);
         }
 
-        if !status.success() {
+        if output.exit_code != Some(0) {
             return Err(DigestError::CommandFailed {
-                exit_code: status.code(),
+                exit_code: output.exit_code,
                 stderr,
             });
         }

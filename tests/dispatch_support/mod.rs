@@ -159,7 +159,7 @@ pub struct Commands {
     pub reject_start: Cell<bool>,
     pub blocked_start: Cell<bool>,
     pub creation: Value,
-    pub worktrees: Value,
+    pub worktrees: String,
     pub removal: Result<Value, &'static str>,
     pub status: RefCell<String>,
     pub agent: RefCell<String>,
@@ -180,7 +180,7 @@ impl Default for Commands {
             reject_start: Cell::new(false),
             blocked_start: Cell::new(false),
             creation: json!({"result":{"type":"worktree_created","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
-            worktrees: json!("worktree /tmp/checkout\0HEAD abc\0branch refs/heads/main\0\0"),
+            worktrees: "worktree /tmp/checkout\0HEAD abc\0branch refs/heads/main\0\0".to_owned(),
             removal: Ok(
                 json!({"result":{"type":"worktree_removed","workspace_id":"w1","forced":false}}),
             ),
@@ -224,13 +224,6 @@ impl DispatchCommand for Commands {
             .push((program.to_owned(), args.to_vec()));
         let words = args.iter().map(String::as_str).collect::<Vec<_>>();
         match (program, words.as_slice()) {
-            ("git", ["-C", _, "branch", "--show-current"]) => Ok(json!("issue-1-workflow")),
-            ("git", ["-C", _, "config", "--local", "--get", "remote.origin.url"]) => {
-                Ok(json!("git@github.com:acme-corp/service.git"))
-            }
-            ("git", ["-C", _, "worktree", "list", "--porcelain", "-z"]) => {
-                Ok(self.worktrees.clone())
-            }
             ("herdr", ["api", "snapshot"]) => {
                 let session = json!({"terminal_id":"term-1","pane_id":"pane-1","agent":if self.has_agent.get() {json!(*self.agent.borrow())} else {Value::Null},"agent_status":*self.status.borrow(),"state_change_seq":self.seq.get(),"completion_seq":self.completion.get()});
                 Ok(
@@ -294,6 +287,25 @@ impl DispatchCommand for Commands {
             ),
             _ => Err(RunError::WakeupDispatch {
                 message: format!("unexpected fixture command {program} {words:?}"),
+            }),
+        }
+    }
+
+    fn run_text(&self, program: &str, args: &[String]) -> Result<String, RunError> {
+        self.calls
+            .borrow_mut()
+            .push((program.to_owned(), args.to_vec()));
+        let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        match (program, words.as_slice()) {
+            ("git", ["-C", _, "branch", "--show-current"]) => Ok("issue-1-workflow".to_owned()),
+            ("git", ["-C", _, "config", "--local", "--get", "remote.origin.url"]) => {
+                Ok("git@github.com:acme-corp/service.git".to_owned())
+            }
+            ("git", ["-C", _, "worktree", "list", "--porcelain", "-z"]) => {
+                Ok(self.worktrees.clone())
+            }
+            _ => Err(RunError::WakeupDispatch {
+                message: format!("unexpected fixture text command {program} {words:?}"),
             }),
         }
     }

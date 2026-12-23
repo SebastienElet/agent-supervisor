@@ -1,5 +1,5 @@
 use agent_supervisor_domain::RepositoryId;
-use agent_supervisor_process::command::JsonCommandRunner;
+use agent_supervisor_process::command::CommandRunner;
 use serde_json::Value;
 
 use crate::Result;
@@ -65,7 +65,7 @@ pub trait DispatchForgePort {
 }
 
 pub struct GithubDispatchAdapter<'a> {
-    pub commands: &'a dyn JsonCommandRunner,
+    pub commands: &'a dyn CommandRunner,
 }
 
 fn string_or_u64(value: &Value) -> Option<String> {
@@ -197,7 +197,7 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
     }
 
     fn view_failed_job_logs(&self, repository: &RepositoryId, job_id: u64) -> Result<String> {
-        let logs = self.commands.run(
+        self.commands.run_text(
             "gh",
             &[
                 "run".to_owned(),
@@ -208,9 +208,6 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
                 job_id.to_string(),
                 "--log-failed".to_owned(),
             ],
-        )?;
-        logs.as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "invalid CI job log response".to_owned())
+        )
     }
 }

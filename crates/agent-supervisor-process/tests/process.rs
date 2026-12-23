@@ -1,7 +1,10 @@
 use std::{collections::HashMap, error::Error, process::Command, time::Duration};
 
 use agent_supervisor_process::{
-    command::{CommandOutput, RunnerError, execute_command},
+    command::{
+        CommandOptions, CommandOutput, JsonCommandRunner, ProcessError, RunnerError, StreamPolicy,
+        SystemJsonCommandRunner, TextCommandRunner, execute_command, execute_command_raw,
+    },
     herdr::{HerdrError, parse_snapshot_str},
     route::{Agent, CandidateStatus, CodexbarRunner, GuardWindow, Provider, route_with_runner},
     usage::{GrokBotUsageProbe, parse_grok_bot_usage, read_grok_bot_usage},
@@ -124,4 +127,146 @@ fn execute_command_enforces_timeout() {
         Duration::from_millis(100),
     );
     assert!(matches!(result, Err(RunnerError::TimedOut { .. })));
+}
+
+#[test]
+fn runner_error_display_is_program_agnostic() {
+    let cases = [
+        RunnerError::SpawnFailed("not found".to_owned()),
+        RunnerError::TimedOut { timeout_ms: 500 },
+        RunnerError::OutputTooLarge { limit_bytes: 1024 },
+        RunnerError::InvalidUtf8,
+        RunnerError::Io("broken pipe".to_owned()),
+    ];
+    for error in cases {
+        let message = error.to_string();
+        assert!(
+            !message.to_ascii_lowercase().contains("codexbar"),
+            "RunnerError::Display must not hardcode codexbar: `{message}`"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn execute_command_raw_supports_stdin_env_stream_policies_and_bounds() -> TestResult {
+    let mut echo = Command::new("/bin/sh");
+    echo.args(["-c", "printf '%s:' \"$CUSTOM_FLAG\"; cat"])
+        .env("CUSTOM_FLAG", "ok");
+    let raw = execute_command_raw(
+        &mut echo,
+        Some(b"hello-stdin"),
+        CommandOptions::new(Duration::from_secs(2)),
+    )?;
+    assert_eq!(raw.exit_code, Some(0));
+    assert_eq!(raw.stdout, b"ok:hello-stdin");
+    assert!(raw.stderr.is_empty());
+
+    let mut exact = Command::new("/bin/sh");
+    exact.args(["-c", "printf '12345'"]);
+    let raw = execute_command_raw(
+        &mut exact,
+        None,
+        CommandOptions::new(Duration::from_secs(2))
+            .with_stdout(StreamPolicy::Reject { max_bytes: 5 }),
+    )?;
+    assert_eq!(raw.stdout, b"12345");
+
+    let mut too_big = Command::new("/bin/sh");
+    too_big.args(["-c", "printf '123456'"]);
+    let overflow = execute_command_raw(
+        &mut too_big,
+        None,
+        CommandOptions::new(Duration::from_secs(2))
+            .with_stdout(StreamPolicy::Reject { max_bytes: 5 }),
+    );
+    assert!(matches!(
+        overflow,
+        Err(ProcessError::OutputTooLarge { limit_bytes: 5 })
+    ));
+
+    let mut truncated = Command::new("/bin/sh");
+    truncated.args(["-c", "printf 'abcdefghij'; printf '1234567890' >&2"]);
+    let raw = execute_command_raw(
+        &mut truncated,
+        None,
+        CommandOptions::new(Duration::from_secs(2))
+            .with_stdout(StreamPolicy::Truncate { max_bytes: 4 })
+            .with_stderr(StreamPolicy::Truncate { max_bytes: 3 }),
+    )?;
+    assert_eq!(raw.stdout, b"abcd");
+    assert_eq!(raw.stderr, b"123");
+
+    let mut discarded = Command::new("/bin/sh");
+    discarded.args(["-c", "printf 'out'; printf 'err' >&2"]);
+    let raw = execute_command_raw(
+        &mut discarded,
+        None,
+        CommandOptions::new(Duration::from_secs(2)).with_stderr(StreamPolicy::Discard),
+    )?;
+    assert_eq!(raw.stdout, b"out");
+    assert!(raw.stderr.is_empty());
+
+    let mut non_utf8 = Command::new("/bin/sh");
+    non_utf8.args(["-c", "printf '\\377'"]);
+    let raw = execute_command_raw(
+        &mut non_utf8,
+        None,
+        CommandOptions::new(Duration::from_secs(2)),
+    )?;
+    assert_eq!(raw.stdout, vec![0xff]);
+    let mut non_utf8_utf8 = Command::new("/bin/sh");
+    non_utf8_utf8.args(["-c", "printf '\\377'"]);
+    assert!(matches!(
+        execute_command(&mut non_utf8_utf8, Duration::from_secs(2)),
+        Err(RunnerError::InvalidUtf8)
+    ));
+
+    let mut missing = Command::new("/definitely/missing/binary-172");
+    assert!(matches!(
+        execute_command_raw(
+            &mut missing,
+            None,
+            CommandOptions::new(Duration::from_secs(2)),
+        ),
+        Err(ProcessError::SpawnFailed(_))
+    ));
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn json_and_text_command_runners_separate_parsing_without_program_branching() -> TestResult {
+    let runner = SystemJsonCommandRunner {
+        timeout: Duration::from_secs(2),
+    };
+    let text = runner.run_text(
+        "/bin/sh",
+        &["-c".to_owned(), "printf '  plain-line\\n'".to_owned()],
+    )?;
+    assert_eq!(text, "plain-line");
+
+    let json = runner.run(
+        "/bin/sh",
+        &["-c".to_owned(), "printf '{\"ok\":true}'".to_owned()],
+    )?;
+    assert_eq!(
+        json.get("ok").and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+
+    assert!(
+        runner
+            .run(
+                "/bin/sh",
+                &["-c".to_owned(), "printf 'plain-line'".to_owned()]
+            )
+            .is_err()
+    );
+    assert!(
+        runner.run("git", &["--version".to_owned()],).is_err(),
+        "JsonCommandRunner must not special-case git to bypass JSON parsing"
+    );
+    Ok(())
 }
