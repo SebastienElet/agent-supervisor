@@ -24,3 +24,8 @@ pub use primitives::{
     UtcInstant,
 };
 pub use scheduling::{Dependency, DependencyResolution, Priority, SchedulingMetadata};
+
+mod degraded;
+pub use degraded::{
+    DegradedScopes, GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, find_ticket,
+};

@@ -8,6 +8,7 @@ version = "0.4.1"
 dependencies = [
  "agent-supervisor-domain",
  "agent-supervisor-planning",
+ "agent-supervisor-store",
  "clap",
  "crossterm",
  "graphql-parser",
@@ -31,6 +32,16 @@ version = "0.4.1"
 dependencies = [
  "agent-supervisor-domain",
  "serde",
+]
+
+[[package]]
+name = "agent-supervisor-store"
+version = "0.4.1"
+dependencies = [
+ "agent-supervisor-domain",
+ "agent-supervisor-planning",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

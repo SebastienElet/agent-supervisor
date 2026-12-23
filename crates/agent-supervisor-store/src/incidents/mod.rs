@@ -1,0 +1,228 @@
+mod memory;
+mod metrics;
+mod model;
+use crate::{
+    claims::elapsed_seconds,
+    state::{RepositoryId, Timestamp},
+};
+pub use memory::{FixAssessment, FixLead, FixScope, ValidatedFix, version};
+pub use metrics::{IncidentMetrics, VersionMetrics};
+pub use model::*;
+
+#[must_use]
+pub fn fingerprint(component: &str, step: &str, error: &str) -> String {
+    digest(&format!(
+        "{}\0{}\0{}",
+        normalize(component),
+        normalize(step),
+        normalize(error)
+    ))
+}
+
+fn normalize(value: &str) -> String {
+    value
+        .split_whitespace()
+        .map(|word| {
+            if word.contains(['/', '\\', ':', '=']) || word.chars().any(|c| c.is_ascii_digit()) {
+                "<variable>".to_owned()
+            } else {
+                word.trim_matches(|c: char| !c.is_ascii_alphabetic())
+                    .to_ascii_lowercase()
+            }
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn digest(value: &str) -> String {
+    use std::fmt::Write as _;
+    crate::sha256(value.as_bytes())
+        .iter()
+        .fold(String::new(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
+impl IncidentState {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            incidents: std::collections::BTreeMap::new(),
+            active: std::collections::BTreeMap::new(),
+            intents: std::collections::BTreeMap::new(),
+            fix_work: std::collections::BTreeMap::new(),
+            fixes: std::collections::BTreeMap::new(),
+            tasks_by_version: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// # Errors
+    /// Refuses a regressing clock before changing runtime state.
+    pub fn observe(&mut self, observations: &[Observation], now: &Timestamp) -> Result<(), String> {
+        if self
+            .incidents
+            .values()
+            .any(|incident| &incident.last_seen > now)
+        {
+            return Err("Incident clock regressed".into());
+        }
+        for observation in observations {
+            self.record_task(&observation.task, &observation.harness_version);
+            let version_changed = self
+                .active
+                .get(&observation.task)
+                .and_then(|id| self.incidents.get(id))
+                .is_some_and(|incident| incident.harness_version != observation.harness_version);
+            if !observation.blocked || observation.wait.is_some() || version_changed {
+                self.resolve(&observation.task, now);
+                if !observation.blocked || observation.wait.is_some() {
+                    continue;
+                }
+            }
+            if let Some(id) = self.active.get(&observation.task)
+                && let Some(incident) = self.incidents.get_mut(id)
+            {
+                incident.last_seen = now.clone();
+                incident.blocked_seconds = elapsed_seconds(&incident.first_seen, now).unwrap_or(0);
+                incident.attempts = incident.attempts.max(observation.attempts);
+                if incident.evidence == Evidence::Unknown
+                    && observation.evidence != Evidence::Unknown
+                    && !self
+                        .intents
+                        .values()
+                        .any(|intent| intent.incident_id == incident.id)
+                {
+                    incident.evidence = observation.evidence;
+                    incident.filtered_errors = vec![observation.evidence.fact().into()];
+                    incident.fingerprint = fingerprint(
+                        observation.evidence.component(),
+                        &incident.step,
+                        observation.evidence.fact(),
+                    );
+                    let id = id.clone();
+                    self.refresh_history(&id);
+                    let incident = self.incidents.get_mut(&id).ok_or("Missing incident")?;
+                    incident.publication = if incident.parent.is_some() {
+                        Publication::Arbitration
+                    } else {
+                        Publication::Local
+                    };
+                }
+                continue;
+            }
+            let id = digest(&format!(
+                "{}\0{}\0{}\0{now}",
+                observation.task, observation.epoch, observation.harness_version
+            ));
+            self.active.insert(observation.task.clone(), id.clone());
+            let parent = self.fix_work.get(&observation.task).cloned();
+            let evidence = if parent.is_some() && observation.evidence == Evidence::Unknown {
+                Evidence::FixBlocked
+            } else {
+                observation.evidence
+            };
+            let mut qualified = observation.clone();
+            qualified.evidence = evidence;
+            let history = self.consult(&qualified, now);
+            self.incidents
+                .entry(id.clone())
+                .or_insert_with(|| Incident {
+                    id,
+                    task: observation.task.clone(),
+                    source: observation.source.clone(),
+                    step: observation.step.clone(),
+                    harness_version: observation.harness_version.clone(),
+                    attempts: observation.attempts,
+                    evidence,
+                    filtered_errors: vec![evidence.fact().into()],
+                    fingerprint: fingerprint(
+                        evidence.component(),
+                        &observation.step,
+                        evidence.fact(),
+                    ),
+                    first_seen: now.clone(),
+                    last_seen: now.clone(),
+                    blocked_seconds: 0,
+                    resolved: false,
+                    parent: parent.clone(),
+                    publication: if parent.is_some() || evidence == Evidence::Unknown {
+                        Publication::Arbitration
+                    } else {
+                        Publication::Local
+                    },
+                    receipt: None,
+                    target: None,
+                    history,
+                });
+        }
+        Ok(())
+    }
+
+    pub fn resolve(&mut self, task: &str, now: &Timestamp) {
+        if let Some(id) = self.active.remove(task)
+            && let Some(incident) = self.incidents.get_mut(&id)
+        {
+            incident.last_seen = now.clone();
+            incident.blocked_seconds = elapsed_seconds(&incident.first_seen, now).unwrap_or(0);
+            incident.resolved = true;
+        }
+    }
+
+    /// # Errors
+    /// Refuses missing or unpublished originals, invalid work keys and conflicting bindings.
+    pub fn bind_fix(&mut self, id: &str, work: &str) -> Result<(), String> {
+        let incident = self.incidents.get(id).ok_or("Unknown incident")?;
+        if incident.receipt.is_none() || incident.parent.is_some() {
+            return Err("Fix work must reference a published original incident".into());
+        }
+        let (repository, number) = work
+            .rsplit_once('#')
+            .ok_or("Fix work requires OWNER/REPO#NUMBER")?;
+        let repository = RepositoryId::parse(repository).map_err(|_| "Invalid fix repository")?;
+        validate_repository(&repository)?;
+        if number.starts_with('0') || !number.parse::<u64>().is_ok_and(|number| number > 0) {
+            return Err("Invalid fix work number".into());
+        }
+        if self
+            .fix_work
+            .get(work)
+            .is_some_and(|existing| existing != id)
+        {
+            return Err("Fix work is already bound to another incident".into());
+        }
+        self.fix_work.insert(work.to_owned(), id.to_owned());
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses unknown incidents and changes to already journaled or published evidence.
+    pub fn qualify(&mut self, id: &str, evidence: Evidence) -> Result<(), String> {
+        if self.intents.values().any(|intent| intent.incident_id == id) {
+            return Err("Journaled evidence cannot be changed".into());
+        }
+        let incident = self.incidents.get_mut(id).ok_or("Unknown incident")?;
+        if incident.receipt.is_some() {
+            return Err("Published evidence cannot be changed".into());
+        }
+        incident.evidence = evidence;
+        incident.filtered_errors = vec![evidence.fact().into()];
+        incident.fingerprint = fingerprint(evidence.component(), &incident.step, evidence.fact());
+        incident.publication = if evidence == Evidence::Unknown || incident.parent.is_some() {
+            Publication::Arbitration
+        } else {
+            Publication::Local
+        };
+        self.refresh_history(id);
+        Ok(())
+    }
+}
+
+fn validate_repository(repository: &RepositoryId) -> Result<(), String> {
+    if repository.as_str().split('/').count() == 2 {
+        Ok(())
+    } else {
+        Err("Invalid fix repository".into())
+    }
+}

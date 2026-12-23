@@ -27,8 +27,7 @@ pub const RATE_LIMIT_LOW_CODE: &str = "rate_limit_low";
 pub const POLL_INTERVAL_CODE: &str = "poll_interval";
 pub const GRAPHQL_PARTIAL_CODE: &str = "graphql_partial";
 pub const GRAPHQL_TRUNCATED_CODE: &str = "graphql_truncated";
-pub const GRAPHQL_ISSUES_PARTIAL_CODE: &str = "graphql_issues_partial";
-pub const GRAPHQL_ISSUES_TRUNCATED_CODE: &str = "graphql_issues_truncated";
+pub use agent_supervisor_domain::{GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DigestConfig {

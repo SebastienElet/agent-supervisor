@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    digest::DegradedScopes,
+    state::DegradedScopes,
     state::{
         AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, EventId, PartialError,
         SCHEMA_VERSION, TicketKey, Timestamp, ValidationError,
@@ -113,10 +113,9 @@ impl AdapterMemory {
         }
     }
 
-    pub(crate) fn polling_result(
-        &self,
-        adapter: AdapterId,
-    ) -> Result<AdapterResult, ValidationError> {
+    /// # Errors
+    /// Returns a validation error if the persisted polling metadata is invalid for the adapter.
+    pub fn polling_result(&self, adapter: AdapterId) -> Result<AdapterResult, ValidationError> {
         AdapterResult::new(AdapterResultInput {
             schema_version: SCHEMA_VERSION,
             adapter,

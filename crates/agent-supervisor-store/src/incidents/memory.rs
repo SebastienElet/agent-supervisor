@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{Classification, Evidence, Incident, IncidentState, Observation};
 use crate::state::{RepositoryId, Timestamp};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FixScope {
     Harness,
@@ -42,6 +42,7 @@ pub struct FixLead {
     pub assessment: FixAssessment,
 }
 
+#[must_use]
 pub fn version(value: &str) -> Option<[u64; 3]> {
     let mut parts = value.split('.');
     let mut parsed = [0; 3];
@@ -74,8 +75,7 @@ impl IncidentState {
         {
             return Err("Fix must match a published original harness incident".into());
         }
-        crate::digest::GithubRepo::from_repository_id(&fix.repository)
-            .map_err(|_| "Invalid fix repository")?;
+        super::validate_repository(&fix.repository)?;
         if fix.pull_request == 0
             || fix.merge_commit.len() != 40
             || !fix

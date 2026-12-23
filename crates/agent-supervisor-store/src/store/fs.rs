@@ -355,10 +355,9 @@ impl RunLock {
         self.stage_state(state)?.commit()
     }
 
-    pub(crate) fn save_observations(
-        &self,
-        value: &impl serde::Serialize,
-    ) -> Result<(), StoreError> {
+    /// # Errors
+    /// Returns a store error on serialization, staging, rename or directory sync failure.
+    pub fn save_observations(&self, value: &impl serde::Serialize) -> Result<(), StoreError> {
         let target = self.paths.state_dir().join("observations.json");
         let payload =
             serde_json::to_vec_pretty(value).map_err(|source| StoreError::InvalidJson {

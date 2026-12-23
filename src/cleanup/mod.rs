@@ -2,40 +2,17 @@ mod git;
 
 use std::{path::PathBuf, process::Command, time::Duration};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::{
-    state::{AdapterId, CommitSha, Forge, PullRequestNumber, RepositoryId, Timestamp},
+    state::{AdapterId, CommitSha, Forge, Timestamp},
     store::{MachineState, RunLock, RunMode},
 };
 
 use git::{Commands, github_repository};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CleanupEvent {
-    pub at: Timestamp,
-    pub outcome: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CleanupRecord {
-    pub repository: RepositoryId,
-    pub number: PullRequestNumber,
-    target: Option<Target>,
-    complete: bool,
-    pub events: Vec<CleanupEvent>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Target {
-    root: PathBuf,
-    remote: String,
-    checkout: PathBuf,
-    workspace: String,
-    branch: String,
-    head: CommitSha,
-    merge: CommitSha,
-}
+pub use agent_supervisor_store::cleanup::CleanupRecord;
+use agent_supervisor_store::cleanup::Target;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,23 +139,6 @@ pub fn run(
         persist(&record)?;
     }
     Ok(())
-}
-
-impl CleanupRecord {
-    pub(crate) fn confirmed_merge(&self) -> Option<crate::state::PullRequestKey> {
-        self.target.as_ref().map(|_| {
-            crate::state::PullRequestKey::new(Forge::Github, self.repository.clone(), self.number)
-        })
-    }
-
-    fn event(&mut self, now: &Timestamp, outcome: &str) {
-        if !self.events.iter().any(|event| event.outcome == outcome) {
-            self.events.push(CleanupEvent {
-                at: now.clone(),
-                outcome: outcome.to_owned(),
-            });
-        }
-    }
 }
 
 fn workspaces(commands: &Commands) -> Result<Vec<Workspace>, String> {

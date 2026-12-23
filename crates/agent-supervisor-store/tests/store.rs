@@ -1,3 +1,7 @@
+use agent_supervisor_domain::{
+    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, EventId,
+    NonEmptyText, Timestamp,
+};
 use std::{
     env,
     error::Error,
@@ -12,16 +16,10 @@ use std::{
     time::Duration,
 };
 
-use agent_supervisor::{
-    state::{
-        AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, EventId,
-        NonEmptyText, Timestamp,
-    },
-    store::{
-        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, HandledRecord, MachineState,
-        RunLockAcquisition, RunMode, STATE_SCHEMA_VERSION, StateStore, StoreError,
-        default_state_root, resolve_state_root,
-    },
+use agent_supervisor_store::store::{
+    DecisionId, DecisionKind, DecisionRecord, DecisionStatus, HandledRecord, MachineState,
+    RunLockAcquisition, RunMode, STATE_SCHEMA_VERSION, StateStore, StoreError, default_state_root,
+    resolve_state_root,
 };
 use serde_json::{Value, json};
 
@@ -228,7 +226,7 @@ mod paths;
 #[test]
 fn handled_record_readers_accept_extra_fields_and_validate_identity() -> Result<(), Box<dyn Error>>
 {
-    use agent_supervisor::claims::{
+    use agent_supervisor_store::claims::{
         ClaimAcquisition, ClaimError, ClaimNumber, ClaimStore, ExecutionId, ManualClock,
     };
 

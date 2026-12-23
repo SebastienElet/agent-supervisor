@@ -1,3 +1,7 @@
+use agent_supervisor_domain::{
+    ActorId, CommitSha, EventId, Forge, NonEmptyText, PullRequest, PullRequestInput,
+    PullRequestNumber, PullRequestState, RepositoryId, Timestamp,
+};
 use std::{
     env,
     error::Error,
@@ -13,15 +17,11 @@ use std::{
     time::Duration,
 };
 
-use agent_supervisor::{
+use agent_supervisor_store::{
     claims::{
         ActionMarker, ActionTrace, ClaimAcquisition, ClaimError, ClaimLease, ClaimNumber,
         ClaimStore, ClaimToken, Clock, DEFAULT_LEASE_DURATION, ExecutionId, GuardedActionError,
         ManualClock, MergeMethod, ReconcileOutcome, TraceProbe, add_duration, reconcile_decision,
-    },
-    state::{
-        ActorId, CommitSha, EventId, Forge, NonEmptyText, PullRequest, PullRequestInput,
-        PullRequestNumber, PullRequestState, RepositoryId, Timestamp,
     },
     store::{
         DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLockAcquisition,
