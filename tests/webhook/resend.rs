@@ -81,7 +81,7 @@ fn sent_without_claim_or_handled_after_30_min_is_reevaluated_and_resent_only_if_
         .decisions
         .first()
         .ok_or("expected decision meta")?;
-    assert_eq!(second_meta.id, decision_id);
+    assert_eq!(second_meta.id, decision_id.as_str());
     assert_eq!(second_meta.kind.as_str(), KIND_CI_FAILURE);
     assert_eq!(second_meta.attempt, 2);
 
@@ -385,7 +385,7 @@ fn corrupt_claim_or_handled_record_fails_closed_during_sent_reconciliation()
             &t_later,
             DEFAULT_SENT_ACK_TIMEOUT,
         ),
-        Err(WebhookError::Claim(_))
+        Err(WebhookRecoveryError::Claim(_))
     ));
     assert_eq!(
         state_corrupt_claim
@@ -404,7 +404,7 @@ fn corrupt_claim_or_handled_record_fails_closed_during_sent_reconciliation()
             &t_later,
             DEFAULT_SENT_ACK_TIMEOUT,
         ),
-        Err(WebhookError::Store(_))
+        Err(WebhookRecoveryError::Store(_))
     ));
     assert_eq!(
         state_corrupt_handled

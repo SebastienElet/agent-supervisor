@@ -1,5 +1,7 @@
+mod atomic_fs;
 pub mod claims;
 pub mod cleanup;
+pub mod control;
 mod decision_id;
 pub mod incidents;
 pub mod planning;
@@ -7,4 +9,4 @@ pub mod profile;
 pub mod session_events;
 pub mod store;
 use agent_supervisor_domain as state;
-pub use decision_id::{derive_decision_id, sha256};
+pub use decision_id::derive_decision_id;

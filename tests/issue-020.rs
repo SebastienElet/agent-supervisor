@@ -257,7 +257,7 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
         let retry = deliveries.last().ok_or("expected retry payload")?;
         assert_eq!(retry.decisions.len(), 1);
         let metadata = retry.decisions.first().ok_or("expected retry decision")?;
-        assert_eq!(&metadata.id, id);
+        assert_eq!(metadata.id.as_str(), id.as_str());
         assert_eq!(metadata.attempt, 2);
         assert_eq!(scenario.active_decision(id)?.status(), DecisionStatus::Sent);
         assert!(claims.read_lease(id)?.is_none());

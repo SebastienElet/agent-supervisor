@@ -1,7 +1,6 @@
 use std::fmt::Write as _;
 
-use agent_supervisor_domain::Timestamp;
-use agent_supervisor_store::{sha256, store::DecisionId};
+use agent_supervisor_domain::{Timestamp, sha256};
 
 use super::WebhookSecret;
 
@@ -39,8 +38,8 @@ pub fn verify_signature(secret: &WebhookSecret, body: &[u8], signature_header: &
 /// Derives a deterministic metadata-only delivery identifier from the evaluation timestamp and
 /// sorted decision identifiers.
 #[must_use]
-pub fn derive_delivery_id(evaluated_at: &Timestamp, decision_ids: &[&DecisionId]) -> String {
-    let mut sorted: Vec<&str> = decision_ids.iter().map(|id| id.as_str()).collect();
+pub fn derive_delivery_id(evaluated_at: &Timestamp, decision_ids: &[&str]) -> String {
+    let mut sorted: Vec<&str> = decision_ids.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
 

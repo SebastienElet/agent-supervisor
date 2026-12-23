@@ -26,6 +26,17 @@ pub(crate) fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<
     agent_supervisor_planning::eligibility(candidate, &policy.planning())
 }
 
+fn project_plan_state(state: &PlanState) -> agent_supervisor_planning::PlanState<'_> {
+    agent_supervisor_planning::PlanState {
+        cooldowns: &state.cooldowns,
+        retry_after: &state.retry_after,
+        paused_repositories: &state.paused_repositories,
+        handled_events: &state.handled_events,
+        ignored_work: &state.ignored_work,
+        wakeups: &state.wakeups,
+    }
+}
+
 /// Computes an ordered plan and records its application-level inputs.
 ///
 /// # Errors
@@ -36,8 +47,12 @@ pub fn plan(
     state: &PlanState,
     now: &Timestamp,
 ) -> Result<Plan, RunError> {
-    let computed =
-        agent_supervisor_planning::plan(snapshot, &policy.planning(), &state.planning(), now)?;
+    let computed = agent_supervisor_planning::plan(
+        snapshot,
+        &policy.planning(),
+        &project_plan_state(state),
+        now,
+    )?;
     let mut recorded_snapshot = snapshot.clone();
     recorded_snapshot.candidates.sort_by(|a, b| a.id.cmp(&b.id));
     recorded_snapshot.workload.sort_by(|a, b| {

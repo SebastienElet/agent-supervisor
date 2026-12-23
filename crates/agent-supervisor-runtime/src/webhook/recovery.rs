@@ -1,11 +1,10 @@
-use std::{num::NonZeroU32, time::Duration};
+use std::{error::Error, fmt, num::NonZeroU32, time::Duration};
 
 use agent_supervisor_domain::{NonEmptyText, Timestamp};
 use agent_supervisor_store::{
-    claims::ClaimStore,
-    store::{DecisionId, DecisionStatus, MachineState, StatePaths, StateStore},
+    claims::{ClaimError, ClaimStore},
+    store::{DecisionId, DecisionStatus, MachineState, StatePaths, StateStore, StoreError},
 };
-use agent_supervisor_webhook::WebhookError;
 
 use super::DecisionRetryPolicy;
 
@@ -14,6 +13,61 @@ pub const DEFAULT_SENT_ACK_TIMEOUT: Duration = Duration::from_secs(DEFAULT_SENT_
 
 const REQUEUE_REASON_UNACKNOWLEDGED: &str =
     "sent decision unacknowledged without claim or handled record after timeout";
+
+#[derive(Debug)]
+pub enum WebhookRecoveryError {
+    InvalidConfig {
+        field: &'static str,
+        reason: &'static str,
+    },
+    ClockRegression {
+        previous: Timestamp,
+        current: Timestamp,
+    },
+    Store(StoreError),
+    Claim(ClaimError),
+}
+
+impl fmt::Display for WebhookRecoveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfig { field, reason } => {
+                write!(
+                    f,
+                    "invalid webhook recovery configuration for `{field}`: {reason}"
+                )
+            }
+            Self::ClockRegression { previous, current } => write!(
+                f,
+                "webhook reconciliation timestamp `{current}` precedes decision timestamp `{previous}`"
+            ),
+            Self::Store(err) => write!(f, "webhook state store error: {err}"),
+            Self::Claim(err) => write!(f, "webhook claim store error: {err}"),
+        }
+    }
+}
+
+impl Error for WebhookRecoveryError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Store(err) => Some(err),
+            Self::Claim(err) => Some(err),
+            Self::InvalidConfig { .. } | Self::ClockRegression { .. } => None,
+        }
+    }
+}
+
+impl From<StoreError> for WebhookRecoveryError {
+    fn from(value: StoreError) -> Self {
+        Self::Store(value)
+    }
+}
+
+impl From<ClaimError> for WebhookRecoveryError {
+    fn from(value: ClaimError) -> Self {
+        Self::Claim(value)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SentReconcileSummary {
@@ -33,11 +87,11 @@ pub fn reconcile_unacknowledged_sent(
     paths: &StatePaths,
     now: &Timestamp,
     timeout: Duration,
-) -> Result<SentReconcileSummary, WebhookError> {
+) -> Result<SentReconcileSummary, WebhookRecoveryError> {
     let ack_timeout_secs = u32::try_from(timeout.as_secs())
         .ok()
         .and_then(NonZeroU32::new)
-        .ok_or(WebhookError::InvalidConfig {
+        .ok_or(WebhookRecoveryError::InvalidConfig {
             field: "sent_ack_timeout",
             reason: "timeout must be positive and fit in u32 seconds",
         })?;
@@ -64,7 +118,7 @@ pub fn reconcile_decisions(
     paths: &StatePaths,
     now: &Timestamp,
     policy: DecisionRetryPolicy,
-) -> Result<SentReconcileSummary, WebhookError> {
+) -> Result<SentReconcileSummary, WebhookRecoveryError> {
     let store = StateStore::new(paths.root(), paths.mode());
     let claims = ClaimStore::new(paths.clone());
     let ids: Vec<_> = state
@@ -79,7 +133,7 @@ pub fn reconcile_decisions(
             continue;
         };
         if now < decision.updated_at() {
-            return Err(WebhookError::ClockRegression {
+            return Err(WebhookRecoveryError::ClockRegression {
                 previous: decision.updated_at().clone(),
                 current: now.clone(),
             });
@@ -132,8 +186,8 @@ pub fn reconcile_decisions(
     Ok(summary)
 }
 
-fn text(value: &str) -> Result<NonEmptyText, WebhookError> {
-    NonEmptyText::parse(value).map_err(|_| WebhookError::InvalidConfig {
+fn text(value: &str) -> Result<NonEmptyText, WebhookRecoveryError> {
+    NonEmptyText::parse(value).map_err(|_| WebhookRecoveryError::InvalidConfig {
         field: "retry_reason",
         reason: "retry reason failed text validation",
     })

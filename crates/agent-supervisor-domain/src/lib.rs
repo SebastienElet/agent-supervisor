@@ -7,6 +7,7 @@ mod primitives;
 pub mod profile;
 mod scheduling;
 mod session_event;
+mod sha256;
 
 pub use adapter::{
     AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialError,
@@ -31,6 +32,7 @@ pub use session_event::{
     MAX_SESSION_EVENT_BYTES, NativeEventId, SESSION_EVENT_SCHEMA_VERSION, SafeErrorClass,
     SessionEventKind, SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId,
 };
+pub use sha256::sha256;
 
 mod degraded;
 pub use degraded::{

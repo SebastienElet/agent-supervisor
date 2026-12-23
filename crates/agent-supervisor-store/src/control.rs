@@ -1,36 +1,28 @@
 use std::{
     collections::BTreeSet,
     fmt::Write as _,
-    fs,
-    io::{self, Write as _},
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
 };
 
-use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp};
-use agent_supervisor_store::{
+use crate::{
+    atomic_fs::{self, ExclusivePublish},
     claims::ClaimStore,
-    sha256,
+    state::{EventId, NonEmptyText, Timestamp, sha256},
     store::{DecisionId, DecisionRecord, MachineState, StatePaths, StateStore, StoreError},
 };
 
-fn io_error(source: io::Error) -> StoreError {
-    StoreError::Io {
-        operation: "access supervisor controls",
-        path: "mode-scoped state directory".to_owned(),
-        source,
-    }
-}
+const PAUSED_TEMP_PREFIX: &str = ".paused.tmp.";
+const REQUEST_TEMP_PREFIX: &str = ".request-";
 
 /// Reads the mode-scoped pause marker without acquiring a lock.
 ///
 /// # Errors
 /// Returns a store error when the marker cannot be inspected.
 pub fn is_paused(paths: &StatePaths) -> Result<bool, StoreError> {
-    paths
-        .state_dir()
-        .join("paused")
-        .try_exists()
-        .map_err(io_error)
+    let path = paths.paused_file();
+    path.try_exists()
+        .map_err(|source| atomic_fs::io_err("check pause marker", &path, source).into())
 }
 
 /// Updates the mode-scoped pause marker.
@@ -38,15 +30,18 @@ pub fn is_paused(paths: &StatePaths) -> Result<bool, StoreError> {
 /// # Errors
 /// Returns a store error on filesystem failure.
 pub fn set_paused(paths: &StatePaths, paused: bool) -> Result<(), StoreError> {
-    let path = paths.state_dir().join("paused");
+    let path = paths.paused_file();
     if paused {
-        fs::create_dir_all(paths.state_dir()).map_err(io_error)?;
-        fs::write(path, []).map_err(io_error)
+        atomic_fs::write_atomic(paths.state_dir(), PAUSED_TEMP_PREFIX, &path, &[])?;
+        Ok(())
     } else {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                atomic_fs::sync_dir(paths.state_dir())?;
+                Ok(())
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(io_error(error)),
+            Err(source) => Err(atomic_fs::io_err("remove pause marker", &path, source).into()),
         }
     }
 }
@@ -80,8 +75,6 @@ pub fn ignore(store: &StateStore, id: &DecisionId) -> Result<(), StoreError> {
     let decision = state
         .find_decision(id)
         .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })?;
-    let dir = store.paths().state_dir().join("ignored");
-    fs::create_dir_all(&dir).map_err(io_error)?;
     let payload = serde_json::to_vec(
         &decision
             .event_ids()
@@ -93,7 +86,7 @@ pub fn ignore(store: &StateStore, id: &DecisionId) -> Result<(), StoreError> {
         path: "ignored item".to_owned(),
         source,
     })?;
-    publish_request(&dir, id, &payload)
+    publish_request(&store.paths().ignored_dir(), id, &payload)
 }
 
 /// Requests a fresh evaluation and delivery without bypassing existing leases.
@@ -107,53 +100,37 @@ pub fn relaunch(store: &StateStore, id: &DecisionId, now: &Timestamp) -> Result<
     if state.find_decision(id).is_none() {
         return Err(StoreError::DecisionNotFound { id: id.to_string() });
     }
-    let dir = store.paths().state_dir().join("relaunch");
-    fs::create_dir_all(&dir).map_err(io_error)?;
-    publish_request(&dir, id, now.as_str().as_bytes())?;
-    match fs::remove_file(store.paths().state_dir().join("ignored").join(id.as_str())) {
-        Ok(()) => Ok(()),
+    publish_request(&store.paths().relaunch_dir(), id, now.as_str().as_bytes())?;
+    let ignored_path = store.paths().ignored_path(id);
+    match fs::remove_file(&ignored_path) {
+        Ok(()) => {
+            atomic_fs::sync_dir(&store.paths().ignored_dir())?;
+            Ok(())
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error(error)),
+        Err(source) => {
+            Err(atomic_fs::io_err("remove ignored control marker", &ignored_path, source).into())
+        }
     }
 }
 
-fn publish_request(
-    dir: &std::path::Path,
-    id: &DecisionId,
-    payload: &[u8],
-) -> Result<(), StoreError> {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temporary = dir.join(format!(".request-{}-{sequence}", std::process::id()));
+fn publish_request(dir: &Path, id: &DecisionId, payload: &[u8]) -> Result<(), StoreError> {
     let target = dir.join(id.as_str());
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(io_error)?;
-    let result = (|| {
-        file.write_all(payload).map_err(io_error)?;
-        file.sync_all().map_err(io_error)?;
-        match fs::hard_link(&temporary, &target) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if fs::read(&target).map_err(io_error)? == payload {
-                    Ok(())
-                } else {
-                    Err(StoreError::InvalidCombination {
-                        reason: "a different control request is already pending",
-                    })
-                }
+    match atomic_fs::publish_exclusive(dir, REQUEST_TEMP_PREFIX, &target, payload)? {
+        ExclusivePublish::Published => Ok(()),
+        ExclusivePublish::AlreadyExists => {
+            let existing = fs::read(&target).map_err(|source| {
+                atomic_fs::io_err("read pending control request", &target, source)
+            })?;
+            if existing == payload {
+                Ok(())
+            } else {
+                Err(StoreError::InvalidCombination {
+                    reason: "a different control request is already pending",
+                })
             }
-            Err(error) => Err(io_error(error)),
         }
-    })();
-    drop(file);
-    let cleanup = fs::remove_file(temporary).map_err(io_error);
-    result.and(cleanup)?;
-    fs::File::open(dir)
-        .and_then(|directory| directory.sync_all())
-        .map_err(io_error)
+    }
 }
 
 /// Reads all suppressed work keys persisted under the mode-scoped `ignored/` directory.
@@ -162,8 +139,9 @@ fn publish_request(
 /// Returns a store error on filesystem or JSON failure.
 pub fn ignored(paths: &StatePaths) -> Result<BTreeSet<String>, StoreError> {
     let mut ignored = BTreeSet::new();
-    for path in files(paths, "ignored")? {
-        let payload = fs::read(&path).map_err(io_error)?;
+    for path in request_files(&paths.ignored_dir())? {
+        let payload = fs::read(&path)
+            .map_err(|source| atomic_fs::io_err("read ignored control marker", &path, source))?;
         let keys: Vec<String> =
             serde_json::from_slice(&payload).map_err(|source| StoreError::InvalidJson {
                 path: path.display().to_string(),
@@ -174,25 +152,44 @@ pub fn ignored(paths: &StatePaths) -> Result<BTreeSet<String>, StoreError> {
     Ok(ignored)
 }
 
-fn files(paths: &StatePaths, name: &str) -> Result<Vec<PathBuf>, StoreError> {
-    match fs::read_dir(paths.state_dir().join(name)) {
+fn request_files(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    match fs::read_dir(dir) {
         Ok(entries) => entries
             .filter_map(|entry| match entry {
-                Ok(entry) if entry.file_name().to_string_lossy().starts_with(".request-") => None,
+                Ok(entry)
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(REQUEST_TEMP_PREFIX) =>
+                {
+                    None
+                }
                 Ok(entry) => Some(Ok(entry.path())),
-                Err(error) => Some(Err(io_error(error))),
+                Err(source) => Some(Err(atomic_fs::io_err(
+                    "read control directory entry",
+                    dir,
+                    source,
+                )
+                .into())),
             })
             .collect(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(io_error(error)),
+        Err(source) => Err(atomic_fs::io_err("read control directory", dir, source).into()),
     }
 }
 
-pub(crate) fn apply(
+/// Applies persisted operator control markers (`ignored/` and `relaunch/`) to `state`.
+///
+/// Returns the decision identifiers of relaunch requests applied so the caller can acknowledge
+/// them via [`acknowledge`] after persisting `state`.
+///
+/// # Errors
+/// Returns [`StoreError`] on control marker read, validation, or state transition failure.
+pub fn apply(
     state: &mut MachineState,
     paths: &StatePaths,
     now: &Timestamp,
-) -> Result<Vec<PathBuf>, StoreError> {
+) -> Result<Vec<DecisionId>, StoreError> {
     let ignored = ignored(paths)?;
     let claims = ClaimStore::new(paths.clone());
     let ids: Vec<_> = state
@@ -226,7 +223,7 @@ pub(crate) fn apply(
         )?;
     }
     let mut completed = Vec::new();
-    for path in files(paths, "relaunch")? {
+    for path in request_files(&paths.relaunch_dir())? {
         let id = DecisionId::parse(
             path.file_name()
                 .and_then(|name| name.to_str())
@@ -244,7 +241,8 @@ pub(crate) fn apply(
         {
             continue;
         }
-        let requested = fs::read_to_string(&path).map_err(io_error)?;
+        let requested = fs::read_to_string(&path)
+            .map_err(|source| atomic_fs::io_err("read relaunch control marker", &path, source))?;
         let requested = Timestamp::parse(requested).map_err(|_| StoreError::InvalidField {
             field: "relaunch",
             reason: "invalid request timestamp",
@@ -286,14 +284,23 @@ pub(crate) fn apply(
                 now.clone(),
             )?)?;
         }
-        completed.push(path);
+        completed.push(id);
     }
     Ok(completed)
 }
 
-pub(crate) fn acknowledge(paths: Vec<PathBuf>) -> Result<(), StoreError> {
-    for path in paths {
-        fs::remove_file(path).map_err(io_error)?;
+/// Removes applied relaunch control markers after the updated machine state is durable.
+///
+/// # Errors
+/// Returns [`StoreError::Io`] if removing a marker or syncing `relaunch/` fails.
+pub fn acknowledge(paths: &StatePaths, ids: &[DecisionId]) -> Result<(), StoreError> {
+    if ids.is_empty() {
+        return Ok(());
     }
+    for id in ids {
+        let path = paths.relaunch_path(id);
+        atomic_fs::remove_file_if_present(&path)?;
+    }
+    atomic_fs::sync_dir(&paths.relaunch_dir())?;
     Ok(())
 }

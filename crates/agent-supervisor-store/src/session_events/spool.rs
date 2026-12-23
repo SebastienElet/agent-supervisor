@@ -1,11 +1,10 @@
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Write as _},
+    fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::{
+    atomic_fs::{self, ExclusivePublish},
     state::{MAX_SESSION_EVENT_BYTES, SessionEventRecord},
     store::{StatePaths, StoreError},
 };
@@ -14,9 +13,6 @@ pub const SESSION_EVENTS_DIR_NAME: &str = "session-events";
 pub const MAX_SPOOL_FILES_PER_PASS: usize = 256;
 
 const SESSION_EVENT_TEMP_PREFIX: &str = ".event.tmp.";
-const MAX_TEMP_FILE_ATTEMPTS: usize = 64;
-
-static EVENT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpoolWriteOutcome {
@@ -37,11 +33,7 @@ pub struct SpoolEntry {
 }
 
 fn io_err(operation: &'static str, path: &Path, source: io::Error) -> StoreError {
-    StoreError::Io {
-        operation,
-        path: path.display().to_string(),
-        source,
-    }
+    atomic_fs::io_err(operation, path, source).into()
 }
 
 fn ensure_non_symlink_dir(dir: &Path) -> Result<(), StoreError> {
@@ -53,34 +45,7 @@ fn ensure_non_symlink_dir(dir: &Path) -> Result<(), StoreError> {
         }
         return Ok(());
     }
-    fs::create_dir_all(dir).map_err(|source| io_err("create session-events directory", dir, source))
-}
-
-fn create_unique_temp_file(dir: &Path) -> Result<(PathBuf, File), StoreError> {
-    let pid = std::process::id();
-    for _ in 0..MAX_TEMP_FILE_ATTEMPTS {
-        let seq = EVENT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = dir.join(format!("{SESSION_EVENT_TEMP_PREFIX}{pid}.{seq}"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((candidate, file)),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => {
-                return Err(io_err("create session event temp file", &candidate, source));
-            }
-        }
-    }
-    Err(io_err(
-        "allocate unique session event temp file",
-        dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "exhausted unique temporary filename attempts",
-        ),
-    ))
+    atomic_fs::create_dir_all(dir).map_err(Into::into)
 }
 
 /// Atomically persists a validated bounded [`SessionEventRecord`] into `<state_dir>/session-events/`.
@@ -128,46 +93,27 @@ pub fn write_record(
         };
     }
 
-    let (temp_path, mut file) = create_unique_temp_file(&dir)?;
-    let publish_result = (|| {
-        file.write_all(&payload)
-            .map_err(|source| io_err("write session event temp file", &temp_path, source))?;
-        file.sync_all()
-            .map_err(|source| io_err("sync session event temp file", &temp_path, source))?;
-        match fs::hard_link(&temp_path, &target) {
-            Ok(()) => Ok(SpoolWriteOutcome::Written(target.clone())),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                let meta = fs::symlink_metadata(&target)
-                    .map_err(|source| io_err("inspect existing event", &target, source))?;
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    return Err(StoreError::InvalidCombination {
-                        reason: "session event target path must be a regular file",
-                    });
-                }
-                let existing = fs::read(&target)
-                    .map_err(|source| io_err("read existing event", &target, source))?;
-                if existing == payload {
-                    Ok(SpoolWriteOutcome::Duplicate(target.clone()))
-                } else {
-                    Err(StoreError::InvalidCombination {
-                        reason: "conflicting session event already exists for event_id",
-                    })
-                }
+    match atomic_fs::publish_exclusive(&dir, SESSION_EVENT_TEMP_PREFIX, &target, &payload)? {
+        ExclusivePublish::Published => Ok(SpoolWriteOutcome::Written(target)),
+        ExclusivePublish::AlreadyExists => {
+            let meta = fs::symlink_metadata(&target)
+                .map_err(|source| io_err("inspect existing event", &target, source))?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(StoreError::InvalidCombination {
+                    reason: "session event target path must be a regular file",
+                });
             }
-            Err(source) => Err(io_err("publish session event", &target, source)),
+            let existing = fs::read(&target)
+                .map_err(|source| io_err("read existing event", &target, source))?;
+            if existing == payload {
+                Ok(SpoolWriteOutcome::Duplicate(target))
+            } else {
+                Err(StoreError::InvalidCombination {
+                    reason: "conflicting session event already exists for event_id",
+                })
+            }
         }
-    })();
-    drop(file);
-    let _ = fs::remove_file(&temp_path);
-    let outcome = publish_result?;
-    if matches!(outcome, SpoolWriteOutcome::Written(_)) {
-        let dir_handle =
-            File::open(&dir).map_err(|source| io_err("open session-events dir", &dir, source))?;
-        dir_handle
-            .sync_all()
-            .map_err(|source| io_err("sync session-events dir", &dir, source))?;
     }
-    Ok(outcome)
 }
 
 /// Reads up to [`MAX_SPOOL_FILES_PER_PASS`] spool files in deterministic filename order without
@@ -272,42 +218,9 @@ pub fn acknowledge_spool(paths: &StatePaths, consumed: &[PathBuf]) -> Result<(),
         }
     }
 
-    match fs::read_dir(&dir) {
-        Ok(entries) => {
-            for entry_res in entries {
-                let entry = entry_res
-                    .map_err(|source| io_err("scan session-events temp files", &dir, source))?;
-                let file_name = entry.file_name();
-                if !file_name
-                    .to_string_lossy()
-                    .starts_with(SESSION_EVENT_TEMP_PREFIX)
-                {
-                    continue;
-                }
-                let path = entry.path();
-                match fs::remove_file(&path) {
-                    Ok(()) => touched = true,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    Err(source) => {
-                        return Err(io_err(
-                            "remove stale session event temp file",
-                            &path,
-                            source,
-                        ));
-                    }
-                }
-            }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => return Err(io_err("read session-events dir for cleanup", &dir, source)),
-    }
-
-    if touched {
-        let dir_handle =
-            File::open(&dir).map_err(|source| io_err("open session-events dir", &dir, source))?;
-        dir_handle
-            .sync_all()
-            .map_err(|source| io_err("sync session-events dir", &dir, source))?;
+    let cleaned = atomic_fs::cleanup_temp_files_in_dir(&dir, SESSION_EVENT_TEMP_PREFIX)?;
+    if touched || cleaned > 0 {
+        atomic_fs::sync_dir(&dir)?;
     }
     Ok(())
 }

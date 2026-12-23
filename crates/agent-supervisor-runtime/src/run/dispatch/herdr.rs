@@ -1,9 +1,9 @@
+use agent_supervisor_domain::sha256;
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
     herdr::{DispatchSession, DispatchSnapshot, HerdrControlPort, PreparedWorktree},
 };
-use agent_supervisor_store::sha256;
 
 use super::{Session, error};
 use crate::run::RunError;

@@ -3,11 +3,10 @@ use std::{fmt::Write as _, num::NonZeroU32};
 use serde_json::{Map, Value};
 
 use crate::{
-    sha256,
     state::{
         HerdrId, MAX_SESSION_EVENT_BYTES, NativeEventId, SESSION_EVENT_SCHEMA_VERSION,
         SafeErrorClass, SessionEventKind, SessionEventRecord, SessionEventRecordInput,
-        SessionEventSource, SessionId, Timestamp,
+        SessionEventSource, SessionId, Timestamp, sha256,
     },
     store::StoreError,
 };

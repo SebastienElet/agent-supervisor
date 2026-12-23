@@ -104,7 +104,6 @@ name = "agent-supervisor-store"
 version = "0.4.1"
 dependencies = [
  "agent-supervisor-domain",
- "agent-supervisor-planning",
  "serde",
  "serde_json",
 ]
@@ -114,7 +113,6 @@ name = "agent-supervisor-webhook"
 version = "0.4.1"
 dependencies = [
  "agent-supervisor-domain",
- "agent-supervisor-store",
  "serde",
  "serde_json",
 ]

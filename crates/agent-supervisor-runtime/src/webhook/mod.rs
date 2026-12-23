@@ -4,19 +4,51 @@ mod routing;
 
 use std::time::Duration;
 
-use agent_supervisor_store::store::RunMode;
+use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, RunMode};
 use agent_supervisor_webhook::{
-    CurlWebhookTransport, WebhookConfig, WebhookDelivery, WebhookError, WebhookTransport,
-    WebhookWakeupDispatcher,
+    CurlWebhookTransport, WebhookConfig, WebhookDecisionMeta, WebhookDelivery, WebhookError,
+    WebhookTransport, WebhookWakeupDispatcher,
 };
 pub use recovery::{
     DEFAULT_SENT_ACK_TIMEOUT, DEFAULT_SENT_ACK_TIMEOUT_SECS, SentReconcileSummary,
-    reconcile_decisions, reconcile_unacknowledged_sent,
+    WebhookRecoveryError, reconcile_decisions, reconcile_unacknowledged_sent,
 };
 pub use retry::{DEFAULT_MAX_DELIVERY_ATTEMPTS, DecisionRetryPolicy};
 pub use routing::{RoutedWebhookDispatcher, WebhookRouteTarget, WebhookRoutingConfig};
 
 use crate::run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome};
+
+/// Projects a [`DecisionRecord`] into minimal metadata suitable for outbound webhooks, excluding
+/// summaries, raw event IDs, repository slugs, titles, code, and external identifiers.
+///
+/// # Errors
+/// Returns [`WebhookError::InvalidConfig`] if the delivery attempt counter overflows `u64`.
+pub fn decision_metadata(decision: &DecisionRecord) -> Result<WebhookDecisionMeta, WebhookError> {
+    let prior_sends = decision
+        .transitions()
+        .iter()
+        .filter(|transition| transition.to() == DecisionStatus::Sent)
+        .count();
+    let prior_sends_u64 = u64::try_from(prior_sends).map_err(|_| WebhookError::InvalidConfig {
+        field: "attempt",
+        reason: "prior send count exceeds u64",
+    })?;
+    let attempt = prior_sends_u64
+        .checked_add(1)
+        .ok_or(WebhookError::InvalidConfig {
+            field: "attempt",
+            reason: "delivery attempt count overflow",
+        })?;
+
+    Ok(WebhookDecisionMeta {
+        id: decision.id().to_string(),
+        kind: decision.kind().to_string(),
+        created_at: decision.created_at().clone(),
+        event_count: decision.event_ids().len(),
+        attempt,
+        last_claim_number: decision.last_claim_number(),
+    })
+}
 
 impl<T: WebhookTransport> WakeupDispatcher for WebhookWakeupDispatcher<T> {
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {

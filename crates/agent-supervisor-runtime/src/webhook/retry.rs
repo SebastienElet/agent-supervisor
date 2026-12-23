@@ -7,7 +7,8 @@ use agent_supervisor_store::{
     claims::add_duration,
     store::{DecisionRecord, DecisionStatus},
 };
-use agent_supervisor_webhook::WebhookError;
+
+use super::WebhookRecoveryError;
 
 pub const DEFAULT_MAX_DELIVERY_ATTEMPTS: u32 = 3;
 
@@ -45,7 +46,10 @@ impl DecisionRetryPolicy {
     ///
     /// # Errors
     /// Returns an error if the timestamp cannot represent the configured deadline.
-    pub fn retry_at(self, decision: &DecisionRecord) -> Result<Option<Timestamp>, WebhookError> {
+    pub fn retry_at(
+        self,
+        decision: &DecisionRecord,
+    ) -> Result<Option<Timestamp>, WebhookRecoveryError> {
         if self.exhausted(decision) || decision.status() != DecisionStatus::Sent {
             return Ok(None);
         }

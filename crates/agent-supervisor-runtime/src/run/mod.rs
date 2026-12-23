@@ -89,7 +89,7 @@ struct PreparedPass {
     obsoleted_decisions: Vec<DecisionId>,
     created_decisions: Vec<DecisionId>,
     event_reasons: BTreeMap<EventId, String>,
-    applied_controls: Vec<std::path::PathBuf>,
+    applied_controls: Vec<DecisionId>,
     consumed_session_events: Vec<std::path::PathBuf>,
     session_events_report: Option<SessionEventsPassReport>,
     planned: crate::plan::Plan,

@@ -1,7 +1,6 @@
 use std::num::NonZeroU64;
 
 use agent_supervisor_domain::{Agent, Timestamp};
-use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus};
 use serde::{Deserialize, Serialize};
 
 use super::{WebhookError, sign::derive_delivery_id};
@@ -11,14 +10,19 @@ pub const WEBHOOK_SCHEMA_VERSION: u32 = 1;
 pub trait WebhookBatch {
     fn evaluated_at(&self) -> &Timestamp;
     fn recommended_agent(&self) -> Agent;
-    fn decisions(&self) -> &[DecisionRecord];
+
+    /// Returns minimal decision metadata entries for this batch.
+    ///
+    /// # Errors
+    /// Returns [`WebhookError`] if decision metadata cannot be constructed.
+    fn decision_metadata(&self) -> Result<Vec<WebhookDecisionMeta>, WebhookError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookBatchInput<'a> {
     pub evaluated_at: &'a Timestamp,
     pub recommended_agent: Agent,
-    pub decisions: &'a [DecisionRecord],
+    pub decisions: &'a [WebhookDecisionMeta],
 }
 
 impl WebhookBatch for WebhookBatchInput<'_> {
@@ -30,16 +34,16 @@ impl WebhookBatch for WebhookBatchInput<'_> {
         self.recommended_agent
     }
 
-    fn decisions(&self) -> &[DecisionRecord] {
-        self.decisions
+    fn decision_metadata(&self) -> Result<Vec<WebhookDecisionMeta>, WebhookError> {
+        Ok(self.decisions.to_vec())
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebhookDecisionMeta {
-    pub id: DecisionId,
-    pub kind: DecisionKind,
+    pub id: String,
+    pub kind: String,
     pub created_at: Timestamp,
     pub event_count: usize,
     pub attempt: u64,
@@ -48,37 +52,30 @@ pub struct WebhookDecisionMeta {
 }
 
 impl WebhookDecisionMeta {
-    /// Extracts minimal metadata from a [`DecisionRecord`], excluding summaries, raw event IDs,
-    /// repository slugs, titles, code, and external identifiers.
-    ///
-    /// # Errors
-    /// Returns [`WebhookError::InvalidConfig`] if the delivery attempt counter overflows `u64`.
-    pub fn from_record(decision: &DecisionRecord) -> Result<Self, WebhookError> {
-        let prior_sends = decision
-            .transitions()
-            .iter()
-            .filter(|transition| transition.to() == DecisionStatus::Sent)
-            .count();
-        let prior_sends_u64 =
-            u64::try_from(prior_sends).map_err(|_| WebhookError::InvalidConfig {
+    fn validate(&self) -> Result<(), WebhookError> {
+        if self.id.is_empty() || self.id.trim() != self.id || self.id.chars().any(char::is_control)
+        {
+            return Err(WebhookError::InvalidConfig {
+                field: "decision.id",
+                reason: "decision id must be non-empty without surrounding whitespace or control characters",
+            });
+        }
+        if self.kind.is_empty()
+            || self.kind.trim() != self.kind
+            || self.kind.chars().any(char::is_control)
+        {
+            return Err(WebhookError::InvalidConfig {
+                field: "decision.kind",
+                reason: "decision kind must be non-empty without surrounding whitespace or control characters",
+            });
+        }
+        if self.attempt == 0 {
+            return Err(WebhookError::InvalidConfig {
                 field: "attempt",
-                reason: "prior send count exceeds u64",
-            })?;
-        let attempt = prior_sends_u64
-            .checked_add(1)
-            .ok_or(WebhookError::InvalidConfig {
-                field: "attempt",
-                reason: "delivery attempt count overflow",
-            })?;
-
-        Ok(Self {
-            id: decision.id().clone(),
-            kind: decision.kind().clone(),
-            created_at: decision.created_at().clone(),
-            event_count: decision.event_ids().len(),
-            attempt,
-            last_claim_number: decision.last_claim_number(),
-        })
+                reason: "delivery attempt must be >= 1",
+            });
+        }
+        Ok(())
     }
 }
 
@@ -97,40 +94,37 @@ impl WebhookPayload {
     /// Builds a minimal metadata-only webhook payload from any [`WebhookBatch`].
     ///
     /// # Errors
-    /// Returns [`WebhookError::InvalidConfig`] if `batch.decisions()` is empty or metadata
-    /// projection overflows.
+    /// Returns [`WebhookError::InvalidConfig`] if the batch has no decisions or invalid metadata.
     pub fn from_batch<B: WebhookBatch + ?Sized>(batch: &B) -> Result<Self, WebhookError> {
         Self::from_decisions(
             batch.evaluated_at(),
             batch.recommended_agent(),
-            batch.decisions(),
+            batch.decision_metadata()?,
         )
     }
 
-    /// Builds a minimal metadata-only webhook payload from decision records.
+    /// Builds a minimal metadata-only webhook payload from decision metadata entries.
     ///
     /// # Errors
-    /// Returns [`WebhookError::InvalidConfig`] if `decisions` is empty or metadata projection
-    /// overflows.
+    /// Returns [`WebhookError::InvalidConfig`] if `decisions` is empty or any entry is invalid.
     pub fn from_decisions(
         evaluated_at: &Timestamp,
         recommended_agent: Agent,
-        records: &[DecisionRecord],
+        mut decisions: Vec<WebhookDecisionMeta>,
     ) -> Result<Self, WebhookError> {
-        if records.is_empty() {
+        if decisions.is_empty() {
             return Err(WebhookError::InvalidConfig {
                 field: "decisions",
                 reason: "webhook batch must contain at least one decision",
             });
         }
 
-        let mut decisions = Vec::with_capacity(records.len());
-        for record in records {
-            decisions.push(WebhookDecisionMeta::from_record(record)?);
+        for meta in &decisions {
+            meta.validate()?;
         }
         decisions.sort_by(|left, right| left.id.cmp(&right.id));
 
-        let id_refs: Vec<&DecisionId> = decisions.iter().map(|d| &d.id).collect();
+        let id_refs: Vec<&str> = decisions.iter().map(|d| d.id.as_str()).collect();
         let delivery_id = derive_delivery_id(evaluated_at, &id_refs);
 
         Ok(Self {

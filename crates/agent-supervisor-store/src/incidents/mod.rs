@@ -37,7 +37,7 @@ fn normalize(value: &str) -> String {
 
 pub(crate) fn digest(value: &str) -> String {
     use std::fmt::Write as _;
-    crate::sha256(value.as_bytes())
+    crate::state::sha256(value.as_bytes())
         .iter()
         .fold(String::new(), |mut text, byte| {
             let _ = write!(text, "{byte:02x}");
