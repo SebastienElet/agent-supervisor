@@ -87,6 +87,8 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
                     policy: &wakeup,
                     blocked_config: BlockedConfig::default(),
                     budget_policy: Some(&budget),
+                    session_events:
+                        agent_supervisor_store::session_events::SessionEventConfig::default(),
                 },
             )?
             .is_none()

@@ -229,3 +229,9 @@ submission consumes no slot. Delivery IDs and the existing claim protocol provid
 the downstream idempotence boundary. Dry runs use the same planner in their
 isolated state directory.
 `run --json` and `status --json` expose the plan from the latest pass.
+
+## Optional native session events
+
+Optional Claude Code hook ingestion, redaction, reconciliation with Herdr and
+`session_events` retention limits in `sources.json` are documented in
+[native session events](session-events.md).

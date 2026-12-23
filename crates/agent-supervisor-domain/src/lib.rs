@@ -6,6 +6,7 @@ mod herdr;
 mod primitives;
 pub mod profile;
 mod scheduling;
+mod session_event;
 
 pub use adapter::{
     AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialError,
@@ -26,6 +27,10 @@ pub use primitives::{
     now_utc_timestamp_precise, timestamp_from_unix, timestamp_from_unix_secs,
 };
 pub use scheduling::{Dependency, DependencyResolution, Priority, SchedulingMetadata};
+pub use session_event::{
+    MAX_SESSION_EVENT_BYTES, NativeEventId, SESSION_EVENT_SCHEMA_VERSION, SafeErrorClass,
+    SessionEventKind, SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId,
+};
 
 mod degraded;
 pub use degraded::{

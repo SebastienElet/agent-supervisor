@@ -25,9 +25,9 @@ use agent_supervisor_runtime::{
     run::{
         AdapterSource, BitbucketAdapterSource, BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS,
         DisabledWakeupDispatcher, GithubAdapterSource, LinearAdapterSource, RunError,
-        RunPassOptions, RunPolicies, RunReport, RunStatus, WakeupDispatcher,
+        RunPassOptions, RunPolicies, WakeupDispatcher,
         dispatch::{SystemDispatchCommand, WorkflowDispatcher},
-        execute_run_pass, preview_pass,
+        execute_run_pass, preview_pass_with_session_events,
         sources::{RunSources, SourceOverrides},
     },
     webhook::RoutedWebhookDispatcher,
@@ -222,7 +222,70 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     let now = now_utc_timestamp().map_err(RunError::Digest)?;
     let herdr = HerdrSnapshotReader::new();
     let codexbar = SystemCodexbarRunner::new();
-    let dispatcher: Box<dyn WakeupDispatcher> = if preview
+    let dispatcher = build_dispatcher(args, &sources, &adapters, mode, preview)?;
+
+    let policies = RunPolicies {
+        planning: sources.planning.clone(),
+        wakeup: sources.planning.wakeup,
+        budget: budget_policy,
+        blocked: blocked_config,
+    };
+    let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
+    let cleanup = CleanupConfig {
+        repositories: sources.cleanup_repos,
+        timeout: Duration::from_secs(args.timeout_secs),
+    };
+    let report = if preview {
+        preview_pass_with_session_events(
+            &store,
+            now,
+            &herdr,
+            &adapter_refs,
+            &codexbar,
+            &policies,
+            sources.session_events,
+        )?
+    } else {
+        let options = RunPassOptions {
+            planning: &policies.planning,
+            policy: &policies.wakeup,
+            blocked_config: policies.blocked,
+            budget_policy: Some(&policies.budget),
+            cleanup: Some(&cleanup),
+            incidents: sources
+                .incidents
+                .as_ref()
+                .filter(|_| !args.delivery.observation_only),
+            session_events: sources.session_events,
+        };
+        execute_run_pass(
+            &store,
+            now,
+            &herdr,
+            &adapter_refs,
+            &codexbar,
+            dispatcher.as_ref(),
+            options,
+        )?
+    };
+
+    if args.json {
+        serde_json::to_string(&report).map_err(|err| RunError::InvalidJson {
+            message: format!("failed to serialize RunReport: {err}"),
+        })
+    } else {
+        Ok(format_human_summary(&report))
+    }
+}
+
+fn build_dispatcher(
+    args: &RunArgs,
+    sources: &RunSources,
+    adapters: &[Box<dyn AdapterSource>],
+    mode: RunMode,
+    preview: bool,
+) -> Result<Box<dyn WakeupDispatcher>, RunError> {
+    let base: Box<dyn WakeupDispatcher> = if preview
         || args.delivery.observation_only
         || !adapters
             .iter()
@@ -241,64 +304,20 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
             })?,
         )
     };
-
-    let dispatcher: Box<dyn WakeupDispatcher> = if let Some(config) = sources
+    if let Some(config) = sources
         .dispatch
         .clone()
         .filter(|_| !preview && !args.delivery.observation_only)
     {
-        Box::new(WorkflowDispatcher {
+        Ok(Box::new(WorkflowDispatcher {
             config,
             commands: SystemDispatchCommand {
                 timeout: Duration::from_secs(args.timeout_secs.max(12)),
             },
-            notifications: dispatcher,
-        })
+            notifications: base,
+        }))
     } else {
-        dispatcher
-    };
-
-    let policies = RunPolicies {
-        planning: sources.planning.clone(),
-        wakeup: sources.planning.wakeup,
-        budget: budget_policy,
-        blocked: blocked_config,
-    };
-    let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
-    let cleanup = CleanupConfig {
-        repositories: sources.cleanup_repos,
-        timeout: Duration::from_secs(args.timeout_secs),
-    };
-    let report = if preview {
-        preview_pass(&store, now, &herdr, &adapter_refs, &codexbar, &policies)?
-    } else {
-        execute_run_pass(
-            &store,
-            now,
-            &herdr,
-            &adapter_refs,
-            &codexbar,
-            dispatcher.as_ref(),
-            RunPassOptions {
-                planning: &policies.planning,
-                policy: &policies.wakeup,
-                blocked_config: policies.blocked,
-                budget_policy: Some(&policies.budget),
-                cleanup: Some(&cleanup),
-                incidents: sources
-                    .incidents
-                    .as_ref()
-                    .filter(|_| !args.delivery.observation_only),
-            },
-        )?
-    };
-
-    if args.json {
-        serde_json::to_string(&report).map_err(|err| RunError::InvalidJson {
-            message: format!("failed to serialize RunReport: {err}"),
-        })
-    } else {
-        Ok(format_human_summary(&report))
+        Ok(base)
     }
 }
 
@@ -369,85 +388,8 @@ fn build_adapters(
     Ok(adapters)
 }
 
-fn format_human_summary(report: &RunReport) -> String {
-    if report.status == RunStatus::LockedBusy {
-        return format!(
-            "run [{}] locked_busy: another pass is already active",
-            report.mode
-        );
-    }
-    let route_agent = report
-        .route
-        .as_ref()
-        .map_or("none", |decision| decision.agent.as_str());
-    let label = if report.preview {
-        "tick --dry-run"
-    } else {
-        "run"
-    };
-    let herdr_agents = report.herdr.map_or(0, |counters| counters.agents);
-    let (supervisor_agents, manual_agents) = report.plan.as_ref().map_or((0, 0), |plan| {
-        (plan.capacity.active.used, plan.capacity.manual)
-    });
-    let mut summary = format!(
-        "{label} [{} {}]: events_detected={} decisions_needed={} (created={}, obsoleted={}, deferred={}) wakeups={} route={} herdr_agents={herdr_agents} supervisor_agents={supervisor_agents} manual_agents={manual_agents}",
-        report.mode,
-        report.status,
-        report.counters.events_detected,
-        report.counters.decisions_needed,
-        report.counters.decisions_created,
-        report.counters.decisions_obsoleted,
-        report.counters.decisions_deferred,
-        report.counters.wakeups,
-        route_agent,
-    );
-    if let Some(plan) = &report.plan {
-        for item in &plan.items {
-            if item.profile.is_some() || !item.skipped_profiles.is_empty() {
-                use std::fmt::Write as _;
-                let selected = item
-                    .profile
-                    .as_ref()
-                    .map_or_else(|| "no agent available".to_owned(), ToString::to_string);
-                let _ = write!(
-                    summary,
-                    "\n{}: {} · {}",
-                    item.candidate.work_id,
-                    selected,
-                    item.reason.as_str()
-                );
-                if !item.skipped_profiles.is_empty() {
-                    let skipped = item
-                        .skipped_profiles
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let _ = write!(summary, " · skipped {skipped}");
-                }
-            }
-        }
-    }
-    for delivery in &report.webhook_deliveries {
-        use std::fmt::Write as _;
-        let _ = write!(
-            summary,
-            "\nwebhook: destination={}",
-            delivery.destination_label()
-        );
-        if let Some(context) = &delivery.context {
-            let _ = write!(summary, " context={context}");
-        }
-        let _ = write!(
-            summary,
-            " status={} delivery_id={} decisions={}",
-            delivery.status_code,
-            delivery.delivery_id,
-            delivery.decisions.len()
-        );
-    }
-    summary
-}
+mod summary;
+use summary::format_human_summary;
 
 fn source_overrides(args: &RunArgs) -> SourceOverrides {
     SourceOverrides {

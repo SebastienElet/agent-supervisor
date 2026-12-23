@@ -162,6 +162,7 @@ impl Snapshot {
                     .into_iter()
                     .map(|row| format!("{} {} {}", row.at, row.event, row.decision_id)),
             );
+            append_session_events(state, &mut events);
         }
         events.extend(observations.passes.iter().flat_map(|pass| {
             pass.events
@@ -175,6 +176,7 @@ impl Snapshot {
         let status = json!({
             "decisions": decisions,
             "incidents": state.as_ref().map(|state| &state.planning().incidents),
+            "session_events": state.as_ref().map(|state| &state.planning().session_events),
             "plan": planned,
             "planned_queue": planned.items,
             "capacity": planned.capacity,
@@ -237,6 +239,28 @@ fn recorded_deliveries(observations: &Observations) -> Vec<RecordedDelivery> {
             })
         })
         .collect()
+}
+
+fn append_session_events(state: &MachineState, events: &mut Vec<String>) {
+    events.extend(
+        state
+            .planning()
+            .session_events
+            .recent_events
+            .iter()
+            .map(|event| {
+                format!(
+                    "{} session {} {} attempt={} {} error={} [{}]",
+                    event.timestamp,
+                    event.source,
+                    event.session,
+                    event.attempt,
+                    event.kind,
+                    event.error_class,
+                    event.reconciliation.as_str()
+                )
+            }),
+    );
 }
 
 fn terminal_text(text: &str) -> String {

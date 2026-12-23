@@ -41,6 +41,8 @@ enum SupervisorCommand {
     PrFix(agent_supervisor::forge::PrFixArgs),
     #[command(about = "Diagnose blocked incidents and publish sanitized harness evidence")]
     Incidents(agent_supervisor::incidents::IncidentArgs),
+    #[command(about = "Ingest optional native coding-agent session events")]
+    Events(agent_supervisor::events::EventsArgs),
 }
 
 fn main() -> ExitCode {
@@ -56,5 +58,6 @@ fn main() -> ExitCode {
         SupervisorCommand::Validate(args) => agent_supervisor::config::run_validate(&args),
         SupervisorCommand::PrFix(args) => agent_supervisor::forge::run_cli(&args),
         SupervisorCommand::Incidents(args) => agent_supervisor::incidents::run_cli(&args),
+        SupervisorCommand::Events(args) => agent_supervisor::events::run_cli(&args),
     }
 }

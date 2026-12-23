@@ -1,6 +1,9 @@
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_process::route::CodexbarRunner;
-use agent_supervisor_store::store::{MachineState, StateStore};
+use agent_supervisor_store::{
+    session_events::SessionEventConfig,
+    store::{MachineState, StateStore},
+};
 
 use super::{AdapterSource, HerdrSource, RunError, RunPolicies, RunReport, RunStatus};
 
@@ -15,6 +18,31 @@ pub fn preview_pass(
     adapters: &[&dyn AdapterSource],
     codexbar: &dyn CodexbarRunner,
     policies: &RunPolicies,
+) -> Result<RunReport, RunError> {
+    preview_pass_with_session_events(
+        store,
+        now,
+        herdr,
+        adapters,
+        codexbar,
+        policies,
+        SessionEventConfig::default(),
+    )
+}
+
+/// Simulates collection, native session event reconciliation and planning without durable writes,
+/// spool deletion, or dispatch.
+///
+/// # Errors
+/// Returns a run error for invalid state, failed reads, collection or planning.
+pub fn preview_pass_with_session_events(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    policies: &RunPolicies,
+    session_events: SessionEventConfig,
 ) -> Result<RunReport, RunError> {
     let previous = store.load_state().map_err(RunError::Store)?;
     let inputs = super::collect_inputs(
@@ -32,7 +60,8 @@ pub fn preview_pass(
     state.set_updated_at(now.clone()).map_err(RunError::Store)?;
     let mut policy = policies.planning.clone();
     policy.wakeup = policies.wakeup;
-    let prepared = super::prepare_pass(&mut state, &inputs, store.paths(), &policy)?;
+    let prepared =
+        super::prepare_pass(&mut state, &inputs, store.paths(), &policy, session_events)?;
     let (justified, deferred) = super::classify_pending_decisions(&state, &inputs.degraded);
     let gate = super::delivery_gate(
         &state,
@@ -46,6 +75,7 @@ pub fn preview_pass(
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             budget_policy: Some(&policies.budget),
+            session_events,
         },
     )?;
     let budget_deferral = if justified.is_empty() {
@@ -91,6 +121,7 @@ pub fn preview_pass(
         report.wakeup_deferral = gate.wakeup_deferral;
     }
     report.budget_deferral = budget_deferral;
+    report.session_events = prepared.session_events_report;
     report.herdr = Some(inputs.herdr_snapshot.counters());
     report.active_issue_sessions = inputs.herdr_snapshot.active_issue_sessions().to_vec();
     report.observed_agents = inputs.herdr_snapshot.agents().to_vec();
