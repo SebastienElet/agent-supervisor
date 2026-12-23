@@ -9,6 +9,15 @@ use ratatui::{
 
 use super::{pipeline::PipelineRow, terminal_text};
 
+pub(super) fn event_line(update: &SelfUpdateObservation) -> String {
+    format!(
+        "{} self_update {} {}",
+        update.at,
+        update.report.status,
+        summary(&update.report)
+    )
+}
+
 pub(super) fn summary(report: &SelfUpdateReport) -> String {
     match report.status {
         SelfUpdateStatus::UpToDate => "up_to_date".to_owned(),

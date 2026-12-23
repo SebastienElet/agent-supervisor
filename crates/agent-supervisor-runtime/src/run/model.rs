@@ -202,4 +202,6 @@ pub struct RunReport {
     pub budget_deferral: Option<BudgetDeferral>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_update: Option<crate::self_update::SelfUpdateReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_events: Option<super::SessionEventsPassReport>,
 }

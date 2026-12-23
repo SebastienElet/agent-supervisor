@@ -5,7 +5,7 @@ use std::{
 
 use agent_supervisor_config::{SelfUpdateConfig, SourceContexts, WorkflowConfig};
 use agent_supervisor_planning::{RepositoryPolicy, budget::BudgetPolicy};
-use agent_supervisor_store::incidents::PublicationConfig;
+use agent_supervisor_store::{incidents::PublicationConfig, session_events::SessionEventConfig};
 use serde::Deserialize;
 
 use super::{RunError, dispatch::DispatchConfig};
@@ -28,6 +28,7 @@ pub struct RunSources {
     pub planning: PlanPolicy,
     pub dispatch: Option<DispatchConfig>,
     pub incidents: Option<PublicationConfig>,
+    pub session_events: SessionEventConfig,
     pub github_repos: Vec<String>,
     #[serde(skip)]
     pub cleanup_repos: Vec<String>,
@@ -138,6 +139,12 @@ impl RunSources {
                     .to_owned(),
             });
         }
+        sources
+            .session_events
+            .validate()
+            .map_err(|error| RunError::SourceConfig {
+                message: error.to_string(),
+            })?;
         sources.cleanup_repos.retain(|repo| {
             sources
                 .planning

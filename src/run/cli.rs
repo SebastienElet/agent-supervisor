@@ -27,15 +27,13 @@ use agent_supervisor_runtime::{
         DisabledWakeupDispatcher, GithubAdapterSource, LinearAdapterSource, RunError,
         RunPassOptions, RunPolicies, WakeupDispatcher,
         dispatch::{SystemDispatchCommand, WorkflowDispatcher},
-        execute_run_pass, preview_pass,
+        execute_run_pass, preview_pass_with_session_events,
         sources::{RunSources, SourceOverrides},
     },
     self_update::{DEFAULT_BUILD_TIMEOUT_SECS, SelfUpdateRunConfig},
     webhook::RoutedWebhookDispatcher,
 };
 use agent_supervisor_store::store::{RunMode, StateStore};
-
-use super::summary::format_human_summary;
 
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
@@ -243,8 +241,29 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         .as_ref()
         .map(|config| self_update_config(args, config));
     let report = if preview {
-        preview_pass(&store, now, &herdr, &adapter_refs, &codexbar, &policies)?
+        preview_pass_with_session_events(
+            &store,
+            now,
+            &herdr,
+            &adapter_refs,
+            &codexbar,
+            &policies,
+            sources.session_events,
+        )?
     } else {
+        let options = RunPassOptions {
+            planning: &policies.planning,
+            policy: &policies.wakeup,
+            blocked_config: policies.blocked,
+            budget_policy: Some(&policies.budget),
+            cleanup: Some(&cleanup),
+            incidents: sources
+                .incidents
+                .as_ref()
+                .filter(|_| !args.delivery.observation_only),
+            self_update: self_update.as_ref(),
+            session_events: sources.session_events,
+        };
         execute_run_pass(
             &store,
             now,
@@ -252,18 +271,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
             &adapter_refs,
             &codexbar,
             dispatcher.as_ref(),
-            RunPassOptions {
-                planning: &policies.planning,
-                policy: &policies.wakeup,
-                blocked_config: policies.blocked,
-                budget_policy: Some(&policies.budget),
-                cleanup: Some(&cleanup),
-                incidents: sources
-                    .incidents
-                    .as_ref()
-                    .filter(|_| !args.delivery.observation_only),
-                self_update: self_update.as_ref(),
-            },
+            options,
         )?
     };
 
@@ -283,7 +291,7 @@ fn build_dispatcher(
     mode: RunMode,
     preview: bool,
 ) -> Result<Box<dyn WakeupDispatcher>, RunError> {
-    let dispatcher: Box<dyn WakeupDispatcher> = if preview
+    let base: Box<dyn WakeupDispatcher> = if preview
         || args.delivery.observation_only
         || !adapters
             .iter()
@@ -302,24 +310,21 @@ fn build_dispatcher(
             })?,
         )
     };
-
-    Ok(
-        if let Some(config) = sources
-            .dispatch
-            .clone()
-            .filter(|_| !preview && !args.delivery.observation_only)
-        {
-            Box::new(WorkflowDispatcher {
-                config,
-                commands: SystemDispatchCommand {
-                    timeout: Duration::from_secs(args.timeout_secs.max(12)),
-                },
-                notifications: dispatcher,
-            })
-        } else {
-            dispatcher
-        },
-    )
+    if let Some(config) = sources
+        .dispatch
+        .clone()
+        .filter(|_| !preview && !args.delivery.observation_only)
+    {
+        Ok(Box::new(WorkflowDispatcher {
+            config,
+            commands: SystemDispatchCommand {
+                timeout: Duration::from_secs(args.timeout_secs.max(12)),
+            },
+            notifications: base,
+        }))
+    } else {
+        Ok(base)
+    }
 }
 
 fn self_update_config(
@@ -401,6 +406,8 @@ fn build_adapters(
     Ok(adapters)
 }
 
+mod summary;
+use summary::format_human_summary;
 fn source_overrides(args: &RunArgs) -> SourceOverrides {
     SourceOverrides {
         config: args.config.clone(),

@@ -1,4 +1,4 @@
-use super::super::summary::format_human_summary;
+use super::summary::format_human_summary;
 use agent_supervisor_config::{Harness, Profile, ResolvedProfile};
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::{

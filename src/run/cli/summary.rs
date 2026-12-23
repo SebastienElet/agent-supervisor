@@ -37,6 +37,17 @@ pub(super) fn format_human_summary(report: &RunReport) -> String {
         report.counters.wakeups,
         route_agent,
     );
+    if let Some(session_events) = &report.session_events {
+        let _ = write!(
+            summary,
+            " session_events(ingested={}, duplicate={}, late={}, stale_attempt={}, malformed={})",
+            session_events.ingested,
+            session_events.duplicate,
+            session_events.late,
+            session_events.stale_attempt,
+            session_events.malformed,
+        );
+    }
     if let Some(plan) = &report.plan {
         for item in &plan.items {
             if item.profile.is_some() || !item.skipped_profiles.is_empty() {
