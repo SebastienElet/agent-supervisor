@@ -8,7 +8,7 @@ use agent_supervisor_process::{
     route::Agent,
 };
 use agent_supervisor_runtime::{
-    observations::{Observations, PassObservation},
+    observations::Observations,
     projection::{DecisionRow, Source, event_source, pr_source},
     run::{BlockedTrackerState, RunError, WorkKey, read_blocked_state},
 };
@@ -16,6 +16,8 @@ use agent_supervisor_store::{
     claims::elapsed_seconds,
     store::{MachineState, RunMode, StateStore},
 };
+
+use super::pipeline_webhooks;
 
 pub(super) struct PipelineRow {
     pub title: String,
@@ -144,15 +146,7 @@ fn decision_row(
             .collect::<Vec<_>>()
             .join(" · ")
     };
-    let receipt = observations
-        .passes
-        .iter()
-        .rev()
-        .find(|pass| {
-            row.last_sent.as_ref() == Some(&pass.at)
-                && pass.sent_decisions.iter().any(|id| id.as_str() == row.id)
-        })
-        .and_then(|pass| pass.webhook_delivery.as_ref());
+    let receipt = pipeline_webhooks::decision_receipt(row, observations);
     let delivery = match (mode, row.status.as_str(), row.sent_count) {
         (RunMode::DryRun, _, 1..) => "Dry-run · simulated",
         (_, "pending", _) => row.pending_blocker.unwrap_or("Awaiting eligibility"),
@@ -167,10 +161,7 @@ fn decision_row(
     let delivery = if row.status == "pending" {
         pending_delivery(row, observations)
     } else if mode == RunMode::Live && row.status == "sent" {
-        receipt.map_or_else(
-            || delivery.to_owned(),
-            |receipt| format!("Grok Bot · HTTP {}", receipt.status_code),
-        )
+        receipt.map_or_else(|| delivery.to_owned(), pipeline_webhooks::delivery_label)
     } else {
         delivery.to_owned()
     };
@@ -179,12 +170,7 @@ fn decision_row(
     } else {
         format!("\nReason        {}", row.reason)
     };
-    let receipt_detail = receipt.map_or_else(String::new, |receipt| {
-        format!(
-            "\nHTTP status   {}\nDelivery ID   {}",
-            receipt.status_code, receipt.delivery_id
-        )
-    });
+    let receipt_detail = receipt.map_or_else(String::new, pipeline_webhooks::receipt_detail);
     let detail = format!(
         "Decision      {} ({})\nEvaluation    {}{}\nRecorded sent {} / {}\nNext retry    {}\nLast sent     {}{receipt_detail}\nUpdated       {}\nEvents        {}",
         row.id,
@@ -359,8 +345,10 @@ pub(super) fn rows(
     }
     let linked: BTreeSet<_> = decisions.iter().flat_map(|row| &row.event_ids).collect();
     for pass in observations.passes.iter().rev() {
-        if pass.counters.is_some_and(|counters| counters.wakeups > 0) {
-            result.push(webhook_row(pass, store.mode()));
+        if pass.counters.is_some_and(|counters| counters.wakeups > 0)
+            || !pass.deliveries().is_empty()
+        {
+            result.extend(pipeline_webhooks::webhook_rows(pass, store.mode()));
         }
         if !pass.errors.is_empty() || pass.deferred_by.is_some() {
             let description = pass
@@ -443,49 +431,4 @@ pub(super) fn rows(
         _ => 5,
     });
     result
-}
-
-fn webhook_row(pass: &PassObservation, mode: RunMode) -> PipelineRow {
-    let decisions = if pass.sent_decisions.is_empty() {
-        "Unavailable in older observations".to_owned()
-    } else {
-        pass.sent_decisions
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(" · ")
-    };
-    let receipt = pass.webhook_delivery.as_ref().map_or_else(
-        || "HTTP status   Not recorded".to_owned(),
-        |receipt| {
-            format!(
-                "HTTP status   {}\nDelivery ID   {}",
-                receipt.status_code, receipt.delivery_id
-            )
-        },
-    );
-    PipelineRow {
-        title: "Grouped wake-up".to_owned(),
-        origin: format!("Supervisor · {}", pass.at),
-        status: "SENT".to_owned(),
-        delivery: if mode == RunMode::DryRun {
-            "Dry-run · simulated".to_owned()
-        } else if let Some(receipt) = &pass.webhook_delivery {
-            format!("Grok Bot · HTTP {}", receipt.status_code)
-        } else {
-            "Grok Bot · sent".to_owned()
-        },
-        detail: format!(
-            "Pass          {}\nAgent         {}\nDecisions     {decisions}\n{receipt}\nOutcome       {}",
-            pass.at,
-            pass.recommended_agent.map_or("Unknown", Agent::as_str),
-            pass.outcome
-        ),
-        links: Vec::new(),
-        decision_id: None,
-        candidate_id: None,
-        terminal_id: None,
-        observation: false,
-        webhook: true,
-    }
 }

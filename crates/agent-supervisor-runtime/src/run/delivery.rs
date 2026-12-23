@@ -45,14 +45,13 @@ pub(super) fn dispatch_deliveries(
         super::dispatch::notify(
             lock,
             state,
+            inputs,
             dispatcher,
-            &inputs.route_decision,
-            &inputs.now,
             options.policy,
             justified_pending,
         )?
     } else {
-        Vec::new()
+        super::dispatch::NotificationDispatch::default()
     };
     let mut result = if budget_deferral.is_some() && dispatcher.uses_webhook_for_planned_dispatch()
     {
@@ -68,10 +67,13 @@ pub(super) fn dispatch_deliveries(
             options,
         )?
     };
-    result.wakeups =
-        usize::from(!result.sent_decisions.is_empty()) + usize::from(!notifications.is_empty());
-    notifications.extend(result.sent_decisions);
-    result.sent_decisions = notifications;
+    result.wakeups += notifications.wakeups;
+    notifications.sent_decisions.extend(result.sent_decisions);
+    result.sent_decisions = notifications.sent_decisions;
+    notifications
+        .webhook_deliveries
+        .extend(result.webhook_deliveries);
+    result.webhook_deliveries = notifications.webhook_deliveries;
     result.budget_deferral = budget_deferral;
     Ok(result)
 }
@@ -131,17 +133,24 @@ fn dispatch_wakeups_if_allowed(
     }
     state.set_live_adapters(&fresh_adapters);
     super::dispatch::prune_bindings(state, &fresh_herdr, &inputs.now)?;
-    let previous = state.clone();
     let webhook = dispatcher.uses_webhook_for_planned_dispatch() && inputs.mode == RunMode::Live;
     if webhook {
-        record_delivery_attempt(
+        dispatch_routed_webhooks(
             lock,
             state,
-            &decisions,
-            &inputs.now,
+            &fresh_herdr,
+            &WakeupBatch {
+                evaluated_at: inputs.now.clone(),
+                route,
+                decisions,
+            },
             options.planning.webhook_retry,
+            dispatcher,
+            &mut result,
         )?;
+        return Ok(result);
     }
+    let previous = state.clone();
     let batch = WakeupBatch {
         evaluated_at: inputs.now.clone(),
         route,
@@ -172,12 +181,64 @@ fn dispatch_wakeups_if_allowed(
         }
         RunMode::DryRun => (WakeupOutcome::Sent, None),
     };
-    if webhook && outcome == WakeupOutcome::Skipped {
-        *state = previous;
+    if let Some(receipt) = receipt {
+        result.webhook_deliveries.push(receipt);
     }
-    result.webhook_delivery = receipt;
     finalize_delivery(lock, state, &decisions, &inputs.now, outcome, &mut result)?;
     Ok(result)
+}
+
+fn dispatch_routed_webhooks(
+    lock: &RunLock,
+    state: &mut MachineState,
+    herdr: &HerdrSnapshot,
+    template: &WakeupBatch,
+    retry_policy: DecisionRetryPolicy,
+    dispatcher: &dyn WakeupDispatcher,
+    result: &mut DispatchResult,
+) -> Result<(), RunError> {
+    let now = &template.evaluated_at;
+    let route = &template.route;
+    let mut grouped = BTreeMap::new();
+    for decision in &template.decisions {
+        let target = dispatcher.resolve_webhook_target(decision, state, herdr)?;
+        grouped
+            .entry(target)
+            .or_insert_with(Vec::new)
+            .push(decision.clone());
+    }
+    for (target, group_decisions) in grouped {
+        let previous = state.clone();
+        record_delivery_attempt(lock, state, &group_decisions, now, retry_policy)?;
+        let batch = WakeupBatch {
+            evaluated_at: now.clone(),
+            route: route.clone(),
+            decisions: group_decisions.clone(),
+        };
+        let (outcome, receipt) = match dispatcher.dispatch_to_target(&target, &batch) {
+            Ok(delivery) => delivery,
+            Err(error) => {
+                if matches!(
+                    error,
+                    RunError::WebhookRejected {
+                        status_code: 300..=599
+                    }
+                ) {
+                    *state = previous;
+                    lock.save_state(state).map_err(RunError::Store)?;
+                }
+                return Err(error);
+            }
+        };
+        if outcome == WakeupOutcome::Skipped {
+            *state = previous;
+        }
+        if let Some(receipt) = receipt {
+            result.webhook_deliveries.push(receipt);
+        }
+        finalize_delivery(lock, state, &group_decisions, now, outcome, result)?;
+    }
+    Ok(())
 }
 
 fn record_delivery_attempt(
@@ -318,6 +379,7 @@ fn finalize_delivery(
                     .remove(decision.id().as_str());
                 result.sent_decisions.push(decision.id().clone());
             }
+            result.wakeups += 1;
             state.planning_mut().wakeups = extract_wakeup_timestamps(state)?;
             lock.save_state(state).map_err(RunError::Store)?;
         }

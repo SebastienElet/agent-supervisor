@@ -30,7 +30,7 @@ use agent_supervisor_runtime::{
         execute_run_pass, preview_pass,
         sources::{RunSources, SourceOverrides},
     },
-    webhook::EnvWebhookDispatcher,
+    webhook::RoutedWebhookDispatcher,
 };
 use agent_supervisor_store::store::{RunMode, StateStore};
 
@@ -231,8 +231,12 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         Box::new(DisabledWakeupDispatcher)
     } else {
         Box::new(
-            EnvWebhookDispatcher::from_env_for_mode(mode, Duration::from_secs(args.timeout_secs))
-                .map_err(|err| RunError::WakeupDispatch {
+            RoutedWebhookDispatcher::from_env_for_mode(
+                mode,
+                Duration::from_secs(args.timeout_secs),
+                sources.webhook_routing.clone(),
+            )
+            .map_err(|err| RunError::WakeupDispatch {
                 message: err.to_string(),
             })?,
         )
@@ -423,6 +427,24 @@ fn format_human_summary(report: &RunReport) -> String {
                 }
             }
         }
+    }
+    for delivery in &report.webhook_deliveries {
+        use std::fmt::Write as _;
+        let _ = write!(
+            summary,
+            "\nwebhook: destination={}",
+            delivery.destination_label()
+        );
+        if let Some(context) = &delivery.context {
+            let _ = write!(summary, " context={context}");
+        }
+        let _ = write!(
+            summary,
+            " status={} delivery_id={} decisions={}",
+            delivery.status_code,
+            delivery.delivery_id,
+            delivery.decisions.len()
+        );
     }
     summary
 }

@@ -100,7 +100,7 @@ struct DispatchResult {
     herdr: Option<HerdrSnapshot>,
     adapters: Option<Vec<AdapterResult>>,
     skipped: bool,
-    webhook_delivery: Option<WebhookDelivery>,
+    webhook_deliveries: Vec<WebhookDelivery>,
     sent_decisions: Vec<DecisionId>,
     wakeups: usize,
     wakeup_deferral: Option<WakeupDeferral>,

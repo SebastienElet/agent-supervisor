@@ -64,7 +64,13 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
         })
         .transpose()?;
     if args.json {
-        return serde_json::to_string_pretty(&json!({"plan": snapshot.planned, "resolution": resolution, "planning_inputs_available": snapshot.status.get("planning_inputs_available")})).map_err(|error| error.to_string());
+        return serde_json::to_string_pretty(&json!({
+            "plan": snapshot.planned,
+            "deliveries": snapshot.deliveries,
+            "resolution": resolution,
+            "planning_inputs_available": snapshot.status.get("planning_inputs_available"),
+        }))
+        .map_err(|error| error.to_string());
     }
     let mut lines = vec!["Plan from saved source observations (no source collection)".to_owned()];
     if snapshot
@@ -90,6 +96,26 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
             for skipped in &item.skipped_profiles {
                 lines.push(format!("  skipped {skipped}"));
             }
+        }
+    }
+    if !snapshot.deliveries.is_empty() {
+        lines.push("Webhook deliveries:".to_owned());
+        for delivery in &snapshot.deliveries {
+            let destination = delivery
+                .destination
+                .as_deref()
+                .unwrap_or("default (AGENT_SUPERVISOR_WEBHOOK_URL)");
+            let context = delivery
+                .context
+                .as_deref()
+                .map_or_else(String::new, |ctx| format!(" context={ctx}"));
+            lines.push(format!(
+                "  {}: destination={destination}{context} status={} delivery_id={} decisions={}",
+                delivery.at,
+                delivery.status_code,
+                delivery.delivery_id,
+                delivery.decisions.join(",")
+            ));
         }
     }
     if let Some(resolution) = resolution {

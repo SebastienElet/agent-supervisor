@@ -6,6 +6,7 @@ mod incidents;
 mod interaction;
 mod native_priority;
 mod pipeline;
+mod pipeline_webhooks;
 mod planning;
 mod priority;
 pub use explain::{ExplainArgs, run_explain};
@@ -92,9 +93,22 @@ pub fn run_status(args: &StatusArgs) -> ExitCode {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub(super) struct RecordedDelivery {
+    pub at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    pub status_code: u16,
+    pub delivery_id: String,
+    pub decisions: Vec<String>,
+}
+
 struct Snapshot {
     status: Value,
     decisions: Vec<DecisionRow>,
+    deliveries: Vec<RecordedDelivery>,
     events: Vec<String>,
     pipeline: Vec<pipeline::PipelineRow>,
     planned: Plan,
@@ -181,9 +195,11 @@ impl Snapshot {
         });
         let mut pipeline = pipeline::rows(state.as_ref(), store, &observations, &decisions);
         planning::apply_to_pipeline(&mut pipeline, &planned);
+        let deliveries = recorded_deliveries(&observations);
         Ok(Self {
             status,
             decisions,
+            deliveries,
             events,
             pipeline,
             operator_policy: planned
@@ -194,6 +210,33 @@ impl Snapshot {
             agents: observations.agents.clone(),
         })
     }
+}
+
+fn recorded_deliveries(observations: &Observations) -> Vec<RecordedDelivery> {
+    observations
+        .passes
+        .iter()
+        .flat_map(|pass| {
+            pass.deliveries().into_iter().map(|delivery| {
+                let decisions = if delivery.decisions.is_empty() {
+                    pass.sent_decisions
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect()
+                } else {
+                    delivery.decisions.iter().map(ToString::to_string).collect()
+                };
+                RecordedDelivery {
+                    at: pass.at.clone(),
+                    destination: delivery.destination.clone(),
+                    context: delivery.context.clone(),
+                    status_code: delivery.status_code,
+                    delivery_id: delivery.delivery_id.clone(),
+                    decisions,
+                }
+            })
+        })
+        .collect()
 }
 
 fn terminal_text(text: &str) -> String {

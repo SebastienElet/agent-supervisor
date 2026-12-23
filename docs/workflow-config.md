@@ -296,3 +296,38 @@ A pool without a known measurement, such as `local` above, produces
 `QUOTA_UNKNOWN` and suspends the launch. A profile uses the quota of its own
 pool, including when a different legacy route is eligible. Shared capacity and
 provider outage handling are covered by #105.
+
+## Per-context webhook destinations
+
+Declare named webhook destinations in `workflows.toml` and bind each context to
+one destination so separate contexts notify separate bots:
+
+```toml
+[webhooks.personal_bot]
+url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_PERSONAL"
+secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_PERSONAL"
+
+[webhooks.work_bot]
+url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
+secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
+
+[contexts.personal]
+webhook = "personal_bot"
+
+[contexts.work]
+webhook = "work_bot"
+```
+
+Destination definitions hold environment variable names only (`url_env` and
+`secret_env`); URLs and secrets stay in the runtime environment outside the
+repository, logs, pass reports, `explain` and `top`. `agent-supervisor validate`
+rejects unknown contexts, unknown webhook destinations, invalid environment
+variable names and inline secret or URL fields.
+
+When no per-context destination is configured, the existing single webhook
+(`AGENT_SUPERVISOR_WEBHOOK_URL` and `AGENT_SUPERVISOR_WEBHOOK_SECRET`) remains
+the destination without imposing a new default destination. A bound context
+delivers only to its declared destination and fails closed if that destination's
+environment variables are missing or if a repository matches conflicting
+destinations. `explain`, `top` and the pass report show which destination
+received each delivery.

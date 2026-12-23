@@ -333,3 +333,59 @@ provider_pool = "codex"
     }
     Ok(())
 }
+
+#[test]
+fn rejects_unknown_webhook_destination_invalid_env_vars_and_inline_secrets()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let catalog = r#"
+[webhooks.personal_bot]
+url_env = "PERSONAL_WEBHOOK_URL"
+secret_env = "PERSONAL_WEBHOOK_SECRET"
+"#;
+
+    harness.write(&format!(
+        "{BASE}{catalog}\n[contexts.work]\nwebhook = \"missing_bot\"\n"
+    ))?;
+    harness.rejects("unknown webhook destination")?;
+
+    harness.write(&format!(
+        "{BASE}{catalog}\n[contexts.unknown_ctx]\nwebhook = \"personal_bot\"\n"
+    ))?;
+    harness.rejects("unknown context")?;
+
+    for (webhook_toml, diagnostic) in [
+        (
+            "[webhooks.\"bad name\"]\nurl_env = \"A_URL\"\nsecret_env = \"A_SECRET\"\n",
+            "invalid webhook destination identity",
+        ),
+        (
+            "[webhooks.work_bot]\nurl_env = \"\"\nsecret_env = \"A_SECRET\"\n",
+            "invalid environment variable",
+        ),
+        (
+            "[webhooks.work_bot]\nurl_env = \"1BAD\"\nsecret_env = \"A_SECRET\"\n",
+            "invalid environment variable",
+        ),
+        (
+            "[webhooks.work_bot]\nurl_env = \"A_URL\"\nsecret_env = \"BAD-NAME\"\n",
+            "invalid environment variable",
+        ),
+        (
+            "[webhooks.work_bot]\nurl_env = \"SAME_VAR\"\nsecret_env = \"SAME_VAR\"\n",
+            "must be distinct",
+        ),
+        (
+            "[webhooks.work_bot]\nurl_env = \"A_URL\"\nsecret_env = \"A_SECRET\"\nsecret = \"inline\"\n",
+            "unknown field",
+        ),
+        (
+            "[webhooks.work_bot]\nurl = \"https://example.invalid/hook\"\nsecret_env = \"A_SECRET\"\n",
+            "unknown field",
+        ),
+    ] {
+        harness.write(&format!("{BASE}\n{webhook_toml}"))?;
+        harness.rejects(diagnostic)?;
+    }
+    Ok(())
+}

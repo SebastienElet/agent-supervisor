@@ -34,8 +34,14 @@ impl WorkflowConfig {
                 "unknown bot identity {bot:?} in {context}/{forge:?}"
             ));
         }
+        let webhook = self
+            .document
+            .contexts
+            .get(context)
+            .and_then(|settings| settings.webhook.clone());
         let mut resolved = ResolvedWorkflowConfig {
             profiles: self.document.profiles.clone(),
+            webhook: webhook.clone(),
             caps: self.document.global.caps,
             workflows: self.document.workflows.clone(),
             permissions: Vec::new(),
@@ -46,6 +52,15 @@ impl WorkflowConfig {
             &self.document.global.budget,
             &self.document.global.prohibited,
         )?;
+        if let Some(destination) = webhook {
+            fields.insert(
+                "webhook".to_owned(),
+                super::FieldResolution {
+                    value: serde_json::Value::String(destination),
+                    winner: format!("contexts.{context}"),
+                },
+            );
+        }
         let mut selected = Vec::new();
         super::provenance::record(
             &mut fields,

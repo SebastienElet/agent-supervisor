@@ -169,6 +169,10 @@ pub struct Document {
     #[serde(default)]
     pub profiles: BTreeMap<String, super::Profile>,
     #[serde(default)]
+    pub webhooks: BTreeMap<String, super::WebhookDestinationConfig>,
+    #[serde(default)]
+    pub contexts: BTreeMap<String, super::ContextConfig>,
+    #[serde(default)]
     pub rules: Vec<Rule>,
 }
 
@@ -176,6 +180,8 @@ pub struct Document {
 pub struct ResolvedWorkflowConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, super::Profile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<String>,
     pub caps: CapacityCaps,
     pub workflows: BTreeMap<String, Workflow>,
     pub permissions: Vec<Permission>,

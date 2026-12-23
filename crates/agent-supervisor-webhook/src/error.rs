@@ -7,6 +7,11 @@ use agent_supervisor_store::{claims::ClaimError, store::StoreError};
 pub enum WebhookError {
     MissingUrl,
     MissingSecret,
+    MissingDestinationEnv {
+        destination: String,
+        field: &'static str,
+        env_var: String,
+    },
     InvalidConfig {
         field: &'static str,
         reason: &'static str,
@@ -54,6 +59,14 @@ impl fmt::Display for WebhookError {
             Self::MissingSecret => {
                 f.write_str("webhook secret is not set (AGENT_SUPERVISOR_WEBHOOK_SECRET)")
             }
+            Self::MissingDestinationEnv {
+                destination,
+                field,
+                env_var,
+            } => write!(
+                f,
+                "webhook {field} for destination `{destination}` is not set ({env_var})"
+            ),
             Self::InvalidConfig { field, reason } => {
                 write!(f, "invalid webhook configuration for `{field}`: {reason}")
             }
@@ -102,6 +115,7 @@ impl Error for WebhookError {
             Self::Claim(err) => Some(err),
             Self::MissingUrl
             | Self::MissingSecret
+            | Self::MissingDestinationEnv { .. }
             | Self::InvalidConfig { .. }
             | Self::InvalidUrl { .. }
             | Self::Serialization { .. }

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use agent_supervisor_config::{Forge, WorkflowConfig};
 use agent_supervisor_planning::budget::BudgetPolicy;
 
-use crate::{plan::PlanPolicy, run::RunError};
+use crate::{plan::PlanPolicy, run::RunError, webhook::WebhookRoutingConfig};
 
 use super::{DispatchConfig, error};
 
@@ -26,7 +26,7 @@ impl DispatchConfig {
         &self,
         policy: &mut PlanPolicy,
         budget: &mut BudgetPolicy,
-    ) -> Result<(), RunError> {
+    ) -> Result<WebhookRoutingConfig, RunError> {
         let loaded =
             WorkflowConfig::load(&self.config_dir).map_err(|failure| error(failure.to_string()))?;
         self.apply_policy(&loaded, policy)?;
@@ -35,7 +35,10 @@ impl DispatchConfig {
                 .with_max_grok_bot_usage_percent(limit)
                 .map_err(RunError::Budget)?;
         }
-        Ok(())
+        Ok(WebhookRoutingConfig::from_workflow_config(
+            &loaded,
+            Some(self.context.clone()),
+        ))
     }
 
     fn apply_policy(

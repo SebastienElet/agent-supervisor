@@ -1,5 +1,6 @@
 mod recovery;
 mod retry;
+mod routing;
 
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ pub use recovery::{
     reconcile_decisions, reconcile_unacknowledged_sent,
 };
 pub use retry::{DEFAULT_MAX_DELIVERY_ATTEMPTS, DecisionRetryPolicy};
+pub use routing::{RoutedWebhookDispatcher, WebhookRouteTarget, WebhookRoutingConfig};
 
 use crate::run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome};
 

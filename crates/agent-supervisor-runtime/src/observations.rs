@@ -57,6 +57,8 @@ pub struct PassObservation {
     pub recommended_agent: Option<Agent>,
     #[serde(default)]
     pub webhook_delivery: Option<WebhookDelivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhook_deliveries: Vec<WebhookDelivery>,
     #[serde(default)]
     pub webhook_rejected_status: Option<u16>,
     #[serde(default)]
@@ -65,6 +67,17 @@ pub struct PassObservation {
     pub delivery_skipped: bool,
     #[serde(default)]
     pub event_reasons: BTreeMap<EventId, String>,
+}
+
+impl PassObservation {
+    #[must_use]
+    pub fn deliveries(&self) -> Vec<&WebhookDelivery> {
+        if self.webhook_deliveries.is_empty() {
+            self.webhook_delivery.iter().collect()
+        } else {
+            self.webhook_deliveries.iter().collect()
+        }
+    }
 }
 
 impl Observations {
@@ -106,7 +119,8 @@ pub fn record_pass(
             events: report.new_events.clone(),
             sent_decisions: report.sent_decisions.clone(),
             recommended_agent: report.route.as_ref().map(|route| route.agent),
-            webhook_delivery: report.webhook_delivery.clone(),
+            webhook_delivery: report.webhook_deliveries.first().cloned(),
+            webhook_deliveries: report.webhook_deliveries.clone(),
             webhook_rejected_status: None,
             eligible_decisions: report.eligible_decisions.clone(),
             delivery_skipped: report.delivery_skipped,
@@ -136,6 +150,7 @@ pub fn record_pass(
             sent_decisions: Vec::new(),
             recommended_agent: None,
             webhook_delivery: None,
+            webhook_deliveries: Vec::new(),
             eligible_decisions: Vec::new(),
             delivery_skipped: false,
             event_reasons: BTreeMap::new(),

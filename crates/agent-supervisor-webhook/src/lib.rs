@@ -4,6 +4,7 @@ mod payload;
 mod sign;
 mod transport;
 
+use agent_supervisor_store::store::DecisionId;
 use serde::{Deserialize, Serialize};
 
 pub use config::{
@@ -25,8 +26,34 @@ pub use transport::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookDelivery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
     pub status_code: u16,
     pub delivery_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<DecisionId>,
+}
+
+impl WebhookDelivery {
+    #[must_use]
+    pub fn with_route(
+        mut self,
+        context: impl Into<String>,
+        destination: impl Into<String>,
+    ) -> Self {
+        self.context = Some(context.into());
+        self.destination = Some(destination.into());
+        self
+    }
+
+    #[must_use]
+    pub fn destination_label(&self) -> &str {
+        self.destination
+            .as_deref()
+            .unwrap_or("default (AGENT_SUPERVISOR_WEBHOOK_URL)")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -81,8 +108,11 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
         }
 
         Ok(WebhookDelivery {
+            destination: None,
+            context: None,
             status_code: response.status_code,
             delivery_id: payload.delivery_id,
+            decisions: payload.decisions.into_iter().map(|meta| meta.id).collect(),
         })
     }
 
@@ -100,6 +130,7 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
             },
             WebhookError::MissingUrl
             | WebhookError::MissingSecret
+            | WebhookError::MissingDestinationEnv { .. }
             | WebhookError::InvalidConfig { .. }
             | WebhookError::InvalidUrl { .. }
             | WebhookError::Io { .. }

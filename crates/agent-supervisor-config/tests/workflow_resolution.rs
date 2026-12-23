@@ -435,3 +435,51 @@ fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invali
     harness.rejects("unknown field")?;
     Ok(())
 }
+
+#[test]
+fn webhook_destinations_bind_per_context_and_default_to_none_when_omitted()
+-> Result<(), Box<dyn Error>> {
+    use serde_json::json;
+
+    let harness = Harness::new()?;
+    let default_config = harness.load()?;
+    assert!(default_config.webhooks().is_empty());
+    assert!(default_config.context_webhooks().is_empty());
+    let default_resolution =
+        default_config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+    assert_eq!(default_resolution.resolved.webhook, None);
+    assert!(!default_resolution.fields.contains_key("webhook"));
+
+    harness.write(&format!(
+        r#"{BASE}
+[webhooks.work_bot]
+url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
+secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
+
+[webhooks.personal_bot]
+url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_PERSONAL"
+secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_PERSONAL"
+
+[contexts.work]
+webhook = "work_bot"
+"#
+    ))?;
+    let config = harness.load()?;
+    assert_eq!(config.webhooks().len(), 2);
+    assert_eq!(
+        config.context_webhooks().get("work").map(String::as_str),
+        Some("work_bot")
+    );
+    assert_eq!(config.context_webhooks().get("personal"), None);
+
+    let work = config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+    assert_eq!(work.resolved.webhook.as_deref(), Some("work_bot"));
+    let field = work.fields.get("webhook").ok_or("webhook provenance")?;
+    assert_eq!(field.value, json!("work_bot"));
+    assert_eq!(field.winner, "contexts.work");
+
+    let personal = config.resolve_with_origins("personal", Forge::Github, "acme-corp/api", None)?;
+    assert_eq!(personal.resolved.webhook, None);
+    assert!(!personal.fields.contains_key("webhook"));
+    Ok(())
+}
