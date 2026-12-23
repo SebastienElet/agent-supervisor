@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
+    budget::BudgetPolicy,
     config::{Forge, WorkflowConfig},
     plan::PlanPolicy,
     run::RunError,
@@ -16,6 +17,34 @@ impl DispatchConfig {
     pub fn configure_policy(&self, policy: &mut PlanPolicy) -> Result<(), RunError> {
         let loaded =
             WorkflowConfig::load(&self.config_dir).map_err(|failure| error(failure.to_string()))?;
+        self.apply_policy(&loaded, policy)
+    }
+
+    /// Applies resolved planning policy and optional global budget settings from `workflows.toml`.
+    ///
+    /// # Errors
+    /// Returns trusted configuration, scope resolution or budget validation errors.
+    pub fn configure_policies(
+        &self,
+        policy: &mut PlanPolicy,
+        budget: &mut BudgetPolicy,
+    ) -> Result<(), RunError> {
+        let loaded =
+            WorkflowConfig::load(&self.config_dir).map_err(|failure| error(failure.to_string()))?;
+        self.apply_policy(&loaded, policy)?;
+        if let Some(limit) = loaded.max_grok_bot_usage_percent() {
+            *budget = budget
+                .with_max_grok_bot_usage_percent(limit)
+                .map_err(RunError::Budget)?;
+        }
+        Ok(())
+    }
+
+    fn apply_policy(
+        &self,
+        loaded: &WorkflowConfig,
+        policy: &mut PlanPolicy,
+    ) -> Result<(), RunError> {
         policy.workflow_resolutions.clear();
         for repository in self.repositories.keys() {
             let resolution = loaded

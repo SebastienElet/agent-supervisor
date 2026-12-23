@@ -1,4 +1,7 @@
-use super::{BudgetError, BudgetGate, BudgetPolicy, evaluate_budget_gate, read_grok_bot_usage};
+use super::{
+    BudgetError, BudgetGate, BudgetPolicy, GrokBotUsageProbe, evaluate_budget_gate,
+    read_grok_bot_usage,
+};
 use crate::{
     route::CodexbarRunner,
     state::Timestamp,
@@ -6,7 +9,7 @@ use crate::{
 };
 
 /// Evaluates the budget gate against persisted wake-up history in [`MachineState`] and live
-/// `codexbar` `cursor-grok-bot` usage.
+/// `codexbar` `cursor-grok-bot` usage when a Grok Bot usage limit is configured.
 ///
 /// # Errors
 /// Returns [`BudgetError`] if persisted timestamps cannot be decomposed or exceed `now`.
@@ -24,6 +27,12 @@ pub fn evaluate_state_budget_gate(
             }
         }
     }
-    let probe = read_grok_bot_usage(codexbar);
+    let probe = if policy.max_grok_bot_usage_percent().is_some() {
+        read_grok_bot_usage(codexbar)
+    } else {
+        GrokBotUsageProbe::Unknown {
+            reason: "Grok Bot usage limit is not configured".to_owned(),
+        }
+    };
     evaluate_budget_gate(now, &history, &probe, policy)
 }

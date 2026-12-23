@@ -65,13 +65,13 @@ pub struct BudgetDeferral {
 pub enum BudgetGate {
     Allow {
         counters: BudgetCounters,
-        grok_bot_used_percent: f64,
-        grok_bot_limit_percent: f64,
+        grok_bot_used_percent: Option<f64>,
+        grok_bot_limit_percent: Option<f64>,
     },
     Block(BudgetDeferral),
 }
 
-/// Evaluates whether an autonomous wake-up is allowed under the Grok Bot usage guard.
+/// Evaluates whether an autonomous wake-up is allowed under the optional Grok Bot usage guard.
 ///
 /// # Errors
 /// Returns [`BudgetError::ClockRegression`] if any wake-up timestamp in `wakeup_history` is later
@@ -86,7 +86,13 @@ pub fn evaluate_budget_gate(
     let now_inst = parse_instant(now)?;
     let now_day = local_day_info(now_inst, policy.timezone())?;
     let counters = compute_budget_counters(now, now_inst, now_day, wakeup_history, policy)?;
-    let grok_bot_limit_percent = policy.max_grok_bot_usage_percent();
+    let Some(grok_bot_limit_percent) = policy.max_grok_bot_usage_percent() else {
+        return Ok(BudgetGate::Allow {
+            counters,
+            grok_bot_used_percent: resolve_grok_bot_usage(grok_bot_usage).ok(),
+            grok_bot_limit_percent: None,
+        });
+    };
 
     let grok_bot_used_percent = match resolve_grok_bot_usage(grok_bot_usage) {
         Ok(percent) => percent,
@@ -115,8 +121,8 @@ pub fn evaluate_budget_gate(
 
     Ok(BudgetGate::Allow {
         counters,
-        grok_bot_used_percent,
-        grok_bot_limit_percent,
+        grok_bot_used_percent: Some(grok_bot_used_percent),
+        grok_bot_limit_percent: Some(grok_bot_limit_percent),
     })
 }
 

@@ -122,10 +122,18 @@ pub struct PrFix {
     pub tests: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BudgetConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_grok_bot_usage_percent: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Global {
     pub caps: CapacityCaps,
+    pub budget: BudgetConfig,
     pub prohibited: Vec<Permission>,
     pub defaults: Settings,
 }

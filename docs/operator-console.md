@@ -35,9 +35,13 @@ after the forced pass finishes. There is no background polling process.
 
 Wake-ups can run around the clock unless a [weekday window](run-sources.md#planning-policies)
 is configured. The default debounce is 10 minutes with a rolling limit of four
-wake-ups per hour. Grok Bot usage at or above 85%, or
-unavailable usage, blocks delivery. Daily and weekly wake-up counts, cost estimates
-and their former caps remain reporting values; they never block delivery.
+wake-ups per hour. Grok Bot usage does not block delivery unless
+`[global.budget] max_grok_bot_usage_percent` is set in `workflows.toml`; when
+configured, usage at or above that exclusive upper bound or unavailable usage
+defers webhook delivery (shown as `budget_deferral` in the pass report and
+`DEFERRED` in `top`), while local coding-agent dispatch stays independent. Daily
+and weekly wake-up counts, cost estimates and their former caps remain reporting
+values; they never block delivery.
 
 `top --snapshot --view observations` renders a selected view once through Ratatui's test backend and
 prints the frame, without terminal setup or control writes. `status --json` emits

@@ -187,7 +187,7 @@ dispatch. Working, unknown,
 blocked and unverified submitted sessions consume active slots as long as their
 terminals exist. Open PRs consume task capacity; cleanup consumes no slots.
 Repository identity comes from the live worktree origin or a live workflow
-binding, and Linear targets resolve through the configured policy. P0 respects the 85% usage
+binding, and Linear targets resolve through the configured policy. P0 respects the coding-agent 85% quota
 threshold, unknown-quota suspension,
 10-minute debounce, four wake-ups per rolling hour and any configured weekday window.
 

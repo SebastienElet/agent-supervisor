@@ -38,7 +38,7 @@ impl CodexbarRunner for Quota {
 fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<(), Box<dyn Error>> {
     let now = Timestamp::parse("2026-12-15T14:00:00Z")?;
     let state = MachineState::empty(RunMode::Live, now.clone());
-    let budget = BudgetPolicy::default();
+    let budget = BudgetPolicy::default().with_max_grok_bot_usage_percent(85.0)?;
     let wakeup = WakeupPolicy::default();
     let planning = crate::plan::PlanPolicy::default();
     let paths = StatePaths::new(
@@ -91,17 +91,26 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
 }
 
 #[test]
-fn webhook_budget_allows_low_usage_and_can_be_disabled() -> Result<(), Box<dyn Error>> {
+fn webhook_budget_allows_low_usage_absent_limit_and_disabled_policy() -> Result<(), Box<dyn Error>>
+{
     let now = Timestamp::parse("2026-12-15T14:00:00Z")?;
     let state = MachineState::empty(RunMode::Live, now.clone());
+    let configured = BudgetPolicy::default().with_max_grok_bot_usage_percent(95.0)?;
+    assert!(
+        webhook_budget_deferral(&state, &now, &Quota(Some(94.9)), Some(&configured))?.is_none()
+    );
     assert!(
         webhook_budget_deferral(
             &state,
             &now,
-            &Quota(Some(84.9)),
+            &Quota(Some(94.7)),
             Some(&BudgetPolicy::default())
         )?
         .is_none()
+    );
+    assert!(
+        webhook_budget_deferral(&state, &now, &Quota(None), Some(&BudgetPolicy::default()))?
+            .is_none()
     );
     assert!(webhook_budget_deferral(&state, &now, &Quota(None), None)?.is_none());
     Ok(())
