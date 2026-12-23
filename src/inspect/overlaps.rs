@@ -69,12 +69,14 @@ fn pair_row(advisory: &PairAdvisory, report: &WorktreeOverlapReport) -> Pipeline
         .to_owned(),
         delivery: "Advisory only · no automatic hold".to_owned(),
         detail,
-        links: Vec::new(),
-        decision_id: None,
-        candidate_id: None,
-        terminal_id: None,
-        observation: false,
-        webhook: false,
+        work_id: advisory
+            .left
+            .issue_key
+            .clone()
+            .or_else(|| advisory.right.issue_key.clone()),
+        repository: Some(advisory.repository.clone()),
+        badge_hint: Some(format!("{}p", advisory.paths.len())),
+        ..PipelineRow::default()
     }
 }
 
@@ -110,12 +112,8 @@ fn coverage_row(gaps: &[CoverageGap]) -> PipelineRow {
         status: "ADVISORY".to_owned(),
         delivery: "Partial inspection · no automatic hold".to_owned(),
         detail,
-        links: Vec::new(),
-        decision_id: None,
-        candidate_id: None,
-        terminal_id: None,
-        observation: false,
-        webhook: false,
+        badge_hint: Some(format!("{}g", gaps.len())),
+        ..PipelineRow::default()
     }
 }
 

@@ -70,6 +70,20 @@ fn row(incident: &Incident) -> PipelineRow {
         decision_id: None,
         candidate_id: None,
         terminal_id: incident.task.strip_prefix("herdr:").map(str::to_owned),
+        work_id: Some(incident.task.clone()),
+        repository: incident.target.as_ref().map(ToString::to_string),
+        age_secs: (incident.blocked_seconds > 0).then_some(incident.blocked_seconds),
+        priority_label: Some("!".to_owned()),
+        agent_label: None,
+        badge_hint: Some(
+            match incident.publication {
+                Publication::Arbitration => "ARBITR",
+                Publication::Suspended => "SUSP",
+                Publication::Local => "LOCAL",
+                Publication::Published => "PUB",
+            }
+            .to_owned(),
+        ),
         observation: false,
         webhook: false,
     }

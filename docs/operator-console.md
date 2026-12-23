@@ -1,25 +1,54 @@
 # Operator console
 
-`agent-supervisor top` refreshes saved local state every second. The pipeline
-shows agent stalls, source events, supervisor decisions, and bot delivery state
-with a detail panel for the selected item. Herdr stall durations are measured at
-the last tracking pass. The configured threshold defaults to three hours of
-unchanged progress signals.
+`agent-supervisor top` refreshes saved local state every second and renders a
+split-rail operator console built around work-item-centric correlated timelines.
+Herdr stall durations are measured at the last tracking pass. The configured
+threshold defaults to three hours of unchanged progress signals.
 
-| Key | View |
+## Layout
+
+- **Single-line status bar**: Shows mode (`LIVE`, `DRY-RUN`, `PAUSED`),
+  `UNINIT` / `DEGRADED` notices when applicable, supervisor `ACTIVE`, separate
+  `MANUAL` sessions, `OPEN`, hourly `WAKEUPS`, non-zero alert counts only
+  (omitting zero counters), human-readable review wait (e.g. `7m` or `1h01m`),
+  actionable self-update skips/failures, last pass clock time (`HH:MM:SS`), and
+  next-pass countdown (`NEXT MM:SS`).
+- **Left work rail (1 line per item)**: Groups work into `Attention`,
+  `Agents & Queue`, and `Recent` sections with status glyphs (`!`, `▲`, `●`,
+  `○`) and compact state/age indicators (e.g. `3h12m`, `WATCHING`, `ARBITR`,
+  `DEFER`, overlap path count).
+- **Right contextual inspector**: Displays the selected item's summary (status,
+  source, delivery/webhook receipt, links, advisories) followed by a
+  chronological **correlated timeline** containing only events related to that
+  item (reconciled native session hooks such as `tool_failure:timeout` or
+  `permission_wait`, decision transitions, webhook HTTP receipts, worktree
+  overlaps, loop warnings, and cleanups) using compact `HH:MM:SS` clock times.
+- **Responsive narrow layout**: Below 100 columns (e.g. 80×24 Herdr/tmux
+  splits), the side-by-side split-rail folds cleanly into a stacked layout
+  (compact work rail above contextual inspector) with a compact status bar.
+
+## Views, filtering and activity stream
+
+| Key | View / toggle |
 | --- | --- |
-| `1` | Attention shows current work and its wait or block reason first, then other decisions, watched agents, cleanup and pass issues. The badge omits excluded items. |
-| `2` | Observations: excluded candidates, tracked agents, work-source decisions and events without a retained decision |
-| `3` | All: complete pipeline including excluded candidates and grouped wake-ups |
-| `4` | Queue: planned work in scheduler order with decision reasons |
-| `5` | Log: recent pass, wake-up and cleanup events |
+| `1` | Attention (default): grouped actionable work and managed items; omits excluded candidates |
+| `2` | Observations: excluded candidates, tracked working agents, work-source decisions and unlinked events |
+| `3` | All: complete grouped pipeline including excluded candidates, pass deferrals and webhooks |
+| `4` | Queue: planned work in scheduler order with decision reasons and correlated inspector |
+| `5` / `t` | Global Activity / Pass timeline: color-coded stream with collapsed quiet passes and category filters (`c` / `Tab`: `All`, `Urgent`, `Hooks`, `Webhooks`) |
 | `6` | Webhooks: grouped sends and delivery/recovery failures |
+| `/` | Live filter on visible items or global activity (`Enter` applies, `Esc` clears) |
 
-Use `j`/`k` or the arrow keys to select a row and `PgUp`/`PgDn` to scroll the
-detail, queue or log. The detail includes source URLs where available. Herdr
-issue links are correlated from the workspace's local GitHub issue branch and
-origin, with the terminal ID as fallback. Workspace labels and raw Git remote
-URLs are excluded from normalized snapshots.
+Use `j`/`k` or the arrow keys to select an item and `PgUp`/`PgDn` to scroll the
+inspector or global activity feed. Pressing `?` switches the right inspector to
+the inline `Rules (?)` sub-tab showing workflow and planning rule provenance
+without obscuring the work list; pressing `a` switches the inspector to inline
+`Arbitrate (a)`. `Esc` (or `?` again in Rules) returns to `Detail`.
+
+The detail includes source URLs where available. Herdr issue links are
+correlated from the workspace's local GitHub issue branch and origin, with the
+terminal ID as fallback. Workspace labels and raw Git remote URLs are excluded
+from normalized snapshots.
 
 `p` pauses or resumes `run`. On a decision row, `i` requests that its work item
 be ignored and `r` requests a new evaluation and wake-up. Requests apply on
@@ -43,10 +72,25 @@ defers webhook delivery (shown as `budget_deferral` in the pass report and
 and weekly wake-up counts, cost estimates and their former caps remain reporting
 values; they never block delivery.
 
-`top --snapshot --view observations` renders a selected view once through Ratatui's test backend and
-prints the frame, without terminal setup or control writes. `status --json` emits
-health and counters for scripts. Both support `--state-dir PATH` and `--dry-run`,
-and never acquire the run lock, collect sources or read configuration/secrets.
+## Snapshots and `status` digest
+
+`agent-supervisor top --snapshot [--view VIEW]` renders a selected view once
+through Ratatui's test backend and prints the frame, without terminal setup or
+control writes.
+
+`agent-supervisor status` prints a concise, copyable human-readable digest
+containing:
+
+- a compact KPI header (mode, health alerts, ASCII capacity bars, and recent
+  pass/hook/webhook/cleanup counts);
+- a 1-line-per-item work table sorted by urgency (`PRIO`, `STATE`, `WORK`,
+  `AGENT`, `AGE`, `NEXT / BLOCKER`);
+- a condensed event summary grouped by category rather than raw log lines.
+
+`agent-supervisor status --json` preserves the existing structured JSON schema
+for scripts. Both `status` and `top --snapshot` support `--state-dir PATH`,
+`--dry-run` and `--at TIMESTAMP`, and never acquire the run lock, collect
+sources or read configuration/secrets.
 The capacity header, review metrics, preview and rule explanations are described
 in [Planning and inspection](planning-inspection.md).
 

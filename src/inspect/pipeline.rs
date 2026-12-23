@@ -1,24 +1,20 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_domain::{
-    EventId, Forge, NonEmptyText, PullRequestKey, RepositoryId, Timestamp,
-};
-use agent_supervisor_process::{
-    herdr::{AgentStatus, HerdrId},
-    route::Agent,
-};
+use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId, Timestamp};
+use agent_supervisor_process::{herdr::HerdrId, route::Agent};
 use agent_supervisor_runtime::{
     observations::Observations,
-    projection::{DecisionRow, Source, event_source, pr_source},
-    run::{BlockedTrackerState, RunError, WorkKey, read_blocked_state},
+    projection::{DecisionRow, Source, event_source},
+    run::{BlockedTrackerState, read_blocked_state},
 };
 use agent_supervisor_store::{
     claims::elapsed_seconds,
     store::{MachineState, RunMode, StateStore},
 };
 
-use super::pipeline_webhooks;
+use super::{format::human_duration, pipeline_local, pipeline_webhooks};
 
+#[derive(Default)]
 pub(super) struct PipelineRow {
     pub title: String,
     pub origin: String,
@@ -29,18 +25,14 @@ pub(super) struct PipelineRow {
     pub decision_id: Option<String>,
     pub candidate_id: Option<String>,
     pub terminal_id: Option<String>,
+    pub work_id: Option<String>,
+    pub repository: Option<String>,
+    pub age_secs: Option<u64>,
+    pub priority_label: Option<String>,
+    pub agent_label: Option<String>,
+    pub badge_hint: Option<String>,
     pub observation: bool,
     pub webhook: bool,
-}
-
-fn human_duration(seconds: u64) -> String {
-    let hours = seconds.div_euclid(3600);
-    let minutes = seconds.rem_euclid(3600).div_euclid(60);
-    if hours > 0 {
-        format!("{hours}h {minutes:02}m")
-    } else {
-        format!("{minutes}m")
-    }
 }
 
 fn event_title(event: &EventId) -> String {
@@ -67,7 +59,10 @@ fn links(sources: &[Source]) -> Vec<String> {
         .collect()
 }
 
-fn decision_title(row: &DecisionRow, blocked: Option<&BlockedTrackerState>) -> String {
+fn decision_title_and_age(
+    row: &DecisionRow,
+    blocked: Option<&BlockedTrackerState>,
+) -> (String, Option<u64>) {
     if row.kind == "declared_blocked" {
         let duration = blocked.and_then(|state| {
             state
@@ -80,7 +75,7 @@ fn decision_title(row: &DecisionRow, blocked: Option<&BlockedTrackerState>) -> S
                 })
                 .and_then(|work| elapsed_seconds(&work.last_progress_at, state.updated_at()))
         });
-        duration.map_or_else(
+        let title = duration.map_or_else(
             || "No progress · declared blocked".to_owned(),
             |seconds| {
                 format!(
@@ -88,11 +83,14 @@ fn decision_title(row: &DecisionRow, blocked: Option<&BlockedTrackerState>) -> S
                     human_duration(seconds)
                 )
             },
-        )
+        );
+        (title, duration)
     } else {
-        row.event_ids
+        let title = row
+            .event_ids
             .first()
-            .map_or_else(|| row.kind.clone(), event_title)
+            .map_or_else(|| row.kind.clone(), event_title);
+        (title, None)
     }
 }
 
@@ -119,26 +117,39 @@ fn pending_delivery(row: &DecisionRow, observations: &Observations) -> String {
     "Awaiting eligibility".to_owned()
 }
 
-fn decision_row(
-    row: &DecisionRow,
-    mode: RunMode,
-    observations: &Observations,
-    blocked: Option<&BlockedTrackerState>,
-) -> PipelineRow {
-    let title = decision_title(row, blocked);
+struct DecisionOrigin {
+    origin: String,
+    links: Vec<String>,
+    terminal_id: Option<String>,
+    work_id: Option<String>,
+    repository: Option<String>,
+    agent_label: Option<String>,
+}
+
+fn resolve_decision_origin(row: &DecisionRow, observations: &Observations) -> DecisionOrigin {
     let mut source_links = links(&row.sources);
+    let mut terminal_id = None;
+    let mut work_id = row.sources.first().map(|s| s.reference.clone());
+    let mut repository = row.sources.iter().find_map(|s| s.repository.clone());
+    let mut agent_label = None;
     let origin = if let Some(EventId::Herdr {
-        terminal_id,
+        terminal_id: id,
         state_change_seq,
         ..
     }) = row.event_ids.first()
     {
-        source_links.extend(agent_issue_link(
-            terminal_id,
-            *state_change_seq,
-            observations,
-        ));
-        agent_origin(terminal_id, *state_change_seq, observations)
+        terminal_id = Some(id.to_string());
+        if let Some(agent) = observations.agents.iter().find(|a| a.terminal_id() == id) {
+            agent_label = agent.agent().map(|name| name.as_str().to_owned());
+            if let Some(issue_key) = agent.issue_key() {
+                work_id = Some(issue_key.to_string());
+                if repository.is_none() {
+                    repository = super::timeline::repo_from_work_id(issue_key.as_str());
+                }
+            }
+        }
+        source_links.extend(agent_issue_link(id, *state_change_seq, observations));
+        agent_origin(id, *state_change_seq, observations)
     } else {
         row.sources
             .iter()
@@ -146,6 +157,24 @@ fn decision_row(
             .collect::<Vec<_>>()
             .join(" · ")
     };
+    DecisionOrigin {
+        origin,
+        links: source_links,
+        terminal_id,
+        work_id,
+        repository,
+        agent_label,
+    }
+}
+
+fn decision_row(
+    row: &DecisionRow,
+    mode: RunMode,
+    observations: &Observations,
+    blocked: Option<&BlockedTrackerState>,
+) -> PipelineRow {
+    let (title, age_secs) = decision_title_and_age(row, blocked);
+    let resolved = resolve_decision_origin(row, observations);
     let receipt = pipeline_webhooks::decision_receipt(row, observations);
     let delivery = match (mode, row.status.as_str(), row.sent_count) {
         (RunMode::DryRun, _, 1..) => "Dry-run · simulated",
@@ -188,9 +217,12 @@ fn decision_row(
             .collect::<Vec<_>>()
             .join(" · ")
     );
+    let badge_hint = age_secs
+        .map(human_duration)
+        .or_else(|| delivery.starts_with("Deferred").then(|| "DEFER".to_owned()));
     PipelineRow {
         title,
-        origin,
+        origin: resolved.origin,
         status: if row.observation_only && row.status == "pending" {
             "OBSERVED".to_owned()
         } else {
@@ -198,16 +230,20 @@ fn decision_row(
         },
         delivery,
         detail,
-        links: source_links,
+        links: resolved.links,
         decision_id: Some(row.id.clone()),
-        candidate_id: None,
-        terminal_id: None,
+        terminal_id: resolved.terminal_id,
+        work_id: resolved.work_id,
+        repository: resolved.repository,
+        age_secs,
+        agent_label: resolved.agent_label,
+        badge_hint,
         observation: row.observation_only && row.status == "pending",
-        webhook: false,
+        ..PipelineRow::default()
     }
 }
 
-fn agent_origin(id: &HerdrId, seq: u64, observations: &Observations) -> String {
+pub(super) fn agent_origin(id: &HerdrId, seq: u64, observations: &Observations) -> String {
     observations
         .agents
         .iter()
@@ -225,7 +261,11 @@ fn agent_origin(id: &HerdrId, seq: u64, observations: &Observations) -> String {
         )
 }
 
-fn agent_issue_link(id: &HerdrId, seq: u64, observations: &Observations) -> Option<String> {
+pub(super) fn agent_issue_link(
+    id: &HerdrId,
+    seq: u64,
+    observations: &Observations,
+) -> Option<String> {
     let key = observations
         .agents
         .iter()
@@ -237,94 +277,6 @@ fn agent_issue_link(id: &HerdrId, seq: u64, observations: &Observations) -> Opti
     Some(format!("https://github.com/{repo}/issues/{number}"))
 }
 
-fn tracked_agents(
-    state: &Result<Option<BlockedTrackerState>, RunError>,
-    observations: &Observations,
-    decisions: &[DecisionRow],
-) -> Vec<PipelineRow> {
-    let mut result = Vec::new();
-    match state {
-        Ok(Some(blocked)) => {
-            for (key, tracked) in blocked.works() {
-                let WorkKey::HerdrAgent(id) = key else {
-                    continue;
-                };
-                let Some(progress) = &tracked.progress.herdr else {
-                    continue;
-                };
-                if tracked
-                    .declared_decision_id
-                    .as_ref()
-                    .is_some_and(|id| decisions.iter().any(|row| row.id == id.as_str()))
-                {
-                    continue;
-                }
-                let is_blocked = progress.status == AgentStatus::Blocked;
-                let threshold = observations
-                    .blocked_threshold_secs
-                    .map_or_else(|| "Unknown (not recorded)".to_owned(), human_duration);
-                result.push(PipelineRow {
-                    title: if is_blocked { elapsed_seconds(&tracked.last_progress_at, blocked.updated_at()).map_or_else(|| "Agent · blocked".to_owned(), |seconds| format!("Agent · blocked ({})", human_duration(seconds))) } else { format!("Agent · {}", progress.status) }, origin: agent_origin(id, progress.state_change_seq, observations), status: if is_blocked { "WATCHING" } else { "OBSERVED" }.to_owned(), delivery: "No recorded decision".to_owned(),
-                    detail: format!("Herdr terminal {id}\nHerdr status  {}\nLast progress {}\nObserved at   {}\nThreshold     {threshold}\nEvaluation    No retained decision for this tracked agent", progress.status, tracked.last_progress_at, blocked.updated_at()),
-                    links: agent_issue_link(id, progress.state_change_seq, observations).into_iter().collect(), decision_id: None, candidate_id: None, terminal_id: Some(id.to_string()), observation: !is_blocked, webhook: false,
-                });
-            }
-        }
-        Ok(None) => {}
-        Err(_) => result.push(PipelineRow {
-            title: "Blocked tracking unavailable".to_owned(),
-            origin: "Supervisor · blocked.json".to_owned(),
-            status: "ERROR".to_owned(),
-            delivery: "Unknown".to_owned(),
-            detail: "Cannot read blocked tracking state (I/O, schema or mode mismatch)".to_owned(),
-            links: Vec::new(),
-            decision_id: None,
-            candidate_id: None,
-            terminal_id: None,
-            observation: false,
-            webhook: false,
-        }),
-    }
-    result
-}
-
-fn cleanup_rows(state: Option<&MachineState>) -> impl Iterator<Item = PipelineRow> {
-    state
-        .into_iter()
-        .flat_map(MachineState::cleanups)
-        .filter_map(|record| {
-            let event = record.events.last()?;
-            let source = pr_source(&PullRequestKey::new(
-                Forge::Github,
-                record.repository.clone(),
-                record.number,
-            ));
-            Some(PipelineRow {
-                title: format!("Worktree cleanup · {}", event.outcome),
-                origin: source.reference,
-                status: "CLEANUP".to_owned(),
-                delivery: "Local action".to_owned(),
-                detail: format!(
-                    "Latest outcome {}\nOccurred at   {}\nHistory       {}",
-                    event.outcome,
-                    event.at,
-                    record
-                        .events
-                        .iter()
-                        .map(|event| format!("{} {}", event.at, event.outcome))
-                        .collect::<Vec<_>>()
-                        .join("\n              ")
-                ),
-                links: source.url.into_iter().collect(),
-                decision_id: None,
-                candidate_id: None,
-                terminal_id: None,
-                observation: false,
-                webhook: false,
-            })
-        })
-}
-
 pub(super) fn rows(
     state: Option<&MachineState>,
     store: &StateStore,
@@ -332,8 +284,8 @@ pub(super) fn rows(
     decisions: &[DecisionRow],
 ) -> Vec<PipelineRow> {
     let blocked = read_blocked_state(store.paths());
-    let mut result = tracked_agents(&blocked, observations, decisions);
-    result.extend(cleanup_rows(state));
+    let mut result = pipeline_local::tracked_agents(&blocked, observations, decisions);
+    result.extend(pipeline_local::cleanup_rows(state));
     result.extend(super::incidents::rows(state));
     if let Some(row) = observations
         .last_self_update
@@ -420,12 +372,16 @@ fn append_pass_rows(
                     pass.outcome,
                     pass.errors.join(", ")
                 ),
-                links: Vec::new(),
-                decision_id: None,
-                candidate_id: None,
-                terminal_id: None,
-                observation: false,
+                badge_hint: Some(
+                    if pass.errors.is_empty() {
+                        "DEFER"
+                    } else {
+                        "ERR"
+                    }
+                    .to_owned(),
+                ),
                 webhook: pass.failed_wakeup,
+                ..PipelineRow::default()
             });
         }
         for event in pass.events.iter().filter(|event| !linked.contains(event)) {
@@ -445,12 +401,15 @@ fn append_pass_rows(
                     "Detected      {}\nEvent         {event}\nEvaluation    {reason}",
                     pass.at
                 ),
-                links: source.and_then(|source| source.url).into_iter().collect(),
-                decision_id: None,
-                candidate_id: None,
-                terminal_id: None,
+                links: source
+                    .as_ref()
+                    .and_then(|source| source.url.clone())
+                    .into_iter()
+                    .collect(),
+                work_id: source.as_ref().map(|s| s.reference.clone()),
+                repository: source.and_then(|s| s.repository),
                 observation: true,
-                webhook: false,
+                ..PipelineRow::default()
             });
         }
     }
