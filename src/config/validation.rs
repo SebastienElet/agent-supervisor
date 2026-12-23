@@ -23,6 +23,9 @@ pub(super) fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
     if document.workflows.is_empty() {
         return fail("declare at least one workflow");
     }
+    for (name, profile) in &document.profiles {
+        super::profile::validate(config, name, profile)?;
+    }
     for (name, workflow) in &document.workflows {
         if !identifier(name) {
             return fail(format!("invalid workflow identity {name:?}"));
@@ -143,6 +146,7 @@ fn validate_settings(
         }
     }
     let mut resolved = ResolvedWorkflowConfig {
+        profiles: config.document.profiles.clone(),
         caps: config.document.global.caps,
         workflows: config.document.workflows.clone(),
         permissions: Vec::new(),

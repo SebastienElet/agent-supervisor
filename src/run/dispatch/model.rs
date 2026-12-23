@@ -16,6 +16,8 @@ pub struct DispatchConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Execution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::config::ResolvedProfile>,
     pub decision_id: String,
     pub workflow: String,
     pub step: String,
@@ -25,6 +27,26 @@ pub struct Execution {
     pub submitted: bool,
     pub verified: bool,
     pub expects_pr: bool,
+}
+
+impl Execution {
+    pub(crate) fn valid_binding(&self, work: &str, profile_recorded: bool) -> bool {
+        !work.trim().is_empty()
+            && crate::store::DecisionId::parse(&self.decision_id).is_ok()
+            && !self.workflow.trim().is_empty()
+            && !self.step.trim().is_empty()
+            && (!self.submitted || !self.terminal_id.trim().is_empty())
+            && (!self.verified || self.submitted)
+            && self.profile.as_ref().is_none_or(|profile| {
+                profile_recorded
+                    && !profile.origin.trim().is_empty()
+                    && crate::config::validate_profile_definition(
+                        &profile.name,
+                        &profile.definition,
+                    )
+                    .is_ok()
+            })
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -4,7 +4,7 @@ use super::{
     planning,
 };
 use crate::budget::{BudgetDeferral, BudgetGate, evaluate_state_budget_gate};
-use crate::route::{Agent, CodexbarRunner, RouteDecision, route_with_runner};
+use crate::route::{Agent, CodexbarRunner, RouteDecision, route_for_policy};
 use crate::state::Timestamp;
 use crate::store::{DecisionRecord, MachineState, RunMode};
 use std::collections::BTreeMap;
@@ -273,7 +273,7 @@ pub(super) fn verify_dispatch(
     verified.set_live_adapters(&results);
     super::dispatch::prune_bindings(&mut verified, &fresh_herdr, now)?;
     planning::refresh_ignored(&mut verified, &fresh_herdr, paths)?;
-    let route = route_with_runner(sources.codexbar);
+    let route = route_for_policy(sources.codexbar, policy);
     let planned = planning::evaluate(&verified, &fresh_herdr, &route, &refreshed, policy, now)?;
     Ok(VerifiedDispatch {
         plan: planned,

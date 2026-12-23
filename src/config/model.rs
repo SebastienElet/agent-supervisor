@@ -58,6 +58,8 @@ impl CapOverrides {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Step {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub on: Option<Vec<String>>,
     pub when: Option<Vec<String>>,
     pub priority: Option<i64>,
@@ -80,6 +82,7 @@ impl Step {
             )+ };
         }
         replace!(
+            profile,
             on,
             when,
             priority,
@@ -148,11 +151,15 @@ pub(super) struct Document {
     pub skills: Vec<String>,
     pub workflows: BTreeMap<String, Workflow>,
     #[serde(default)]
+    pub profiles: BTreeMap<String, super::Profile>,
+    #[serde(default)]
     pub rules: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolvedWorkflowConfig {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, super::Profile>,
     pub caps: CapacityCaps,
     pub workflows: BTreeMap<String, Workflow>,
     pub permissions: Vec<Permission>,

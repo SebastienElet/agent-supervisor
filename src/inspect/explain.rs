@@ -84,6 +84,9 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
                 .is_some_and(|id| id.as_str() == repo)
         }) {
             lines.push(format!("{}: {}", item.candidate.work_id, item.explanation));
+            if let Some(profile) = &item.profile {
+                lines.push(format!("  {profile}"));
+            }
         }
     }
     if let Some(resolution) = resolution {

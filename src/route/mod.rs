@@ -216,6 +216,34 @@ pub fn route_with_runner(runner: &dyn CodexbarRunner) -> RouteDecision {
     }
 }
 
+pub(crate) fn route_for_policy(
+    runner: &dyn CodexbarRunner,
+    policy: &crate::plan::PlanPolicy,
+) -> RouteDecision {
+    let mut route = route_with_runner(runner);
+    for candidate in &CANDIDATES {
+        if !route
+            .evaluations
+            .iter()
+            .any(|evaluation| evaluation.provider == candidate.provider)
+            && policy.profile_workflows.values().any(|resolution| {
+                resolution
+                    .resolved
+                    .workflows
+                    .values()
+                    .flat_map(|workflow| workflow.steps.values())
+                    .filter_map(|step| resolution.resolved.profiles.get(step.profile.as_ref()?))
+                    .any(|profile| profile.provider_pool == candidate.provider.as_str())
+            })
+        {
+            route
+                .evaluations
+                .push(evaluate_candidate(runner, candidate));
+        }
+    }
+    route
+}
+
 #[must_use]
 pub fn run_cli(json: bool) -> ExitCode {
     let decision = route_default();

@@ -86,6 +86,7 @@ impl MachineState {
                 incidents: crate::incidents::IncidentState::empty(),
                 pr_fixes: std::collections::BTreeMap::new(),
                 executions: BTreeMap::new(),
+                profiled_work: BTreeSet::new(),
                 ci_attempts: BTreeMap::new(),
                 ci_failures: BTreeSet::new(),
                 step_visits: BTreeMap::new(),
@@ -463,13 +464,7 @@ fn validate_planning(
         });
     }
     for (work, execution) in &planning.executions {
-        if work.trim().is_empty()
-            || super::DecisionId::parse(&execution.decision_id).is_err()
-            || execution.workflow.trim().is_empty()
-            || execution.step.trim().is_empty()
-            || execution.submitted && execution.terminal_id.trim().is_empty()
-            || execution.verified && !execution.submitted
-        {
+        if !execution.valid_binding(work, planning.profiled_work.contains(work)) {
             return Err(StoreError::InvalidCombination {
                 reason: "invalid persisted workflow execution",
             });

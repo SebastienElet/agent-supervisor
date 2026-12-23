@@ -18,7 +18,8 @@ pub use metadata::{
 };
 pub use model::{
     Candidate, CandidateKind, CapacityCaps, Plan, PlanPolicy, PlanSnapshot, PlanState, PlannedItem,
-    Priority, Reason, RepositoryPolicy, RepositoryRule, Reservation, ReservationDelivery, Workload,
+    Priority, ProfileRoute, Reason, RepositoryPolicy, RepositoryRule, Reservation,
+    ReservationDelivery, Workload,
 };
 pub use queue::{ForgeRequest, Readiness, StepScores, StepTrigger};
 use std::collections::BTreeSet;
@@ -84,7 +85,12 @@ pub fn plan(
         } else {
             candidate_reason(&candidate, snapshot, policy, state, now, &gate, &capacity)
         };
+        let profile = snapshot
+            .profile_routes
+            .get(&candidate.id)
+            .map(|route| route.profile.clone());
         let mut item = PlannedItem {
+            profile,
             candidate,
             reason,
             explanation: String::new(),

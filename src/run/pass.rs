@@ -82,6 +82,7 @@ pub(super) fn execute_locked_pass(
         adapters,
         codexbar,
         options.blocked_config,
+        options.planning,
     )?;
 
     match previous_state {

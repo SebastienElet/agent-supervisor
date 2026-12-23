@@ -1,7 +1,10 @@
 mod cli;
 mod model;
 mod paths;
+mod profile;
 mod prompt;
+pub(crate) use profile::validate_definition as validate_profile_definition;
+pub use profile::{Harness, Profile, ResolvedProfile};
 mod provenance;
 mod resolve;
 pub use provenance::{FieldResolution, WorkflowResolution};
@@ -57,8 +60,14 @@ impl WorkflowConfig {
             .map_err(|error| ConfigError(format!("sources.json: {error}")))?;
         sources.validate()?;
         directory.exclude_worktrees(&sources.contexts)?;
-        let document: Document = toml::from_str(&directory.read("workflows.toml")?)
+        let mut document: Document = toml::from_str(&directory.read("workflows.toml")?)
             .map_err(|error| ConfigError(format!("workflows.toml: {error}")))?;
+        for (name, profile) in &mut document.profiles {
+            profile::validate_definition(name, profile)?;
+            if let Some(settings) = &mut profile.settings {
+                *settings = directory.canonical_external_file(settings)?;
+            }
+        }
         let config = Self {
             document,
             sources,

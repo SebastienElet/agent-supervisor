@@ -21,6 +21,14 @@ pub(super) fn validate(
         if step.action.is_none() || step.on.is_none() || step.priority.is_none() {
             return fail(format!("{label}: on, priority and action are required"));
         }
+        if let Some(profile) = &step.profile {
+            if !config.document.profiles.contains_key(profile) {
+                return fail(format!("{label}: unknown profile {profile:?}"));
+            }
+            if step.action != Some(Action::Agent) {
+                return fail(format!("{label}: profiles require an agent action"));
+            }
+        }
         if step.max_visits == Some(0) {
             return fail(format!("{label}: max_visits must be positive"));
         }

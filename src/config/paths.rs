@@ -55,6 +55,26 @@ impl TrustedDirectory {
         Ok(())
     }
 
+    pub fn canonical_external_file(&self, path: &Path) -> Result<PathBuf, ConfigError> {
+        if !path.is_absolute() {
+            return fail("profile settings path must be absolute");
+        }
+        reject_git_worktree(path)?;
+        let canonical = path.canonicalize().map_err(|error| {
+            ConfigError(format!("cannot resolve profile settings path: {error}"))
+        })?;
+        if !canonical.is_file()
+            || self
+                .worktrees
+                .iter()
+                .any(|worktree| canonical.starts_with(worktree))
+        {
+            return fail("profile settings must be a file outside analyzed worktrees");
+        }
+        reject_git_worktree(&canonical)?;
+        Ok(canonical)
+    }
+
     pub fn read(&self, name: &str) -> Result<String, ConfigError> {
         let relative = Path::new(name);
         if relative.as_os_str().is_empty()

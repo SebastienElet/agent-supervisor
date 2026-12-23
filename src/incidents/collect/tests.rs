@@ -36,6 +36,7 @@ fn context(
     }))?;
     let plan = Plan {
         items: vec![PlannedItem {
+            profile: None,
             candidate,
             reason,
             explanation: "Neutral scheduling fixture".into(),
@@ -43,6 +44,7 @@ fn context(
         capacity: crate::plan::CapacityCounters::default(),
         input: Some(PlanInput {
             snapshot: PlanSnapshot {
+                profile_routes: std::collections::BTreeMap::new(),
                 candidates: vec![],
                 workload: vec![],
                 quota_used_percent: Some(20.0),

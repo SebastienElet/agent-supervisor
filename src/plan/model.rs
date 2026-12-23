@@ -90,6 +90,8 @@ pub struct PlanPolicy {
     pub repositories: BTreeMap<RepositoryId, RepositoryRule>,
     pub caps: CapacityCaps,
     pub step_scores: StepScores,
+    #[serde(skip)]
+    pub profile_workflows: BTreeMap<RepositoryId, crate::config::WorkflowResolution>,
     pub workflow_priorities: BTreeMap<RepositoryId, BTreeMap<String, i64>>,
     pub linear_targets: BTreeMap<String, Vec<RepositoryId>>,
     #[serde(default)]
@@ -165,6 +167,14 @@ pub struct PlanSnapshot {
     pub candidates: Vec<Candidate>,
     pub workload: Vec<Workload>,
     pub quota_used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profile_routes: BTreeMap<String, ProfileRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileRoute {
+    pub profile: crate::config::ResolvedProfile,
+    pub quota_used_percent: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +199,8 @@ pub struct PlanState {
     pub incidents: crate::incidents::IncidentState,
     pub pr_fixes: BTreeMap<String, crate::forge::Progress>,
     pub executions: BTreeMap<String, crate::run::dispatch::Execution>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub profiled_work: BTreeSet<String>,
     pub ci_attempts: BTreeMap<String, u8>,
     pub ci_failures: BTreeSet<String>,
     pub step_visits: BTreeMap<String, u32>,
@@ -288,6 +300,8 @@ pub struct PlannedItem {
     pub reason: Reason,
     #[serde(default)]
     pub explanation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::config::ResolvedProfile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -84,3 +84,16 @@ Without `dispatch`, the existing webhook delivery remains available. `--dry-run`
 simulates scheduling without executing Herdr mutations; `tick --dry-run` previews
 without writing state. `--observation-only` disables direct execution as well as
 notifications.
+
+Agent steps may opt into a named [execution profile](workflow-config.md#optional-execution-profiles).
+The selected profile supplies the Herdr agent kind, model argument, optional
+Claude settings path and quota pool. The execution binding records the resolved
+profile and its rule origin before prompt submission. The supervisor records
+profile use before starting an agent so an interrupted launch requires review
+if the session cannot be identified. An existing session can
+receive a profiled prompt only when the supervisor has evidence of its original
+profile. An incompatible or unverified profile requires human review. The
+supervisor relies on the operator's local harness configuration and records the
+settings file path as part of the launch intent. Herdr's session observation
+reports the harness kind and lifecycle, so manual in-session model changes
+cannot be verified by the supervisor.

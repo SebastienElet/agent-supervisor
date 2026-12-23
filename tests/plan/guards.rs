@@ -91,6 +91,7 @@ fn durable_controls_and_duplicate_inputs_have_explicit_results() -> Result<(), B
     assert!(
         plan(
             &PlanSnapshot {
+                profile_routes: std::collections::BTreeMap::new(),
                 candidates: vec![item.clone(), item],
                 ..snapshot
             },

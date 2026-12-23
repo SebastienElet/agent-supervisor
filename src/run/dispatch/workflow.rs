@@ -11,6 +11,7 @@ use crate::{
 };
 
 pub(super) struct Launch {
+    pub profile: Option<crate::config::ResolvedProfile>,
     pub workflow: String,
     pub step: String,
     pub definition: Step,
@@ -24,6 +25,7 @@ pub(super) fn resolve(
     batch: &WakeupBatch,
     candidate: &Candidate,
     state: &MachineState,
+    planned: Option<&crate::config::ResolvedProfile>,
 ) -> Result<Launch, RunError> {
     let repo = candidate
         .repository
@@ -31,15 +33,21 @@ pub(super) fn resolve(
         .ok_or_else(|| error("missing repository"))?;
     let loaded =
         WorkflowConfig::load(&config.config_dir).map_err(|failure| error(failure.to_string()))?;
-    let resolved = loaded
-        .resolve(
+    let resolution = loaded
+        .resolve_with_origins(
             &config.context,
             Forge::Github,
             repo.as_str(),
             config.bot.as_deref(),
         )
         .map_err(|failure| error(failure.to_string()))?;
-    let (name, id, step) = select(&resolved, config, batch, candidate, state)?;
+    let (name, id, step) = select(&resolution.resolved, config, batch, candidate, state)?;
+    let profile = resolution.profile(&name, &id);
+    if profile.as_ref() != planned {
+        return Err(error(
+            "workflow profile changed after planning; review required",
+        ));
+    }
     if name == "pr-fix" {
         return Err(error(
             "pr-fix is owned by the engine; use the pr-fix command",
@@ -47,6 +55,7 @@ pub(super) fn resolve(
     }
     if step.action != Some(Action::Agent) {
         return Ok(Launch {
+            profile,
             workflow: name,
             step: id,
             definition: step,
@@ -95,6 +104,7 @@ pub(super) fn resolve(
         rendered.to_markdown()
     );
     Ok(Launch {
+        profile,
         workflow: name,
         step: id,
         definition: step,
@@ -117,27 +127,7 @@ fn select(
     candidate: &Candidate,
     state: &MachineState,
 ) -> Result<(String, String, Step), RunError> {
-    let event = match candidate.kind {
-        CandidateKind::Issue | CandidateKind::LinearIssue => "ticket_ready",
-        CandidateKind::CiFix => "ci_failed",
-        CandidateKind::Resume => match batch
-            .decisions
-            .first()
-            .map(|decision| decision.kind().as_str())
-        {
-            Some("ci_passed") => "ci_passed",
-            Some("declared_blocked") => "blocked",
-            _ => "resume",
-        },
-        CandidateKind::Review => "review_requested",
-        CandidateKind::Cleanup => return Err(error("cleanup cannot launch an agent")),
-    };
-    let (name, id, step) = matching_step(
-        resolved,
-        state.planning().executions.get(&candidate.work_id),
-        event,
-        super::ci::pull_request(batch, state).is_some(),
-    )?;
+    let (name, id, step) = selected_step(resolved, candidate, batch.decisions.first(), state)?;
     for condition in step.when.iter().flatten() {
         let allowed = match condition.as_str() {
             "assigned" => config
@@ -166,6 +156,43 @@ fn select(
         ));
     }
     Ok(((*name).clone(), (*id).clone(), (*step).clone()))
+}
+
+pub(in crate::run) fn profile_for_candidate(
+    resolution: &crate::config::WorkflowResolution,
+    candidate: &Candidate,
+    decision: Option<&crate::store::DecisionRecord>,
+    state: &MachineState,
+) -> Option<crate::config::ResolvedProfile> {
+    let (name, id, _) = selected_step(&resolution.resolved, candidate, decision, state).ok()?;
+    resolution.profile(name, id)
+}
+
+fn selected_step<'a>(
+    resolved: &'a crate::config::ResolvedWorkflowConfig,
+    candidate: &Candidate,
+    decision: Option<&crate::store::DecisionRecord>,
+    state: &MachineState,
+) -> Result<(&'a String, &'a String, &'a Step), RunError> {
+    let event = match candidate.kind {
+        CandidateKind::Issue | CandidateKind::LinearIssue => "ticket_ready",
+        CandidateKind::CiFix => "ci_failed",
+        CandidateKind::Resume => match decision.map(|decision| decision.kind().as_str()) {
+            Some("ci_passed") => "ci_passed",
+            Some("declared_blocked") => "blocked",
+            _ => "resume",
+        },
+        CandidateKind::Review => "review_requested",
+        CandidateKind::Cleanup => return Err(error("cleanup cannot launch an agent")),
+    };
+    matching_step(
+        resolved,
+        state.planning().executions.get(&candidate.work_id),
+        event,
+        decision
+            .and_then(|decision| super::ci::decision_pull_request(decision, state))
+            .is_some(),
+    )
 }
 
 fn values(
