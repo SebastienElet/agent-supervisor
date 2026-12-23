@@ -5,6 +5,7 @@ mod header;
 mod incidents;
 mod interaction;
 mod native_priority;
+mod overlaps;
 mod pipeline;
 mod pipeline_webhooks;
 mod planning;
@@ -152,34 +153,7 @@ impl Snapshot {
                     .map(move |code| json!({"at": pass.at, "code": code}))
             })
             .collect();
-        let mut events: Vec<String> = observations
-            .passes
-            .iter()
-            .rev()
-            .map(|pass| format!("{} {} {}", pass.at, pass.outcome, pass.errors.join(", ")))
-            .collect();
-        if let Some(state) = &state {
-            events.extend(
-                history_rows(state, store)?
-                    .into_iter()
-                    .map(|row| format!("{} {} {}", row.at, row.event, row.decision_id)),
-            );
-            append_session_events(state, &mut events);
-        }
-        events.extend(observations.passes.iter().flat_map(|pass| {
-            pass.events
-                .iter()
-                .map(move |event| format!("{} detected {event}", pass.at))
-        }));
-        let cleanup_events = cleanup_events(state.as_ref(), &mut events);
-        events.extend(
-            observations
-                .last_self_update
-                .as_ref()
-                .map(self_update::event_line),
-        );
-        events.sort_by(|a, b| b.cmp(a));
-        events.truncate(100);
+        let (events, cleanup_events) = collect_events(state.as_ref(), store, &observations)?;
 
         let status = json!({
             "decisions": decisions,
@@ -198,6 +172,7 @@ impl Snapshot {
             "last_pass": state.as_ref().map(MachineState::updated_at), "last_attempt": observations.passes.last(),
             "observations_available": !observations.passes.is_empty(),
             "active_issue_sessions": observations.active_issue_sessions,
+            "worktree_overlaps": observations.worktree_overlaps,
             "failed_wakeups": (!observations.passes.is_empty()).then(|| observations.passes.iter().filter(|pass| pass.failed_wakeup).count()),
             "recent_errors": errors, "counters": {"decisions": counts,
                 "pull_requests": state.iter().flat_map(|state| state.adapters().values()).map(|adapter| adapter.pull_requests().len()).sum::<usize>(),
@@ -222,6 +197,42 @@ impl Snapshot {
             self_update: observations.last_self_update,
         })
     }
+}
+
+fn collect_events(
+    state: Option<&MachineState>,
+    store: &StateStore,
+    observations: &Observations,
+) -> Result<(Vec<String>, Vec<Value>), String> {
+    let mut events: Vec<String> = observations
+        .passes
+        .iter()
+        .rev()
+        .map(|pass| format!("{} {} {}", pass.at, pass.outcome, pass.errors.join(", ")))
+        .collect();
+    if let Some(state) = state {
+        events.extend(
+            history_rows(state, store)?
+                .into_iter()
+                .map(|row| format!("{} {} {}", row.at, row.event, row.decision_id)),
+        );
+        append_session_events(state, &mut events);
+    }
+    events.extend(observations.passes.iter().flat_map(|pass| {
+        pass.events
+            .iter()
+            .map(move |event| format!("{} detected {event}", pass.at))
+    }));
+    let cleanup = cleanup_events(state, &mut events);
+    events.extend(
+        observations
+            .last_self_update
+            .as_ref()
+            .map(self_update::event_line),
+    );
+    events.sort_by(|a, b| b.cmp(a));
+    events.truncate(100);
+    Ok((events, cleanup))
 }
 
 fn recorded_deliveries(observations: &Observations) -> Vec<RecordedDelivery> {

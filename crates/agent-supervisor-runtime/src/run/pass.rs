@@ -11,6 +11,9 @@ use agent_supervisor_store::store::{
 };
 use std::collections::BTreeMap;
 use std::io::Write as _;
+use std::time::Duration;
+
+use crate::worktree_overlaps::{WorktreeOverlapReport, WorktreeSummaryCache, inspect_worktrees};
 
 /// Executes one locked supervisor pass with explicit options, persisting observations and state.
 ///
@@ -152,6 +155,7 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         budget_deferral: None,
         self_update: None,
         session_events: None,
+        worktree_overlaps: None,
     }
 }
 
@@ -214,6 +218,7 @@ pub(super) fn initialize_baseline_pass(
     )?;
     publish_incidents(lock, &mut baseline, options)?;
     blocked::save_blocked_state(lock.paths(), &blocked_baseline)?;
+    let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     Ok(RunReport {
         preview: false,
         plan: Some(planned),
@@ -247,6 +252,7 @@ pub(super) fn initialize_baseline_pass(
         budget_deferral: None,
         self_update: None,
         session_events: prepared_session_events.report,
+        worktree_overlaps,
     })
 }
 
@@ -303,17 +309,14 @@ pub(super) fn evaluate_diff_pass(
         wakeups: 0,
     };
 
-    lock.save_state(&state).map_err(RunError::Store)?;
-    crate::control::acknowledge(applied_controls).map_err(RunError::Store)?;
-    super::session_events::acknowledge_after_commit(
-        lock.paths(),
+    persist_diff_pass(
+        lock,
+        &mut state,
+        applied_controls,
         &consumed_session_events,
-        options.session_events,
+        &blocked_state,
+        options,
     )?;
-    blocked::save_blocked_state(lock.paths(), &blocked_state)?;
-    if let Some(cleanup) = options.cleanup {
-        crate::cleanup::run(lock, &mut state, cleanup)?;
-    }
 
     let dispatch = dispatch_deliveries(
         lock,
@@ -326,9 +329,13 @@ pub(super) fn evaluate_diff_pass(
     )?;
     counters.wakeups = dispatch.wakeups;
 
+    let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     let pending_decisions = pending_decision_ids(&state);
     let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
-
+    let eligible_decisions = justified_pending
+        .iter()
+        .map(|record| record.id().clone())
+        .collect();
     Ok(RunReport {
         preview: false,
         plan: Some(dispatch.plan.unwrap_or(planned)),
@@ -351,16 +358,14 @@ pub(super) fn evaluate_diff_pass(
         observed_adapters: dispatch.adapters.unwrap_or(inputs.adapter_results),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
         webhook_deliveries: dispatch.webhook_deliveries,
-        eligible_decisions: justified_pending
-            .iter()
-            .map(|record| record.id().clone())
-            .collect(),
+        eligible_decisions,
         delivery_skipped: dispatch.skipped,
         event_reasons,
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
         self_update: None,
         session_events: session_events_report,
+        worktree_overlaps,
     })
 }
 
@@ -397,4 +402,49 @@ pub(super) fn record_incidents(
         .map_err(|message| RunError::SourceConfig { message })?;
     lock.save_state(state).map_err(RunError::Store)?;
     publish_incidents(lock, state, options)
+}
+
+fn persist_diff_pass(
+    lock: &RunLock,
+    state: &mut MachineState,
+    applied_controls: Vec<std::path::PathBuf>,
+    consumed_session_events: &[std::path::PathBuf],
+    blocked_state: &blocked::BlockedTrackerState,
+    options: RunPassOptions<'_>,
+) -> Result<(), RunError> {
+    lock.save_state(state).map_err(RunError::Store)?;
+    crate::control::acknowledge(applied_controls).map_err(RunError::Store)?;
+    super::session_events::acknowledge_after_commit(
+        lock.paths(),
+        consumed_session_events,
+        options.session_events,
+    )?;
+    blocked::save_blocked_state(lock.paths(), blocked_state)?;
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::run(lock, state, cleanup)?;
+    }
+    Ok(())
+}
+
+fn evaluate_worktree_overlaps(
+    lock: &RunLock,
+    inputs: &PassInputs,
+    options: RunPassOptions<'_>,
+) -> Option<WorktreeOverlapReport> {
+    let config = options.worktree_overlaps.filter(|config| config.enabled)?;
+    let mut cache = WorktreeSummaryCache::load(lock.paths());
+    let report = inspect_worktrees(
+        &inputs.active_worktrees,
+        config,
+        &mut cache,
+        &inputs.now,
+        Duration::from_secs(15),
+    );
+    if let Err(error) = lock.save_worktree_overlap_cache(&cache) {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "run: could not persist worktree overlap cache: {error}"
+        );
+    }
+    Some(report)
 }

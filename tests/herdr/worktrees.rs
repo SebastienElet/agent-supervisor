@@ -98,6 +98,63 @@ fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_path
     Ok(())
 }
 
+#[test]
+fn reader_returns_active_worktrees_including_unreadable_without_leaking_in_snapshot()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("active-worktrees")?;
+    let checkout = tmp.path().join("checkout");
+    fs::create_dir(&checkout)?;
+    for args in [
+        vec!["init", "--quiet", "--initial-branch", "issue-11-status"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme-corp/service.git",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(&checkout)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let missing = tmp.path().join("missing-checkout");
+    let mut raw: Value = serde_json::from_str(MIXED_FIXTURE)?;
+    *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/checkout_path")
+        .ok_or("checkout path 0")? = json!(checkout);
+    *raw.pointer_mut("/result/snapshot/workspaces/1/worktree/checkout_path")
+        .ok_or("checkout path 1")? = json!(missing);
+    let fixture = tmp.path().join("snapshot.json");
+    fs::write(&fixture, serde_json::to_vec(&raw)?)?;
+    let program = tmp.path().join("herdr");
+    support::write_executable(
+        &program,
+        &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
+    )?;
+    let reader = HerdrSnapshotReader::with_program(program);
+    let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
+    let serialized = serde_json::to_string(&snapshot)?;
+    assert!(!serialized.contains(checkout.to_str().ok_or("path")?));
+    assert_eq!(worktrees.len(), 2);
+    let first = worktrees.first().ok_or("first worktree")?;
+    assert_eq!(first.workspace_id.as_str(), "w1");
+    assert_eq!(first.checkout_path, checkout);
+    assert_eq!(
+        first.issue_key.as_ref().map(ToString::to_string).as_deref(),
+        Some("acme-corp/service#11")
+    );
+    let second = worktrees.get(1).ok_or("second worktree")?;
+    assert_eq!(second.workspace_id.as_str(), "w2");
+    assert_eq!(second.checkout_path, missing);
+    Ok(())
+}
+
 fn assert_unlinked_repository(
     unlinked: &agent_supervisor_process::herdr::HerdrSnapshot,
 ) -> Result<(), Box<dyn Error>> {

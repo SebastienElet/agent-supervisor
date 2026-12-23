@@ -224,12 +224,12 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     let herdr = HerdrSnapshotReader::new();
     let codexbar = SystemCodexbarRunner::new();
     let dispatcher = build_dispatcher(args, &sources, &adapters, mode, preview)?;
-
     let policies = RunPolicies {
         planning: sources.planning.clone(),
         wakeup: sources.planning.wakeup,
         budget: budget_policy,
         blocked: blocked_config,
+        worktree_overlaps: sources.worktree_overlaps,
     };
     let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
     let cleanup = CleanupConfig {
@@ -262,6 +262,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
                 .as_ref()
                 .filter(|_| !args.delivery.observation_only),
             self_update: self_update.as_ref(),
+            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             session_events: sources.session_events,
         };
         execute_run_pass(

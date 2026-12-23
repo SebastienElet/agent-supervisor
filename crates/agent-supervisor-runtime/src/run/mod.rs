@@ -38,7 +38,7 @@ use agent_supervisor_planning::{
     wakeup::{WakeupDeferral, WakeupPolicy},
 };
 use agent_supervisor_process::{
-    herdr::HerdrSnapshot,
+    herdr::{ActiveWorktree, HerdrSnapshot},
     route::{CodexbarRunner, RouteDecision},
 };
 use agent_supervisor_store::{
@@ -76,6 +76,7 @@ pub struct RunPassOptions<'a> {
     pub cleanup: Option<&'a crate::cleanup::CleanupConfig>,
     pub incidents: Option<&'a PublicationConfig>,
     pub self_update: Option<&'a crate::self_update::SelfUpdateRunConfig>,
+    pub worktree_overlaps: Option<&'a crate::worktree_overlaps::WorktreeOverlapConfig>,
     pub policy: &'a WakeupPolicy,
     pub blocked_config: BlockedConfig,
     pub budget_policy: Option<&'a BudgetPolicy>,
@@ -119,6 +120,7 @@ struct PassInputs {
     now: Timestamp,
     state_path: String,
     herdr_snapshot: HerdrSnapshot,
+    active_worktrees: Vec<ActiveWorktree>,
     adapter_results: Vec<AdapterResult>,
     degraded: BTreeMap<AdapterId, DegradedScopes>,
     route_decision: RouteDecision,

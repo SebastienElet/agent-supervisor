@@ -364,7 +364,24 @@ impl RunLock {
     /// # Errors
     /// Returns a store error on serialization, staging, rename or directory sync failure.
     pub fn save_observations(&self, value: &impl serde::Serialize) -> Result<(), StoreError> {
-        let target = self.paths.state_dir().join("observations.json");
+        self.save_json_file("observations.json", value)
+    }
+
+    /// # Errors
+    /// Returns a store error on serialization, staging, rename or directory sync failure.
+    pub fn save_worktree_overlap_cache(
+        &self,
+        value: &impl serde::Serialize,
+    ) -> Result<(), StoreError> {
+        self.save_json_file("worktree-overlap-cache.json", value)
+    }
+
+    fn save_json_file(
+        &self,
+        file_name: &str,
+        value: &impl serde::Serialize,
+    ) -> Result<(), StoreError> {
+        let target = self.paths.state_dir().join(file_name);
         let payload =
             serde_json::to_vec_pretty(value).map_err(|source| StoreError::InvalidJson {
                 path: target.display().to_string(),

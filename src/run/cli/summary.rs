@@ -94,7 +94,26 @@ pub(super) fn format_human_summary(report: &RunReport) -> String {
     if let Some(update) = &report.self_update {
         let _ = write!(summary, "\nself_update: {}", format_self_update(update));
     }
+    append_worktree_overlaps(&mut summary, report);
     summary
+}
+
+fn append_worktree_overlaps(summary: &mut String, report: &RunReport) {
+    if let Some(overlaps) = report.worktree_overlaps.as_ref().filter(|overlaps| {
+        overlaps.enabled && (!overlaps.advisories.is_empty() || !overlaps.complete_coverage)
+    }) {
+        let coverage = if overlaps.complete_coverage {
+            "complete"
+        } else {
+            "incomplete"
+        };
+        let _ = write!(
+            summary,
+            "\nworktree_overlaps: pairs={} coverage={coverage} gaps={}",
+            overlaps.advisories.len(),
+            overlaps.coverage_gaps.len()
+        );
+    }
 }
 
 fn format_self_update(update: &SelfUpdateReport) -> String {

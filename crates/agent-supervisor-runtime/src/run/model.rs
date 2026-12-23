@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
-use crate::plan::Plan;
+use crate::{plan::Plan, worktree_overlaps::WorktreeOverlapReport};
 
 #[derive(Debug)]
 pub enum RunError {
@@ -204,4 +204,6 @@ pub struct RunReport {
     pub self_update: Option<crate::self_update::SelfUpdateReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_events: Option<super::SessionEventsPassReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_overlaps: Option<WorktreeOverlapReport>,
 }

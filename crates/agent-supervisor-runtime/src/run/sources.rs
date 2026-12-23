@@ -9,7 +9,9 @@ use agent_supervisor_store::{incidents::PublicationConfig, session_events::Sessi
 use serde::Deserialize;
 
 use super::{RunError, dispatch::DispatchConfig};
-use crate::{plan::PlanPolicy, webhook::WebhookRoutingConfig};
+use crate::{
+    plan::PlanPolicy, webhook::WebhookRoutingConfig, worktree_overlaps::WorktreeOverlapConfig,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct SourceOverrides {
@@ -29,6 +31,7 @@ pub struct RunSources {
     pub dispatch: Option<DispatchConfig>,
     pub incidents: Option<PublicationConfig>,
     pub session_events: SessionEventConfig,
+    pub worktree_overlaps: Option<WorktreeOverlapConfig>,
     pub github_repos: Vec<String>,
     #[serde(skip)]
     pub cleanup_repos: Vec<String>,
@@ -120,7 +123,19 @@ impl RunSources {
                 reason: "Linear workspace and assignee require a Linear team",
             });
         }
-        let caps = sources.planning.caps;
+        sources.validate_loaded()?;
+        sources.cleanup_repos.retain(|repo| {
+            sources
+                .planning
+                .repositories
+                .iter()
+                .any(|(id, rule)| id.as_str() == repo && rule.policy != RepositoryPolicy::Observe)
+        });
+        Ok(sources)
+    }
+
+    fn validate_loaded(&self) -> Result<(), RunError> {
+        let caps = self.planning.caps;
         if [
             caps.active_agents,
             caps.open_tasks,
@@ -128,7 +143,7 @@ impl RunSources {
             caps.new_starts_per_pass,
         ]
         .contains(&0)
-            || sources.planning.repositories.values().any(|rule| {
+            || self.planning.repositories.values().any(|rule| {
                 rule.active_cap == Some(0)
                     || rule.policy != RepositoryPolicy::Observe
                         && rule.user.as_ref().is_none_or(|user| user.trim().is_empty())
@@ -139,20 +154,17 @@ impl RunSources {
                     .to_owned(),
             });
         }
-        sources
-            .session_events
+        self.session_events
             .validate()
             .map_err(|error| RunError::SourceConfig {
                 message: error.to_string(),
             })?;
-        sources.cleanup_repos.retain(|repo| {
-            sources
-                .planning
-                .repositories
-                .iter()
-                .any(|(id, rule)| id.as_str() == repo && rule.policy != RepositoryPolicy::Observe)
-        });
-        Ok(sources)
+        if let Some(overlaps) = &self.worktree_overlaps {
+            overlaps
+                .validate()
+                .map_err(|message| RunError::SourceConfig { message })?;
+        }
+        Ok(())
     }
 
     /// Resolves trusted workflow policies and optional Grok Bot budget limits into `self.planning`

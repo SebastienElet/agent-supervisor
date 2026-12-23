@@ -342,6 +342,7 @@ pub(super) fn rows(
     {
         result.push(row);
     }
+    result.extend(super::overlaps::rows(observations));
     for row in decisions {
         result.push(decision_row(
             row,
@@ -352,7 +353,12 @@ pub(super) fn rows(
     }
     let linked: BTreeSet<_> = decisions.iter().flat_map(|row| &row.event_ids).collect();
     append_pass_rows(&mut result, state, store.mode(), observations, &linked);
-    result.sort_by_key(|row| match row.status.as_str() {
+    result.sort_by_key(row_sort_rank);
+    result
+}
+
+fn row_sort_rank(row: &PipelineRow) -> u8 {
+    match row.status.as_str() {
         "PENDING" | "SENT" | "CLAIMED" | "EXPIRED"
             if row.title.starts_with("No progress · declared blocked") =>
         {
@@ -360,11 +366,10 @@ pub(super) fn rows(
         }
         "WATCHING" => 1,
         "ERROR" => 2,
-        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED" => 3,
-        "DEFERRED" => 4,
+        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED" | "OVERLAP" => 3,
+        "DEFERRED" | "ADVISORY" => 4,
         _ => 5,
-    });
-    result
+    }
 }
 
 fn append_pass_rows(

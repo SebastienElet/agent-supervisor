@@ -11,6 +11,7 @@ pub use model::{
 };
 pub use parse::{MAX_SNAPSHOT_BYTES, parse_snapshot, parse_snapshot_str};
 pub use reader::{DEFAULT_TIMEOUT, HerdrSnapshotReader, READ_ONLY_ARGS};
+pub use sessions::ActiveWorktree;
 
 pub trait HerdrSource {
     /// Reads a validated read-only Herdr snapshot.
@@ -18,10 +19,26 @@ pub trait HerdrSource {
     /// # Errors
     /// Returns [`HerdrError`] if execution or snapshot validation fails.
     fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError>;
+
+    /// Reads a validated snapshot alongside active worktree checkout descriptors.
+    ///
+    /// # Errors
+    /// Returns [`HerdrError`] if execution or snapshot validation fails.
+    fn read_snapshot_with_worktrees(
+        &self,
+    ) -> Result<(HerdrSnapshot, Vec<ActiveWorktree>), HerdrError> {
+        Ok((self.read_snapshot()?, Vec::new()))
+    }
 }
 
 impl HerdrSource for HerdrSnapshotReader {
     fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
         Self::read_snapshot(self)
+    }
+
+    fn read_snapshot_with_worktrees(
+        &self,
+    ) -> Result<(HerdrSnapshot, Vec<ActiveWorktree>), HerdrError> {
+        Self::read_snapshot_with_worktrees(self)
     }
 }
