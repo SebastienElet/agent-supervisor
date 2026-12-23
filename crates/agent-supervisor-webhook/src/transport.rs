@@ -1,23 +1,21 @@
 use std::{
     env,
     fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Read, Write},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, RecvTimeoutError},
-    },
-    thread,
-    time::{Duration, Instant},
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+use agent_supervisor_process::command::{
+    CommandOptions, ProcessError, StreamPolicy, execute_command_raw,
 };
 
 use super::{WebhookError, WebhookSecret, WebhookUrl};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_STDERR_BYTES: usize = 16 * 1024;
-const READ_CHUNK_BYTES: usize = 4 * 1024;
 const MAX_TEMP_CONFIG_ATTEMPTS: usize = 64;
 const TEMP_CONFIG_PREFIX: &str = ".agent-supervisor-webhook-cfg.";
 
@@ -94,12 +92,11 @@ impl CurlWebhookTransport {
     pub const fn timeout(&self) -> Duration {
         self.timeout
     }
-}
 
-impl CurlWebhookTransport {
-    fn spawn_curl(&self, config_path: &Path, timeout_arg: &str) -> Result<Child, WebhookError> {
+    fn build_curl_command(&self, config_path: &Path, timeout_arg: &str) -> Command {
         // `-q` must be the first argument to disable ~/.curlrc overrides such as `--location`.
-        Command::new(&self.binary)
+        let mut command = Command::new(&self.binary);
+        command
             .arg("-q")
             .args([
                 "--silent",
@@ -120,14 +117,8 @@ impl CurlWebhookTransport {
                 "--config",
             ])
             .arg(config_path)
-            .args(["--data-binary", "@-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| WebhookError::SpawnFailed {
-                message: format!("failed to execute `{}`: {err}", self.binary.display()),
-            })
+            .args(["--data-binary", "@-"]);
+        command
     }
 }
 
@@ -137,78 +128,51 @@ impl WebhookTransport for CurlWebhookTransport {
         let timeout_arg = ceiling_timeout_secs(self.timeout).to_string();
         let timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
 
-        let mut child = self.spawn_curl(config_file.path(), &timeout_arg)?;
-
-        let Some(stdout_pipe) = child.stdout.take() else {
-            kill_and_reap(&mut child);
-            return Err(WebhookError::Io {
-                operation: "capture curl stdout",
-                source: io::Error::other("missing piped stdout handle"),
+        let mut command = self.build_curl_command(config_file.path(), &timeout_arg);
+        let options = CommandOptions::new(self.timeout)
+            .with_stdout(StreamPolicy::Truncate {
+                max_bytes: MAX_RESPONSE_BYTES,
+            })
+            .with_stderr(StreamPolicy::Truncate {
+                max_bytes: MAX_STDERR_BYTES,
             });
-        };
-        let Some(stderr_pipe) = child.stderr.take() else {
-            kill_and_reap(&mut child);
-            return Err(WebhookError::Io {
-                operation: "capture curl stderr",
-                source: io::Error::other("missing piped stderr handle"),
-            });
-        };
 
-        let stdout_rx = spawn_draining_reader(stdout_pipe, MAX_RESPONSE_BYTES);
-        let stderr_rx = spawn_draining_reader(stderr_pipe, MAX_STDERR_BYTES);
-
-        if let Some(mut stdin) = child.stdin.take() {
-            if let Err(err) = stdin.write_all(&request.body)
-                && err.kind() != ErrorKind::BrokenPipe
-            {
-                kill_and_reap(&mut child);
-                return Err(WebhookError::Io {
+        let output = execute_command_raw(&mut command, Some(&request.body), options).map_err(
+            |err| match err {
+                ProcessError::SpawnFailed(source) => WebhookError::SpawnFailed {
+                    message: format!("failed to execute `{}`: {source}", self.binary.display()),
+                },
+                ProcessError::TimedOut { .. } => WebhookError::Timeout { timeout_ms },
+                ProcessError::StdinWrite(source) => WebhookError::Io {
                     operation: "write webhook body to curl stdin",
-                    source: err,
-                });
-            }
-            drop(stdin);
-        }
+                    source,
+                },
+                ProcessError::OutputTooLarge { limit_bytes } => WebhookError::Io {
+                    operation: "read curl output",
+                    source: io::Error::other(format!("output exceeded {limit_bytes} bytes")),
+                },
+                ProcessError::Io(source) => WebhookError::Io {
+                    operation: "read curl output",
+                    source,
+                },
+            },
+        )?;
 
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        kill_and_reap(&mut child);
-                        return Err(WebhookError::Timeout { timeout_ms });
-                    }
-                    thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(now)));
-                }
-                Err(err) => {
-                    kill_and_reap(&mut child);
-                    return Err(WebhookError::Io {
-                        operation: "wait for curl",
-                        source: err,
-                    });
-                }
-            }
-        };
-
-        let stdout_bytes = recv_reader(&stdout_rx, deadline, timeout_ms)?;
-        let stderr_bytes = recv_reader(&stderr_rx, deadline, timeout_ms)?;
         let stderr = request
             .secret
-            .redact_text(&String::from_utf8_lossy(&stderr_bytes));
+            .redact_text(&String::from_utf8_lossy(&output.stderr));
 
-        if !status.success() {
-            if status.code() == Some(28) {
+        if output.exit_code != Some(0) {
+            if output.exit_code == Some(28) {
                 return Err(WebhookError::Timeout { timeout_ms });
             }
             return Err(WebhookError::Transport {
-                exit_code: status.code(),
+                exit_code: output.exit_code,
                 detail: stderr,
             });
         }
 
-        let stdout_text = String::from_utf8_lossy(&stdout_bytes);
+        let stdout_text = String::from_utf8_lossy(&output.stdout);
         let status_code = parse_http_status_code(&stdout_text)?;
         Ok(WebhookHttpResponse { status_code })
     }
@@ -292,61 +256,6 @@ const fn ceiling_timeout_secs(timeout: Duration) -> u64 {
         1
     } else {
         whole
-    }
-}
-
-fn kill_and_reap(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn spawn_draining_reader<R: Read + Send + 'static>(
-    mut reader: R,
-    max_retained: usize,
-) -> mpsc::Receiver<io::Result<Vec<u8>>> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut retained = Vec::new();
-        let mut chunk = [0_u8; READ_CHUNK_BYTES];
-        let result = loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break Ok(retained),
-                Ok(count) => {
-                    if let Some(slice) = chunk.get(..count) {
-                        let remaining = max_retained.saturating_sub(retained.len());
-                        if remaining > 0 {
-                            let take = remaining.min(slice.len());
-                            if let Some(prefix) = slice.get(..take) {
-                                retained.extend_from_slice(prefix);
-                            }
-                        }
-                    }
-                }
-                Err(err) => break Err(err),
-            }
-        };
-        let _ = tx.send(result);
-    });
-    rx
-}
-
-fn recv_reader(
-    rx: &mpsc::Receiver<io::Result<Vec<u8>>>,
-    deadline: Instant,
-    timeout_ms: u64,
-) -> Result<Vec<u8>, WebhookError> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    match rx.recv_timeout(remaining) {
-        Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(source)) => Err(WebhookError::Io {
-            operation: "read curl output",
-            source,
-        }),
-        Err(RecvTimeoutError::Timeout) => Err(WebhookError::Timeout { timeout_ms }),
-        Err(RecvTimeoutError::Disconnected) => Err(WebhookError::Io {
-            operation: "read curl output",
-            source: io::Error::new(ErrorKind::BrokenPipe, "curl output reader disconnected"),
-        }),
     }
 }
 

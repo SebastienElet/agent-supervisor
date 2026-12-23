@@ -159,6 +159,12 @@ impl DispatchCommand for Commands {
         }
         Ok(response)
     }
+
+    fn run_text(&self, program: &str, args: &[String]) -> Result<String, RunError> {
+        Err(RunError::WakeupDispatch {
+            message: format!("unexpected text command {program} {args:?}"),
+        })
+    }
 }
 
 #[test]

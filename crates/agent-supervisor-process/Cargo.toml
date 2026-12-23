@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 agent-supervisor-domain.workspace = true
-agent-supervisor-planning.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

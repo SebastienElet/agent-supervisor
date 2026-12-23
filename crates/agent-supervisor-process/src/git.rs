@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use crate::command::{CommandOutput, JsonCommandRunner, RunnerError, execute_command};
+use crate::command::{CommandOutput, RunnerError, TextCommandRunner, execute_command};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitWorktree {
@@ -370,12 +370,12 @@ pub trait GitDispatchPort {
 }
 
 pub struct JsonGitAdapter<'a> {
-    pub commands: &'a dyn JsonCommandRunner,
+    pub commands: &'a dyn TextCommandRunner,
 }
 
 impl GitDispatchPort for JsonGitAdapter<'_> {
     fn worktree_exists(&self, cwd: &Path, branch: &str) -> Result<bool, String> {
-        let output = self.commands.run(
+        let listing = self.commands.run_text(
             "git",
             &[
                 "-C".to_owned(),
@@ -386,16 +386,15 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
                 "-z".to_owned(),
             ],
         )?;
-        let listing = output
-            .as_str()
-            .filter(|listing| listing.starts_with("worktree ") && listing.ends_with("\0\0"))
-            .ok_or_else(|| "invalid Git worktree listing".to_owned())?;
+        if !listing.starts_with("worktree ") || !listing.ends_with("\0\0") {
+            return Err("invalid Git worktree listing".to_owned());
+        }
         let expected = format!("branch refs/heads/{branch}");
         Ok(listing.split('\0').any(|field| field == expected))
     }
 
     fn current_branch(&self, path: &str) -> Result<String, String> {
-        let current = self.commands.run(
+        self.commands.run_text(
             "git",
             &[
                 "-C".to_owned(),
@@ -403,15 +402,11 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
                 "branch".to_owned(),
                 "--show-current".to_owned(),
             ],
-        )?;
-        current
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "invalid Git branch".to_owned())
+        )
     }
 
     fn repository_matches(&self, path: &str, repository: &str) -> Result<bool, String> {
-        let remote = self.commands.run(
+        let remote = self.commands.run_text(
             "git",
             &[
                 "-C".to_owned(),
@@ -422,39 +417,36 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
                 "remote.origin.url".to_owned(),
             ],
         )?;
-        let remote = remote
-            .as_str()
-            .ok_or_else(|| "invalid Git remote".to_owned())?;
-        Ok(github_repository(remote) == Some(repository))
+        Ok(github_repository(&remote) == Some(repository))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
 
-    struct Listing(Value);
+    struct Listing(String);
 
-    impl JsonCommandRunner for Listing {
-        fn run(&self, _: &str, _: &[String]) -> Result<Value, String> {
+    impl TextCommandRunner for Listing {
+        fn run_text(&self, _: &str, _: &[String]) -> Result<String, String> {
             Ok(self.0.clone())
         }
     }
 
     #[test]
     fn worktree_detection_matches_exact_branch_fields() -> Result<(), String> {
-        let listing = Listing(json!(
+        let listing = Listing(
             "worktree /tmp/checkout\0HEAD abc\0branch refs/heads/task-long\0\0worktree /tmp/line\nbreak\0HEAD def\0branch refs/heads/task\0\0worktree /tmp/detached\0HEAD abc\0detached\0\0"
-        ));
+                .to_owned(),
+        );
         let git = JsonGitAdapter { commands: &listing };
         let cwd = Path::new("/tmp/checkout");
         assert!(git.worktree_exists(cwd, "task")?);
         assert!(git.worktree_exists(cwd, "task-long")?);
         assert!(!git.worktree_exists(cwd, "tas")?);
         assert!(!git.worktree_exists(cwd, "detached")?);
-        for invalid in [Value::Null, json!(""), json!("worktree /tmp/checkout")] {
-            let listing = Listing(invalid);
+        for invalid in ["", "worktree /tmp/checkout"] {
+            let listing = Listing(invalid.to_owned());
             assert!(
                 JsonGitAdapter { commands: &listing }
                     .worktree_exists(cwd, "task")

@@ -1,4 +1,4 @@
-pub use agent_supervisor_planning::budget::{GrokBotUsageProbe, GrokBotUsageReading};
+pub use agent_supervisor_domain::{GrokBotUsageProbe, GrokBotUsageReading};
 use serde_json::{Map, Value};
 
 use crate::route::{CodexbarRunner, Provider};

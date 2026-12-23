@@ -1,15 +1,23 @@
 use std::{
     collections::BTreeMap,
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
+    process::Command,
     time::{Duration, Instant},
 };
 
-use super::{AgentStatus, HerdrError, HerdrId};
-use crate::state::{RepositoryId, TicketKey};
 use serde_json::Value;
+
+use crate::{
+    command::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw},
+    state::{RepositoryId, TicketKey},
+};
+
+use super::{AgentStatus, HerdrError, HerdrId};
+
+const GIT_READ_TIMEOUT: Duration = Duration::from_secs(1);
+const GIT_READ_LIMIT_BYTES: usize = 4096;
+const GIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveWorktree {
@@ -143,55 +151,42 @@ fn git_read(
     args: &[&str],
     pass_deadline: Instant,
 ) -> Result<Option<String>, HerdrError> {
-    let mut child = Command::new("git")
+    let remaining = pass_deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(HerdrError::TimedOut {
+            timeout: GIT_READ_TIMEOUT,
+        });
+    }
+
+    let mut command = Command::new("git");
+    command
         .arg("--no-optional-locks")
         .args(["-c", "core.fsmonitor=false", "-C"])
         .arg(path)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(HerdrError::Io)?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| HerdrError::Io(io::Error::other("missing git output")))?;
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.take(4097).read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let deadline = pass_deadline.min(Instant::now() + Duration::from_secs(1));
-    let outcome = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(HerdrError::TimedOut {
-                    timeout: Duration::from_secs(1),
-                });
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(HerdrError::Io(error));
-            }
+        .args(args);
+    let options = CommandOptions::new(remaining.min(GIT_READ_TIMEOUT))
+        .with_stdout(StreamPolicy::Reject {
+            max_bytes: GIT_READ_LIMIT_BYTES,
+        })
+        .with_stderr(StreamPolicy::Discard)
+        .with_poll_interval(GIT_POLL_INTERVAL);
+
+    let output = execute_command_raw(&mut command, None, options).map_err(|err| match err {
+        ProcessError::TimedOut { .. } => HerdrError::TimedOut {
+            timeout: GIT_READ_TIMEOUT,
+        },
+        ProcessError::OutputTooLarge { limit_bytes } => {
+            HerdrError::OutputTooLarge { limit: limit_bytes }
         }
-    };
-    let output = reader
-        .join()
-        .map_err(|_| HerdrError::Io(io::Error::other("git reader failed")))?
-        .map_err(HerdrError::Io)?;
-    let status = outcome?;
-    if output.len() > 4096 {
-        return Err(HerdrError::OutputTooLarge { limit: 4096 });
-    }
-    if !status.success() {
+        ProcessError::SpawnFailed(source)
+        | ProcessError::StdinWrite(source)
+        | ProcessError::Io(source) => HerdrError::Io(source),
+    })?;
+
+    if output.exit_code != Some(0) {
         return Ok(None);
     }
-    let output = String::from_utf8(output)
+    let stdout = String::from_utf8(output.stdout)
         .map_err(|_| HerdrError::Io(io::Error::other("invalid git output")))?;
-    Ok(Some(output.trim().to_owned()))
+    Ok(Some(stdout.trim().to_owned()))
 }

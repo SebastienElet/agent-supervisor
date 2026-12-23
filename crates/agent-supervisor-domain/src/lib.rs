@@ -8,6 +8,7 @@ pub mod profile;
 mod scheduling;
 mod session_event;
 mod sha256;
+mod usage;
 
 pub use adapter::{
     AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialError,
@@ -33,6 +34,7 @@ pub use session_event::{
     SessionEventKind, SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId,
 };
 pub use sha256::sha256;
+pub use usage::{GrokBotUsageProbe, GrokBotUsageReading};
 
 mod degraded;
 pub use degraded::{

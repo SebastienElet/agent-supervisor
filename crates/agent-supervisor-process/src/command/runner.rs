@@ -1,0 +1,129 @@
+use std::{error::Error, fmt, process::Command, time::Duration};
+
+use serde_json::Value;
+
+use super::{CommandOptions, ProcessError, duration_to_ms, execute_command_raw};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunnerError {
+    SpawnFailed(String),
+    TimedOut { timeout_ms: u64 },
+    OutputTooLarge { limit_bytes: usize },
+    InvalidUtf8,
+    Io(String),
+}
+
+impl fmt::Display for RunnerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SpawnFailed(message) => write!(f, "failed to execute command: {message}"),
+            Self::TimedOut { timeout_ms } => {
+                write!(f, "command timed out after {timeout_ms} ms")
+            }
+            Self::OutputTooLarge { limit_bytes } => {
+                write!(f, "command output exceeded {limit_bytes} bytes")
+            }
+            Self::InvalidUtf8 => f.write_str("command output was not valid UTF-8"),
+            Self::Io(message) => write!(f, "failed while reading command output: {message}"),
+        }
+    }
+}
+
+impl Error for RunnerError {}
+
+/// Executes `command` with null stdin, bounded stdout/stderr pipes, and a hard timeout.
+///
+/// # Errors
+/// Returns [`RunnerError`] if spawning fails, the timeout elapses, output exceeds limits, or
+/// output is not valid UTF-8.
+pub fn execute_command(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<CommandOutput, RunnerError> {
+    let raw =
+        execute_command_raw(command, None, CommandOptions::new(timeout)).map_err(
+            |err| match err {
+                ProcessError::SpawnFailed(source) => RunnerError::SpawnFailed(source.to_string()),
+                ProcessError::TimedOut { timeout } => RunnerError::TimedOut {
+                    timeout_ms: duration_to_ms(timeout),
+                },
+                ProcessError::OutputTooLarge { limit_bytes } => {
+                    RunnerError::OutputTooLarge { limit_bytes }
+                }
+                ProcessError::StdinWrite(source) | ProcessError::Io(source) => {
+                    RunnerError::Io(source.to_string())
+                }
+            },
+        )?;
+
+    let stdout = String::from_utf8(raw.stdout).map_err(|_| RunnerError::InvalidUtf8)?;
+    let stderr = String::from_utf8(raw.stderr).map_err(|_| RunnerError::InvalidUtf8)?;
+
+    Ok(CommandOutput {
+        exit_code: raw.exit_code,
+        stdout,
+        stderr,
+    })
+}
+
+pub trait JsonCommandRunner {
+    /// Executes an external CLI command and parses its JSON output.
+    ///
+    /// # Errors
+    /// Returns execution, timeout, output, JSON, or API error diagnostics without retrying.
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, String>;
+}
+
+pub trait TextCommandRunner {
+    /// Executes an external CLI command and returns its trimmed UTF-8 stdout.
+    ///
+    /// # Errors
+    /// Returns execution, timeout, output, or non-zero exit diagnostics without retrying.
+    fn run_text(&self, program: &str, args: &[String]) -> Result<String, String>;
+}
+
+pub trait CommandRunner: JsonCommandRunner + TextCommandRunner {}
+
+impl<T: JsonCommandRunner + TextCommandRunner + ?Sized> CommandRunner for T {}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SystemJsonCommandRunner {
+    pub timeout: Duration,
+}
+
+impl SystemJsonCommandRunner {
+    fn execute_checked(&self, program: &str, args: &[String]) -> Result<CommandOutput, String> {
+        let output = execute_command(Command::new(program).args(args), self.timeout)
+            .map_err(|failure| format!("{program} execution failed: {failure:?}"))?;
+        if output.exit_code != Some(0) {
+            return Err(format!("{program} rejected operation: {}", output.stderr));
+        }
+        Ok(output)
+    }
+}
+
+impl TextCommandRunner for SystemJsonCommandRunner {
+    fn run_text(&self, program: &str, args: &[String]) -> Result<String, String> {
+        let output = self.execute_checked(program, args)?;
+        Ok(output.stdout.trim().to_owned())
+    }
+}
+
+impl JsonCommandRunner for SystemJsonCommandRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, String> {
+        let output = self.execute_checked(program, args)?;
+        let result: Value = serde_json::from_str(&output.stdout)
+            .map_err(|failure| format!("invalid {program} response: {failure}"))?;
+        if result.get("error").is_some_and(|value| !value.is_null()) {
+            return Err(format!("{program} returned an API error"));
+        }
+        Ok(result)
+    }
+}

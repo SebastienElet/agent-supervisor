@@ -1,15 +1,12 @@
-use std::{
-    io::Read,
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
+use std::{path::PathBuf, process::Command, time::Duration};
+
+use agent_supervisor_process::command::{
+    CommandOptions, ProcessError, StreamPolicy, execute_command_raw,
 };
 
 use super::BitbucketError;
 
-const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 pub trait BktTransport {
     /// # Errors
@@ -46,74 +43,34 @@ impl BktCliTransport {
 
 impl BktTransport for BktCliTransport {
     fn get(&self, path: &str) -> Result<String, BitbucketError> {
-        let deadline = Instant::now()
-            .checked_add(self.timeout)
-            .ok_or_else(|| BitbucketError::Transport("timeout exceeds clock range".to_owned()))?;
         let mut command = Command::new(&self.binary);
         command.args(["api", path, "--method", "GET"]);
         if let Some(context) = &self.context {
             command.args(["--context", context]);
         }
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| BitbucketError::Transport(error.to_string()))?;
-        let stdout = read_pipe(child.stdout.take());
-        let stderr = read_pipe(child.stderr.take());
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-                result => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(BitbucketError::Transport(match result {
-                        Err(error) => error.to_string(),
-                        Ok(_) => "request timed out".to_owned(),
-                    }));
-                }
-            }
-        };
-        let stdout = receive(&stdout, deadline)?;
-        let _stderr = receive(&stderr, deadline)?;
-        if !status.success() {
+        let options = CommandOptions::new(self.timeout)
+            .with_stdout(StreamPolicy::Reject {
+                max_bytes: MAX_OUTPUT_BYTES,
+            })
+            .with_stderr(StreamPolicy::Reject {
+                max_bytes: MAX_OUTPUT_BYTES,
+            });
+        let output = execute_command_raw(&mut command, None, options).map_err(|err| {
+            BitbucketError::Transport(match err {
+                ProcessError::TimedOut { .. } => "request timed out".to_owned(),
+                ProcessError::OutputTooLarge { .. } => "command output exceeds 16 MiB".to_owned(),
+                ProcessError::SpawnFailed(source)
+                | ProcessError::StdinWrite(source)
+                | ProcessError::Io(source) => source.to_string(),
+            })
+        })?;
+        if output.exit_code != Some(0) {
             return Err(BitbucketError::Transport(format!(
-                "bkt exited with status {status}"
+                "bkt exited with status {:?}",
+                output.exit_code
             )));
         }
-        String::from_utf8(stdout)
+        String::from_utf8(output.stdout)
             .map_err(|_| BitbucketError::Transport("stdout is not UTF-8".to_owned()))
     }
-}
-
-fn read_pipe(
-    reader: Option<impl Read + Send + 'static>,
-) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let result = reader
-            .ok_or_else(|| std::io::Error::other("missing command output pipe"))
-            .and_then(|reader| {
-                let mut bytes = Vec::new();
-                reader.take(MAX_OUTPUT_BYTES + 1).read_to_end(&mut bytes)?;
-                if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_OUTPUT_BYTES {
-                    return Err(std::io::Error::other("command output exceeds 16 MiB"));
-                }
-                Ok(bytes)
-            });
-        let _ = sender.send(result);
-    });
-    receiver
-}
-
-fn receive(
-    receiver: &mpsc::Receiver<std::io::Result<Vec<u8>>>,
-    deadline: Instant,
-) -> Result<Vec<u8>, BitbucketError> {
-    receiver
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|error| BitbucketError::Transport(format!("output did not finish: {error}")))?
-        .map_err(|error| BitbucketError::Transport(error.to_string()))
 }
