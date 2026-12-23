@@ -95,9 +95,10 @@ fn top_snapshot_omits_exclusions_from_attention_and_its_badge() -> Result<(), Bo
     assert!(
         attention
             .lines()
-            .any(|line| line.contains("› Issue · acme-corp/service#2") && line.contains("BLOCKED")),
+            .any(|line| line.contains("› ▲ #2 · Issue") && line.contains("BLOCKED")),
         "{attention}"
     );
+    assert!(attention.contains("acme-corp/service#2"), "{attention}");
     let all = inspect(&h, &["top", "--snapshot", "--view", "all"])?;
     for text in [
         "Attention (1)",

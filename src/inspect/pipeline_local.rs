@@ -8,7 +8,7 @@ use agent_supervisor_runtime::{
 use agent_supervisor_store::{claims::elapsed_seconds, store::MachineState};
 
 use super::{
-    format::human_duration,
+    format::{clock_time, human_duration},
     pipeline::{PipelineRow, agent_issue_link, agent_origin},
     timeline,
 };
@@ -61,10 +61,10 @@ pub(super) fn tracked_agents(
                     status: if is_blocked { "WATCHING" } else { "OBSERVED" }.to_owned(),
                     delivery: "No recorded decision".to_owned(),
                     detail: format!(
-                        "Herdr terminal {id}\nHerdr status  {}\nLast progress {}\nObserved at   {}\nThreshold     {threshold}\nEvaluation    No retained decision for this tracked agent",
+                        "Session       herdr · {id} ({})\nLast progress {} · observed {}\nThreshold     {threshold}",
                         progress.status,
-                        tracked.last_progress_at,
-                        blocked.updated_at()
+                        clock_time(tracked.last_progress_at.as_str()),
+                        clock_time(blocked.updated_at().as_str()),
                     ),
                     links: agent_issue_link(id, progress.state_change_seq, observations)
                         .into_iter()
@@ -79,6 +79,7 @@ pub(super) fn tracked_agents(
                     } else {
                         None
                     },
+                    timestamp: Some(blocked.updated_at().to_string()),
                     observation: !is_blocked,
                     ..PipelineRow::default()
                 });
@@ -115,19 +116,23 @@ pub(super) fn cleanup_rows(state: Option<&MachineState>) -> impl Iterator<Item =
                 status: "CLEANUP".to_owned(),
                 delivery: "Local action".to_owned(),
                 detail: format!(
-                    "Latest outcome {}\nOccurred at   {}\nHistory       {}",
+                    "Outcome       {} ({})\nHistory       {}",
                     event.outcome,
-                    event.at,
+                    clock_time(event.at.as_str()),
                     record
                         .events
                         .iter()
-                        .map(|event| format!("{} {}", event.at, event.outcome))
+                        .rev()
+                        .take(5)
+                        .map(|event| format!("{} {}", clock_time(event.at.as_str()), event.outcome))
                         .collect::<Vec<_>>()
-                        .join("\n              ")
+                        .join(" · ")
                 ),
                 links: source.url.into_iter().collect(),
                 work_id: Some(format!("{}#{}", record.repository, record.number)),
                 repository: source.repository,
+                badge_hint: Some(clock_time(event.at.as_str()).chars().take(5).collect()),
+                timestamp: Some(event.at.to_string()),
                 ..PipelineRow::default()
             })
         })

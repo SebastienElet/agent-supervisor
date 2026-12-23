@@ -1,4 +1,14 @@
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
+
+pub(super) const MAX_HUMAN_DECISION_ID_LEN: usize = 16;
+
+pub(super) fn selection_style() -> Style {
+    Style::default().bg(Color::Rgb(31, 51, 77)).fg(Color::White)
+}
+
+pub(super) fn is_human_decision_id(id: &str) -> bool {
+    id.chars().count() <= MAX_HUMAN_DECISION_ID_LEN
+}
 
 pub(super) fn terminal_text(text: &str) -> String {
     text.chars()
@@ -36,6 +46,31 @@ pub(super) fn human_duration(seconds: u64) -> String {
     }
 }
 
+pub(super) fn humanize_summary_text(text: &str) -> String {
+    let mut out = terminal_text(text);
+    if let Some(start) = out.find("(threshold ")
+        && let Some(end_rel) = out[start..].find("s)")
+    {
+        let num_str = &out[start + "(threshold ".len()..start + end_rel];
+        if let Ok(secs) = num_str.parse::<u64>() {
+            let replacement = format!("(threshold {})", human_duration(secs));
+            out.replace_range(start..start + end_rel + 2, &replacement);
+        }
+    }
+    if let Some(pos) = out.find("since ") {
+        let rest = &out[pos + 6..];
+        if rest.len() >= 20
+            && rest.as_bytes().get(4) == Some(&b'-')
+            && rest.as_bytes().get(10) == Some(&b'T')
+            && rest.as_bytes().get(19) == Some(&b'Z')
+        {
+            let hhmm = &rest[11..16];
+            out.replace_range(pos + 6..pos + 26, &format!("{hhmm} UTC"));
+        }
+    }
+    out
+}
+
 pub(super) fn clock_time(timestamp: &str) -> String {
     let bytes = timestamp.as_bytes();
     if bytes.len() >= 19
@@ -68,6 +103,50 @@ pub(super) fn truncate(text: &str, max_chars: usize) -> String {
     out
 }
 
+pub(super) fn short_work_id(raw: &str, multi_repo: bool) -> String {
+    let normalized = normalize_work_key(raw);
+    if let Some((repo_part, num)) = normalized.rsplit_once('#')
+        && !num.is_empty()
+        && num.chars().all(|c| c.is_ascii_digit())
+    {
+        if multi_repo {
+            let repo_name = repo_part
+                .rsplit_once('/')
+                .map_or(repo_part, |(_, name)| name);
+            return format!("{repo_name}#{num}");
+        }
+        return format!("#{num}");
+    }
+    if let Some(terminal) = normalized.strip_prefix("herdr:") {
+        if let Some((_, tid)) = terminal.rsplit_once("terminal=") {
+            return tid.to_owned();
+        }
+        return terminal.to_owned();
+    }
+    normalized
+}
+
+pub(super) fn truncate_preserving_number(text: &str, max_chars: usize) -> String {
+    let clean = terminal_text(text);
+    if clean.chars().count() <= max_chars {
+        return clean;
+    }
+    if let Some((prefix, num)) = clean.rsplit_once('#')
+        && !num.is_empty()
+        && num.chars().all(|c| c.is_ascii_digit())
+    {
+        let suffix = format!("#{num}");
+        let suffix_len = suffix.chars().count();
+        if max_chars > suffix_len + 1 {
+            let keep = max_chars - suffix_len - 1;
+            let head: String = prefix.chars().take(keep).collect();
+            return format!("{head}…{suffix}");
+        }
+        return suffix;
+    }
+    truncate(&clean, max_chars)
+}
+
 pub(super) fn capacity_bar(used: usize, limit: usize, width: usize) -> String {
     if width == 0 {
         return String::new();
@@ -81,34 +160,38 @@ pub(super) fn capacity_bar(used: usize, limit: usize, width: usize) -> String {
             .min(width)
     };
     let empty = width.saturating_sub(filled);
-    format!("[{}{}]", "#".repeat(filled), ".".repeat(empty))
+    format!("{}{}", "█".repeat(filled), "░".repeat(empty))
 }
 
 pub(super) fn status_color(status: &str) -> Color {
     match status {
-        "EXPIRED" | "ERROR" | "ARBITRATION" | "SUSPENDED" | "BLOCKED" | "AWAITING_HUMAN"
-        | "PROVIDER_OUTAGE" => Color::Red,
+        "EXPIRED" | "ERROR" | "BLOCKED" | "AWAITING_HUMAN" | "PROVIDER_OUTAGE" => Color::Red,
+        "ARBITRATION" | "SUSPENDED" => Color::Magenta,
         "WATCHING" | "PENDING" | "DEFERRED" | "OVERLAP" | "ADVISORY" | "WARNING"
         | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" | "PROVIDER_CAPACITY" => Color::Yellow,
-        "SENT" | "CLAIMED" | "HANDLED" | "READY" | "SELECTED" | "UPDATED" => Color::Green,
+        "SENT" | "CLAIMED" | "HANDLED" | "READY" | "SELECTED" | "UPDATED" | "CLEANUP"
+        | "ACTIVE_SESSION" => Color::Green,
         _ => Color::Gray,
     }
 }
 
 pub(super) fn status_glyph(status: &str) -> &'static str {
     match status {
-        "EXPIRED" | "ERROR" | "ARBITRATION" | "SUSPENDED" | "BLOCKED" | "AWAITING_HUMAN"
-        | "PROVIDER_OUTAGE" => "!",
-        "WATCHING" | "PENDING" | "DEFERRED" | "OVERLAP" | "ADVISORY" | "WARNING"
-        | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" | "PROVIDER_CAPACITY" => "▲",
-        "SENT" | "CLAIMED" | "HANDLED" | "READY" | "SELECTED" | "UPDATED" => "●",
-        _ => "○",
+        "EXPIRED" | "ERROR" | "BLOCKED" | "AWAITING_HUMAN" | "PROVIDER_OUTAGE" | "WATCHING" => "▲",
+        "ARBITRATION" | "SUSPENDED" => "◆",
+        "PENDING" | "DEFERRED" | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" | "PROVIDER_CAPACITY" => {
+            "◌"
+        }
+        "OVERLAP" | "ADVISORY" | "WARNING" => "!",
+        "SENT" | "CLAIMED" | "READY" | "SELECTED" | "UPDATED" | "ACTIVE_SESSION" => "●",
+        "CLEANUP" | "HANDLED" => "✓",
+        _ => "·",
     }
 }
 
 pub(super) fn compact_status(status: &str) -> &str {
     match status {
-        "ARBITRATION" => "ARBITR",
+        "ARBITRATION" => "ARBIT",
         "AWAITING_HUMAN" => "HUMAN",
         "DEFERRED" => "DEFER",
         "WATCHING" => "WATCH",
@@ -122,6 +205,21 @@ pub(super) fn compact_status(status: &str) -> &str {
         "PROVIDER_OUTAGE" => "OUTAGE",
         "PROVIDER_CAPACITY" => "POOL",
         "EXCLUDED" => "EXCL",
+        "ACTIVE_SESSION" => "ACTIVE",
+        "WAITING_FOR_CI" => "WAIT_CI",
+        "DEPENDENCY_OPEN" => "DEP",
+        "DEPENDENCY_CONFIRMATION" => "DEP?",
+        "RUNNING_DEPENDENCY_CONFLICT" => "CONFL",
+        "REPOSITORY_CAPACITY" => "REPOCAP",
+        "OPEN_TASK_CAPACITY" => "OPENCAP",
+        "ACTIVE_CAPACITY" => "ACTCAP",
+        "PASS_CAPACITY" => "PASSCAP",
+        "MANUAL_OVERFLOW" => "MANUAL",
+        "NOT_ASSIGNED" => "UNASSGN",
+        "NO_AGENT" => "NOAGENT",
+        "OBSOLETE" => "OBSOL",
+        "HANDLED" => "HANDL",
+        "CLEANUP" => "CLEAN",
         other => other,
     }
 }

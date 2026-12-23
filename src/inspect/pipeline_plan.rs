@@ -34,18 +34,12 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
                 status: item.reason.as_str().to_owned(),
                 delivery: item.explanation.clone(),
                 detail,
-                links: Vec::new(),
-                decision_id: None,
                 candidate_id: Some(item.candidate.id.clone()),
-                terminal_id: None,
                 work_id: Some(item.candidate.work_id.clone()),
                 repository: item.candidate.repository.as_ref().map(ToString::to_string),
-                age_secs: None,
                 priority_label,
-                agent_label: None,
-                badge_hint: None,
                 observation: item.excluded(),
-                webhook: false,
+                ..super::pipeline::PipelineRow::default()
             });
         }
     }

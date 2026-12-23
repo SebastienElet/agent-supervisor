@@ -4,13 +4,21 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
+    symbols::merge::MergeStrategy,
     text::{Line, Span},
-    widgets::{Block, Paragraph, Wrap},
+    widgets::{Block, BorderType, Padding, Paragraph, Wrap},
 };
 
 use super::{
     Snapshot,
-    format::{clock_time, status_color, status_glyph, terminal_text},
+    format::{
+        clock_time, human_duration, normalize_work_key, status_color, status_glyph, terminal_text,
+        truncate,
+    },
+    inspector_format::{
+        kv_line, push_styled_detail_line, push_value_lines, related_loop_callout,
+        related_overlap_callout,
+    },
     pipeline::PipelineRow,
     rail,
     timeline::{self, CorrelationKeys, TimelineEntry},
@@ -30,11 +38,8 @@ pub(super) fn render(
     snapshot: &Snapshot,
     state: &RenderState<'_>,
 ) {
-    let title = match state.inspector_mode {
-        InspectorMode::Detail => " Inspector │ [Detail]  ? Rules  a Arbitrate ",
-        InspectorMode::Rules => " Inspector │  Detail  [? Rules]  a Arbitrate ",
-        InspectorMode::Arbitrate => " Inspector │  Detail   ? Rules  [a Arbitrate] ",
-    };
+    let inner_width = usize::from(area.width.saturating_sub(4));
+    let title = inspector_title(state.inspector_mode);
 
     let lines = match state.inspector_mode {
         InspectorMode::Rules | InspectorMode::Arbitrate => {
@@ -45,25 +50,67 @@ pub(super) fn render(
                 let items = rail::filtered_queue(snapshot, state.filter);
                 items.get(state.selected).copied().map_or_else(
                     || empty_inspector_lines(snapshot, state.filter),
-                    |item| queue_detail_lines(item, snapshot),
+                    |item| queue_detail_lines(item, snapshot, inner_width),
                 )
             } else {
                 let rows = rail::filtered_rows(snapshot, state.view, state.filter);
                 rows.get(state.selected).copied().map_or_else(
                     || empty_inspector_lines(snapshot, state.filter),
-                    |row| row_detail_lines(row, snapshot),
+                    |row| row_detail_lines(row, snapshot, inner_width),
                 )
             }
         }
     };
 
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .merge_borders(MergeStrategy::Fuzzy)
+        .padding(Padding::horizontal(1))
+        .title(title);
+
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((state.scroll, 0))
-            .block(Block::bordered().title(title)),
+            .block(block),
         area,
     );
+}
+
+fn inspector_title(mode: InspectorMode) -> Line<'static> {
+    let active = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    let muted = Style::default().fg(Color::DarkGray);
+    let (d, r, a) = match mode {
+        InspectorMode::Detail => (
+            Span::styled("[Detail]", active),
+            Span::styled("  ? Rules  ", muted),
+            Span::styled("a Arbitrate ", muted),
+        ),
+        InspectorMode::Rules => (
+            Span::styled("Detail  ", muted),
+            Span::styled("[? Rules]", active),
+            Span::styled("  a Arbitrate ", muted),
+        ),
+        InspectorMode::Arbitrate => (
+            Span::styled("Detail   ", muted),
+            Span::styled("? Rules  ", muted),
+            Span::styled("[a Arbitrate] ", active),
+        ),
+    };
+    Line::from(vec![
+        Span::styled(
+            " Inspector │ ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        d,
+        r,
+        a,
+    ])
 }
 
 fn render_overlay_lines(mode: InspectorMode, overlay_text: Option<&str>) -> Vec<Line<'static>> {
@@ -137,35 +184,120 @@ fn empty_inspector_lines(snapshot: &Snapshot, filter: &str) -> Vec<Line<'static>
     lines
 }
 
-fn row_detail_lines(row: &PipelineRow, snapshot: &Snapshot) -> Vec<Line<'static>> {
+fn pill(text: &str, color: Color) -> Span<'static> {
+    Span::styled(
+        format!(" {text} "),
+        Style::default()
+            .fg(Color::Black)
+            .bg(color)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+fn item_heading(row: &PipelineRow) -> String {
+    if let Some(work_id) = &row.work_id
+        && row.short_title.is_none()
+    {
+        let normalized = normalize_work_key(work_id);
+        let mut parts = vec![terminal_text(&normalized)];
+        if let Some(agent) = &row.agent_label {
+            if let Some(tid) = &row.terminal_id {
+                parts.push(format!("{} ({})", terminal_text(agent), terminal_text(tid)));
+            } else {
+                parts.push(terminal_text(agent));
+            }
+        } else if !row.title.contains(&normalized) && !row.title.contains(work_id.as_str()) {
+            parts.push(terminal_text(&row.title));
+        }
+        return parts.join(" · ");
+    }
+    terminal_text(&row.title)
+}
+
+fn badge_strip_for_row(row: &PipelineRow) -> Line<'static> {
+    let mut spans = Vec::new();
+    if rail::is_active_declared_blocked(row) {
+        let blk = row.age_secs.map_or_else(
+            || "BLOCKED".to_owned(),
+            |secs| format!("BLOCKED {}", human_duration(secs)),
+        );
+        spans.push(pill(&blk, Color::Red));
+        spans.push(Span::raw("  "));
+    }
+    spans.push(pill(&terminal_text(&row.status), status_color(&row.status)));
+    if !row.delivery.is_empty() && row.delivery != row.status {
+        spans.push(Span::raw("  "));
+        let delivery_color = if row.delivery.starts_with("Deferred") {
+            Color::Yellow
+        } else {
+            Color::Gray
+        };
+        spans.push(Span::styled(
+            terminal_text(&row.delivery),
+            Style::default().fg(delivery_color),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn divider_line(width: usize) -> Line<'static> {
+    Line::styled(
+        "─".repeat(width.max(12)),
+        Style::default().fg(Color::DarkGray),
+    )
+}
+
+fn row_detail_lines(row: &PipelineRow, snapshot: &Snapshot, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let status_style = Style::default()
-        .fg(status_color(&row.status))
-        .add_modifier(Modifier::BOLD);
-    lines.push(Line::from(vec![
-        Span::styled("Status    ", Style::default().fg(Color::Cyan)),
-        Span::styled(
-            format!(
-                "{} {}",
-                status_glyph(&row.status),
-                terminal_text(&row.status)
-            ),
-            status_style,
-        ),
-    ]));
-    lines.push(kv_line("Source", &row.origin));
-    push_value_lines(&mut lines, "Delivery", &row.delivery);
+    let heading = item_heading(row);
+    lines.push(Line::styled(
+        truncate(&heading, width),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    ));
+    lines.push(badge_strip_for_row(row));
+    lines.push(divider_line(width));
+
+    if !row.origin.is_empty() && row.origin != heading {
+        lines.push(kv_line("Source", &row.origin));
+    }
     if !row.links.is_empty() {
         for (idx, link) in row.links.iter().enumerate() {
             let label = if idx == 0 { "Link" } else { "" };
-            lines.push(kv_line(label, link));
+            lines.push(Line::from(vec![
+                Span::styled(format!("{label:<10}"), Style::default().fg(Color::DarkGray)),
+                Span::styled(terminal_text(link), Style::default().fg(Color::Cyan)),
+            ]));
         }
     }
-    append_degraded_notice(&mut lines, snapshot);
-    lines.push(Line::raw(""));
-    for detail_line in row.detail.lines() {
-        lines.push(Line::raw(terminal_text(detail_line)));
+    if let Some(advisory) = related_overlap_callout(row, snapshot) {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{:<10}", "Advisory"),
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::styled(advisory, Style::default().fg(Color::Yellow)),
+        ]));
     }
+    if let Some(loop_warn) = related_loop_callout(row, snapshot) {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{:<10}", "Loop"),
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::styled(loop_warn, Style::default().fg(Color::Yellow)),
+        ]));
+    }
+    append_degraded_notice(&mut lines, snapshot);
+
+    for detail_line in row.detail.lines() {
+        let trimmed = detail_line.trim();
+        if !trimmed.is_empty() && trimmed != row.status {
+            push_styled_detail_line(&mut lines, detail_line);
+        }
+    }
+
     let keys = CorrelationKeys::for_row(
         row,
         &snapshot.decisions,
@@ -173,39 +305,38 @@ fn row_detail_lines(row: &PipelineRow, snapshot: &Snapshot) -> Vec<Line<'static>
         snapshot.state.as_ref(),
     );
     let correlated = timeline::correlate(&snapshot.timeline, &keys);
-    append_timeline_section(&mut lines, &correlated);
+    append_timeline_section(&mut lines, &correlated, width);
     lines
 }
 
-fn queue_detail_lines(item: &PlannedItem, snapshot: &Snapshot) -> Vec<Line<'static>> {
+fn queue_detail_lines(item: &PlannedItem, snapshot: &Snapshot, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let status = if item.reason == Reason::Selected {
         "READY"
     } else {
         item.reason.as_str()
     };
+    lines.push(Line::styled(
+        truncate(&terminal_text(&item.candidate.work_id), width),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    ));
     lines.push(Line::from(vec![
-        Span::styled("Work      ", Style::default().fg(Color::Cyan)),
-        Span::styled(
-            terminal_text(&item.candidate.work_id),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-    ]));
-    lines.push(Line::from(vec![
-        Span::styled("Status    ", Style::default().fg(Color::Cyan)),
+        pill(status, status_color(status)),
+        Span::raw("  "),
         Span::styled(
             format!(
-                "{} {} ({:?} · {:?})",
+                "{} {:?} · {:?}",
                 status_glyph(status),
-                status,
-                item.candidate.kind,
-                item.candidate.priority
+                item.candidate.priority,
+                item.candidate.kind
             ),
-            Style::default()
-                .fg(status_color(status))
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(Color::Gray),
         ),
     ]));
+    lines.push(divider_line(width));
+
     push_value_lines(&mut lines, "Reason", &item.explanation);
     if let Some(repo) = &item.candidate.repository {
         lines.push(kv_line("Repo", repo.as_str()));
@@ -216,7 +347,7 @@ fn queue_detail_lines(item: &PlannedItem, snapshot: &Snapshot) -> Vec<Line<'stat
         lines.push(kv_line("Pool", pool));
     }
     if let Some(next_retry) = &item.next_retry_at {
-        lines.push(kv_line("Next retry", next_retry.as_str()));
+        lines.push(kv_line("Next retry", &clock_time(next_retry.as_str())));
     }
     for skipped in &item.skipped_profiles {
         lines.push(kv_line("Skipped", &skipped.to_string()));
@@ -239,7 +370,7 @@ fn queue_detail_lines(item: &PlannedItem, snapshot: &Snapshot) -> Vec<Line<'stat
         snapshot.state.as_ref(),
     );
     let correlated = timeline::correlate(&snapshot.timeline, &keys);
-    append_timeline_section(&mut lines, &correlated);
+    append_timeline_section(&mut lines, &correlated, width);
     lines
 }
 
@@ -257,25 +388,33 @@ fn append_degraded_notice(lines: &mut Vec<Line<'static>>, snapshot: &Snapshot) {
     }
 }
 
-fn append_timeline_section(lines: &mut Vec<Line<'static>>, entries: &[&TimelineEntry]) {
+fn append_timeline_section(
+    lines: &mut Vec<Line<'static>>,
+    entries: &[&TimelineEntry],
+    width: usize,
+) {
     lines.push(Line::raw(""));
-    lines.push(Line::styled(
-        format!("── Correlated timeline ({}) ──", entries.len()),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    ));
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("Correlated timeline ({})", entries.len()),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  newest first", Style::default().fg(Color::DarkGray)),
+    ]));
     if entries.is_empty() {
         lines.push(Line::styled(
-            "No correlated events recorded for this item.",
+            "  No correlated events recorded for this item.",
             Style::default().fg(Color::DarkGray),
         ));
         return;
     }
+    let summary_budget = width.saturating_sub(21).max(16);
     for entry in entries {
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{} ", clock_time(&entry.at)),
+                format!("  {}  ", clock_time(&entry.at)),
                 Style::default().fg(Color::DarkGray),
             ),
             Span::styled(
@@ -285,29 +424,9 @@ fn append_timeline_section(lines: &mut Vec<Line<'static>>, entries: &[&TimelineE
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                terminal_text(&entry.summary),
+                truncate(&entry.summary, summary_budget),
                 Style::default().fg(entry.severity.color()),
             ),
         ]));
-    }
-}
-
-fn kv_line(label: &str, value: &str) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("{label:<10}"), Style::default().fg(Color::Cyan)),
-        Span::raw(terminal_text(value)),
-    ])
-}
-
-fn push_value_lines(lines: &mut Vec<Line<'static>>, label: &str, value: &str) {
-    let clean = terminal_text(value);
-    if clean.chars().count() > 54 {
-        lines.push(Line::styled(
-            format!("{label}:"),
-            Style::default().fg(Color::Cyan),
-        ));
-        lines.push(Line::raw(clean));
-    } else {
-        lines.push(kv_line(label, &clean));
     }
 }

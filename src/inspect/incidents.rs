@@ -43,8 +43,14 @@ fn row(incident: &Incident) -> PipelineRow {
             incident.harness_version
         );
     }
+    let short_id = if incident.id.chars().count() > 12 {
+        format!("INC {}", incident.id.chars().take(8).collect::<String>())
+    } else {
+        incident.id.clone()
+    };
     PipelineRow {
         title: format!("Incident · {:?}", incident.evidence.class()),
+        short_title: Some(format!("{short_id} · {:?}", incident.evidence.class())),
         origin: incident.task.clone(),
         status: match incident.publication {
             Publication::Arbitration => "ARBITRATION",
@@ -55,7 +61,7 @@ fn row(incident: &Incident) -> PipelineRow {
         .into(),
         delivery: "Supervisor incident loop · human review required".into(),
         detail: format!(
-            "Incident {}\nTask {}\nStep {}\nHarness {}\nAttempts {}\nObservable fact {}\nBlocked seconds {}\nPublication {:?}\nArbitration: inspect the agent and qualify the observable fact with `agent-supervisor incidents qualify {} <evidence>`. Allowed evidence: start-unverified, missing-pull-request, infrastructure-unavailable, regression-failed. Unknown evidence suspends publication. Fixes require a regression test and human review; automatic approval and merge are disabled.",
+            "Incident      {}\nTask          {}\nStep          {}\nHarness       {}\nAttempts      {}\nObservable    {}\nBlocked       {}s\nPublication   {:?}\nArbitration: inspect the agent and qualify the observable fact with `agent-supervisor incidents qualify {} <evidence>`. Allowed evidence: start-unverified, missing-pull-request, infrastructure-unavailable, regression-failed. Unknown evidence suspends publication. Fixes require a regression test and human review; automatic approval and merge are disabled.",
             incident.id,
             incident.task,
             incident.step,
@@ -67,24 +73,20 @@ fn row(incident: &Incident) -> PipelineRow {
             incident.id
         ) + &history,
         links,
-        decision_id: None,
-        candidate_id: None,
         terminal_id: incident.task.strip_prefix("herdr:").map(str::to_owned),
         work_id: Some(incident.task.clone()),
         repository: incident.target.as_ref().map(ToString::to_string),
         age_secs: (incident.blocked_seconds > 0).then_some(incident.blocked_seconds),
         priority_label: Some("!".to_owned()),
-        agent_label: None,
         badge_hint: Some(
             match incident.publication {
-                Publication::Arbitration => "ARBITR",
+                Publication::Arbitration => "ARBIT",
                 Publication::Suspended => "SUSP",
                 Publication::Local => "LOCAL",
                 Publication::Published => "PUB",
             }
             .to_owned(),
         ),
-        observation: false,
-        webhook: false,
+        ..PipelineRow::default()
     }
 }

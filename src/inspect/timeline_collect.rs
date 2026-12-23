@@ -10,7 +10,7 @@ use agent_supervisor_runtime::{
 use agent_supervisor_store::store::{DecisionStatus, MachineState, RunMode};
 
 use super::{
-    format::normalize_work_key,
+    format::{is_human_decision_id, normalize_work_key, short_work_id},
     timeline::{EntryCategory, TimelineEntry, TimelineSeverity, repo_from_work_id},
     timeline_advisories,
 };
@@ -88,10 +88,83 @@ pub(super) fn collect(
     timeline_advisories::collect_self_update(observations, &mut entries);
     entries.sort_by(|a, b| {
         a.at.cmp(&b.at)
+            .then_with(|| category_order(a.category).cmp(&category_order(b.category)))
             .then_with(|| b.quiet_pass.cmp(&a.quiet_pass))
             .then_with(|| a.summary.cmp(&b.summary))
     });
     entries
+}
+
+const fn category_order(category: EntryCategory) -> u8 {
+    match category {
+        EntryCategory::SessionHook => 0,
+        EntryCategory::DetectedEvent => 1,
+        EntryCategory::Decision => 2,
+        EntryCategory::Webhook => 3,
+        EntryCategory::Pass => 4,
+        EntryCategory::Cleanup => 5,
+        EntryCategory::LoopWarning => 6,
+        EntryCategory::Overlap => 7,
+        EntryCategory::SelfUpdate => 8,
+    }
+}
+
+fn format_decision_subject(id: &str, index: &DecisionIndex) -> Option<String> {
+    if is_human_decision_id(id) {
+        return Some(id.to_owned());
+    }
+    if let Some(work_id) = index
+        .work_ids
+        .get(id)
+        .and_then(|ids| ids.iter().find(|w| w.contains('#')))
+    {
+        return Some(short_work_id(work_id, true));
+    }
+    if let Some(tid) = index.terminals.get(id) {
+        return Some(tid.clone());
+    }
+    index
+        .work_ids
+        .get(id)
+        .and_then(|ids| ids.first())
+        .map(|w| short_work_id(w, true))
+}
+
+fn format_compact_event(event: &EventId, source_ref: Option<&str>) -> String {
+    match event {
+        EventId::PullRequestHead { pr, .. } => {
+            format!("{} PR head changed", short_work_id(&pr.to_string(), true))
+        }
+        EventId::CiRun { pr, conclusion, .. } => {
+            format!("{} CI {conclusion}", short_work_id(&pr.to_string(), true))
+        }
+        EventId::Review { pr, decision, .. } => {
+            format!("{} review {decision}", short_work_id(&pr.to_string(), true))
+        }
+        EventId::Comment { pr, .. } => {
+            format!("{} PR comment", short_work_id(&pr.to_string(), true))
+        }
+        EventId::Task { pr, state, .. } => {
+            format!("{} task {state}", short_work_id(&pr.to_string(), true))
+        }
+        EventId::Ticket {
+            ticket_id, state, ..
+        } => {
+            let label =
+                source_ref.map_or_else(|| ticket_id.to_string(), |r| short_work_id(r, true));
+            format!("{label} {state}")
+        }
+        EventId::TicketComment { ticket_id, .. } => {
+            let label =
+                source_ref.map_or_else(|| ticket_id.to_string(), |r| short_work_id(r, true));
+            format!("{label} comment")
+        }
+        EventId::Herdr {
+            terminal_id,
+            status,
+            ..
+        } => format!("herdr {terminal_id} {status}"),
+    }
 }
 
 fn collect_session_events(
@@ -137,11 +210,9 @@ fn collect_session_events(
             severity,
             "HOOK",
             format!(
-                "{} {} ({} a{}) [{}]",
+                "{} {} [{}]",
                 event.source,
                 kind_label,
-                event.session,
-                event.attempt,
                 event.reconciliation.as_str()
             ),
         );
@@ -184,13 +255,18 @@ fn collect_decisions(
                 }
                 DecisionStatus::Obsolete => TimelineSeverity::Quiet,
             };
-            let mut entry = TimelineEntry::new(
-                at,
-                EntryCategory::Decision,
-                severity,
-                "DECISION",
-                format!("{label} {id}{reason}"),
+            let summary = format_decision_subject(&id, index).map_or_else(
+                || format!("{label}{reason}"),
+                |subject| format!("{label} {subject}{reason}"),
             );
+            let mut entry =
+                TimelineEntry::new(at, EntryCategory::Decision, severity, "DECISION", summary);
+            if matches!(
+                transition.to(),
+                DecisionStatus::Obsolete | DecisionStatus::Handled
+            ) {
+                entry.burst_kind = Some(label);
+            }
             attach_decision(&mut entry, &id, index);
             entries.push(entry);
         }
@@ -205,13 +281,15 @@ fn collect_decisions(
         } else {
             TimelineSeverity::Success
         };
-        let mut entry = TimelineEntry::new(
-            at,
-            EntryCategory::Decision,
-            severity,
-            "DECISION",
-            format!("{} {}", row.event, row.decision_id),
+        let summary = format_decision_subject(&row.decision_id, index).map_or_else(
+            || row.event.to_owned(),
+            |subject| format!("{} {subject}", row.event),
         );
+        let mut entry =
+            TimelineEntry::new(at, EntryCategory::Decision, severity, "DECISION", summary);
+        if matches!(row.event, "obsolete" | "acknowledged") {
+            entry.burst_kind = Some(row.event);
+        }
         attach_decision(&mut entry, &row.decision_id, index);
         entries.push(entry);
     }
@@ -362,15 +440,18 @@ fn collect_pass_events(
             .event_reasons
             .get(event)
             .map_or_else(String::new, |r| format!(" ({r})"));
+        let source = state.map(|state| event_source(event, state));
         let mut entry = TimelineEntry::new(
             pass.at.to_string(),
             EntryCategory::DetectedEvent,
             TimelineSeverity::Info,
             "EVENT",
-            format!("detected {event}{reason}"),
+            format!(
+                "{}{reason}",
+                format_compact_event(event, source.as_ref().map(|s| s.reference.as_str()))
+            ),
         );
-        if let Some(state) = state {
-            let source = event_source(event, state);
+        if let Some(source) = source {
             entry.work_ids = vec![
                 source.reference.clone(),
                 normalize_work_key(&source.reference),

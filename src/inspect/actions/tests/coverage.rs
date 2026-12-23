@@ -427,8 +427,8 @@ fn attention_selects_managed_work_and_all_retains_excluded_candidates() -> Resul
     update_plan(&h, |input| input.snapshot.candidates.extend(candidates))?;
     let snapshot = Snapshot::read_at(&h.store, h.args.state.at.as_deref())?;
     let rows = View::Attention.rows(&snapshot);
-    assert_eq!(rows.len(), 4);
-    assert_eq!(rows.last().ok_or("history")?.status, "OBSOLETE");
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.status != "OBSOLETE"));
     assert_eq!(
         rows.first().ok_or("managed work")?.delivery,
         "WAIT ACTIVE_SESSION"
@@ -440,6 +440,7 @@ fn attention_selects_managed_work_and_all_retains_excluded_candidates() -> Resul
     assert_eq!(target.candidate()?.work_id, "acme-corp/service#42");
     let all = View::All.rows(&snapshot);
     assert_eq!(all.len(), 6);
+    assert!(all.iter().any(|row| row.status == "OBSOLETE"));
     assert!(all.iter().any(|row| row.delivery == "EXCLUDED OBSERVE"));
     assert!(all.iter().any(|row| row.delivery == "EXCLUDED NO_AGENT"));
     Ok(())

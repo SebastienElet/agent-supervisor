@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     io::{self, Write},
     path::PathBuf,
     process::{Child, Command, ExitCode, Stdio},
@@ -10,10 +11,10 @@ use crossterm::event::{self, Event};
 use ratatui::{
     Frame, Terminal,
     backend::TestBackend,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Paragraph, Wrap},
+    widgets::{Block, BorderType, Paragraph, Wrap},
 };
 
 use super::{
@@ -50,7 +51,12 @@ impl View {
             .pipeline
             .iter()
             .filter(|row| match self {
-                Self::Attention => !row.observation && (!row.webhook || row.status == "ERROR"),
+                Self::Attention => {
+                    !row.observation
+                        && (!row.webhook || row.status == "ERROR")
+                        && !rail::is_closed_status(&row.status)
+                        && !row.historical_pass
+                }
                 Self::Observations => row.observation,
                 Self::Webhooks => row.webhook,
                 Self::All => true,
@@ -59,10 +65,30 @@ impl View {
             .collect();
         if matches!(self, Self::Attention | Self::All) {
             rows.sort_by_key(|row| {
+                let section = rail::classify_row(row);
+                let declared_first = usize::from(!rail::is_active_declared_blocked(row));
+                let recent_ts = if section == rail::Section::Recent {
+                    Reverse(row.timestamp.as_deref())
+                } else {
+                    Reverse(None)
+                };
                 (
-                    rail::classify_row(row),
+                    section,
+                    declared_first,
                     usize::from(row.candidate_id.is_none()),
+                    recent_ts,
                 )
+            });
+        }
+        if self == Self::Attention {
+            let mut recent_kept = 0usize;
+            rows.retain(|row| {
+                if rail::classify_row(row) == rail::Section::Recent {
+                    recent_kept += 1;
+                    recent_kept <= rail::MAX_ATTENTION_RECENT
+                } else {
+                    true
+                }
             });
         }
         rows
@@ -351,7 +377,12 @@ pub(super) fn render_error(frame: &mut Frame<'_>, error: &str) {
             terminal_text(error)
         ))
         .wrap(Wrap { trim: false })
-        .block(Block::bordered().title(" Supervisor State Error ")),
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Color::DarkGray))
+                .title(" Supervisor State Error "),
+        ),
         body,
     );
 }
@@ -388,7 +419,7 @@ pub(super) fn render(frame: &mut Frame<'_>, snapshot: &Snapshot, state: &RenderS
     let [bar, content, footer] = Layout::vertical([
         Constraint::Length(header::height(snapshot)),
         Constraint::Min(6),
-        Constraint::Length(2),
+        Constraint::Length(1),
     ])
     .areas(area);
 
@@ -405,16 +436,46 @@ pub(super) fn render(frame: &mut Frame<'_>, snapshot: &Snapshot, state: &RenderS
     } else if state.view == View::Metrics {
         metrics::render(frame, content, snapshot, state.scroll);
     } else {
-        let [rail_area, inspector_area] = if area.width >= WIDE_MIN_WIDTH {
-            Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)])
-                .areas(content)
+        let (rail_area, inspector_area) = if area.width >= WIDE_MIN_WIDTH {
+            let rail_w = content
+                .width
+                .saturating_mul(40)
+                .div_euclid(100)
+                .clamp(40, 52);
+            let rail = Rect {
+                x: content.x,
+                y: content.y,
+                width: rail_w,
+                height: content.height,
+            };
+            let insp_x = content.x.saturating_add(rail_w.saturating_sub(1));
+            let insp = Rect {
+                x: insp_x,
+                y: content.y,
+                width: content.width.saturating_sub(rail_w.saturating_sub(1)),
+                height: content.height,
+            };
+            (rail, insp)
         } else {
-            let rail_height = content
+            let rail_h = content
                 .height
                 .saturating_mul(42)
                 .div_euclid(100)
                 .clamp(5, 10);
-            Layout::vertical([Constraint::Length(rail_height), Constraint::Min(6)]).areas(content)
+            let rail = Rect {
+                x: content.x,
+                y: content.y,
+                width: content.width,
+                height: rail_h,
+            };
+            let insp_y = content.y.saturating_add(rail_h.saturating_sub(1));
+            let insp = Rect {
+                x: content.x,
+                y: insp_y,
+                width: content.width,
+                height: content.height.saturating_sub(rail_h.saturating_sub(1)),
+            };
+            (rail, insp)
         };
         rail::render(
             frame,

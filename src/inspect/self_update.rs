@@ -70,15 +70,6 @@ pub(super) fn pipeline_row(update: &SelfUpdateObservation) -> Option<PipelineRow
         status,
         delivery,
         detail,
-        links: Vec::new(),
-        decision_id: None,
-        candidate_id: None,
-        terminal_id: None,
-        work_id: None,
-        repository: None,
-        age_secs: None,
-        priority_label: None,
-        agent_label: None,
         badge_hint: Some(
             match report.status {
                 SelfUpdateStatus::Failed => "ERR",
@@ -88,7 +79,8 @@ pub(super) fn pipeline_row(update: &SelfUpdateObservation) -> Option<PipelineRow
             }
             .to_owned(),
         ),
+        timestamp: Some(update.at.to_string()),
         observation,
-        webhook: false,
+        ..PipelineRow::default()
     })
 }

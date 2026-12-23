@@ -11,18 +11,21 @@ threshold defaults to three hours of unchanged progress signals.
   `UNINIT` / `DEGRADED` notices when applicable, supervisor `ACTIVE`, separate
   `MANUAL` sessions, `OPEN`, hourly `WAKEUPS`, non-zero alert counts only
   (omitting zero counters), human-readable review wait (e.g. `7m` or `1h01m`),
-  actionable self-update skips/failures, last pass clock time (`HH:MM:SS`), and
-  next-pass countdown (`NEXT MM:SS`).
-- **Left work rail (1 line per item)**: Groups work into `Attention`,
-  `Agents & Queue`, and `Recent` sections with status glyphs (`!`, `▲`, `●`,
-  `○`) and compact state/age indicators (e.g. `3h12m`, `WATCHING`, `ARBITR`,
-  `DEFER`, overlap path count).
-- **Right contextual inspector**: Displays the selected item's summary (status,
-  source, delivery/webhook receipt, links, advisories) followed by a
-  chronological **correlated timeline** containing only events related to that
-  item (reconciled native session hooks such as `tool_failure:timeout` or
-  `permission_wait`, decision transitions, webhook HTTP receipts, worktree
-  overlaps, loop warnings, and cleanups) using compact `HH:MM:SS` clock times.
+  actionable self-update skips/failures, and right-aligned last pass clock time
+  (`pass HH:MM`) with next-pass countdown (`NEXT MM:SS`).
+- **Left work rail (1 line per item)**: Groups active work into `ATTENTION`,
+  `AGENTS & QUEUE`, and a strictly bounded `RECENT` section with left status
+  glyphs (`▲`, `◆`, `◌`, `!`, `●`, `✓`, `·`), short work identifiers (`#42` or
+  `repo#42` in multi-repo workspaces, never truncating issue/PR numbers), and
+  compact right-aligned indicators (`3h12m`, `ARBIT`, `DEFER`, `2 f.`). Closed
+  decisions (`OBSOLETE`, `HANDLED`) remain available in `All` (`3`).
+- **Right contextual inspector**: Displays the selected item's heading, compact
+  status/delivery badges, essential fields and links, followed by an
+  antechronological (newest-first) **correlated timeline** containing only
+  events related to that item (reconciled native session hooks such as
+  `tool_failure:timeout` or `permission_wait`, decision transitions, webhook
+  HTTP receipts, worktree overlaps, loop warnings, and cleanups) formatted on
+  one concise line per event with `HH:MM:SS` clock times.
 - **Responsive narrow layout**: Below 100 columns (e.g. 80×24 Herdr/tmux
   splits), the side-by-side split-rail folds cleanly into a stacked layout
   (compact work rail above contextual inspector) with a compact status bar.
