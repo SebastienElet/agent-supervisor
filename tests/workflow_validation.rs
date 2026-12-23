@@ -274,3 +274,62 @@ fn rejects_unknown_profiles_and_unsupported_combinations() -> Result<(), Box<dyn
     harness.rejects("profiles require an agent action")?;
     Ok(())
 }
+
+#[test]
+fn rejects_empty_invalid_duplicate_and_conflicting_profile_lists() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let catalog = r#"
+[profiles.agy]
+harness = "agy"
+model = "gemini-4-neon-high"
+provider_pool = "antigravity"
+
+[profiles.codex]
+harness = "codex"
+model = "gpt-5"
+provider_pool = "codex"
+"#;
+    for (step_lines, diagnostic) in [
+        ("profiles = []", "must not be empty"),
+        ("profiles = [\"missing\"]", "unknown profile"),
+        ("profiles = [\"agy\", \"missing\"]", "unknown profile"),
+        ("profiles = [\"\"]", "invalid profile"),
+        ("profiles = [\"agy\", \"   \"]", "invalid profile"),
+        ("profiles = [\"bad name\"]", "invalid profile"),
+        ("profiles = [\"agy\", \"agy\"]", "duplicate"),
+        (
+            "profile = \"agy\"\nprofiles = [\"codex\"]",
+            "cannot set both profile and profiles",
+        ),
+    ] {
+        let body = BASE.replace(
+            "[workflows.ticket.steps.start]",
+            &format!("[workflows.ticket.steps.start]\n{step_lines}"),
+        );
+        harness.write(&format!("{body}{catalog}"))?;
+        harness.rejects(diagnostic)?;
+    }
+
+    let wait_list = BASE.replace(
+        "[workflows.ticket.steps.wait_ci]",
+        "[workflows.ticket.steps.wait_ci]\nprofiles = [\"agy\", \"codex\"]",
+    );
+    harness.write(&format!("{wait_list}{catalog}"))?;
+    harness.rejects("profiles require an agent action")?;
+
+    for (rule_lines, diagnostic) in [
+        ("profiles = []", "must not be empty"),
+        ("profiles = [\"missing\"]", "unknown profile"),
+        ("profiles = [\"agy\", \"agy\"]", "duplicate"),
+        (
+            "profile = \"agy\"\nprofiles = [\"codex\"]",
+            "cannot set both profile and profiles",
+        ),
+    ] {
+        harness.write(&format!(
+            "{BASE}{catalog}\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"*\"\n[rules.config.steps.ticket.start]\n{rule_lines}\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"acme-corp/api\"\n[rules.config.steps.ticket.start]\nprofiles = [\"codex\"]\n"
+        ))?;
+        harness.rejects(diagnostic)?;
+    }
+    Ok(())
+}

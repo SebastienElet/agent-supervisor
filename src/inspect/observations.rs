@@ -268,3 +268,25 @@ fn observations_round_trip_unrestricted_and_weekday_wakeup_policies()
     }
     Ok(())
 }
+
+#[test]
+fn legacy_profile_route_payload_deserializes_without_fallback_fields()
+-> Result<(), Box<dyn std::error::Error>> {
+    let legacy = r#"{
+        "profile": {
+            "name": "codex",
+            "origin": "global.workflow",
+            "definition": {"harness": "codex", "model": "gpt-5", "provider_pool": "codex"}
+        },
+        "quota_used_percent": 12.5
+    }"#;
+    let route: crate::plan::ProfileRoute = serde_json::from_str(legacy)?;
+    assert_eq!(
+        route.profile.as_ref().map(|profile| profile.name.as_str()),
+        Some("codex")
+    );
+    assert_eq!(route.selected_name, None);
+    assert_eq!(route.quota_used_percent, Some(12.5));
+    assert!(route.skipped.is_empty());
+    Ok(())
+}

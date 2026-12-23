@@ -232,7 +232,8 @@ pub(crate) fn route_for_policy(
                     .workflows
                     .values()
                     .flat_map(|workflow| workflow.steps.values())
-                    .filter_map(|step| resolution.resolved.profiles.get(step.profile.as_ref()?))
+                    .flat_map(crate::config::Step::profile_names)
+                    .filter_map(|name| resolution.resolved.profiles.get(name))
                     .any(|profile| profile.provider_pool == candidate.provider.as_str())
             })
         {

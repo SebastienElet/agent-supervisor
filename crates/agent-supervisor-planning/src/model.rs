@@ -134,10 +134,41 @@ pub struct PlanSnapshot<P> {
     pub unresolved_workflow_events: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedProfile {
+    pub name: String,
+    pub provider_pool: String,
+    pub reason: Reason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl std::fmt::Display for SkippedProfile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} ({}): {}",
+            self.name,
+            self.provider_pool,
+            self.reason.as_str()
+        )?;
+        if let Some(detail) = &self.detail {
+            write!(formatter, " ({detail})")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "P: Deserialize<'de>"))]
 pub struct ProfileRoute<P> {
-    pub profile: P,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<P>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_name: Option<String>,
     pub quota_used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedProfile>,
 }
 
 pub struct PlanState<'a> {
@@ -239,6 +270,8 @@ pub struct PlannedItem<P> {
     pub explanation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<P>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_profiles: Vec<SkippedProfile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

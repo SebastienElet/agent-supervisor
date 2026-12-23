@@ -8,7 +8,7 @@ pub(super) use notifications::{is_notification, notify};
 mod recovery;
 pub(in crate::run) use recovery::prune_bindings;
 mod workflow;
-pub(super) use workflow::profile_for_candidate;
+pub(super) use workflow::profile_selection_for_candidate;
 
 pub use ci::{FailureClass, classify_failure};
 pub use command::{DispatchCommand, SystemDispatchCommand};
@@ -437,16 +437,28 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         {
             return Ok((WakeupOutcome::Skipped, None));
         }
-        let planned = candidate
+        let selection = candidate
             .repository
             .as_ref()
             .and_then(|repo| policy.workflow_resolutions.get(repo))
             .map(|resolution| {
-                profile_for_candidate(resolution, candidate, batch.decisions.first(), state)
+                profile_selection_for_candidate(
+                    resolution,
+                    candidate,
+                    batch.decisions.first(),
+                    state,
+                )
             })
             .transpose()
             .map_err(|event| error(format!("no resolved workflow step for {event}")))?
             .flatten();
+        let (planned, quota) = selection.map_or_else(
+            || (None, super::planning::quota(&batch.route)),
+            |selection| {
+                let resolved = super::planning::resolve_profile_route(&batch.route, selection);
+                (resolved.profile, resolved.quota_used_percent)
+            },
+        );
         if let Some(execution) = state
             .planning()
             .executions
@@ -456,10 +468,6 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         {
             return Err(error("reserved profile changed; human review required"));
         }
-        let quota = planned.as_ref().map_or_else(
-            || super::planning::quota(&batch.route),
-            |profile| super::planning::profile_quota(&batch.route, profile),
-        );
         if quota.is_none_or(|usage| !(0.0..85.0).contains(&usage)) {
             return Ok((WakeupOutcome::Skipped, None));
         }

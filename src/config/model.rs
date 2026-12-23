@@ -54,6 +54,8 @@ impl CapOverrides {
 pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Vec<String>>,
     pub on: Option<Vec<String>>,
     pub when: Option<Vec<String>>,
     pub priority: Option<i64>,
@@ -67,7 +69,23 @@ pub struct Step {
 }
 
 impl Step {
+    #[must_use]
+    pub const fn profile_names(&self) -> &[String] {
+        match (&self.profiles, &self.profile) {
+            (Some(profiles), _) => profiles.as_slice(),
+            (None, Some(profile)) => std::slice::from_ref(profile),
+            (None, None) => &[],
+        }
+    }
+
     pub(super) fn apply(&mut self, patch: &Self) {
+        if patch.profile.is_some() {
+            self.profile.clone_from(&patch.profile);
+            self.profiles = None;
+        } else if patch.profiles.is_some() {
+            self.profiles.clone_from(&patch.profiles);
+            self.profile = None;
+        }
         macro_rules! replace {
             ($($field:ident),+) => { $(
                 if patch.$field.is_some() {
@@ -76,7 +94,6 @@ impl Step {
             )+ };
         }
         replace!(
-            profile,
             on,
             when,
             priority,

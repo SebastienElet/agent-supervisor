@@ -383,6 +383,96 @@ profile = "oss"
 }
 
 #[test]
+fn ordered_profile_lists_resolve_with_rule_precedence_and_clear_opposite_field()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let base = BASE.replace(
+        "[workflows.ticket.steps.start]",
+        "[workflows.ticket.steps.start]\nprofiles = [\"agy\", \"codex\"]",
+    );
+    harness.write(&format!(
+        r#"{base}
+[profiles.agy]
+harness = "agy"
+model = "gemini-4-neon-high"
+provider_pool = "antigravity"
+[profiles.codex]
+harness = "codex"
+model = "gpt-5"
+provider_pool = "codex"
+[profiles.cursor]
+harness = "cursor"
+model = "grok-4.7"
+provider_pool = "cursor"
+[[rules]]
+context = "work"
+forge = "github"
+repo = "acme-corp/api"
+[rules.config.steps.ticket.start]
+profiles = ["cursor", "codex"]
+[[rules]]
+context = "work"
+forge = "github"
+repo = "acme-corp/web"
+[rules.config.steps.ticket.start]
+profile = "codex"
+"#
+    ))?;
+    let config = harness.load()?;
+
+    let api = config.resolve_with_origins("work", Forge::Github, "acme-corp/api", None)?;
+    let api_profiles = api.profiles("ticket", "start");
+    let api_names: Vec<_> = api_profiles.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(api_names, vec!["cursor", "codex"]);
+    assert_eq!(
+        api_profiles.first().map(|p| p.origin.as_str()),
+        Some("work / Github / acme-corp/api")
+    );
+    assert!(api.fields.contains_key("steps.ticket.start.profiles"));
+    assert!(!api.fields.contains_key("steps.ticket.start.profile"));
+
+    let web = config.resolve_with_origins("work", Forge::Github, "acme-corp/web", None)?;
+    let web_profile = web.profile("ticket", "start").ok_or("web profile")?;
+    assert_eq!(web_profile.name, "codex");
+    assert_eq!(web_profile.origin, "work / Github / acme-corp/web");
+    assert!(web.fields.contains_key("steps.ticket.start.profile"));
+    assert!(!web.fields.contains_key("steps.ticket.start.profiles"));
+
+    let personal = config.resolve_with_origins("personal", Forge::Github, "acme-corp/api", None)?;
+    let personal_profiles = personal.profiles("ticket", "start");
+    let personal_names: Vec<_> = personal_profiles.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(personal_names, vec!["agy", "codex"]);
+    assert_eq!(
+        personal_profiles.first().map(|p| p.origin.as_str()),
+        Some("global.workflow")
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--json", "--config-dir"])
+        .arg(&harness.0)
+        .args([
+            "--context",
+            "work",
+            "--repo",
+            "acme-corp/api",
+            "--state-dir",
+        ])
+        .arg(harness.0.join("state"))
+        .output()?;
+    assert!(output.status.success());
+    let explained: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        explained.pointer("/resolution/fields/steps.ticket.start.profiles/value"),
+        Some(&serde_json::json!(["cursor", "codex"]))
+    );
+    assert_eq!(
+        explained.pointer("/resolution/fields/steps.ticket.start.profiles/winner"),
+        Some(&serde_json::json!("work / Github / acme-corp/api"))
+    );
+    Ok(())
+}
+
+#[test]
 fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invalid()
 -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;

@@ -70,6 +70,33 @@ pub fn explanation<P>(
     policy: &PlanPolicy,
     capacity: &Capacity,
 ) -> String {
+    let base = base_explanation(item, snapshot, policy, capacity);
+    if item.excluded() && item.reason != Reason::Handled {
+        return base;
+    }
+    let Some(route) = snapshot.profile_routes.get(&item.candidate.id) else {
+        return base;
+    };
+    let skipped = route
+        .skipped
+        .iter()
+        .map(|entry| format!("{}: {}", entry.name, entry.reason.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match (&route.selected_name, skipped.is_empty()) {
+        (Some(selected), true) => format!("{base} (agent {selected})"),
+        (Some(selected), false) => format!("{base} (agent {selected}; skipped {skipped})"),
+        (None, false) => format!("{base} (no agent available; skipped {skipped})"),
+        (None, true) => base,
+    }
+}
+
+fn base_explanation<P>(
+    item: &PlannedItem<P>,
+    snapshot: &PlanSnapshot<P>,
+    policy: &PlanPolicy,
+    capacity: &Capacity,
+) -> String {
     match item.reason {
         Reason::Selected => "READY".to_owned(),
         Reason::UnresolvedWorkflowStep => snapshot

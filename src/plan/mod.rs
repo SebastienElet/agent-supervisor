@@ -5,7 +5,7 @@ use crate::{config::ResolvedProfile, run::RunError, state::Timestamp};
 pub use agent_supervisor_planning::{
     Candidate, CandidateKind, CapacityCaps, CapacityCounters, Counter, Dependency,
     DependencyResolution, ForgeRequest, Priority, Readiness, Reason, RepositoryPolicy,
-    RepositoryRule, SchedulingMetadata, StepScores, StepTrigger, Workload,
+    RepositoryRule, SchedulingMetadata, SkippedProfile, StepScores, StepTrigger, Workload,
 };
 pub use metadata::{github_metadata, linear_metadata};
 pub use model::{Plan, PlanPolicy, PlanState, Reservation, ReservationDelivery};
