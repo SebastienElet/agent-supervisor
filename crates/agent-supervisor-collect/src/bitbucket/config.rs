@@ -1,12 +1,10 @@
 use std::collections::BTreeSet;
 
-use clap::ValueEnum;
-
 use crate::state::RepositoryId;
 
 use super::BitbucketError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BitbucketEdition {
     Cloud,
     DataCenter,

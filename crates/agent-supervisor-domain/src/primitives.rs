@@ -1,3 +1,8 @@
+mod clock;
+pub use clock::{
+    add_duration, elapsed_seconds, now_utc_timestamp, now_utc_timestamp_precise,
+    timestamp_from_unix, timestamp_from_unix_secs,
+};
 mod identifiers;
 pub use identifiers::{ActorId, CommitSha, ExternalId, PullRequestNumber, RepositoryId, TicketKey};
 mod text;
@@ -17,6 +22,33 @@ const MAX_ACTOR_ID_BYTES: usize = 128;
 const MAX_TICKET_KEY_BYTES: usize = 255;
 const MAX_TOKEN_BYTES: usize = 64;
 const MAX_COORDINATOR_BYTES: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Agent {
+    Codex,
+    Agy,
+    Grok,
+    None,
+}
+
+impl Agent {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+            Self::Grok => "grok",
+            Self::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for Agent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

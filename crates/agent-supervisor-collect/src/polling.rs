@@ -1,13 +1,68 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    AdapterResult, ApiConsumption, EventId, PartialErrorScope, PullRequest, PullRequestKey, Ticket,
-    Tracker,
+    AdapterResult, ApiConsumption, ErrorCode, EventId, PartialErrorScope, PullRequest,
+    PullRequestKey, Ticket, Timestamp, Tracker,
 };
 
-use super::{POLL_INTERVAL_CODE, is_rate_limit_skipped};
+pub use agent_supervisor_domain::DegradedScopes;
+
+pub const RATE_LIMIT_LOW_CODE: &str = "rate_limit_low";
+pub const POLL_INTERVAL_CODE: &str = "poll_interval";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimitSkip {
+    pub remaining: u64,
+    pub limit: NonZeroU64,
+    pub min_remaining_percent: u8,
+    pub reset_at: Option<Timestamp>,
+}
+
+/// Checks whether a pass must be skipped because remaining quota is strictly below
+/// `min_remaining_percent` and the current rate-limit window has not reset yet.
+#[must_use]
+pub fn should_skip_for_rate_limit(
+    previous: &ApiConsumption,
+    now: &Timestamp,
+    min_remaining_percent: u8,
+) -> Option<RateLimitSkip> {
+    if min_remaining_percent == 0 {
+        return None;
+    }
+    let remaining = previous.remaining()?;
+    let limit = previous.limit()?;
+    if let Some(reset_at) = previous.reset_at()
+        && now >= reset_at
+    {
+        return None;
+    }
+    let lhs = u128::from(remaining).saturating_mul(100);
+    let rhs = u128::from(limit.get()).saturating_mul(u128::from(min_remaining_percent));
+    if lhs < rhs {
+        Some(RateLimitSkip {
+            remaining,
+            limit,
+            min_remaining_percent,
+            reset_at: previous.reset_at().cloned(),
+        })
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when a rate limit prevented some or all of a pass.
+#[must_use]
+pub fn is_rate_limit_skipped(result: &AdapterResult) -> bool {
+    result
+        .partial_errors()
+        .iter()
+        .any(|err| err.code().map(ErrorCode::as_str) == Some(RATE_LIMIT_LOW_CODE))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DigestSnapshot {
@@ -34,8 +89,6 @@ pub struct ReconciledDigest {
     pub skipped: bool,
 }
 
-pub use agent_supervisor_domain::DegradedScopes;
-
 /// Reconciles a previous [`DigestSnapshot`] with a fresh [`AdapterResult`].
 ///
 /// Any PR, repository, or ticket covered by `current.partial_errors()` retains its previous
@@ -45,7 +98,7 @@ pub use agent_supervisor_domain::DegradedScopes;
 pub fn reconcile_snapshot(previous: &DigestSnapshot, current: &AdapterResult) -> ReconciledDigest {
     if current.partial_errors().iter().any(|error| {
         error.scope() == &PartialErrorScope::Adapter
-            && error.code().map(crate::state::ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
+            && error.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
     }) {
         return ReconciledDigest {
             snapshot: DigestSnapshot {

@@ -6,14 +6,28 @@ version = 4
 name = "agent-supervisor"
 version = "0.4.1"
 dependencies = [
+ "agent-supervisor-collect",
  "agent-supervisor-config",
  "agent-supervisor-domain",
+ "agent-supervisor-forge",
  "agent-supervisor-planning",
+ "agent-supervisor-process",
  "agent-supervisor-store",
+ "agent-supervisor-webhook",
  "clap",
  "crossterm",
  "graphql-parser",
  "ratatui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-supervisor-collect"
+version = "0.4.1"
+dependencies = [
+ "agent-supervisor-domain",
+ "graphql-parser",
  "serde",
  "serde_json",
 ]
@@ -38,6 +52,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-supervisor-forge"
+version = "0.4.1"
+dependencies = [
+ "agent-supervisor-config",
+ "agent-supervisor-domain",
+ "agent-supervisor-process",
+ "agent-supervisor-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "agent-supervisor-planning"
 version = "0.4.1"
 dependencies = [
@@ -46,11 +72,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-supervisor-process"
+version = "0.4.1"
+dependencies = [
+ "agent-supervisor-domain",
+ "agent-supervisor-planning",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "agent-supervisor-store"
 version = "0.4.1"
 dependencies = [
  "agent-supervisor-domain",
  "agent-supervisor-planning",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-supervisor-webhook"
+version = "0.4.1"
+dependencies = [
+ "agent-supervisor-domain",
+ "agent-supervisor-store",
  "serde",
  "serde_json",
 ]

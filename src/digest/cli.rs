@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use clap::{Args, ValueEnum};
+use clap::{
+    Args, ValueEnum,
+    builder::{PossibleValuesParser, TypedValueParser as _},
+};
 
 use crate::{
     bitbucket::{BitbucketConfig, BitbucketEdition, BktCliTransport, digest_bitbucket},
@@ -17,6 +20,14 @@ use super::{
     DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, DigestError,
     GhCliTransport, GithubRepo, digest_github, is_rate_limit_skipped, now_utc_timestamp,
 };
+
+fn parse_bitbucket_edition(value: &str) -> Result<BitbucketEdition, String> {
+    match value {
+        "cloud" => Ok(BitbucketEdition::Cloud),
+        "data-center" => Ok(BitbucketEdition::DataCenter),
+        _ => Err(format!("unsupported Bitbucket edition {value:?}")),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DigestForge {
@@ -29,7 +40,11 @@ pub struct DigestArgs {
     #[arg(long, value_enum, default_value_t = DigestForge::Github)]
     pub forge: DigestForge,
 
-    #[arg(long, value_enum, default_value_t = BitbucketEdition::Cloud)]
+    #[arg(
+        long,
+        default_value = "cloud",
+        value_parser = PossibleValuesParser::new(["cloud", "data-center"]).try_map(|value| parse_bitbucket_edition(&value))
+    )]
     pub bitbucket_edition: BitbucketEdition,
 
     #[arg(long, value_name = "NAME")]
@@ -95,11 +110,12 @@ pub fn run_cli(args: &DigestArgs) -> ExitCode {
     }
 }
 
-fn execute_cli(args: &DigestArgs) -> Result<String, DigestError> {
+fn execute_cli(args: &DigestArgs) -> Result<String, String> {
     if args.timeout_secs == 0 {
         return Err(DigestError::InvalidConfig {
             reason: "timeout_secs must be >= 1",
-        });
+        }
+        .to_string());
     }
     if args.forge == DigestForge::Bitbucket {
         return execute_bitbucket(args);
@@ -108,45 +124,46 @@ fn execute_cli(args: &DigestArgs) -> Result<String, DigestError> {
         .repos
         .iter()
         .map(|raw| GithubRepo::parse(raw))
-        .collect::<Result<Vec<_>, _>>()?;
-    let config = DigestConfig::new(repos)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())?;
+    let config = DigestConfig::new(repos)
+        .map_err(|err| err.to_string())?
         .with_include_issues(!args.no_issues)
-        .with_min_remaining_percent(args.min_remaining_percent)?;
+        .with_min_remaining_percent(args.min_remaining_percent)
+        .map_err(|err| err.to_string())?;
 
     let previous_consumption = args
         .previous_state
         .as_deref()
         .map(load_previous_consumption)
-        .transpose()?;
+        .transpose()
+        .map_err(|err| err.to_string())?;
 
-    let collected_at = now_utc_timestamp()?;
+    let collected_at = now_utc_timestamp().map_err(|err| err.to_string())?;
     let transport = GhCliTransport::new(Duration::from_secs(args.timeout_secs));
     let result = digest_github(
         &config,
         previous_consumption.as_ref(),
         collected_at,
         &transport,
-    )?;
+    )
+    .map_err(|err| err.to_string())?;
 
     if args.json {
-        serde_json::to_string(&result).map_err(|err| DigestError::InvalidJson {
-            message: format!("failed to serialize AdapterResult: {err}"),
-        })
+        serde_json::to_string(&result)
+            .map_err(|err| format!("failed to serialize AdapterResult: {err}"))
     } else {
         Ok(format_human_summary(&result))
     }
 }
 
-fn execute_bitbucket(args: &DigestArgs) -> Result<String, DigestError> {
-    let map_error = |error: crate::bitbucket::BitbucketError| DigestError::Bitbucket {
-        message: error.to_string(),
-    };
+fn execute_bitbucket(args: &DigestArgs) -> Result<String, String> {
     let repositories = args
         .repos
         .iter()
         .map(RepositoryId::parse)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(DigestError::Validation)?;
+        .map_err(|err| DigestError::Validation(err).to_string())?;
     let config = BitbucketConfig::new(repositories, args.bitbucket_edition)
         .and_then(|config| {
             config.with_polling(
@@ -155,22 +172,22 @@ fn execute_bitbucket(args: &DigestArgs) -> Result<String, DigestError> {
                 args.max_requests_per_pass,
             )
         })
-        .map_err(map_error)?;
+        .map_err(|err| err.to_string())?;
     let previous = args
         .previous_state
         .as_deref()
         .map(load_previous_result)
-        .transpose()?;
+        .transpose()
+        .map_err(|err| err.to_string())?;
     let transport = BktCliTransport::new(
         Duration::from_secs(args.timeout_secs),
         args.bkt_context.clone(),
     );
-    let result = digest_bitbucket(&config, previous.as_ref(), now_utc_timestamp()?, &transport)
-        .map_err(map_error)?;
+    let collected_at = now_utc_timestamp().map_err(|err| err.to_string())?;
+    let result = digest_bitbucket(&config, previous.as_ref(), collected_at, &transport)
+        .map_err(|err| err.to_string())?;
     if args.json {
-        serde_json::to_string(&result).map_err(|error| DigestError::InvalidJson {
-            message: error.to_string(),
-        })
+        serde_json::to_string(&result).map_err(|error| error.to_string())
     } else {
         Ok(format!(
             "bitbucket digest [{}]: {} PR(s), {} partial error(s), requests={}, poll interval={}s",

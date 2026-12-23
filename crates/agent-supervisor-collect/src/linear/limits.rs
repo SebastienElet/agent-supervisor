@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use crate::{
-    claims::add_duration,
-    digest::{should_skip_for_rate_limit, timestamp_from_unix_secs},
+    polling::{
+        POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, is_rate_limit_skipped, should_skip_for_rate_limit,
+    },
     state::{
         AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialErrorScope,
+        add_duration, timestamp_from_unix_secs,
     },
 };
 
@@ -115,12 +117,12 @@ pub(super) fn skipped(previous: &LinearPass, now: Timestamp) -> Result<LinearPas
             zero(previous.result.api_consumption())?,
             now,
             true,
-            if crate::digest::is_rate_limit_skipped(&previous.result)
+            if is_rate_limit_skipped(&previous.result)
                 || is_low(previous, previous.result.collected_at())
             {
-                "rate_limit_low"
+                RATE_LIMIT_LOW_CODE
             } else {
-                "poll_interval"
+                POLL_INTERVAL_CODE
             },
         )?,
         complexity: previous.complexity.as_ref().map(zero).transpose()?,
@@ -193,7 +195,7 @@ pub fn parse_pass(response: &LinearResponse, now: &Timestamp) -> Result<LinearPa
     if rate_limited
         || is_low(&pass, now)
         || low_budget(&complexity_budget, now)
-        || crate::digest::is_rate_limit_skipped(&pass.result)
+        || is_rate_limit_skipped(&pass.result)
     {
         pass.result = rebuild(
             &pass.result,

@@ -399,6 +399,7 @@ impl fmt::Debug for WebhookConfig {
     }
 }
 
+#[must_use]
 pub fn sanitize_diagnostic(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(512));
     for ch in raw.chars() {

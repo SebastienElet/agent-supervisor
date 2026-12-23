@@ -1,6 +1,7 @@
 use std::{error::Error, fmt, io};
 
-use crate::{claims::ClaimError, state::Timestamp, store::StoreError};
+use agent_supervisor_domain::Timestamp;
+use agent_supervisor_store::{claims::ClaimError, store::StoreError};
 
 #[derive(Debug)]
 pub enum WebhookError {

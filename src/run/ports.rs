@@ -2,27 +2,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     digest::{DigestConfig, GraphqlTransport, digest_github},
-    herdr::{HerdrError, HerdrSnapshot, HerdrSnapshotReader},
     route::RouteDecision,
     state::{AdapterId, AdapterResult, ApiConsumption, Timestamp},
     store::DecisionRecord,
 };
 
+pub use crate::herdr::HerdrSource;
+
 use super::RunError;
-
-pub trait HerdrSource {
-    /// Reads a validated read-only Herdr snapshot.
-    ///
-    /// # Errors
-    /// Returns [`HerdrError`] if execution or snapshot validation fails.
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError>;
-}
-
-impl HerdrSource for HerdrSnapshotReader {
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-        Self::read_snapshot(self)
-    }
-}
 
 pub trait AdapterSource {
     fn github_scope(&self) -> Option<(&[crate::digest::GithubRepo], bool)> {
@@ -131,6 +118,20 @@ pub struct WakeupBatch {
     pub evaluated_at: Timestamp,
     pub route: RouteDecision,
     pub decisions: Vec<DecisionRecord>,
+}
+
+impl crate::webhook::WebhookBatch for WakeupBatch {
+    fn evaluated_at(&self) -> &Timestamp {
+        &self.evaluated_at
+    }
+
+    fn recommended_agent(&self) -> crate::route::Agent {
+        self.route.agent
+    }
+
+    fn decisions(&self) -> &[DecisionRecord] {
+        &self.decisions
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

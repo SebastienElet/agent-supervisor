@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use crate::state::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, Forge,
-    PartialErrorScope, SCHEMA_VERSION, Timestamp,
+    PartialErrorScope, SCHEMA_VERSION, Timestamp, add_duration,
 };
 
 use super::{
@@ -140,7 +140,7 @@ impl<T: GraphqlTransport> Session<'_, T> {
 
     fn throttle(&mut self, retry_after: Option<u64>) -> Failure {
         let delay = std::time::Duration::from_secs(retry_after.unwrap_or(60));
-        match crate::claims::add_duration(&self.result.collected_at, delay) {
+        match add_duration(&self.result.collected_at, delay) {
             Ok(next) => {
                 self.result.api_consumption =
                     self.result.api_consumption.clone().with_next_poll_at(next);

@@ -67,7 +67,7 @@ fn timestamp(
                 .get(field)
                 .and_then(Value::as_u64)
                 .ok_or_else(|| invalid(field))?;
-            let base = crate::digest::timestamp_from_unix_secs(millis.div_euclid(1000))
+            let base = crate::state::timestamp_from_unix_secs(millis.div_euclid(1000))
                 .map_err(|error| BitbucketError::InvalidResponse(error.to_string()))?;
             let prefix = base.as_str().trim_end_matches('Z');
             Timestamp::parse(format!("{prefix}.{:03}Z", millis.rem_euclid(1000)))

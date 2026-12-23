@@ -1,9 +1,10 @@
-use super::{Bitbucket, CodexAgent, ForgePort, Github, Outcome, Result, Target, advance};
+use super::{CodexAgent, ForgePort, Outcome, Result, Target, advance};
 use crate::{
     config::{Forge, WorkflowConfig},
-    run::dispatch::SystemDispatchCommand,
     store::{MachineState, RunLockAcquisition, RunMode, StateStore},
 };
+use agent_supervisor_forge::{Bitbucket, Github};
+use agent_supervisor_process::command::SystemJsonCommandRunner;
 use clap::{
     Args,
     builder::{PossibleValuesParser, TypedValueParser as _},
@@ -89,7 +90,7 @@ fn run(args: &PrFixArgs) -> Result<Outcome> {
         .get(&key)
         .cloned()
         .unwrap_or_default();
-    let commands = SystemDispatchCommand {
+    let commands = SystemJsonCommandRunner {
         timeout: Duration::from_secs(30),
     };
     let github = Github {

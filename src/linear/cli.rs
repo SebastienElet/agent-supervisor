@@ -38,12 +38,12 @@ fn execute(args: &LinearArgs) -> Result<LinearPass, LinearError> {
         .as_ref()
         .map(|path| {
             let body = fs::read_to_string(path).map_err(|error| {
-                LinearError(format!("failed to read previous Linear pass: {error}"))
+                LinearError::new(format!("failed to read previous Linear pass: {error}"))
             })?;
             Ok::<LinearPass, LinearError>(serde_json::from_str(&body)?)
         })
         .transpose()?;
-    let now = now_utc_timestamp().map_err(|error| LinearError(error.to_string()))?;
+    let now = now_utc_timestamp().map_err(|error| LinearError::new(error.to_string()))?;
     digest_linear(
         &config,
         previous.as_ref(),
@@ -70,7 +70,7 @@ pub fn run_cli(args: &LinearArgs) -> ExitCode {
             )
         };
         writeln!(io::stdout().lock(), "{output}")
-            .map_err(|error| LinearError(format!("failed to write Linear digest: {error}")))
+            .map_err(|error| LinearError::new(format!("failed to write Linear digest: {error}")))
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,

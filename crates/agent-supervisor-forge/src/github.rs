@@ -1,17 +1,19 @@
+use agent_supervisor_config::Permission;
+use agent_supervisor_domain::{CommitSha, RepositoryId};
+use agent_supervisor_process::command::JsonCommandRunner;
 use serde_json::Value;
 
 use super::{Evaluation, ForgePort, Result, Snapshot, Target};
-use crate::{config::Permission, run::dispatch::DispatchCommand, state::CommitSha};
 
 pub struct Github<'a> {
-    pub commands: &'a dyn DispatchCommand,
+    pub commands: &'a dyn JsonCommandRunner,
 }
 
 impl Github<'_> {
     fn api(&self, arguments: &[String]) -> Result<Value> {
         let mut args = vec!["api".into(), "--hostname".into(), "github.com".into()];
         args.extend_from_slice(arguments);
-        self.commands.run("gh", &args).map_err(|e| e.to_string())
+        self.commands.run("gh", &args)
     }
 }
 
@@ -33,7 +35,7 @@ impl ForgePort for Github<'_> {
             .repository
             .split_once('/')
             .ok_or("Invalid repository")?;
-        crate::state::RepositoryId::parse(&target.repository).map_err(|e| e.to_string())?;
+        RepositoryId::parse(&target.repository).map_err(|e| e.to_string())?;
         let user = self.api(&["user".into()])?;
         let bot = user
             .get("id")
@@ -170,14 +172,14 @@ impl ForgePort for Github<'_> {
     }
 }
 
-pub(super) fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str> {
+pub fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str> {
     value
         .pointer(path)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("Missing or invalid forge field {path}"))
 }
 
-pub(super) fn verdict_body(verdict: &Evaluation) -> String {
+pub fn verdict_body(verdict: &Evaluation) -> String {
     format!(
         "Evaluated commit: {}\n\n## Changes\n{}\n\n## Tests\n{}\n\n## Caveats\n{}",
         verdict.head, verdict.changes, verdict.tests, verdict.caveats
