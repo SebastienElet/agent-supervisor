@@ -127,7 +127,8 @@ fn select(
     candidate: &Candidate,
     state: &MachineState,
 ) -> Result<(String, String, Step), RunError> {
-    let (name, id, step) = selected_step(resolved, candidate, batch.decisions.first(), state)?;
+    let (name, id, step) = selected_step(resolved, candidate, batch.decisions.first(), state)
+        .map_err(|event| error(format!("no resolved workflow step for {event}")))?;
     for condition in step.when.iter().flatten() {
         let allowed = match condition.as_str() {
             "assigned" => config
@@ -163,9 +164,9 @@ pub(in crate::run) fn profile_for_candidate(
     candidate: &Candidate,
     decision: Option<&crate::store::DecisionRecord>,
     state: &MachineState,
-) -> Option<crate::config::ResolvedProfile> {
-    let (name, id, _) = selected_step(&resolution.resolved, candidate, decision, state).ok()?;
-    resolution.profile(name, id)
+) -> Result<Option<crate::config::ResolvedProfile>, &'static str> {
+    let (name, id, _) = selected_step(&resolution.resolved, candidate, decision, state)?;
+    Ok(resolution.profile(name, id))
 }
 
 fn selected_step<'a>(
@@ -173,7 +174,7 @@ fn selected_step<'a>(
     candidate: &Candidate,
     decision: Option<&crate::store::DecisionRecord>,
     state: &MachineState,
-) -> Result<(&'a String, &'a String, &'a Step), RunError> {
+) -> Result<(&'a String, &'a String, &'a Step), &'static str> {
     let event = match candidate.kind {
         CandidateKind::Issue | CandidateKind::LinearIssue => "ticket_ready",
         CandidateKind::CiFix => "ci_failed",
@@ -183,7 +184,7 @@ fn selected_step<'a>(
             _ => "resume",
         },
         CandidateKind::Review => "review_requested",
-        CandidateKind::Cleanup => return Err(error("cleanup cannot launch an agent")),
+        CandidateKind::Cleanup => return Err("cleanup"),
     };
     matching_step(
         resolved,
@@ -193,6 +194,7 @@ fn selected_step<'a>(
             .and_then(|decision| super::ci::decision_pull_request(decision, state))
             .is_some(),
     )
+    .ok_or(event)
 }
 
 fn values(
@@ -318,7 +320,7 @@ pub(super) fn silence_waits(
         let work = super::super::planning::pr_work_id(&pr.to_string(), state);
         let previous = state.planning().executions.get(&work);
         let waits = matching_step(&resolved, previous, "ci_passed", true)
-            .is_ok_and(|(_, _, step)| matches!(step.action, Some(Action::Wait | Action::Human)));
+            .is_some_and(|(_, _, step)| matches!(step.action, Some(Action::Wait | Action::Human)));
         if waits {
             state
                 .mark_decision_obsolete(
@@ -338,7 +340,7 @@ fn matching_step<'a>(
     previous: Option<&super::Execution>,
     event: &str,
     has_pr: bool,
-) -> Result<(&'a String, &'a String, &'a Step), RunError> {
+) -> Option<(&'a String, &'a String, &'a Step)> {
     let transition = previous.and_then(|previous| {
         let workflow = resolved.workflows.get(&previous.workflow)?;
         let step = workflow.steps.get(&previous.step)?;
@@ -382,9 +384,5 @@ fn matching_step<'a>(
             .cmp(&a.priority)
             .then_with(|| (a_name, a_id).cmp(&(b_name, b_id)))
     });
-    let (name, id, step) = matches
-        .first()
-        .copied()
-        .ok_or_else(|| error(format!("no resolved workflow step for {event}")))?;
-    Ok((name, id, step))
+    matches.first().copied()
 }

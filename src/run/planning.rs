@@ -131,6 +131,7 @@ pub(super) fn snapshot(
         workload: live_workload(state, herdr, refreshed),
         quota_used_percent: quota(route),
         profile_routes: BTreeMap::new(),
+        unresolved_workflow_events: BTreeMap::new(),
     }
 }
 
@@ -220,10 +221,12 @@ pub(super) fn evaluate(
     }
     let mut snapshot = snapshot(state, herdr, route, refreshed);
     for candidate in &snapshot.candidates {
-        let Some(resolution) = candidate
-            .repository
-            .as_ref()
-            .and_then(|repo| policy.profile_workflows.get(repo))
+        if candidate.kind == CandidateKind::Cleanup {
+            continue;
+        }
+        let Some(resolution) = policy
+            .candidate_repository(candidate)
+            .and_then(|repo| policy.workflow_resolutions.get(repo))
         else {
             continue;
         };
@@ -231,16 +234,22 @@ pub(super) fn evaluate(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == candidate.id);
-        if let Some(profile) =
-            super::dispatch::profile_for_candidate(resolution, candidate, decision, state)
-        {
-            snapshot.profile_routes.insert(
-                candidate.id.clone(),
-                crate::plan::ProfileRoute {
-                    quota_used_percent: profile_quota(route, &profile),
-                    profile,
-                },
-            );
+        match super::dispatch::profile_for_candidate(resolution, candidate, decision, state) {
+            Ok(Some(profile)) => {
+                snapshot.profile_routes.insert(
+                    candidate.id.clone(),
+                    crate::plan::ProfileRoute {
+                        quota_used_percent: profile_quota(route, &profile),
+                        profile,
+                    },
+                );
+            }
+            Ok(None) => {}
+            Err(event) => {
+                snapshot
+                    .unresolved_workflow_events
+                    .insert(candidate.id.clone(), event.to_owned());
+            }
         }
     }
     plan(&snapshot, policy, &planning, now)

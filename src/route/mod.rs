@@ -226,7 +226,7 @@ pub(crate) fn route_for_policy(
             .evaluations
             .iter()
             .any(|evaluation| evaluation.provider == candidate.provider)
-            && policy.profile_workflows.values().any(|resolution| {
+            && policy.workflow_resolutions.values().any(|resolution| {
                 resolution
                     .resolved
                     .workflows

@@ -32,7 +32,9 @@ are `ticket_ready`, `ci_failed`, `resume`, `review_requested`, `ci_passed` and
 `on` entries. Otherwise the highest resolved priority wins, with workflow/step
 identity breaking ties. A known PR also resolves the intervening `pr_opened`
 wait transition before a CI reaction. Resolved priorities feed the common queue and resolved
-caps tighten its limits. A missing matching step refuses execution. Conditions currently supported at the
+caps tighten its limits. A candidate with no matching step is excluded during planning,
+with the unresolved event shown in the pass report and the inspection queue. Other
+eligible candidates can still be dispatched. Conditions currently supported at the
 execution boundary are `assigned` and `open`; unsupported or unmet conditions
 refuse execution. The obsolete `structured` condition is accepted as a no-op.
 For GitHub tickets, `ticket.acceptance` receives the complete issue body. Step visit

@@ -127,6 +127,7 @@ fn wakeup_counter_uses_the_same_distinct_rolling_window_as_the_guard() -> Result
     let result = plan(
         &PlanSnapshot {
             profile_routes: std::collections::BTreeMap::new(),
+            unresolved_workflow_events: std::collections::BTreeMap::new(),
             candidates: Vec::new(),
             workload: Vec::new(),
             quota_used_percent: Some(20.0),
