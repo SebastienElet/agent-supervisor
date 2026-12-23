@@ -95,6 +95,7 @@ pub(super) fn format_human_summary(report: &RunReport) -> String {
         let _ = write!(summary, "\nself_update: {}", format_self_update(update));
     }
     append_worktree_overlaps(&mut summary, report);
+    append_loop_warnings(&mut summary, report);
     summary
 }
 
@@ -112,6 +113,21 @@ fn append_worktree_overlaps(summary: &mut String, report: &RunReport) {
             "\nworktree_overlaps: pairs={} coverage={coverage} gaps={}",
             overlaps.advisories.len(),
             overlaps.coverage_gaps.len()
+        );
+    }
+}
+
+fn append_loop_warnings(summary: &mut String, report: &RunReport) {
+    if let Some(loops) = report
+        .loop_warnings
+        .as_ref()
+        .filter(|loops| loops.enabled && !loops.active_warnings.is_empty())
+    {
+        let _ = write!(
+            summary,
+            "\nloop_warnings: active={} episodes={}",
+            loops.active_warnings.len(),
+            loops.counters.episodes_emitted
         );
     }
 }

@@ -4,6 +4,7 @@ pub mod cleanup;
 pub mod control;
 mod decision_id;
 pub mod incidents;
+pub mod loop_detection;
 pub mod planning;
 pub mod session_events;
 pub mod store;

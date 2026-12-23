@@ -6,13 +6,13 @@ use agent_supervisor_domain::{
 };
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
-    session_events::ReconciliationStatus,
-    store::{DecisionStatus, MachineState},
+    session_events::{ReconciliationStatus, SessionEventConfig},
+    store::{DecisionStatus, MachineState, RunLock, StatePaths},
 };
 
 use crate::plan::PlanPolicy;
 
-use super::RunError;
+use super::{PassInputs, RunError, WakeupDispatcher, session_events::PreparedSessionEvents};
 
 #[must_use]
 pub(super) fn infer_pool_from_agent_kind(kind: Option<&str>) -> Option<String> {
@@ -106,6 +106,39 @@ pub(super) fn record_completed_execution(state: &mut MachineState, pool: &str, w
         }
     }
     prune_clean_circuits(state);
+}
+
+pub(super) fn ingest_baseline_session_events(
+    state: &mut MachineState,
+    herdr: &HerdrSnapshot,
+    paths: &StatePaths,
+    now: &Timestamp,
+    config: SessionEventConfig,
+    policy: &PlanPolicy,
+) -> Result<PreparedSessionEvents, RunError> {
+    let prepared = super::session_events::ingest_and_reconcile(
+        state,
+        herdr,
+        paths,
+        now,
+        config,
+        policy,
+        &BTreeMap::new(),
+    )?;
+    reconcile_circuits(state, herdr, policy, now, &[])?;
+    Ok(prepared)
+}
+
+pub(super) fn recover_live_pass(
+    lock: &RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    dispatcher: &dyn WakeupDispatcher,
+    policy: &PlanPolicy,
+) -> Result<crate::plan::Plan, RunError> {
+    dispatcher.recover(lock, state, &inputs.now)?;
+    reconcile_circuits(state, &inputs.herdr_snapshot, policy, &inputs.now, &[])?;
+    inputs.plan(state, policy)
 }
 
 pub(super) fn reconcile_circuits(

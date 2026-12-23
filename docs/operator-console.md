@@ -151,6 +151,16 @@ worktrees or truncated summaries add an incomplete-coverage advisory row.
 Advisories never trigger checkouts, merges, rebases, automatic holds or patch
 content sharing.
 
+When opt-in [loop detection warnings](run-sources.md#loop-detection-warnings-opt-in)
+are enabled in `sources.json`, `top`'s Attention view shows one `WARNING` row
+per active repeated-tool-failure or oscillating-diff episode (with bounded
+sanitized evidence: normalized error class and event IDs, or shortened SHA-256
+diff fingerprints and cycle counts). If a confirmed incident already exists for
+the same task, the warning links that incident ID, fingerprint and any matching
+validated fix leads. `status --json` exposes the same data under `loop_warnings`.
+Warnings are observation-only and never kill, relaunch, publish an issue or wake
+a bot.
+
 Observe repositories visibly disable `p`, `P`, `n`, `i`, `r` and `f`. Execution
 checks reload source policy before accepting a mutation, including after a
 priority picker was opened. Missing or invalid policy also disables controls.

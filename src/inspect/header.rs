@@ -9,6 +9,15 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+pub(super) fn status_color(status: &str) -> Color {
+    match status {
+        "EXPIRED" | "ERROR" => Color::Red,
+        "WATCHING" | "PENDING" | "DEFERRED" | "OVERLAP" | "ADVISORY" | "WARNING" => Color::Yellow,
+        "SENT" | "CLAIMED" | "HANDLED" => Color::Green,
+        _ => Color::Gray,
+    }
+}
+
 pub(super) fn render(frame: &mut Frame<'_>, header: Rect, snapshot: &Snapshot, message: &str) {
     let count = |status: &str| {
         snapshot

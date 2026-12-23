@@ -4,6 +4,7 @@ mod explain;
 mod header;
 mod incidents;
 mod interaction;
+mod loops;
 mod overlaps;
 mod pipeline;
 mod pipeline_plan;

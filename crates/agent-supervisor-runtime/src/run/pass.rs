@@ -1,7 +1,7 @@
 use super::{
-    AdapterSource, DispatchSources, HerdrSource, PassInputs, PreparedPass, RunCounters, RunError,
-    RunPassOptions, RunReport, RunStatus, WakeupDispatcher, blocked, classify_pending_decisions,
-    collect_inputs, dispatch_deliveries, pending_decision_ids, personal, planning, prepare_pass,
+    AdapterSource, DispatchSources, HerdrSource, PassInputs, RunCounters, RunError, RunPassOptions,
+    RunReport, RunStatus, WakeupDispatcher, blocked, classify_pending_decisions, collect_inputs,
+    dispatch_deliveries, pending_decision_ids, personal, planning, prepare_pass,
     queue_new_decisions,
 };
 use agent_supervisor_domain::Timestamp;
@@ -13,7 +13,10 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::time::Duration;
 
-use crate::worktree_overlaps::{WorktreeOverlapReport, WorktreeSummaryCache, inspect_worktrees};
+use crate::{
+    loop_detection::LoopDetectionReport,
+    worktree_overlaps::{WorktreeOverlapReport, WorktreeSummaryCache, inspect_worktrees},
+};
 
 /// Executes one locked supervisor pass with explicit options, persisting observations and state.
 ///
@@ -156,6 +159,7 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         self_update: None,
         session_events: None,
         worktree_overlaps: None,
+        loop_warnings: None,
     }
 }
 
@@ -192,21 +196,13 @@ pub(super) fn initialize_baseline_pass(
         lock.paths(),
         &mut BTreeMap::new(),
     )?);
-    let prepared_session_events = super::session_events::ingest_and_reconcile(
+    let prepared_session_events = super::provider_circuits::ingest_baseline_session_events(
         &mut baseline,
         &inputs.herdr_snapshot,
         lock.paths(),
         &inputs.now,
         options.session_events,
         options.planning,
-        &BTreeMap::new(),
-    )?;
-    super::provider_circuits::reconcile_circuits(
-        &mut baseline,
-        &inputs.herdr_snapshot,
-        options.planning,
-        &inputs.now,
-        &[],
     )?;
     planning::refresh_ignored(&mut baseline, &inputs.herdr_snapshot, lock.paths())?;
     let planned = planning::evaluate(
@@ -219,6 +215,13 @@ pub(super) fn initialize_baseline_pass(
     )?;
     crate::incidents::collect(&mut baseline, &inputs.herdr_snapshot, &inputs.now, &planned)
         .map_err(|message| RunError::SourceConfig { message })?;
+    let loop_warnings = evaluate_loop_detection(
+        &mut baseline,
+        &inputs,
+        &planned,
+        prepared_session_events.report.as_ref(),
+        options,
+    )?;
     lock.save_state(&baseline).map_err(RunError::Store)?;
     super::session_events::acknowledge_after_commit(
         lock.paths(),
@@ -262,6 +265,7 @@ pub(super) fn initialize_baseline_pass(
         self_update: None,
         session_events: prepared_session_events.report,
         worktree_overlaps,
+        loop_warnings,
     })
 }
 
@@ -282,17 +286,7 @@ pub(super) fn evaluate_diff_pass(
     state
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
-    let PreparedPass {
-        blocked_state,
-        new_events,
-        obsoleted_decisions,
-        created_decisions,
-        event_reasons,
-        applied_controls,
-        consumed_session_events,
-        session_events_report,
-        mut planned,
-    } = prepare_pass(
+    let mut prepared = prepare_pass(
         &mut state,
         &inputs,
         lock.paths(),
@@ -303,29 +297,31 @@ pub(super) fn evaluate_diff_pass(
         crate::cleanup::track(&mut state, cleanup);
     }
     if inputs.mode == RunMode::Live {
-        planned = recover_live_pass(lock, &mut state, &inputs, dispatcher, options.planning)?;
+        prepared.planned = super::provider_circuits::recover_live_pass(
+            lock,
+            &mut state,
+            &inputs,
+            dispatcher,
+            options.planning,
+        )?;
     }
-    record_incidents(lock, &mut state, &inputs, options, &planned)?;
+    let loop_warnings = record_incidents(
+        lock,
+        &mut state,
+        &inputs,
+        options,
+        &prepared.planned,
+        prepared.session_events_report.as_ref(),
+    )?;
     let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
-
-    let mut counters = RunCounters {
-        events_detected: new_events.len(),
-        decisions_needed: justified_pending.len(),
-        decisions_created: created_decisions.len(),
-        decisions_obsoleted: obsoleted_decisions.len(),
-        decisions_deferred: deferred_count,
-        wakeups: 0,
-    };
-
     persist_diff_pass(
         lock,
         &mut state,
-        &applied_controls,
-        &consumed_session_events,
-        &blocked_state,
+        &prepared.applied_controls,
+        &prepared.consumed_session_events,
+        &prepared.blocked_state,
         options,
     )?;
-
     let dispatch = dispatch_deliveries(
         lock,
         &mut state,
@@ -335,18 +331,21 @@ pub(super) fn evaluate_diff_pass(
         dispatcher,
         options,
     )?;
-    counters.wakeups = dispatch.wakeups;
-
+    let counters = RunCounters {
+        events_detected: prepared.new_events.len(),
+        decisions_needed: justified_pending.len(),
+        decisions_created: prepared.created_decisions.len(),
+        decisions_obsoleted: prepared.obsoleted_decisions.len(),
+        decisions_deferred: deferred_count,
+        wakeups: dispatch.wakeups,
+    };
     let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     let pending_decisions = pending_decision_ids(&state);
     let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
-    let eligible_decisions = justified_pending
-        .iter()
-        .map(|record| record.id().clone())
-        .collect();
+    let eligible_decisions = justified_pending.iter().map(|r| r.id().clone()).collect();
     Ok(RunReport {
         preview: false,
-        plan: Some(dispatch.plan.unwrap_or(planned)),
+        plan: Some(dispatch.plan.unwrap_or(prepared.planned)),
         mode: inputs.mode,
         status: RunStatus::Evaluated,
         evaluated_at: inputs.now,
@@ -356,9 +355,9 @@ pub(super) fn evaluate_diff_pass(
         route: Some(inputs.route_decision),
         rate_limit_skipped,
         partial_errors,
-        new_events,
-        created_decisions,
-        obsoleted_decisions,
+        new_events: prepared.new_events,
+        created_decisions: prepared.created_decisions,
+        obsoleted_decisions: prepared.obsoleted_decisions,
         pending_decisions,
         sent_decisions: dispatch.sent_decisions,
         active_issue_sessions: observed_herdr.active_issue_sessions().to_vec(),
@@ -368,31 +367,14 @@ pub(super) fn evaluate_diff_pass(
         webhook_deliveries: dispatch.webhook_deliveries,
         eligible_decisions,
         delivery_skipped: dispatch.skipped,
-        event_reasons,
+        event_reasons: prepared.event_reasons,
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
         self_update: None,
-        session_events: session_events_report,
+        session_events: prepared.session_events_report,
         worktree_overlaps,
+        loop_warnings,
     })
-}
-
-fn recover_live_pass(
-    lock: &RunLock,
-    state: &mut MachineState,
-    inputs: &PassInputs,
-    dispatcher: &dyn WakeupDispatcher,
-    policy: &crate::plan::PlanPolicy,
-) -> Result<crate::plan::Plan, RunError> {
-    dispatcher.recover(lock, state, &inputs.now)?;
-    super::provider_circuits::reconcile_circuits(
-        state,
-        &inputs.herdr_snapshot,
-        policy,
-        &inputs.now,
-        &[],
-    )?;
-    inputs.plan(state, policy)
 }
 
 pub(super) fn publish_incidents(
@@ -423,11 +405,13 @@ pub(super) fn record_incidents(
     inputs: &PassInputs,
     options: RunPassOptions<'_>,
     planned: &crate::plan::Plan,
-) -> Result<(), RunError> {
+    session_events: Option<&super::SessionEventsPassReport>,
+) -> Result<Option<LoopDetectionReport>, RunError> {
     crate::incidents::collect(state, &inputs.herdr_snapshot, &inputs.now, planned)
         .map_err(|message| RunError::SourceConfig { message })?;
     lock.save_state(state).map_err(RunError::Store)?;
-    publish_incidents(lock, state, options)
+    publish_incidents(lock, state, options)?;
+    evaluate_loop_detection(state, inputs, planned, session_events, options)
 }
 
 fn persist_diff_pass(
@@ -473,4 +457,28 @@ fn evaluate_worktree_overlaps(
         );
     }
     Some(report)
+}
+
+fn evaluate_loop_detection(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    planned: &crate::plan::Plan,
+    session_events: Option<&super::SessionEventsPassReport>,
+    options: RunPassOptions<'_>,
+) -> Result<Option<LoopDetectionReport>, RunError> {
+    let Some(config) = options.loop_detection.filter(|config| config.enabled) else {
+        return Ok(None);
+    };
+    let reconciled = session_events.map_or(&[][..], |report| report.reconciled.as_slice());
+    crate::loop_detection::evaluate_pass(
+        state,
+        &inputs.herdr_snapshot,
+        &inputs.active_worktrees,
+        planned,
+        reconciled,
+        config,
+        &inputs.now,
+        Duration::from_secs(15),
+    )
+    .map(Some)
 }
