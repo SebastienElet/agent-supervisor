@@ -21,14 +21,7 @@ pub fn validate(
         if step.action.is_none() || step.on.is_none() || step.priority.is_none() {
             return fail(format!("{label}: on, priority and action are required"));
         }
-        if let Some(profile) = &step.profile {
-            if !config.document.profiles.contains_key(profile) {
-                return fail(format!("{label}: unknown profile {profile:?}"));
-            }
-            if step.action != Some(Action::Agent) {
-                return fail(format!("{label}: profiles require an agent action"));
-            }
-        }
+        validate_step_profiles(config, &label, step, true)?;
         if step.max_visits == Some(0) {
             return fail(format!("{label}: max_visits must be positive"));
         }
@@ -67,6 +60,48 @@ pub fn validate(
         validate_variables(config, &label, step)?;
     }
     validate_cycles(name, workflow)
+}
+
+pub fn validate_step_profiles(
+    config: &WorkflowConfig,
+    label: &str,
+    step: &Step,
+    require_agent_action: bool,
+) -> Result<(), ConfigError> {
+    if step.profile.is_some() && step.profiles.is_some() {
+        return fail(format!(
+            "{label}: cannot set both profile and profiles on the same step"
+        ));
+    }
+    if let Some(profile) = &step.profile {
+        if !identifier(profile) {
+            return fail(format!("{label}: invalid profile {profile:?}"));
+        }
+        if !config.document.profiles.contains_key(profile) {
+            return fail(format!("{label}: unknown profile {profile:?}"));
+        }
+        if require_agent_action && step.action != Some(Action::Agent) {
+            return fail(format!("{label}: profiles require an agent action"));
+        }
+    }
+    if let Some(profiles) = &step.profiles {
+        if profiles.is_empty() {
+            return fail(format!("{label}: profiles list must not be empty"));
+        }
+        unique(profiles, &format!("{label} profile"))?;
+        for profile in profiles {
+            if !identifier(profile) {
+                return fail(format!("{label}: invalid profile {profile:?}"));
+            }
+            if !config.document.profiles.contains_key(profile) {
+                return fail(format!("{label}: unknown profile {profile:?}"));
+            }
+        }
+        if require_agent_action && step.action != Some(Action::Agent) {
+            return fail(format!("{label}: profiles require an agent action"));
+        }
+    }
+    Ok(())
 }
 
 fn validate_variables(

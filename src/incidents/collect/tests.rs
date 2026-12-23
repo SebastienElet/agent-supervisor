@@ -37,6 +37,7 @@ fn context(
     let plan = Plan {
         items: vec![PlannedItem {
             profile: None,
+            skipped_profiles: Vec::new(),
             candidate,
             reason,
             explanation: "Neutral scheduling fixture".into(),

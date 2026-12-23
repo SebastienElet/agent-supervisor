@@ -17,7 +17,7 @@ pub use model::{
     Action, BudgetConfig, CapOverrides, Forge, Permission, PrFix, ResolvedWorkflowConfig, Step,
     Workflow,
 };
-pub use profile::{Harness, Profile, ResolvedProfile};
+pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use provenance::{FieldResolution, WorkflowResolution};
 pub use sources::{SourceContexts, SourceScope};

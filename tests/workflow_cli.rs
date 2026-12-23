@@ -358,6 +358,60 @@ profile = "oss"
 }
 
 #[test]
+fn explain_reports_ordered_profile_list_and_origin() -> Result<(), Box<dyn Error>> {
+    let harness = CliHarness::new()?;
+    let base = BASE.replace(
+        "[workflows.ticket.steps.start]",
+        "[workflows.ticket.steps.start]\nprofiles = [\"agy\", \"codex\"]",
+    );
+    harness.write(&format!(
+        r#"{base}
+[profiles.agy]
+harness = "agy"
+model = "gemini-4-neon-high"
+provider_pool = "antigravity"
+[profiles.codex]
+harness = "codex"
+model = "gpt-5"
+provider_pool = "codex"
+[profiles.cursor]
+harness = "cursor"
+model = "grok-4.7"
+provider_pool = "cursor"
+[[rules]]
+context = "work"
+forge = "github"
+repo = "acme-corp/api"
+[rules.config.steps.ticket.start]
+profiles = ["cursor", "codex"]
+"#
+    ))?;
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--json", "--config-dir"])
+        .arg(&harness.0)
+        .args([
+            "--context",
+            "work",
+            "--repo",
+            "acme-corp/api",
+            "--state-dir",
+        ])
+        .arg(harness.0.join("state"))
+        .output()?;
+    assert!(output.status.success());
+    let explained: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        explained.pointer("/resolution/fields/steps.ticket.start.profiles/value"),
+        Some(&json!(["cursor", "codex"]))
+    );
+    assert_eq!(
+        explained.pointer("/resolution/fields/steps.ticket.start.profiles/winner"),
+        Some(&json!("work / Github / acme-corp/api"))
+    );
+    Ok(())
+}
+
+#[test]
 fn pr_fix_cli_help_lists_supported_forges_and_rejects_unknown_forge() -> Result<(), Box<dyn Error>>
 {
     let help = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))

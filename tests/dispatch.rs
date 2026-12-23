@@ -425,6 +425,9 @@ mod reservation_tests;
 #[path = "dispatch_support/budget_tests.rs"]
 mod budget_tests;
 
+#[path = "dispatch_support/fallback_tests.rs"]
+mod fallback_tests;
+
 fn configure_profile(harness: &mut Harness, model: &str, pool: &str) -> TestResult {
     let path = harness.root.join("workflows.toml");
     let original = fs::read_to_string(&path)?;

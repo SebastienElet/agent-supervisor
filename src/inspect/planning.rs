@@ -124,6 +124,7 @@ pub(super) fn metrics(
 
 pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, plan: &Plan) {
     for item in &plan.items {
+        let route_detail = route_detail_lines(item);
         if let Some(row) = rows
             .iter_mut()
             .find(|row| row.decision_id.as_deref() == Some(&item.candidate.id))
@@ -133,7 +134,10 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
             row.delivery.clone_from(&item.explanation);
             row.detail.push_str("\nPlanning      ");
             row.detail.push_str(&item.explanation);
+            row.detail.push_str(&route_detail);
         } else {
+            let mut detail = item.explanation.clone();
+            detail.push_str(&route_detail);
             rows.push(super::pipeline::PipelineRow {
                 title: format!("{:?} · {}", item.candidate.kind, item.candidate.work_id),
                 origin: item
@@ -143,7 +147,7 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
                     .map_or_else(|| "Unresolved repository".to_owned(), ToString::to_string),
                 status: item.reason.as_str().to_owned(),
                 delivery: item.explanation.clone(),
-                detail: item.explanation.clone(),
+                detail,
                 links: Vec::new(),
                 decision_id: None,
                 candidate_id: Some(item.candidate.id.clone()),
@@ -153,4 +157,16 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<super::pipeline::PipelineRow>, pl
             });
         }
     }
+}
+
+fn route_detail_lines(item: &crate::plan::PlannedItem) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    if let Some(profile) = &item.profile {
+        let _ = write!(out, "\nProfile       {profile}");
+    }
+    for skipped in &item.skipped_profiles {
+        let _ = write!(out, "\nSkipped       {skipped}");
+    }
+    out
 }

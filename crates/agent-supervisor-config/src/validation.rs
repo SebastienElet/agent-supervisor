@@ -150,6 +150,16 @@ fn validate_settings(
             }
         }
     }
+    for (workflow_name, steps) in &settings.steps {
+        for (step_name, patch) in steps {
+            super::workflow::validate_step_profiles(
+                config,
+                &format!("workflow {workflow_name} step {step_name}"),
+                patch,
+                false,
+            )?;
+        }
+    }
     let mut resolved = ResolvedWorkflowConfig {
         profiles: config.document.profiles.clone(),
         caps: config.document.global.caps,

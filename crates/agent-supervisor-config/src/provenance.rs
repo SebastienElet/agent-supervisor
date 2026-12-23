@@ -84,6 +84,15 @@ pub fn record(
     winner: &str,
 ) -> Result<(), ConfigError> {
     flatten(fields, "", &value(settings)?, winner);
+    for (workflow, steps) in &settings.steps {
+        for (step, patch) in steps {
+            if patch.profile.is_some() {
+                fields.remove(&format!("steps.{workflow}.{step}.profiles"));
+            } else if patch.profiles.is_some() {
+                fields.remove(&format!("steps.{workflow}.{step}.profile"));
+            }
+        }
+    }
     Ok(())
 }
 

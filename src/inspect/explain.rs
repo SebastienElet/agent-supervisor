@@ -87,6 +87,9 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
             if let Some(profile) = &item.profile {
                 lines.push(format!("  {profile}"));
             }
+            for skipped in &item.skipped_profiles {
+                lines.push(format!("  skipped {skipped}"));
+            }
         }
     }
     if let Some(resolution) = resolution {
