@@ -77,8 +77,8 @@ impl Harness {
     }
     fn config(&self) -> TestResult {
         fs::write(
-            self.root.join("trusted/sources.json"),
-            r#"{"contexts":{"work":{"github":{"repos":["acme-corp/service"],"bots":["1001"]}}}}"#,
+            self.root.join("trusted/sources.toml"),
+            "[contexts.work.github]\nrepos = [\"acme-corp/service\"]\nbots = [\"1001\"]\n",
         )?;
         fs::write(
             self.root.join("trusted/review.md"),

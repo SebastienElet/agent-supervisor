@@ -243,23 +243,16 @@ fn missing_jcode_leaves_existing_config_validation_and_observe_only_unaffected()
     let claude_settings = dir.path().join("claude-settings.json");
     fs::write(&claude_settings, "{}\n")?;
     fs::write(
-        config_dir.join("sources.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "github_repos": ["acme-corp/service"],
-            "planning": {
-                "repositories": {
-                    "acme-corp/service": { "policy": "observe" }
-                }
-            },
-            "contexts": {
-                "work": {
-                    "github": {
-                        "repos": ["acme-corp/service"],
-                        "bots": ["work-bot"]
-                    }
-                }
-            }
-        }))?,
+        config_dir.join("sources.toml"),
+        r#"github_repos = ["acme-corp/service"]
+
+[planning.repositories."acme-corp/service"]
+policy = "observe"
+
+[contexts.work.github]
+repos = ["acme-corp/service"]
+bots = ["work-bot"]
+"#,
     )?;
     fs::write(
         config_dir.join("workflows.toml"),

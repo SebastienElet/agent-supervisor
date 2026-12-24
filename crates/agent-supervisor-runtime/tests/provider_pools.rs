@@ -332,17 +332,12 @@ fn make_event(
     })?)
 }
 
-const SHARED_POOL_SOURCES_JSON: &str = r#"{
-  "contexts": {
-    "work": {
-      "github": {
-        "repos": ["acme/qwen-repo", "acme/oss-repo", "acme/codex-repo"],
-        "bots": ["work-bot"],
-        "worktrees": []
-      }
-    }
-  }
-}"#;
+const SHARED_POOL_SOURCES_TOML: &str = r#"
+[contexts.work.github]
+repos = ["acme/qwen-repo", "acme/oss-repo", "acme/codex-repo"]
+bots = ["work-bot"]
+worktrees = []
+"#;
 
 const SHARED_POOL_WORKFLOWS_TOML: &str = r#"version = 1
 skills = ["implement"]
@@ -415,7 +410,7 @@ fn write_shared_pool_config(root: &Path) -> Result<PlanPolicy, Box<dyn Error>> {
         config_dir.join("prompts/start.md"),
         "Implement {{ticket.id}} in {{repo}}.\n",
     )?;
-    fs::write(config_dir.join("sources.json"), SHARED_POOL_SOURCES_JSON)?;
+    fs::write(config_dir.join("sources.toml"), SHARED_POOL_SOURCES_TOML)?;
     fs::write(
         config_dir.join("workflows.toml"),
         SHARED_POOL_WORKFLOWS_TOML,

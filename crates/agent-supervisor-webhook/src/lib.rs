@@ -1,6 +1,7 @@
 mod config;
 mod error;
 mod payload;
+mod secret_file;
 mod sign;
 mod transport;
 
@@ -14,6 +15,7 @@ pub use error::WebhookError;
 pub use payload::{
     WEBHOOK_SCHEMA_VERSION, WebhookBatch, WebhookBatchInput, WebhookDecisionMeta, WebhookPayload,
 };
+pub use secret_file::read_secret_file;
 pub use sign::{
     HEADER_SIGNATURE, SIGNATURE_PREFIX, derive_delivery_id, hmac_sha256, sign_payload,
     verify_signature,
@@ -132,6 +134,7 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
             | WebhookError::MissingDestinationEnv { .. }
             | WebhookError::InvalidConfig { .. }
             | WebhookError::InvalidUrl { .. }
+            | WebhookError::SecretFile { .. }
             | WebhookError::Io { .. }
             | WebhookError::Timeout { .. }
             | WebhookError::MalformedHttpResponse { .. }

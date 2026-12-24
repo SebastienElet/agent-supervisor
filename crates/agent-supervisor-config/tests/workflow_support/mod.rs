@@ -7,16 +7,21 @@ use std::{
 
 use agent_supervisor_config::{ConfigError, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge};
 
-pub const SOURCES: &str = r#"{
-  "github_repos": ["acme-corp/api", "acme-corp/web"],
-  "contexts": {
-    "work": {
-      "github": {"repos": ["acme-corp/api", "acme-corp/web"], "bots": ["work-bot"]},
-      "bitbucket": {"repos": ["acme-corp/api"], "bots": ["work-bot"]}
-    },
-    "personal": {"github": {"repos": ["acme-corp/api"], "bots": ["work-bot"]}}
-  }
-}"#;
+pub const SOURCES: &str = r#"
+github_repos = ["acme-corp/api", "acme-corp/web"]
+
+[contexts.work.github]
+repos = ["acme-corp/api", "acme-corp/web"]
+bots = ["work-bot"]
+
+[contexts.work.bitbucket]
+repos = ["acme-corp/api"]
+bots = ["work-bot"]
+
+[contexts.personal.github]
+repos = ["acme-corp/api"]
+bots = ["work-bot"]
+"#;
 
 pub const BASE: &str = r#"
 version = 1
@@ -68,7 +73,7 @@ impl Harness {
         ));
         fs::create_dir_all(root.join("prompts"))?;
         let harness = Self(root);
-        fs::write(harness.0.join("sources.json"), SOURCES)?;
+        fs::write(harness.0.join("sources.toml"), SOURCES)?;
         harness.write(BASE)?;
         fs::write(
             harness.0.join("prompts/start.md"),

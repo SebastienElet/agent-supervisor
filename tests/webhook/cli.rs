@@ -8,13 +8,15 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, String), Box<dyn
     let config_dir = state_root.join(".config/agent-supervisor");
     fs::create_dir_all(&config_dir)?;
     fs::write(
-        config_dir.join("sources.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "planning": {"repositories": {
-                "acme/service": {"policy": "trusted", "user": "work-bot"},
-                "acme/web": {"policy": "trusted", "user": "work-bot"}
-            }}
-        }))?,
+        config_dir.join("sources.toml"),
+        r#"[planning.repositories."acme/service"]
+policy = "trusted"
+user = "work-bot"
+
+[planning.repositories."acme/web"]
+policy = "trusted"
+user = "work-bot"
+"#,
     )?;
 
     let gh_fixture_file = root.join("gh_body.json");
@@ -224,5 +226,110 @@ fn cli_run_reads_webhook_secret_from_env_and_never_sends_in_dry_run() -> Result<
         Some(&format!("Bearer {secret_raw}"))
     );
     assert!(!accepted_req.headers.contains_key("x-hub-signature-256"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_run_delivers_webhook_from_toml_secret_file_and_supports_env_override()
+-> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("cli-webhook-toml")?;
+    let (state_root, gh_fixture_file, path_env) = setup_fake_cli_env(tmp.path())?;
+    let toml_secret = ephemeral_test_key("toml-file");
+    let override_secret = ephemeral_test_key("ci-override");
+    let toml_server =
+        LocalWebhookServer::start(vec![PlannedHttpResponse::status(200, "OK", "{}")])?;
+    let override_server =
+        LocalWebhookServer::start(vec![PlannedHttpResponse::status(200, "OK", "{}")])?;
+
+    let config_dir = state_root.join(".config/agent-supervisor");
+    let secret_file = config_dir.join("webhook-secret");
+    fs::write(&secret_file, format!("{toml_secret}\n"))?;
+    fs::set_permissions(&secret_file, fs::Permissions::from_mode(0o600))?;
+    fs::write(
+        config_dir.join("sources.toml"),
+        format!(
+            r#"[webhook]
+url = "{}"
+timeout_secs = 20
+secret_file = "webhook-secret"
+
+[planning.repositories."acme/service"]
+policy = "trusted"
+user = "work-bot"
+
+[planning.repositories."acme/web"]
+policy = "trusted"
+user = "work-bot"
+"#,
+            toml_server.url("/toml/hook"),
+        ),
+    )?;
+
+    let baseline = run_cli_with_webhook(&["--json"], &state_root, &path_env, None, None)?;
+    assert!(
+        baseline.status.success(),
+        "{}",
+        String::from_utf8_lossy(&baseline.stderr)
+    );
+    append_gh_comment(&gh_fixture_file, "IC_TOML_HOOK_1")?;
+
+    let pass = run_cli_with_webhook(&["--json"], &state_root, &path_env, None, None)?;
+    assert!(
+        pass.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pass.stderr)
+    );
+    let reqs = toml_server.requests();
+    assert_eq!(reqs.len(), 1);
+    let req = reqs.first().ok_or("expected TOML webhook request")?;
+    assert_eq!(req.target, "/toml/hook");
+    assert_eq!(
+        req.headers.get("authorization"),
+        Some(&format!("Bearer {toml_secret}"))
+    );
+
+    let override_state = tmp.path().join("override-state");
+    let override_cfg = override_state.join(".config/agent-supervisor");
+    fs::create_dir_all(&override_cfg)?;
+    fs::copy(
+        config_dir.join("sources.toml"),
+        override_cfg.join("sources.toml"),
+    )?;
+    let override_secret_file = override_cfg.join("webhook-secret");
+    fs::copy(&secret_file, &override_secret_file)?;
+    fs::set_permissions(&override_secret_file, fs::Permissions::from_mode(0o600))?;
+
+    let base2 = run_cli_with_webhook(
+        &["--json"],
+        &override_state,
+        &path_env,
+        Some(&override_server.url("/override/hook")),
+        Some(&override_secret),
+    )?;
+    assert!(base2.status.success());
+    append_gh_comment(&gh_fixture_file, "IC_TOML_HOOK_2")?;
+    let pass2 = run_cli_with_webhook(
+        &["--json"],
+        &override_state,
+        &path_env,
+        Some(&override_server.url("/override/hook")),
+        Some(&override_secret),
+    )?;
+    assert!(
+        pass2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pass2.stderr)
+    );
+    let ov_reqs = override_server.requests();
+    assert_eq!(ov_reqs.len(), 1);
+    let ov_req = ov_reqs.first().ok_or("expected overridden request")?;
+    assert_eq!(ov_req.target, "/override/hook");
+    assert_eq!(
+        ov_req.headers.get("authorization"),
+        Some(&format!("Bearer {override_secret}"))
+    );
     Ok(())
 }

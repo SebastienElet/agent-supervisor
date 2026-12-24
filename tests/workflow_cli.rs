@@ -8,16 +8,21 @@ use std::{
 
 use serde_json::{Value, json};
 
-const SOURCES: &str = r#"{
-  "github_repos": ["acme-corp/api", "acme-corp/web"],
-  "contexts": {
-    "work": {
-      "github": {"repos": ["acme-corp/api", "acme-corp/web"], "bots": ["work-bot"]},
-      "bitbucket": {"repos": ["acme-corp/api"], "bots": ["work-bot"]}
-    },
-    "personal": {"github": {"repos": ["acme-corp/api"], "bots": ["work-bot"]}}
-  }
-}"#;
+const SOURCES: &str = r#"
+github_repos = ["acme-corp/api", "acme-corp/web"]
+
+[contexts.work.github]
+repos = ["acme-corp/api", "acme-corp/web"]
+bots = ["work-bot"]
+
+[contexts.work.bitbucket]
+repos = ["acme-corp/api"]
+bots = ["work-bot"]
+
+[contexts.personal.github]
+repos = ["acme-corp/api"]
+bots = ["work-bot"]
+"#;
 
 const BASE: &str = r#"
 version = 1
@@ -109,7 +114,7 @@ impl CliHarness {
         ));
         fs::create_dir_all(root.join("prompts"))?;
         let harness = Self(root);
-        fs::write(harness.0.join("sources.json"), SOURCES)?;
+        fs::write(harness.0.join("sources.toml"), SOURCES)?;
         harness.write(BASE)?;
         fs::write(
             harness.0.join("prompts/start.md"),
@@ -188,7 +193,7 @@ fn valid_cli_and_default_home_directory() -> Result<(), Box<dyn Error>> {
     let home = harness.0.join("home");
     let config = home.join(".config/agent-supervisor");
     fs::create_dir_all(config.join("prompts"))?;
-    for path in ["sources.json", "workflows.toml", "prompts/start.md"] {
+    for path in ["sources.toml", "workflows.toml", "prompts/start.md"] {
         fs::copy(harness.0.join(path), config.join(path))?;
     }
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
@@ -221,9 +226,9 @@ fn validate_cli_reports_diagnostics_for_untrusted_paths_rules_and_budget()
     harness.assert_validate_rejects("exact declared bot identity")?;
 
     harness.write(BASE)?;
-    fs::write(harness.0.join("sources.json"), "{")?;
-    harness.assert_validate_rejects("sources.json")?;
-    fs::write(harness.0.join("sources.json"), SOURCES)?;
+    fs::write(harness.0.join("sources.toml"), "[broken")?;
+    harness.assert_validate_rejects("sources.toml")?;
+    fs::write(harness.0.join("sources.toml"), SOURCES)?;
 
     fs::create_dir(harness.0.join(".git"))?;
     harness.assert_validate_rejects("outside worktrees")?;

@@ -46,7 +46,7 @@ agent_home = "/opt/work-bot/coding-home"
 tests = ["cargo", "test", "--locked"]
 ```
 
-`sources.json` must declare these repositories and bot IDs in the matching
+`sources.toml` must declare these repositories and bot IDs in the matching
 `contexts` scope. The numbers above are neutral fixture IDs. GitHub uses numeric
 account IDs from `/user` and `requestedReviewer.databaseId`; Bitbucket Cloud uses
 account UUIDs, including braces. Logins and display names never activate a grant.

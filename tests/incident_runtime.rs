@@ -294,22 +294,22 @@ fn explicit_publish_cli_refuses_observe_target_with_clear_reason_and_zero_forge_
             gh_log.display()
         ),
     )?;
-    let config_path = root.join("sources.json");
+    let config_path = root.join("sources.toml");
     fs::write(
         &config_path,
-        serde_json::to_string_pretty(&json!({
-            "github_repos": ["acme-corp/service", "acme-corp/harness"],
-            "planning": {
-                "repositories": {
-                    "acme-corp/service": { "policy": "trusted", "user": "work-bot" },
-                    "acme-corp/harness": { "policy": "observe" }
-                }
-            },
-            "incidents": {
-                "target": "acme-corp/harness",
-                "allowed_sources": ["acme-corp/service"]
-            }
-        }))?,
+        r#"github_repos = ["acme-corp/service", "acme-corp/harness"]
+
+[planning.repositories."acme-corp/service"]
+policy = "trusted"
+user = "work-bot"
+
+[planning.repositories."acme-corp/harness"]
+policy = "observe"
+
+[incidents]
+target = "acme-corp/harness"
+allowed_sources = ["acme-corp/service"]
+"#,
     )?;
 
     let store = StateStore::new(&root, RunMode::Live);

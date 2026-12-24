@@ -36,22 +36,22 @@ no automatic LLM invocation; uncertain diagnoses require human arbitration.
 
 ## Publication scope
 
-Publication is opt-in in `sources.json`:
+Publication is opt-in in `sources.toml`:
 
-```json
-{
-  "github_repos": ["acme-corp/service", "acme-corp/harness"],
-  "planning": {
-    "repositories": {
-      "acme-corp/service": { "policy": "trusted", "user": "work-bot" },
-      "acme-corp/harness": { "policy": "trusted", "user": "work-bot" }
-    }
-  },
-  "incidents": {
-    "target": "acme-corp/harness",
-    "allowed_sources": ["acme-corp/service", "acme-corp/harness"]
-  }
-}
+```toml
+github_repos = ["acme-corp/service", "acme-corp/harness"]
+
+[planning.repositories."acme-corp/service"]
+policy = "trusted"
+user = "work-bot"
+
+[planning.repositories."acme-corp/harness"]
+policy = "trusted"
+user = "work-bot"
+
+[incidents]
+target = "acme-corp/harness"
+allowed_sources = ["acme-corp/service", "acme-corp/harness"]
 ```
 
 `run` publishes eligible incidents with this configuration. Explicit publication

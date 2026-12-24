@@ -110,23 +110,16 @@ impl SelfUpdateCliEnv {
 
     fn write_config(&self, self_update_toml: Option<&str>) -> Result<(), Box<dyn Error>> {
         fs::write(
-            self.config_dir.join("sources.json"),
-            serde_json::to_vec(&json!({
-                "github_repos": ["acme/service"],
-                "planning": {
-                    "repositories": {
-                        "acme/service": { "policy": "observe" }
-                    }
-                },
-                "contexts": {
-                    "work": {
-                        "github": {
-                            "repos": ["acme/service"],
-                            "bots": ["work-bot"]
-                        }
-                    }
-                }
-            }))?,
+            self.config_dir.join("sources.toml"),
+            r#"github_repos = ["acme/service"]
+
+[planning.repositories."acme/service"]
+policy = "observe"
+
+[contexts.work.github]
+repos = ["acme/service"]
+bots = ["work-bot"]
+"#,
         )?;
         fs::write(
             self.config_dir.join("prompts/start.md"),
@@ -207,7 +200,7 @@ variables = ["repo"]
     }
 
     fn run_pass_json(&self) -> Result<RunReport, Box<dyn Error>> {
-        let config = self.config_dir.join("sources.json");
+        let config = self.config_dir.join("sources.toml");
         let output = self.cli(&[
             "run",
             "--observation-only",
@@ -227,7 +220,7 @@ variables = ["repo"]
     }
 
     fn run_pass_human(&self) -> Result<String, Box<dyn Error>> {
-        let config = self.config_dir.join("sources.json");
+        let config = self.config_dir.join("sources.toml");
         let output = self.cli(&[
             "run",
             "--observation-only",

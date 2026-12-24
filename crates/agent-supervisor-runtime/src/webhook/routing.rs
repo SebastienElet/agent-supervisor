@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     time::Duration,
 };
 
@@ -10,10 +11,12 @@ use agent_supervisor_domain::{AdapterResult, EventId, Tracker};
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::store::{DecisionRecord, MachineState, RunMode};
 use agent_supervisor_webhook::{
-    CurlWebhookTransport, WebhookConfig, WebhookDelivery, WebhookError, WebhookTransport,
-    WebhookWakeupDispatcher,
+    CurlWebhookTransport, WebhookDelivery, WebhookError, WebhookTransport, WebhookWakeupDispatcher,
 };
 
+use super::resolve::{
+    missing_destination_hint, read_env_utf8, resolve_default_webhook, resolve_named_destination,
+};
 use crate::run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,6 +30,9 @@ pub enum WebhookRouteTarget {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WebhookRoutingConfig {
+    pub default_webhook: Option<WebhookDestinationConfig>,
+    pub config_dir: Option<PathBuf>,
+    pub workflow_config_dir: Option<PathBuf>,
     pub destinations: BTreeMap<String, WebhookDestinationConfig>,
     pub context_destinations: BTreeMap<String, String>,
     pub contexts: SourceContexts,
@@ -37,11 +43,20 @@ impl WebhookRoutingConfig {
     #[must_use]
     pub fn from_workflow_config(config: &WorkflowConfig, active_context: Option<String>) -> Self {
         Self {
+            default_webhook: None,
+            config_dir: None,
+            workflow_config_dir: None,
             destinations: config.webhooks().clone(),
             context_destinations: config.context_webhooks(),
             contexts: config.source_contexts().clone(),
             active_context,
         }
+    }
+
+    #[must_use]
+    pub fn with_workflow_config_dir(mut self, dir: PathBuf) -> Self {
+        self.workflow_config_dir = Some(dir);
+        self
     }
 
     /// Resolves the webhook destination for a decision using the declared context catalog.
@@ -217,45 +232,28 @@ impl<T: WebhookTransport> RoutedWebhookDispatcher<T> {
 }
 
 impl RoutedWebhookDispatcher<CurlWebhookTransport> {
-    /// Resolves legacy and per-destination webhook dispatchers from process environment variables.
+    /// Resolves default and per-destination webhook dispatchers from TOML configuration and
+    /// process environment variables.
     ///
     /// In [`RunMode::DryRun`], returns an inert dispatcher without inspecting environment
-    /// variables. In [`RunMode::Live`], partial or invalid environment variables fail closed.
+    /// variables or secret files. In [`RunMode::Live`], environment variables override TOML
+    /// `[webhook]` fields and partial or invalid configuration fails closed.
     ///
     /// # Errors
-    /// Returns [`WebhookError`] on partial or invalid webhook environment configuration.
+    /// Returns [`WebhookError`] on partial or invalid webhook configuration or secret-file checks.
     pub fn from_env_for_mode(
         mode: RunMode,
         timeout: Duration,
         routing: WebhookRoutingConfig,
     ) -> Result<Self, WebhookError> {
-        if mode == RunMode::DryRun {
-            return Ok(Self::new(routing, None, BTreeMap::new()));
-        }
-        let legacy = match WebhookConfig::optional_from_env()? {
-            None => None,
-            Some(config) => Some(WebhookWakeupDispatcher::with_curl(
-                config.with_timeout(timeout)?,
-            )?),
-        };
-        let mut destinations = BTreeMap::new();
-        for (name, spec) in &routing.destinations {
-            if let Some(config) =
-                WebhookConfig::optional_from_env_vars(name, &spec.url_env, &spec.secret_env)?
-            {
-                destinations.insert(
-                    name.clone(),
-                    WebhookWakeupDispatcher::with_curl(config.with_timeout(timeout)?)?,
-                );
-            }
-        }
-        Ok(Self::new(routing, legacy, destinations))
+        Self::from_lookup_for_mode(mode, timeout, routing, &mut read_env_utf8)
     }
 
-    /// Resolves legacy and per-destination webhook dispatchers using an explicit environment reader.
+    /// Resolves default and per-destination webhook dispatchers using an explicit environment
+    /// reader.
     ///
     /// # Errors
-    /// Returns [`WebhookError`] on partial or invalid webhook environment configuration.
+    /// Returns [`WebhookError`] on partial or invalid webhook configuration or secret-file checks.
     pub fn from_env_for_mode_with<F>(
         mode: RunMode,
         timeout: Duration,
@@ -265,27 +263,34 @@ impl RoutedWebhookDispatcher<CurlWebhookTransport> {
     where
         F: FnMut(&str) -> Option<String>,
     {
+        Self::from_lookup_for_mode(mode, timeout, routing, &mut |key, _field| Ok(lookup(key)))
+    }
+
+    fn from_lookup_for_mode<F>(
+        mode: RunMode,
+        timeout: Duration,
+        routing: WebhookRoutingConfig,
+        lookup: &mut F,
+    ) -> Result<Self, WebhookError>
+    where
+        F: FnMut(&str, &'static str) -> Result<Option<String>, WebhookError>,
+    {
         if mode == RunMode::DryRun {
             return Ok(Self::new(routing, None, BTreeMap::new()));
         }
-        let legacy = match WebhookConfig::optional_from_env_with(&mut lookup)? {
-            None => None,
-            Some(config) => Some(WebhookWakeupDispatcher::with_curl(
-                config.with_timeout(timeout)?,
-            )?),
-        };
+        let legacy = resolve_default_webhook(&routing, timeout, lookup)?
+            .map(WebhookWakeupDispatcher::with_curl)
+            .transpose()?;
+        let workflow_dir = routing
+            .workflow_config_dir
+            .as_deref()
+            .or(routing.config_dir.as_deref());
         let mut destinations = BTreeMap::new();
         for (name, spec) in &routing.destinations {
-            if let Some(config) = WebhookConfig::optional_from_env_vars_with(
-                name,
-                &spec.url_env,
-                &spec.secret_env,
-                &mut lookup,
-            )? {
-                destinations.insert(
-                    name.clone(),
-                    WebhookWakeupDispatcher::with_curl(config.with_timeout(timeout)?)?,
-                );
+            if let Some(config) =
+                resolve_named_destination(name, spec, workflow_dir, timeout, lookup)?
+            {
+                destinations.insert(name.clone(), WebhookWakeupDispatcher::with_curl(config)?);
             }
         }
         Ok(Self::new(routing, legacy, destinations))
@@ -333,12 +338,7 @@ impl<T: WebhookTransport> WakeupDispatcher for RoutedWebhookDispatcher<T> {
                 let Some(dispatcher) = self.destinations.get(destination) else {
                     let message = self.routing.destinations.get(destination).map_or_else(
                         || format!("unknown webhook destination `{destination}`"),
-                        |spec| {
-                            format!(
-                                "webhook destination `{destination}` for context `{context}` is not configured (set {} and {})",
-                                spec.url_env, spec.secret_env
-                            )
-                        },
+                        |spec| missing_destination_hint(destination, context, spec),
                     );
                     return Err(RunError::WakeupDispatch { message });
                 };

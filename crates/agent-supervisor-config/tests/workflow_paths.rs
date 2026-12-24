@@ -18,12 +18,14 @@ fn rejects_config_in_normal_and_linked_worktrees() -> Result<(), Box<dyn Error>>
 #[test]
 fn rejects_config_in_declared_analyzed_tree_without_git_marker() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let mut sources: serde_json::Value = serde_json::from_str(SOURCES)?;
-    let scope = sources
-        .pointer_mut("/contexts/work/github")
-        .ok_or("source scope")?;
-    scope["worktrees"] = serde_json::json!([harness.0]);
-    fs::write(harness.0.join("sources.json"), sources.to_string())?;
+    let replaced = SOURCES.replace(
+        "[contexts.work.github]\nrepos = [\"acme-corp/api\", \"acme-corp/web\"]\nbots = [\"work-bot\"]",
+        &format!(
+            "[contexts.work.github]\nrepos = [\"acme-corp/api\", \"acme-corp/web\"]\nbots = [\"work-bot\"]\nworktrees = [\"{}\"]",
+            harness.0.display()
+        ),
+    );
+    fs::write(harness.0.join("sources.toml"), replaced)?;
     harness.rejects("outside analyzed worktrees")?;
     Ok(())
 }
@@ -31,12 +33,14 @@ fn rejects_config_in_declared_analyzed_tree_without_git_marker() -> Result<(), B
 #[test]
 fn rejects_prompt_inside_declared_nested_analyzed_tree() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let mut sources: serde_json::Value = serde_json::from_str(SOURCES)?;
-    let scope = sources
-        .pointer_mut("/contexts/work/github")
-        .ok_or("source scope")?;
-    scope["worktrees"] = serde_json::json!([harness.0.join("prompts")]);
-    fs::write(harness.0.join("sources.json"), sources.to_string())?;
+    let replaced = SOURCES.replace(
+        "[contexts.work.github]\nrepos = [\"acme-corp/api\", \"acme-corp/web\"]\nbots = [\"work-bot\"]",
+        &format!(
+            "[contexts.work.github]\nrepos = [\"acme-corp/api\", \"acme-corp/web\"]\nbots = [\"work-bot\"]\nworktrees = [\"{}\"]",
+            harness.0.join("prompts").display()
+        ),
+    );
+    fs::write(harness.0.join("sources.toml"), replaced)?;
     harness.rejects("inside analyzed worktree")?;
     Ok(())
 }
@@ -91,17 +95,20 @@ fn resolves_config_symlink_before_checking_worktree_boundary() -> Result<(), Box
 }
 
 #[test]
-fn rejects_missing_unreadable_or_malformed_files() -> Result<(), Box<dyn Error>> {
+fn rejects_missing_unreadable_legacy_json_or_malformed_files() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    fs::write(harness.0.join("sources.json"), "{")?;
-    harness.rejects("sources.json")?;
-    fs::write(harness.0.join("sources.json"), SOURCES)?;
+    fs::write(harness.0.join("sources.toml"), "[broken")?;
+    harness.rejects("sources.toml")?;
+    fs::write(harness.0.join("sources.toml"), SOURCES)?;
     harness.write("version = [")?;
     harness.rejects("workflows.toml")?;
     harness.write(BASE)?;
-    fs::remove_file(harness.0.join("sources.json"))?;
+    fs::remove_file(harness.0.join("sources.toml"))?;
     harness.rejects("cannot read")?;
-    fs::write(harness.0.join("sources.json"), SOURCES)?;
+    fs::write(harness.0.join("sources.json"), "{}")?;
+    harness.rejects("legacy sources.json")?;
+    fs::remove_file(harness.0.join("sources.json"))?;
+    fs::write(harness.0.join("sources.toml"), SOURCES)?;
     fs::remove_file(harness.0.join("workflows.toml"))?;
     harness.rejects("cannot read")?;
     fs::create_dir(harness.0.join("workflows.toml"))?;

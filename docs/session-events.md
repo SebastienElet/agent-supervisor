@@ -122,23 +122,22 @@ During each periodic `run` pass:
 
 ## Retention and configuration
 
-Existing `sources.json` files work unchanged. Optional `session_events` settings
-configure retention bounds or disable ingestion explicitly:
+Existing `sources.toml` files without `[session_events]` work unchanged with
+defaults. Optional `[session_events]` settings configure retention bounds or
+disable ingestion explicitly:
 
-```json
-{
-  "github_repos": ["acme-corp/service"],
-  "session_events": {
-    "enabled": true,
-    "max_retained_events": 256,
-    "max_seen_ids": 1024,
-    "max_sessions": 64,
-    "max_age_secs": 604800
-  }
-}
+```toml
+github_repos = ["acme-corp/service"]
+
+[session_events]
+enabled = true
+max_retained_events = 256
+max_seen_ids = 1024
+max_sessions = 64
+max_age_secs = 604800
 ```
 
-Setting `"enabled": false` skips spool ingestion and preserves snapshot-only
+Setting `enabled = false` skips spool ingestion and preserves snapshot-only
 passes even when hooks are installed. When seen event IDs are evicted by count or
 age (`max_age_secs`), the store advances `retention_watermark` so replaying an
 evicted event is rejected as `late`.

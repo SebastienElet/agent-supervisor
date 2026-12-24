@@ -106,7 +106,7 @@ fn build_missing_coverage(
     };
     if !state.enabled && tasks.is_empty() {
         coverage.notes.push(
-            "Autonomous outcome metrics are opt-in and disabled (enable outcome_metrics in sources.json)."
+            "Autonomous outcome metrics are opt-in and disabled (enable outcome_metrics in sources.toml)."
                 .to_owned(),
         );
     }

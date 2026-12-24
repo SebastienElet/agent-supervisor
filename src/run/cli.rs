@@ -47,7 +47,7 @@ pub struct RunArgs {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Source JSON file (default: ~/.config/agent-supervisor/sources.json)"
+        help = "Source TOML file (default: ~/.config/agent-supervisor/sources.toml)"
     )]
     pub config: Option<PathBuf>,
 

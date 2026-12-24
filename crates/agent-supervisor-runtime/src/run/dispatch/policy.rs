@@ -49,7 +49,8 @@ impl DispatchConfig {
             .filter(|config| config.enabled)
             .cloned();
         Ok((
-            WebhookRoutingConfig::from_workflow_config(&loaded, Some(self.context.clone())),
+            WebhookRoutingConfig::from_workflow_config(&loaded, Some(self.context.clone()))
+                .with_workflow_config_dir(self.config_dir.clone()),
             self_update,
         ))
     }

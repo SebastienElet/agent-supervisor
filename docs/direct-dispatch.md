@@ -1,18 +1,15 @@
 # Direct workflow dispatch
 
-Add a `dispatch` object to the trusted `sources.json` used by `run`:
+Add a `[dispatch]` table to the trusted `sources.toml` used by `run`:
 
-```json
-{
-  "dispatch": {
-    "config_dir": "/opt/work-bot/supervisor-config",
-    "context": "work",
-    "bot": "work-bot",
-    "repositories": {
-      "acme-corp/service": "/opt/work-bot/checkouts/service"
-    }
-  }
-}
+```toml
+[dispatch]
+config_dir = "/opt/work-bot/supervisor-config"
+context = "work"
+bot = "work-bot"
+
+[dispatch.repositories]
+"acme-corp/service" = "/opt/work-bot/checkouts/service"
 ```
 
 The configured directory contains the validated workflow catalog and Markdown

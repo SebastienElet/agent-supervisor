@@ -15,7 +15,7 @@ use agent_supervisor_store::{
 };
 use clap::Parser;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
     Snapshot,
@@ -322,15 +322,15 @@ fn interactive_rules_subtab_live_filter_and_activity_toggle_have_no_collisions()
 -> Result<(), Box<dyn Error>> {
     let root = temp_dir("interaction")?;
     fs::write(
-        root.join("sources.json"),
-        json!({"github_repos": ["demo-org/agent-supervisor", "demo-org/dotfiles"]}).to_string(),
+        root.join("sources.toml"),
+        "github_repos = [\"demo-org/agent-supervisor\", \"demo-org/dotfiles\"]\n",
     )?;
     let store = StateStore::new(fixture_dir(), RunMode::Live);
     let snapshot = Snapshot::read_at(&store, Some("2026-12-01T10:12:30Z"))?;
     let args = TopCli::try_parse_from([
         "top",
         "--config",
-        root.join("sources.json").to_str().ok_or("path")?,
+        root.join("sources.toml").to_str().ok_or("path")?,
     ])?
     .args;
 

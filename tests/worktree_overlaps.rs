@@ -275,14 +275,19 @@ fn prepare_overlapping_pair(tmp: &TempDir) -> Result<(PathBuf, PathBuf), Box<dyn
 }
 
 fn load_optin_policies(tmp: &TempDir) -> Result<RunPolicies, Box<dyn Error>> {
-    let optin_cfg_path = tmp.path().join("optin-sources.json");
+    let optin_cfg_path = tmp.path().join("optin-sources.toml");
     fs::write(
         &optin_cfg_path,
-        r#"{
-            "github_repos": ["acme-corp/service"],
-            "planning": { "repositories": { "acme-corp/service": { "policy": "observe" } } },
-            "worktree_overlaps": { "enabled": true, "base_refs": ["main"], "proximity_lines": 3 }
-        }"#,
+        r#"github_repos = ["acme-corp/service"]
+
+[planning.repositories."acme-corp/service"]
+policy = "observe"
+
+[worktree_overlaps]
+enabled = true
+base_refs = ["main"]
+proximity_lines = 3
+"#,
     )?;
     let optin_sources = RunSources::load(&SourceOverrides {
         config: Some(optin_cfg_path),
@@ -472,22 +477,22 @@ fn config_validation_corrupt_cache_recovery_and_workflow_validate_compatibility(
     for (name, body) in [
         (
             "empty-refs",
-            r#"{"github_repos":["a/b"],"worktree_overlaps":{"enabled":true,"base_refs":[]}}"#,
+            "github_repos = [\"a/b\"]\n[worktree_overlaps]\nenabled = true\nbase_refs = []\n",
         ),
         (
             "flag-ref",
-            r#"{"github_repos":["a/b"],"worktree_overlaps":{"enabled":true,"base_refs":["--exec"]}}"#,
+            "github_repos = [\"a/b\"]\n[worktree_overlaps]\nenabled = true\nbase_refs = [\"--exec\"]\n",
         ),
         (
             "zero-bound",
-            r#"{"github_repos":["a/b"],"worktree_overlaps":{"enabled":true,"max_cached_worktrees":0}}"#,
+            "github_repos = [\"a/b\"]\n[worktree_overlaps]\nenabled = true\nmax_cached_worktrees = 0\n",
         ),
         (
             "unknown-field",
-            r#"{"github_repos":["a/b"],"worktree_overlaps":{"enabled":true,"bogus":1}}"#,
+            "github_repos = [\"a/b\"]\n[worktree_overlaps]\nenabled = true\nbogus = 1\n",
         ),
     ] {
-        let path = tmp.path().join(format!("{name}.json"));
+        let path = tmp.path().join(format!("{name}.toml"));
         fs::write(&path, body)?;
         let loaded = RunSources::load(&SourceOverrides {
             config: Some(path),
@@ -510,15 +515,14 @@ fn config_validation_corrupt_cache_recovery_and_workflow_validate_compatibility(
     fs::create_dir_all(cfg_dir.join("prompts"))?;
     fs::write(cfg_dir.join("prompts/start.md"), "Implement {{repo}}.\n")?;
     fs::write(
-        cfg_dir.join("sources.json"),
-        r#"{
-            "contexts": {
-                "personal": {
-                    "github": { "repos": ["acme-corp/service"], "bots": [] }
-                }
-            },
-            "worktree_overlaps": { "enabled": true }
-        }"#,
+        cfg_dir.join("sources.toml"),
+        r#"[contexts.personal.github]
+repos = ["acme-corp/service"]
+bots = []
+
+[worktree_overlaps]
+enabled = true
+"#,
     )?;
     fs::write(
         cfg_dir.join("workflows.toml"),

@@ -66,8 +66,8 @@ fn observation_persistence_warning_includes_the_underlying_error() -> Result<(),
     let store = StateStore::new(tmp.path(), RunMode::Live);
     agent_supervisor_runtime::control::set_paused(store.paths(), true)?;
     fs::write(tmp.path().join("observations.json"), b"{")?;
-    let config = tmp.path().join("sources.json");
-    fs::write(&config, b"{}")?;
+    let config = tmp.path().join("sources.toml");
+    fs::write(&config, b"")?;
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args([
             "run",

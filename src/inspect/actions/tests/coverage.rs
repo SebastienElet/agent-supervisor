@@ -5,14 +5,26 @@ use agent_supervisor_runtime::plan::PlanInput;
 use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
 
 fn dispatch(h: &Harness) -> Result<(), Box<dyn Error>> {
-    let path = h.root.join("sources.json");
-    let mut sources: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    sources.as_object_mut().ok_or("sources object")?.insert("dispatch".to_owned(), json!({"config_dir":h.root,"context":"work","bot":"work-bot","repositories":{"acme-corp/service":h.root}}));
-    sources.as_object_mut().ok_or("sources object")?.insert(
-        "contexts".to_owned(),
-        json!({"work":{"github":{"repos":["acme-corp/service"],"bots":["work-bot"]}}}),
+    let path = h.root.join("sources.toml");
+    let existing = fs::read_to_string(&path)?;
+    let updated = format!(
+        r#"{existing}
+[dispatch]
+config_dir = "{}"
+context = "work"
+bot = "work-bot"
+
+[dispatch.repositories]
+"acme-corp/service" = "{}"
+
+[contexts.work.github]
+repos = ["acme-corp/service"]
+bots = ["work-bot"]
+"#,
+        h.root.display(),
+        h.root.display(),
     );
-    fs::write(path, sources.to_string())?;
+    fs::write(path, updated)?;
     fs::write(
         h.root.join("workflows.toml"),
         r#"
@@ -284,7 +296,7 @@ fn priority_timeout_is_not_retried_and_policy_unavailability_refuses_mutations()
         .ok_or("write accepted")?;
     assert!(error.contains("uncertain"));
     assert_eq!(commands.calls.borrow().len(), 3);
-    fs::write(h.root.join("sources.json"), "invalid")?;
+    fs::write(h.root.join("sources.toml"), "invalid = [")?;
     assert!(perform(Action::Pause, &h.store, &h.args, &h.target, &commands).is_err());
     assert!(perform(Action::Force, &h.store, &h.args, &h.target, &commands).is_err());
     assert!(!control::is_paused(h.store.paths())?);
@@ -299,8 +311,19 @@ fn linear_priority_requires_a_unique_managed_target_and_confirms_the_identifier(
     let item = h.target.item.as_mut().ok_or("item")?;
     item.candidate.kind = CandidateKind::LinearIssue;
     item.candidate.work_id = "ACME-42".into();
-    let path = h.root.join("sources.json");
-    fs::write(&path, json!({"linear_team":"ACME", "planning":{"repositories":{"acme-corp/service":{"policy":"trusted","user":"work-bot"}}, "linear_targets":{"ACME-42":["acme-corp/service"]}}}).to_string())?;
+    let path = h.root.join("sources.toml");
+    fs::write(
+        &path,
+        r#"linear_team = "ACME"
+
+[planning.repositories."acme-corp/service"]
+policy = "trusted"
+user = "work-bot"
+
+[planning.linear_targets]
+ACME-42 = ["acme-corp/service"]
+"#,
+    )?;
     let commands = Commands { responses: RefCell::new(vec![json!({"data":{"issueUpdate":{"success":true,"issue":{"identifier":"ACME-42","priority":1}}}})].into()), ..Default::default() };
     assert!(write_priority(&h.args, &h.target, Priority::P0, &commands)?.contains("P0"));
     assert_eq!(
