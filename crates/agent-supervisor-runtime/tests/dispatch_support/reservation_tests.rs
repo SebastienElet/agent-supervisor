@@ -221,7 +221,9 @@ fn assert_retired_verified_start(
         .ok_or("preserved incident history")?;
     assert!(resolved.resolved);
     assert_eq!(resolved.evidence, Evidence::StartUnverified);
-    assert_eq!(resolved.blocked_seconds, 120);
+    assert_eq!(resolved.blocked_seconds, 0);
+    assert_eq!(resolved.unobserved_gap_seconds, 0);
+    assert_eq!(resolved.elapsed_seconds(), 120);
     assert_eq!(resolved.last_seen.as_str(), "2026-12-15T14:06:00Z");
     Ok(())
 }
