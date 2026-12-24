@@ -102,6 +102,7 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
             manual: 4,
             ..CapacityCounters::default()
         },
+        new_starts_per_pass: agent_supervisor_runtime::plan::ResolvedCap::default(),
         input: None,
     });
     report.herdr = Some(SnapshotCounters {
@@ -117,6 +118,7 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
     });
     let summary = format_human_summary(&report);
     assert!(summary.contains("herdr_agents=5 supervisor_agents=1 manual_agents=4"));
+    assert!(summary.contains("new_starts_per_pass=1 (default)"));
     assert!(summary.contains("profile codex (codex / gpt-5 / codex)"));
     assert!(summary.contains("skipped agy (antigravity): QUOTA_EXCEEDED"));
     assert!(summary.contains("no agent available · QUOTA_EXCEEDED"));
@@ -187,5 +189,28 @@ fn human_summary_reports_self_update_outcomes() -> Result<(), Box<dyn std::error
     assert!(failed.contains(
         "self_update: failed (rebuild_failed): error: broken build; keeping current binary"
     ));
+    Ok(())
+}
+
+#[test]
+fn human_summary_reports_effective_new_starts_per_pass_and_origin()
+-> Result<(), Box<dyn std::error::Error>> {
+    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let mut report = locked_busy_report(RunMode::Live, at, "state.json".to_owned());
+    report.status = RunStatus::Evaluated;
+    report.plan = Some(Plan {
+        items: Vec::new(),
+        capacity: CapacityCounters::default(),
+        new_starts_per_pass: agent_supervisor_runtime::plan::ResolvedCap {
+            value: 3,
+            origin: "work / Github / acme-corp/service".to_owned(),
+        },
+        input: None,
+    });
+    let summary = format_human_summary(&report);
+    assert!(
+        summary.contains("new_starts_per_pass=3 (work / Github / acme-corp/service)"),
+        "{summary}"
+    );
     Ok(())
 }

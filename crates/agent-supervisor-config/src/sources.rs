@@ -15,10 +15,18 @@ pub struct SourceScope {
 
 pub type SourceContexts = BTreeMap<String, BTreeMap<WorkflowForge, SourceScope>>;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SourcePlanning {
+    pub caps: super::CapOverrides,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct SourceCatalog {
     #[serde(default)]
     pub contexts: SourceContexts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning: Option<SourcePlanning>,
 }
 
 impl SourceCatalog {
@@ -27,6 +35,17 @@ impl SourceCatalog {
     /// # Errors
     /// Returns a [`ConfigError`] if contexts are empty or any identity is invalid or duplicated.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(planning) = &self.planning
+            && [
+                planning.caps.active_agents,
+                planning.caps.open_tasks,
+                planning.caps.active_per_repo,
+                planning.caps.new_starts_per_pass,
+            ]
+            .contains(&Some(0))
+        {
+            return fail("sources.toml: planning caps must be positive");
+        }
         if self.contexts.is_empty() {
             return fail("sources.toml: declare at least one context and forge in contexts");
         }

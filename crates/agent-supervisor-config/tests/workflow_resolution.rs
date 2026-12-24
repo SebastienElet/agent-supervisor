@@ -619,3 +619,41 @@ active_agents = 2
     assert_eq!(cooldown.value.as_u64(), Some(300));
     Ok(())
 }
+
+#[test]
+fn omitted_global_caps_record_default_origin_while_explicit_caps_record_global_caps()
+-> Result<(), Box<dyn Error>> {
+    use serde_json::json;
+
+    let harness = Harness::new()?;
+    harness.write(&BASE.replace("new_starts_per_pass = 1\n", ""))?;
+    let omitted = harness.load()?.resolve_with_origins(
+        "work",
+        WorkflowForge::Github,
+        "acme-corp/api",
+        None,
+    )?;
+    assert_eq!(omitted.resolved.caps.new_starts_per_pass, 1);
+    let field = omitted
+        .fields
+        .get("caps.new_starts_per_pass")
+        .ok_or("caps.new_starts_per_pass")?;
+    assert_eq!(field.value, json!(1));
+    assert_eq!(field.winner, "default");
+
+    harness.write(&BASE.replace("new_starts_per_pass = 1", "new_starts_per_pass = 3"))?;
+    let explicit = harness.load()?.resolve_with_origins(
+        "work",
+        WorkflowForge::Github,
+        "acme-corp/api",
+        None,
+    )?;
+    assert_eq!(explicit.resolved.caps.new_starts_per_pass, 3);
+    let field = explicit
+        .fields
+        .get("caps.new_starts_per_pass")
+        .ok_or("caps.new_starts_per_pass")?;
+    assert_eq!(field.value, json!(3));
+    assert_eq!(field.winner, "global.caps");
+    Ok(())
+}

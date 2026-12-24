@@ -47,6 +47,7 @@ fn context(
             explanation: "Neutral scheduling fixture".into(),
         }],
         capacity: CapacityCounters::default(),
+        new_starts_per_pass: crate::plan::ResolvedCap::default(),
         input: Some(PlanInput {
             snapshot: PlanSnapshot {
                 profile_routes: std::collections::BTreeMap::new(),
@@ -60,6 +61,7 @@ fn context(
             policy: PlanPolicy::default(),
             state: PlanState::default(),
             evaluated_at: now.clone(),
+            new_starts_per_pass_origin: None,
         }),
     };
     Ok((state, snapshot, plan, now))
@@ -289,6 +291,7 @@ fn late_start_on_one_execution_resolves_only_that_tasks_unverified_start_inciden
     let empty_plan = Plan {
         items: vec![],
         capacity: CapacityCounters::default(),
+        new_starts_per_pass: crate::plan::ResolvedCap::default(),
         input: None,
     };
     collect(&mut state, &idle_snapshot, &t0, &empty_plan)?;

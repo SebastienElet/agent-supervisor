@@ -65,6 +65,8 @@ impl DispatchConfig {
             &mut policy.provider_pools,
             loaded.provider_pools(),
         );
+        let planning_cap = policy.explicit_planning_new_starts_per_pass();
+        let mut workflow_cap: Option<(usize, String)> = None;
         for repository in self.repositories.keys() {
             let resolution = loaded
                 .resolve_with_origins(
@@ -104,7 +106,17 @@ impl DispatchConfig {
                 .insert(repository.clone(), priorities);
             policy.caps.active_agents = policy.caps.active_agents.min(resolved.caps.active_agents);
             policy.caps.open_tasks = policy.caps.open_tasks.min(resolved.caps.open_tasks);
-            policy.caps.new_starts_per_pass = 1;
+            if let Some(field) = resolution.fields.get("caps.new_starts_per_pass")
+                && field.winner != "default"
+            {
+                let value = resolved.caps.new_starts_per_pass;
+                if workflow_cap
+                    .as_ref()
+                    .is_none_or(|(current, _)| value < *current)
+                {
+                    workflow_cap = Some((value, field.winner.clone()));
+                }
+            }
             if let Some(rule) = policy.repositories.get_mut(repository) {
                 rule.active_cap = Some(
                     rule.active_cap
@@ -113,6 +125,14 @@ impl DispatchConfig {
                 );
             }
         }
+        let resolved_cap = crate::plan::resolve_new_starts_per_pass(
+            planning_cap,
+            workflow_cap
+                .as_ref()
+                .map(|(value, origin)| (*value, origin.as_str())),
+        );
+        policy.caps.new_starts_per_pass = resolved_cap.value;
+        policy.new_starts_per_pass_origin = Some(resolved_cap.origin);
         Ok(())
     }
 }

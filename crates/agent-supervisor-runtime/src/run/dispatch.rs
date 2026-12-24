@@ -268,10 +268,6 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         false
     }
 
-    fn batch_limit(&self) -> usize {
-        1
-    }
-
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
         self.notifications.dispatch(batch)
     }

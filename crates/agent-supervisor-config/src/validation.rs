@@ -17,7 +17,8 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
             document.version
         ));
     }
-    validate_caps(document.global.caps, document.global.caps)?;
+    let global_caps = document.global.effective_caps();
+    validate_caps(global_caps, global_caps)?;
     if let Some(limit) = document.global.budget.max_grok_bot_usage_percent {
         BudgetPolicy::default()
             .with_max_grok_bot_usage_percent(limit)
@@ -50,7 +51,7 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
         agent_supervisor_domain::validate_pool_policy(
             name,
             pool_policy,
-            Some(document.global.caps.active_agents),
+            Some(global_caps.active_agents),
         )
         .map_err(ConfigError)?;
     }
@@ -194,7 +195,7 @@ fn validate_settings(
         profiles: config.document.profiles.clone(),
         provider_pools: config.document.provider_pools.clone(),
         webhook: None,
-        caps: config.document.global.caps,
+        caps: config.document.global.effective_caps(),
         workflows: config.document.workflows.clone(),
         permissions: Vec::new(),
         review: None,
@@ -207,7 +208,7 @@ pub fn validate_resolved(
     config: &WorkflowConfig,
     resolved: &ResolvedWorkflowConfig,
 ) -> Result<(), ConfigError> {
-    validate_caps(resolved.caps, config.document.global.caps)?;
+    validate_caps(resolved.caps, config.document.global.effective_caps())?;
     for (name, workflow) in &resolved.workflows {
         super::workflow::validate(config, name, workflow)?;
     }

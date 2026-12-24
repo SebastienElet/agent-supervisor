@@ -165,7 +165,10 @@ fn evaluate_plan(
         },
         |input| input.snapshot.clone(),
     );
-    let policy = input.map_or_else(PlanPolicy::default, |input| input.policy.clone());
+    let mut policy = input.map_or_else(PlanPolicy::default, |input| input.policy.clone());
+    if let Some(origin) = input.and_then(|input| input.new_starts_per_pass_origin.clone()) {
+        policy.new_starts_per_pass_origin = Some(origin);
+    }
     let mut planning = state.map_or_else(PlanState::default, |state| state.planning().clone());
     if let Some(input) = input {
         planning

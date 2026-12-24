@@ -45,13 +45,14 @@ impl WorkflowConfig {
             profiles: self.document.profiles.clone(),
             provider_pools: self.document.provider_pools.clone(),
             webhook: webhook.clone(),
-            caps: self.document.global.caps,
+            caps: self.document.global.effective_caps(),
             workflows: self.document.workflows.clone(),
             permissions: Vec::new(),
             review: None,
         };
         let mut fields = super::provenance::initial(
             &resolved,
+            &self.document.global.caps,
             &self.document.global.budget,
             self.document.global.self_update.as_ref(),
             &self.document.global.prohibited,
