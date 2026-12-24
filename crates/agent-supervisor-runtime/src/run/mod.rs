@@ -59,6 +59,7 @@ pub use blocked::{
     KIND_DECLARED_BLOCKED, PrProgress, ProgressSnapshot, ReviewProgress, TrackedWork, WorkKey,
     WorkObservation, blocked_state_path, read_blocked_state,
 };
+pub(crate) use blocked::{parse_issue_repository, parse_work_repository, resolve_agent_repository};
 pub use debounce::{
     DEFAULT_POLL_INTERVAL, DEFAULT_POLL_INTERVAL_SECS, evaluate_state_wakeup_gate,
     evaluate_wakeup_gate, extract_wakeup_timestamps, is_within_weekday_window,

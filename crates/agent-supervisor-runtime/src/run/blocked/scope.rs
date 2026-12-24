@@ -5,7 +5,7 @@ use std::{
 };
 
 use agent_supervisor_domain::{AdapterResult, RepositoryId, Tracker};
-use agent_supervisor_process::herdr::{ActiveWorktree, AgentSnapshot};
+use agent_supervisor_process::herdr::{ActiveWorktree, AgentSnapshot, HerdrId};
 use agent_supervisor_store::planning::Execution;
 
 use crate::{plan::PlanPolicy, run::AdapterSource};
@@ -94,6 +94,22 @@ impl BlockedScope {
         worktree.is_some_and(|entry| self.matches_worktree_paths(entry))
     }
 
+    #[must_use]
+    pub fn matching_terminals(
+        &self,
+        agents: &[AgentSnapshot],
+        worktrees: &[ActiveWorktree],
+        executions: &BTreeMap<String, Execution>,
+    ) -> BTreeSet<HerdrId> {
+        agents
+            .iter()
+            .filter(|agent| {
+                agent.agent().is_some() && self.matches_herdr_agent(agent, worktrees, executions)
+            })
+            .map(|agent| agent.terminal_id().clone())
+            .collect()
+    }
+
     fn matches_worktree_paths(&self, worktree: &ActiveWorktree) -> bool {
         if self.worktrees.is_empty() {
             return false;
@@ -122,7 +138,7 @@ impl BlockedScope {
     }
 }
 
-fn resolve_agent_repository(
+pub fn resolve_agent_repository(
     agent: &AgentSnapshot,
     worktree: Option<&ActiveWorktree>,
     executions: &BTreeMap<String, Execution>,
@@ -149,7 +165,7 @@ fn resolve_agent_repository(
         })
 }
 
-fn parse_issue_repository(key: &str) -> Option<RepositoryId> {
+pub fn parse_issue_repository(key: &str) -> Option<RepositoryId> {
     let (repo, _) = key.rsplit_once('#')?;
     if repo.split('/').count() != 2 {
         return None;
@@ -157,7 +173,7 @@ fn parse_issue_repository(key: &str) -> Option<RepositoryId> {
     RepositoryId::parse(repo).ok()
 }
 
-fn parse_work_repository(work_id: &str) -> Option<RepositoryId> {
+pub fn parse_work_repository(work_id: &str) -> Option<RepositoryId> {
     if let Some(rest) = work_id.strip_prefix("pr:") {
         let (_, repo_and_num) = rest.split_once(':')?;
         return parse_issue_repository(repo_and_num);

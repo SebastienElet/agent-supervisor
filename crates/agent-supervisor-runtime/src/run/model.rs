@@ -2,14 +2,15 @@ use agent_supervisor_collect::{
     bitbucket::BitbucketError, github::DigestError, linear::LinearError,
 };
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, PartialError, TicketKey, Timestamp, ValidationError,
+    AdapterId, AdapterResult, EventId, PartialError, RepositoryId, TicketKey, Timestamp,
+    ValidationError,
 };
 use agent_supervisor_planning::{
     budget::{BudgetDeferral, BudgetError},
     wakeup::WakeupDeferral,
 };
 use agent_supervisor_process::{
-    herdr::{AgentSnapshot, HerdrError, SnapshotCounters},
+    herdr::{AgentSnapshot, HerdrError, HerdrId, SnapshotCounters},
     route::RouteDecision,
 };
 use agent_supervisor_store::{
@@ -18,7 +19,7 @@ use agent_supervisor_store::{
 };
 use agent_supervisor_webhook::WebhookDelivery;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
@@ -193,6 +194,10 @@ pub struct RunReport {
     pub(crate) observed_adapters: Vec<AdapterResult>,
     #[serde(skip)]
     pub(crate) blocked_threshold_secs: Option<u64>,
+    #[serde(skip)]
+    pub(crate) scoped_repositories: Option<BTreeSet<RepositoryId>>,
+    #[serde(skip)]
+    pub(crate) scoped_terminals: BTreeSet<HerdrId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webhook_deliveries: Vec<WebhookDelivery>,
     #[serde(skip)]
@@ -247,6 +252,8 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         observed_agents: Vec::new(),
         observed_adapters: Vec::new(),
         blocked_threshold_secs: None,
+        scoped_repositories: None,
+        scoped_terminals: BTreeSet::new(),
         webhook_deliveries: Vec::new(),
         eligible_decisions: Vec::new(),
         delivery_skipped: false,

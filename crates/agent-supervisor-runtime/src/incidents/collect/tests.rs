@@ -1,5 +1,8 @@
-use super::{collect, collect_with_build};
-use crate::plan::{Plan, PlanInput, PlanPolicy, PlanSnapshot, PlannedItem};
+use super::{ObservationContext, collect, collect_with_build};
+use crate::{
+    plan::{Plan, PlanInput, PlanPolicy, PlanSnapshot, PlannedItem},
+    run::BlockedScope,
+};
 use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId, Timestamp};
 use agent_supervisor_planning::{CapacityCounters, Reason};
 use agent_supervisor_process::herdr::{AgentStatus, HerdrId, HerdrSnapshot};
@@ -65,8 +68,17 @@ fn context(
     Ok((state, snapshot, plan, now))
 }
 
+fn repo_scope(repos: &[&str]) -> Result<BlockedScope, Box<dyn std::error::Error>> {
+    let mut parsed = Vec::with_capacity(repos.len());
+    for repo in repos {
+        parsed.push(RepositoryId::parse(*repo)?);
+    }
+    Ok(BlockedScope::from_repositories(parsed))
+}
+
 #[test]
 fn no_progress_detection_excludes_real_ci_review_and_quota_plan_waits() -> TestResult {
+    let scope = repo_scope(&["acme-corp/harness"])?;
     for reason in [
         Reason::Selected,
         Reason::WaitingForCi,
@@ -75,13 +87,13 @@ fn no_progress_detection_excludes_real_ci_review_and_quota_plan_waits() -> TestR
         Reason::QuotaExceeded,
     ] {
         let (mut state, snapshot, plan, now) = context(reason)?;
-        collect(&mut state, &snapshot, &now, &plan)?;
+        collect(&mut state, &snapshot, &[], &scope, &now, &plan)?;
         assert_eq!(
             state.planning().incidents.incidents.len(),
             usize::from(reason == Reason::Selected)
         );
         state = serde_json::from_str(&serde_json::to_string(&state)?)?;
-        collect(&mut state, &snapshot, &now, &plan)?;
+        collect(&mut state, &snapshot, &[], &scope, &now, &plan)?;
         assert_eq!(
             state.planning().incidents.incidents.len(),
             usize::from(reason == Reason::Selected)
@@ -93,7 +105,7 @@ fn no_progress_detection_excludes_real_ci_review_and_quota_plan_waits() -> TestR
         .ok_or("input")?
         .snapshot
         .quota_used_percent = None;
-    collect(&mut state, &snapshot, &now, &plan)?;
+    collect(&mut state, &snapshot, &[], &scope, &now, &plan)?;
     assert!(state.planning().incidents.incidents.is_empty());
     Ok(())
 }
@@ -102,6 +114,7 @@ fn no_progress_detection_excludes_real_ci_review_and_quota_plan_waits() -> TestR
 fn observed_work_on_a_published_incident_is_bound_to_the_original_without_cascading() -> TestResult
 {
     let (mut state, snapshot, plan, now) = context(Reason::Selected)?;
+    let scope = repo_scope(&["acme-corp/service", "acme-corp/harness"])?;
     state.planning_mut().incidents.observe(
         &[Observation {
             task: "acme-corp/service#42".into(),
@@ -136,7 +149,7 @@ fn observed_work_on_a_published_incident_is_bound_to_the_original_without_cascad
         revision: "1".into(),
     });
     incident.target = Some(RepositoryId::parse("acme-corp/harness")?);
-    collect(&mut state, &snapshot, &now, &plan)?;
+    collect(&mut state, &snapshot, &[], &scope, &now, &plan)?;
     assert_eq!(
         state
             .planning()
@@ -160,18 +173,20 @@ fn observed_work_on_a_published_incident_is_bound_to_the_original_without_cascad
 #[test]
 fn collect_records_optional_build_id_separately_for_same_package_version() -> TestResult {
     let (mut state, snapshot, plan, now) = context(Reason::Selected)?;
-    collect_with_build(&mut state, &snapshot, &now, &plan, "0.5.0", Some("e077986"))?;
+    let scope = repo_scope(&["acme-corp/harness"])?;
+    let ctx = |build_id| ObservationContext {
+        snapshot: &snapshot,
+        worktrees: &[],
+        scope: &scope,
+        plan: &plan,
+        harness_version: "0.5.0",
+        harness_build_id: build_id,
+    };
+    collect_with_build(&mut state, &ctx(Some("e077986")), &now)?;
     let later = Timestamp::parse("2026-01-01T00:01:00Z")?;
-    collect_with_build(
-        &mut state,
-        &snapshot,
-        &later,
-        &plan,
-        "0.5.0",
-        Some("2cda288"),
-    )?;
+    collect_with_build(&mut state, &ctx(Some("2cda288")), &later)?;
     let even_later = Timestamp::parse("2026-01-01T00:02:00Z")?;
-    collect_with_build(&mut state, &snapshot, &even_later, &plan, "0.5.0", None)?;
+    collect_with_build(&mut state, &ctx(None), &even_later)?;
 
     let incidents = &state.planning().incidents;
     assert_eq!(incidents.incidents.len(), 3);
@@ -291,7 +306,8 @@ fn late_start_on_one_execution_resolves_only_that_tasks_unverified_start_inciden
         capacity: CapacityCounters::default(),
         input: None,
     };
-    collect(&mut state, &idle_snapshot, &t0, &empty_plan)?;
+    let scope = repo_scope(&["acme-corp/service"])?;
+    collect(&mut state, &idle_snapshot, &[], &scope, &t0, &empty_plan)?;
     assert_eq!(state.planning().incidents.active.len(), 2);
 
     state
@@ -313,7 +329,14 @@ fn late_start_on_one_execution_resolves_only_that_tasks_unverified_start_inciden
             {"terminal_id":"term-2","workspace_id":"w2","tab_id":"w2:t1","pane_id":"w2:p1","agent":"codex","status":"idle","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null,"issue_key":"acme-corp/service#2"}
         ]
     }))?;
-    collect(&mut state, &partial_start_snapshot, &t1, &empty_plan)?;
+    collect(
+        &mut state,
+        &partial_start_snapshot,
+        &[],
+        &scope,
+        &t1,
+        &empty_plan,
+    )?;
 
     let incidents = &state.planning().incidents;
     assert_eq!(incidents.active.len(), 1);
@@ -330,5 +353,86 @@ fn late_start_on_one_execution_resolves_only_that_tasks_unverified_start_inciden
             && !incident.resolved
             && incident.evidence == Evidence::StartUnverified
     }));
+    Ok(())
+}
+
+#[test]
+fn herdr_incident_collection_scopes_to_configured_repos_and_declared_worktrees() -> TestResult {
+    use agent_supervisor_process::herdr::ActiveWorktree;
+    use std::path::PathBuf;
+
+    let t0 = Timestamp::parse("2026-01-01T00:00:00Z")?;
+    let t1 = Timestamp::parse("2026-01-01T00:05:00Z")?;
+    let mut state = MachineState::empty(RunMode::Live, t0.clone());
+    state.planning_mut().incidents.observe(
+        &[Observation {
+            task: "herdr:term-outside".into(),
+            epoch: "1".into(),
+            source: None,
+            step: "agent".into(),
+            harness_version: "0.5.0".into(),
+            harness_build_id: None,
+            attempts: 1,
+            blocked: true,
+            wait: None,
+            evidence: Evidence::Unknown,
+        }],
+        &t0,
+    )?;
+
+    let declared_root = std::env::temp_dir().join(format!(
+        "agent-supervisor-collect-wt-{}",
+        std::process::id()
+    ));
+    let snapshot: HerdrSnapshot = serde_json::from_value(json!({
+        "schema_version":1,"herdr_version":"0.9.5","protocol":22,
+        "counters":{"workspaces":3,"tabs":3,"panes":3,"agents":3,"idle":0,"working":0,"blocked":3,"done":0,"unknown":0},
+        "agents":[
+            {"terminal_id":"term-configured","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","agent":"codex","status":"blocked","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null,"repository":"ACME-CORP/Service"},
+            {"terminal_id":"term-worktree","workspace_id":"w2","tab_id":"w2:t1","pane_id":"w2:p1","agent":"codex","status":"blocked","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null},
+            {"terminal_id":"term-outside","workspace_id":"w3","tab_id":"w3:t1","pane_id":"w3:p1","agent":"codex","status":"blocked","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null,"repository":"other/repo"}
+        ]
+    }))?;
+    let worktrees = vec![ActiveWorktree {
+        workspace_id: HerdrId::parse("w2")?,
+        checkout_path: declared_root.join("issue-7"),
+        repo_root: Some(declared_root.clone()),
+        agent_status: AgentStatus::Blocked,
+        repository: None,
+        issue_key: None,
+    }];
+    let mut scope = repo_scope(&["acme-corp/service"])?;
+    scope.worktrees.insert(PathBuf::from(&declared_root));
+    let empty_plan = Plan {
+        items: vec![],
+        capacity: CapacityCounters::default(),
+        input: None,
+    };
+
+    collect(&mut state, &snapshot, &worktrees, &scope, &t1, &empty_plan)?;
+    let incidents = &state.planning().incidents;
+    assert_eq!(incidents.active.len(), 2);
+    assert!(incidents.active.contains_key("herdr:term-configured"));
+    assert!(incidents.active.contains_key("herdr:term-worktree"));
+    assert!(!incidents.active.contains_key("herdr:term-outside"));
+
+    let configured_id = incidents
+        .active
+        .get("herdr:term-configured")
+        .ok_or("configured id")?;
+    let configured = incidents
+        .incidents
+        .get(configured_id)
+        .ok_or("configured incident")?;
+    assert_eq!(
+        configured.source.as_ref().map(RepositoryId::as_str),
+        Some("ACME-CORP/Service")
+    );
+    assert!(
+        incidents
+            .incidents
+            .values()
+            .any(|incident| incident.task == "herdr:term-outside" && incident.resolved)
+    );
     Ok(())
 }
