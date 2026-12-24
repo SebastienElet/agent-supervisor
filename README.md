@@ -37,8 +37,8 @@ brew install SebastienElet/tap/agent-supervisor@0.5.0
 cargo install --path . --locked
 ```
 
-Requires authenticated local CLIs (`gh`, `bkt`, or `linear` — GitHub and Linear
-cannot be combined in one pass — plus `herdr` and `codexbar`). Keep
+Requires authenticated local CLIs (`gh`, `bkt`, or `linear`, plus `herdr` and
+`codexbar`). Keep
 `~/.config/agent-supervisor/` outside any Git repository or worktree. Configure
 each webhook destination in TOML with `url` and its own `0600` `secret_file`
 (`0400` also accepted): `[webhook]` in `sources.toml` for a single default

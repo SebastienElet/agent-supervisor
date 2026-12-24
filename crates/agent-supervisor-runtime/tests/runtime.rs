@@ -280,20 +280,47 @@ fn source_overrides_validate_configuration_without_cli_parser() -> TestResult {
         })
         .is_err()
     );
+    let combined_toml = temp.0.join("combined.toml");
+    fs::write(
+        &combined_toml,
+        "github_repos = [\"acme-corp/service\"]\nlinear_team = \"ENG\"\nlinear_workspace = \"work\"\n",
+    )?;
+    let loaded_file = RunSources::load_file(&combined_toml)?;
+    assert_eq!(
+        loaded_file.github_repos,
+        vec!["acme-corp/service".to_owned()]
+    );
+    assert_eq!(loaded_file.linear_team.as_deref(), Some("ENG"));
+    assert_eq!(loaded_file.linear_workspace.as_deref(), Some("work"));
+
+    let combined_overrides = RunSources::load(&SourceOverrides {
+        config: Some(missing_sources.clone()),
+        repos: vec!["acme-corp/service".to_owned()],
+        linear_team: Some("ENG".to_owned()),
+        ..SourceOverrides::default()
+    })?;
+    assert_eq!(
+        combined_overrides.github_repos,
+        vec!["acme-corp/service".to_owned()]
+    );
+    assert_eq!(combined_overrides.linear_team.as_deref(), Some("ENG"));
+
     assert!(
         RunSources::load(&SourceOverrides {
             config: Some(missing_sources.clone()),
             repos: vec!["acme-corp/service".to_owned()],
-            linear_team: Some("ENG".to_owned()),
+            linear_workspace: Some("work".to_owned()),
             ..SourceOverrides::default()
         })
         .is_err()
     );
+
     let loaded = RunSources::load(&SourceOverrides {
         config: Some(missing_sources),
         repos: vec!["acme-corp/service".to_owned()],
         ..SourceOverrides::default()
     })?;
     assert_eq!(loaded.github_repos, vec!["acme-corp/service".to_owned()]);
+    assert!(loaded.linear_team.is_none());
     Ok(())
 }
