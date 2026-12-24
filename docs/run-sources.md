@@ -22,23 +22,23 @@ Authentication stays inside the local CLIs. `--bkt-context NAME` selects an exis
 `bkt` context for every Bitbucket request, including discovery. The supervisor does
 not read or pass Bitbucket tokens.
 
-## Local JSON configuration
+## Local TOML configuration
 
-The default file is `$HOME/.config/agent-supervisor/sources.json`. Override it with
+The default file is `$HOME/.config/agent-supervisor/sources.toml`. Override it with
 `--config PATH`. All fields are optional; unknown fields and wrong types are errors.
+Legacy `sources.json` files are no longer read and fail with a migration error; see
+[Migration from legacy JSON and webhook files](#migration-from-legacy-json-and-webhook-files).
 Only neutral examples belong in this repository; keep actual source selections local.
 
-```json
-{
-  "bitbucket_repos": ["acme-corp/service", "acme-corp/web"],
-  "bitbucket_discover": true,
-  "linear_team": "ENG",
-  "linear_workspace": "work",
-  "linear_assignee_id": "user-id"
-}
+```toml
+bitbucket_repos = ["acme-corp/service", "acme-corp/web"]
+bitbucket_discover = true
+linear_team = "ENG"
+linear_workspace = "work"
+linear_assignee_id = "user-id"
 ```
 
-For GitHub, use `"github_repos": ["acme-corp/service"]`. The existing exclusion
+For GitHub, use `github_repos = ["acme-corp/service"]`. The existing exclusion
 between GitHub repositories and a Linear team remains in force. Bitbucket can be
 used alone, with GitHub, or with Linear. Linear workspace and assignee require a
 team, supplied either in the file or on the CLI.
@@ -48,9 +48,61 @@ requests it. CLI Linear values override the corresponding configured values.
 Existing GitHub and Linear options retain their meanings. Polling, context, state,
 timeout and delivery options remain CLI options.
 
-A missing default file is ignored. A supplied file must exist. Unreadable files,
-invalid JSON, invalid sources and an empty effective selection fail before source
-collection, state writes or webhook delivery. No config file is created automatically.
+A missing default file is ignored (unless a legacy `sources.json` exists in that
+directory, which fails closed with a migration error). A supplied file must exist.
+Unreadable files, invalid TOML, legacy `.json` paths, invalid sources and an empty
+effective selection fail before source collection, state writes or webhook delivery.
+No config file is created automatically.
+
+## Webhook configuration
+
+Configure the default outbound webhook under `[webhook]` in `sources.toml` instead
+of keeping loose `webhook-url` files or wiring launchd environment variables by hand:
+
+```toml
+[webhook]
+url = "https://hooks.example.com/work-bot"
+timeout_secs = 15
+secret_file = "webhook-secret"
+```
+
+- Specify exactly one URL source (`url` or `url_env`) and exactly one secret source
+  (`secret_file` or `secret_env`). Inline `secret` fields are rejected.
+- `timeout_secs` is optional and must be positive (defaults to the CLI timeout / 15s).
+- `secret_file` may be relative to the configuration directory or absolute, outside
+  Git and analyzed worktrees. It must be a regular file (never a symlink) with
+  owner-only permissions (`0600` or `0400`); looser permissions are refused.
+- `AGENT_SUPERVISOR_WEBHOOK_URL` and `AGENT_SUPERVISOR_WEBHOOK_SECRET` still
+  override `[webhook]` values in CI or ad-hoc runs.
+- Run `agent-supervisor validate` to validate `sources.toml`, `[webhook]` (including
+  `secret_file` permissions and readability) and `workflows.toml` without printing
+  any secret values.
+
+## Migration from legacy JSON and webhook files
+
+Run the built-in migration command to convert an existing `sources.json` (plus
+optional loose `webhook-url` / `webhook-secret` files while keeping `workflows.toml`):
+
+```sh
+agent-supervisor migrate --dry-run
+agent-supervisor migrate
+agent-supervisor validate
+```
+
+Pass `--config-dir PATH` when migrating a non-default directory. `migrate` validates
+the legacy JSON, writes `sources.toml` atomically, moves `webhook-url` into
+`[webhook].url`, tightens `webhook-secret` to `0600` and references it via
+`secret_file = "webhook-secret"`, backs up `sources.json` to `sources.json.bak` and
+`webhook-url` to `webhook-url.bak`, and validates the resulting TOML layout.
+
+Manual equivalent:
+
+1. Convert `sources.json` to `sources.toml` (keeping `workflows.toml` unchanged).
+2. Add a `[webhook]` table with `url = "..."` and `secret_file = "webhook-secret"`
+   (or `secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET"`).
+3. Run `chmod 600 ~/.config/agent-supervisor/webhook-secret`.
+4. Move `sources.json` and `webhook-url` out of the configuration directory.
+5. Verify with `agent-supervisor validate`.
 
 ## Bitbucket polling and partial reads
 
@@ -85,17 +137,12 @@ across sources under the existing lock and delivery policies.
 
 ## Webhook decision retries
 
-Configure acknowledgement timing and the delivery limit in `sources.json`:
+Configure acknowledgement timing and the delivery limit in `sources.toml`:
 
-```json
-{
-  "planning": {
-    "webhook_retry": {
-      "ack_timeout_secs": 1800,
-      "max_attempts": 3
-    }
-  }
-}
+```toml
+[planning.webhook_retry]
+ack_timeout_secs = 1800
+max_attempts = 3
 ```
 
 Both values must be positive integers fitting in `u32`. Omitted values use the
@@ -149,22 +196,23 @@ forge mutation, including cleanup. An explicit `observe` policy on a repository
 also vetoes incident publication writes to that target (see [blocked incident loop](incidents.md)).
 Opt GitHub repositories into scheduling explicitly:
 
-```json
-{
-  "github_repos": ["acme-corp/service", "acme-corp/web"],
-  "planning": {
-    "repositories": {
-      "acme-corp/service": { "policy": "assigned", "user": "acme-user" },
-      "acme-corp/web": { "policy": "trusted", "user": "acme-user", "active_cap": 2 }
-    },
-    "caps": {
-      "active_agents": 3,
-      "open_tasks": 6,
-      "active_per_repo": 1,
-      "new_starts_per_pass": 1
-    }
-  }
-}
+```toml
+github_repos = ["acme-corp/service", "acme-corp/web"]
+
+[planning.repositories."acme-corp/service"]
+policy = "assigned"
+user = "work-bot"
+
+[planning.repositories."acme-corp/web"]
+policy = "trusted"
+user = "work-bot"
+active_cap = 2
+
+[planning.caps]
+active_agents = 3
+open_tasks = 6
+active_per_repo = 1
+new_starts_per_pass = 1
 ```
 
 Caps must be positive. `assigned` requires assignment to the configured user;
@@ -197,19 +245,14 @@ threshold, unknown-quota suspension,
 10-minute debounce, four wake-ups per rolling hour and any configured weekday window.
 
 Wake-ups and dispatches can run at any hour on any day by default. To restrict
-them to weekdays, set both hours under `planning.wakeup` in `sources.json`.
+them to weekdays, set both hours under `[planning.wakeup]` in `sources.toml`.
 For example, this allows starts from 09:00 inclusive to 17:00 exclusive in Paris.
 
-```json
-{
-  "planning": {
-    "wakeup": {
-      "window_start_hour": 9,
-      "window_end_hour": 17,
-      "timezone": "EuropeParis"
-    }
-  }
-}
+```toml
+[planning.wakeup]
+window_start_hour = 9
+window_end_hour = 17
+timezone = "EuropeParis"
 ```
 
 Hours must satisfy `0 <= window_start_hour < window_end_hour <= 24`. The time
@@ -236,28 +279,26 @@ isolated state directory.
 ## Optional native session events
 
 Optional Claude Code hook ingestion, redaction, reconciliation with Herdr and
-`session_events` retention limits in `sources.json` are documented in
+`[session_events]` retention limits in `sources.toml` are documented in
 [native session events](session-events.md).
 
 ## Worktree overlap advisories (opt-in)
 
 Worktree overlap inspection is disabled by default so existing configurations
 and observe-only setups incur no extra Git reads. Enable it explicitly in
-`sources.json`:
+`sources.toml`:
 
-```json
-{
-  "github_repos": ["acme-corp/service"],
-  "worktree_overlaps": {
-    "enabled": true,
-    "base_refs": ["origin/main", "main", "origin/master", "master"],
-    "proximity_lines": 3,
-    "max_cached_worktrees": 64,
-    "max_paths_per_worktree": 256,
-    "max_hunks_per_file": 64,
-    "max_pairs": 64
-  }
-}
+```toml
+github_repos = ["acme-corp/service"]
+
+[worktree_overlaps]
+enabled = true
+base_refs = ["origin/main", "main", "origin/master", "master"]
+proximity_lines = 3
+max_cached_worktrees = 64
+max_paths_per_worktree = 256
+max_hunks_per_file = 64
+max_pairs = 64
 ```
 
 All fields under `worktree_overlaps` are optional when omitted (`enabled`
@@ -298,19 +339,17 @@ cache, `observations.json`, `status --json` and `top`.
 
 Observation-mode loop detection is disabled by default so existing configurations
 and observe-only setups incur no extra Git reads or state writes. Enable it
-explicitly in `sources.json`:
+explicitly in `sources.toml`:
 
-```json
-{
-  "github_repos": ["acme-corp/service"],
-  "loop_detection": {
-    "enabled": true,
-    "repeated_failure_threshold": 3,
-    "oscillation_cycles": 2,
-    "max_history_per_attempt": 32,
-    "max_tracked_attempts": 64
-  }
-}
+```toml
+github_repos = ["acme-corp/service"]
+
+[loop_detection]
+enabled = true
+repeated_failure_threshold = 3
+oscillation_cycles = 2
+max_history_per_attempt = 32
+max_tracked_attempts = 64
 ```
 
 All fields under `loop_detection` are optional when omitted (`enabled` defaults
@@ -349,7 +388,7 @@ memory without modifying `state.json` or spool files):
 ## Autonomous outcome metrics (opt-in)
 
 Local autonomous outcome aggregates by profile, version, workflow step and task
-class are disabled by default. Enable `outcome_metrics` in `sources.json` as
+class are disabled by default. Enable `[outcome_metrics]` in `sources.toml` as
 documented in [autonomous outcome metrics](outcome-metrics.md). Existing
 configurations and `observe` policies remain unchanged, unknown token usage
 stays unknown, and metrics never alter routing or send external telemetry.

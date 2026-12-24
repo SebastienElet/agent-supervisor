@@ -1,10 +1,13 @@
 # Shared workflow configuration
 
-`agent-supervisor validate` reads `sources.json`, `workflows.toml` and referenced
-Markdown prompts from `~/.config/agent-supervisor`. Use `--config-dir PATH` to
-select another trusted directory. There is no worktree-local lookup or fallback.
-The command is read-only and exits unsuccessfully with a diagnostic on invalid
-configuration, missing files or unreadable inputs.
+`agent-supervisor validate` reads `sources.toml`, optional `workflows.toml` and
+referenced Markdown prompts from `~/.config/agent-supervisor`. Use
+`--config-dir PATH` to select another trusted directory. There is no
+worktree-local lookup or fallback. The command is read-only, validates all TOML
+sections including `[webhook]` and `[webhooks.*]` `secret_file` permissions
+(`0600`/`0400`), never prints secret values, and exits unsuccessfully with a
+diagnostic on invalid configuration, legacy `sources.json` files, missing files
+or unreadable inputs.
 
 The directory and all referenced files must be outside analyzed worktrees.
 Paths are canonicalized: absolute prompt paths, parent traversal and symlinks
@@ -12,31 +15,33 @@ escaping the trusted directory are rejected. A directory inside any Git worktree
 (including linked worktrees) is rejected. Declare additional analyzed directories
 without Git metadata in `worktrees`; these must be existing absolute paths.
 Keep this directory under operator control, separately from repositories being
-analyzed. Schema version `1` is required; unknown TOML fields are errors.
+analyzed. Schema version `1` is required in `workflows.toml`; unknown TOML fields
+are errors.
 
 ## Source catalog
 
-Keep connections and known repositories in `sources.json`. Existing top-level
-source selection and planning settings continue to serve `run`. Add a `contexts`
-catalog for workflow resolution; each context has independent `github` and/or
-`bitbucket` scopes. Bot entries are exact forge account IDs, never display names.
+Keep connections, known repositories, planning policies and optional `[webhook]`
+settings in `sources.toml`. Existing top-level source selection and planning
+settings continue to serve `run`. Add a `[contexts]` catalog for workflow
+resolution; each context has independent `github` and/or `bitbucket` scopes. Bot
+entries are exact forge account IDs, never display names.
 
-```json
-{
-  "github_repos": ["acme-corp/api", "acme-corp/web"],
-  "contexts": {
-    "work": {
-      "github": {
-        "repos": ["acme-corp/api", "acme-corp/web"],
-        "bots": ["work-bot"],
-        "worktrees": []
-      }
-    },
-    "personal": {
-      "github": {"repos": ["acme-corp/web"], "bots": []}
-    }
-  }
-}
+```toml
+github_repos = ["acme-corp/api", "acme-corp/web"]
+
+[webhook]
+url = "https://hooks.example.com/work-bot"
+timeout_secs = 15
+secret_file = "webhook-secret"
+
+[contexts.work.github]
+repos = ["acme-corp/api", "acme-corp/web"]
+bots = ["work-bot"]
+worktrees = []
+
+[contexts.personal.github]
+repos = ["acme-corp/web"]
+bots = []
 ```
 
 Repository identities have exactly two nonempty segments (`owner/repo`), using
@@ -363,8 +368,9 @@ one destination so separate contexts notify separate bots:
 
 ```toml
 [webhooks.personal_bot]
-url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_PERSONAL"
-secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_PERSONAL"
+url = "https://hooks.example.com/personal-bot"
+secret_file = "personal-webhook-secret"
+timeout_secs = 15
 
 [webhooks.work_bot]
 url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
@@ -377,16 +383,18 @@ webhook = "personal_bot"
 webhook = "work_bot"
 ```
 
-Destination definitions hold environment variable names only (`url_env` and
-`secret_env`); URLs and secrets stay in the runtime environment outside the
-repository, logs, pass reports, `explain` and `top`. `agent-supervisor validate`
-rejects unknown contexts, unknown webhook destinations, invalid environment
-variable names and inline secret or URL fields.
+Each destination specifies either `url` or `url_env` and either `secret_file`
+(owner-only regular file, `0600` or `0400`) or `secret_env`, plus an optional
+positive `timeout_secs`. Inline `secret` fields are rejected; secret values stay
+outside the repository, logs, pass reports, `validate`, `explain` and `top`.
+`agent-supervisor validate` rejects unknown contexts, unknown webhook
+destinations, invalid URLs or environment variable names, overly permissive or
+symlinked `secret_file` targets, and inline secret fields.
 
-When no per-context destination is configured, the existing single webhook
-(`AGENT_SUPERVISOR_WEBHOOK_URL` and `AGENT_SUPERVISOR_WEBHOOK_SECRET`) remains
-the destination without imposing a new default destination. A bound context
-delivers only to its declared destination and fails closed if that destination's
-environment variables are missing or if a repository matches conflicting
-destinations. `explain`, `top` and the pass report show which destination
-received each delivery.
+When no per-context destination is configured, the default `[webhook]` table in
+`sources.toml` (with `AGENT_SUPERVISOR_WEBHOOK_URL` and
+`AGENT_SUPERVISOR_WEBHOOK_SECRET` environment variable overrides) remains the
+destination without imposing a new named destination. A bound context delivers
+only to its declared destination and fails closed if that destination is
+unconfigured or if a repository matches conflicting destinations. `explain`,
+`top` and the pass report show which destination received each delivery.

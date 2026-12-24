@@ -369,8 +369,8 @@ fn populate_ci(
 
 fn write_workflow(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
     fs::write(
-        root.join("sources.json"),
-        json!({"contexts":{"work":{"github":{"repos":[REPO],"bots":["work-bot"]}}}}).to_string(),
+        root.join("sources.toml"),
+        format!("[contexts.work.github]\nrepos = [\"{REPO}\"]\nbots = [\"work-bot\"]\n"),
     )?;
     fs::write(
         root.join("workflows.toml"),

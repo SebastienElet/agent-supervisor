@@ -109,7 +109,7 @@ fn metadata_timeout_keeps_checkout_and_workspace() -> Result<(), Box<dyn Error>>
     fixture.run()?;
     fixture.hide_pr()?;
     fs::write(fixture.root.join("delay"), "")?;
-    let config = fixture.root.join("sources.json");
+    let config = fixture.root.join("sources.toml");
     let output = fixture.command(&[
         "run",
         "--observation-only",

@@ -51,6 +51,11 @@ The planned recovery rules distinguish delivery from completion:
   An optional Grok Bot usage limit in `workflows.toml` defers wake-ups when
   usage is unavailable or reaches the configured percentage. Debouncing delays
   delivery while the local polling loop continues every 120 seconds.
+  All user configuration uses TOML (`~/.config/agent-supervisor/sources.toml`
+  and optional `workflows.toml`, including `[webhook]`); run
+  `agent-supervisor validate` to verify configuration and secret-file
+  permissions, or `agent-supervisor migrate` to convert a legacy `sources.json`
+  setup.
 - **`sent`**: a successful POST means accepted. If no lease or completion record
   appears within 30 minutes, the supervisor re-evaluates the decision before
   sending it again.
@@ -73,6 +78,8 @@ the lease and recovery protocol is specified in
 | `route` | Choose an agent from available quotas | Explicit error, exit 1 |
 | `digest` | Read repository activity through a forge adapter | Explicit error, exit 1 |
 | `run` | Compare state, produce decisions, and coordinate delivery | Explicit error, exit 1 |
+| `validate` | Validate trusted TOML configuration, `[webhook]` secret permissions, workflows and prompts | Available |
+| `migrate` | Convert legacy `sources.json` and loose webhook files to TOML | Available |
 
 Show the available commands:
 

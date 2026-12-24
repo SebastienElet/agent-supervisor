@@ -1,11 +1,11 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use agent_supervisor_domain::RepositoryId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{ConfigError, WorkflowForge, fail};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SourceScope {
     pub repos: Vec<String>,
@@ -15,16 +15,20 @@ pub struct SourceScope {
 
 pub type SourceContexts = BTreeMap<String, BTreeMap<WorkflowForge, SourceScope>>;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct SourceCatalog {
     #[serde(default)]
     pub contexts: SourceContexts,
 }
 
 impl SourceCatalog {
+    /// Validates all declared contexts, forges, repositories and bot identities.
+    ///
+    /// # Errors
+    /// Returns a [`ConfigError`] if contexts are empty or any identity is invalid or duplicated.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.contexts.is_empty() {
-            return fail("sources.json: declare at least one context and forge in contexts");
+            return fail("sources.toml: declare at least one context and forge in contexts");
         }
         for (context, forges) in &self.contexts {
             if !identifier(context) || forges.is_empty() {

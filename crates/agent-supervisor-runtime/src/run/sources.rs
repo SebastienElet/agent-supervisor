@@ -3,7 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_supervisor_config::{SelfUpdateConfig, SourceContexts, WorkflowConfig};
+use agent_supervisor_config::{
+    SelfUpdateConfig, SourceCatalog, SourceContexts, WebhookDestinationConfig, WorkflowConfig,
+};
 use agent_supervisor_domain::RepositoryId;
 use agent_supervisor_planning::{RepositoryPolicy, budget::BudgetPolicy};
 use agent_supervisor_store::{
@@ -31,6 +33,13 @@ pub struct SourceOverrides {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RunSources {
+    pub github_repos: Vec<String>,
+    pub bitbucket_repos: Vec<String>,
+    pub bitbucket_discover: bool,
+    pub linear_team: Option<String>,
+    pub linear_workspace: Option<String>,
+    pub linear_assignee_id: Option<String>,
+    pub webhook: Option<WebhookDestinationConfig>,
     pub planning: PlanPolicy,
     pub dispatch: Option<DispatchConfig>,
     pub incidents: Option<PublicationConfig>,
@@ -38,7 +47,7 @@ pub struct RunSources {
     pub worktree_overlaps: Option<WorktreeOverlapConfig>,
     pub loop_detection: Option<LoopDetectionConfig>,
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
-    pub github_repos: Vec<String>,
+    pub contexts: SourceContexts,
     #[serde(skip)]
     pub cleanup_repos: Vec<String>,
     #[serde(skip)]
@@ -47,15 +56,35 @@ pub struct RunSources {
     pub webhook_routing: WebhookRoutingConfig,
     #[serde(skip)]
     pub self_update: Option<SelfUpdateConfig>,
-    pub bitbucket_repos: Vec<String>,
-    pub bitbucket_discover: bool,
-    pub linear_team: Option<String>,
-    pub linear_workspace: Option<String>,
-    pub linear_assignee_id: Option<String>,
-    pub contexts: SourceContexts,
 }
 
 impl RunSources {
+    /// Parses and validates a single `sources.toml` file without requiring a non-empty source
+    /// selection or applying CLI overrides.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if `path` is a legacy JSON file, cannot be read, contains invalid
+    /// TOML, or fails configuration validation.
+    pub fn load_file(path: &Path) -> Result<Self, RunError> {
+        if is_json_config_path(path) {
+            return Err(RunError::SourceConfig {
+                message: format!(
+                    "legacy JSON configuration {} is no longer supported; run `agent-supervisor migrate` to convert to sources.toml",
+                    path.display()
+                ),
+            });
+        }
+        let body = fs::read_to_string(path).map_err(|error| RunError::SourceConfig {
+            message: format!("cannot read {}: {error}", path.display()),
+        })?;
+        let mut sources: Self = toml::from_str(&body).map_err(|error| RunError::SourceConfig {
+            message: format!("{}: {error}", path.display()),
+        })?;
+        sources.config_dir = parent_dir(path);
+        sources.validate_loaded()?;
+        Ok(sources)
+    }
+
     /// Loads source configuration and applies explicit CLI/caller overrides.
     ///
     /// # Errors
@@ -64,34 +93,44 @@ impl RunSources {
         let path = overrides.config.clone().map_or_else(
             || {
                 std::env::var_os("HOME")
-                    .map(|home| PathBuf::from(home).join(".config/agent-supervisor/sources.json"))
+                    .map(|home| PathBuf::from(home).join(".config/agent-supervisor/sources.toml"))
                     .ok_or_else(|| RunError::SourceConfig {
                         message: "HOME is unavailable; supply --config PATH".to_owned(),
                     })
             },
             Ok,
         )?;
-        let mut sources: Self = match fs::read_to_string(&path) {
-            Ok(body) => serde_json::from_str(&body).map_err(|error| RunError::SourceConfig {
-                message: format!("{}: {error}", path.display()),
-            })?,
-            Err(error) if overrides.config.is_none() && error.kind() == io::ErrorKind::NotFound => {
-                Self::default()
-            }
-            Err(error) => {
-                return Err(RunError::SourceConfig {
-                    message: format!("cannot read {}: {error}", path.display()),
-                });
+        let mut sources = if overrides.config.is_some() {
+            Self::load_file(&path)?
+        } else {
+            match fs::read_to_string(&path) {
+                Ok(body) => {
+                    let parsed: Self =
+                        toml::from_str(&body).map_err(|error| RunError::SourceConfig {
+                            message: format!("{}: {error}", path.display()),
+                        })?;
+                    parsed
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let legacy_json = path.with_extension("json");
+                    if fs::symlink_metadata(&legacy_json).is_ok() {
+                        return Err(RunError::SourceConfig {
+                            message: format!(
+                                "legacy {} found without sources.toml; JSON configuration is no longer supported. Run `agent-supervisor migrate` to convert to TOML",
+                                legacy_json.display()
+                            ),
+                        });
+                    }
+                    Self::default()
+                }
+                Err(error) => {
+                    return Err(RunError::SourceConfig {
+                        message: format!("cannot read {}: {error}", path.display()),
+                    });
+                }
             }
         };
-        let config_dir = path.parent().map(|parent| {
-            if parent.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                parent.to_path_buf()
-            }
-        });
-        sources.config_dir = config_dir;
+        sources.config_dir = parent_dir(&path);
         sources.cleanup_repos.clone_from(&sources.github_repos);
         sources.github_repos.extend(overrides.repos.iter().cloned());
         sources
@@ -129,6 +168,8 @@ impl RunSources {
             });
         }
         sources.validate_loaded()?;
+        sources.webhook_routing.default_webhook = sources.webhook.clone();
+        sources.webhook_routing.config_dir = sources.config_dir.clone();
         sources.cleanup_repos.retain(|repo| {
             sources
                 .planning
@@ -139,7 +180,7 @@ impl RunSources {
         Ok(sources)
     }
 
-    fn validate_loaded(&self) -> Result<(), RunError> {
+    pub(crate) fn validate_loaded(&self) -> Result<(), RunError> {
         let caps = self.planning.caps;
         if [
             caps.active_agents,
@@ -159,6 +200,18 @@ impl RunSources {
                     .to_owned(),
             });
         }
+        if !self.github_repos.is_empty() && self.linear_team.is_some() {
+            return Err(RunError::InvalidConfig {
+                reason: "GitHub repositories and a Linear team cannot be combined",
+            });
+        }
+        if self.linear_team.is_none()
+            && (self.linear_workspace.is_some() || self.linear_assignee_id.is_some())
+        {
+            return Err(RunError::InvalidConfig {
+                reason: "Linear workspace and assignee require a Linear team",
+            });
+        }
         for (pool, pool_policy) in &self.planning.provider_pools {
             agent_supervisor_domain::validate_pool_policy(
                 pool,
@@ -166,6 +219,22 @@ impl RunSources {
                 Some(self.planning.caps.active_agents),
             )
             .map_err(|message| RunError::SourceConfig { message })?;
+        }
+        if let Some(webhook) = &self.webhook {
+            webhook
+                .validate_definition("webhook")
+                .map_err(|error| RunError::SourceConfig {
+                    message: error.to_string(),
+                })?;
+        }
+        if !self.contexts.is_empty() {
+            SourceCatalog {
+                contexts: self.contexts.clone(),
+            }
+            .validate()
+            .map_err(|error| RunError::SourceConfig {
+                message: error.to_string(),
+            })?;
         }
         self.session_events
             .validate()
@@ -204,19 +273,24 @@ impl RunSources {
         budget: &mut BudgetPolicy,
     ) -> Result<(), RunError> {
         if let Some(config) = &self.dispatch {
-            let (webhook_routing, self_update) =
+            let (mut webhook_routing, self_update) =
                 config.configure_all_policies(&mut self.planning, budget)?;
+            webhook_routing.default_webhook.clone_from(&self.webhook);
+            webhook_routing.config_dir.clone_from(&self.config_dir);
             self.webhook_routing = webhook_routing;
             self.self_update = self_update;
         } else if let Some(config_dir) = self.config_dir.as_deref() {
-            let (webhook_routing, self_update, provider_pools) =
+            let (mut webhook_routing, self_update, provider_pools) =
                 load_optional_workflow_config(config_dir, budget)?;
+            webhook_routing.default_webhook.clone_from(&self.webhook);
+            webhook_routing.config_dir.clone_from(&self.config_dir);
             self.webhook_routing = webhook_routing;
             self.self_update = self_update;
             merge_provider_pools(&mut self.planning.provider_pools, &provider_pools);
         }
         Ok(())
     }
+
     /// Collects the repositories and worktree roots configured for the active supervisor context.
     #[must_use]
     pub fn blocked_scope(&self) -> BlockedScope {
@@ -264,6 +338,21 @@ impl RunSources {
         }
         scope
     }
+}
+
+fn is_json_config_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+}
+
+fn parent_dir(path: &Path) -> Option<PathBuf> {
+    path.parent().map(|parent| {
+        if parent.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            parent.to_path_buf()
+        }
+    })
 }
 
 type OptionalWorkflowLoad = (
@@ -322,7 +411,8 @@ fn load_optional_workflow_config(
                 .filter(|config| config.enabled)
                 .cloned();
             Ok((
-                WebhookRoutingConfig::from_workflow_config(&loaded, None),
+                WebhookRoutingConfig::from_workflow_config(&loaded, None)
+                    .with_workflow_config_dir(config_dir.to_path_buf()),
                 self_update,
                 loaded.provider_pools().clone(),
             ))

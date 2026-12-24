@@ -399,9 +399,8 @@ fn missing_hooks_and_disabled_config_preserve_snapshot_behavior() -> Result<(), 
     let raw_state_a = fs::read_to_string(store_a.paths().state_file())?;
     assert!(!raw_state_a.contains("session_events"));
 
-    // Existing sources.json without `session_events` continues to load with defaults.
-    let cfg_path = root_a.join("sources.json");
-    fs::write(&cfg_path, r#"{"github_repos":["acme/api"]}"#)?;
+    let cfg_path = root_a.join("sources.toml");
+    fs::write(&cfg_path, "github_repos = [\"acme/api\"]\n")?;
     let loaded = RunSources::load(&SourceOverrides {
         config: Some(cfg_path),
         ..SourceOverrides::default()

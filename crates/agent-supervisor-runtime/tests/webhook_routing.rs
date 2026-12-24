@@ -228,15 +228,17 @@ fn two_context_routing() -> WebhookRoutingConfig {
     destinations.insert(
         "personal_bot".to_owned(),
         WebhookDestinationConfig {
-            url_env: "PERSONAL_WEBHOOK_URL".to_owned(),
-            secret_env: "PERSONAL_WEBHOOK_SECRET".to_owned(),
+            url_env: Some("PERSONAL_WEBHOOK_URL".to_owned()),
+            secret_env: Some("PERSONAL_WEBHOOK_SECRET".to_owned()),
+            ..WebhookDestinationConfig::default()
         },
     );
     destinations.insert(
         "work_bot".to_owned(),
         WebhookDestinationConfig {
-            url_env: "WORK_WEBHOOK_URL".to_owned(),
-            secret_env: "WORK_WEBHOOK_SECRET".to_owned(),
+            url_env: Some("WORK_WEBHOOK_URL".to_owned()),
+            secret_env: Some("WORK_WEBHOOK_SECRET".to_owned()),
+            ..WebhookDestinationConfig::default()
         },
     );
     let mut context_destinations = BTreeMap::new();
@@ -270,6 +272,7 @@ fn two_context_routing() -> WebhookRoutingConfig {
         context_destinations,
         contexts,
         active_context: None,
+        ..WebhookRoutingConfig::default()
     }
 }
 

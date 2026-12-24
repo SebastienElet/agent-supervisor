@@ -16,6 +16,9 @@ pub enum WebhookError {
     InvalidUrl {
         reason: &'static str,
     },
+    SecretFile {
+        message: String,
+    },
     Serialization {
         message: String,
     },
@@ -62,6 +65,7 @@ impl fmt::Display for WebhookError {
                 write!(f, "invalid webhook configuration for `{field}`: {reason}")
             }
             Self::InvalidUrl { reason } => write!(f, "invalid webhook URL: {reason}"),
+            Self::SecretFile { message } => f.write_str(message),
             Self::Serialization { message } => {
                 write!(f, "failed to serialize webhook payload: {message}")
             }
@@ -101,6 +105,7 @@ impl Error for WebhookError {
             | Self::MissingDestinationEnv { .. }
             | Self::InvalidConfig { .. }
             | Self::InvalidUrl { .. }
+            | Self::SecretFile { .. }
             | Self::Serialization { .. }
             | Self::SpawnFailed { .. }
             | Self::Timeout { .. }

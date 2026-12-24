@@ -125,9 +125,12 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, String), Box<dyn Error>> 
 fn cli_uses_configured_weekday_hours_in_run_and_preview() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("cli-window")?;
     let (state_dir, path_env) = setup_fake_cli_env(tmp.path())?;
-    let config = tmp.path().join("sources.json");
+    let config = tmp.path().join("sources.toml");
     let wakeup = WakeupPolicy::default().with_weekday_hours(9, 17)?;
-    fs::write(&config, json!({"planning": {"wakeup": wakeup}}).to_string())?;
+    fs::write(
+        &config,
+        "[planning.wakeup]\nwindow_start_hour = 9\nwindow_end_hour = 17\n",
+    )?;
     for command in ["run", "tick"] {
         let out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
             .args([

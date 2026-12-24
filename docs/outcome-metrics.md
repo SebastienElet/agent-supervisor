@@ -9,20 +9,18 @@ routing, dispatch, planning priorities, or send external telemetry.
 ## Opt-in configuration
 
 Autonomous outcome collection is **disabled by default** so existing
-`sources.json` and `state.json` files and `observe` policies behave unchanged
-with zero extra state writes. Enable it explicitly in `sources.json`:
+`sources.toml` and `state.json` files and `observe` policies behave unchanged
+with zero extra state writes. Enable it explicitly in `sources.toml`:
 
-```json
-{
-  "github_repos": ["acme-corp/service"],
-  "outcome_metrics": {
-    "enabled": true,
-    "window_secs": 2592000,
-    "abandoned_after_secs": 604800,
-    "max_tasks": 512,
-    "max_attempts_per_task": 32
-  }
-}
+```toml
+github_repos = ["acme-corp/service"]
+
+[outcome_metrics]
+enabled = true
+window_secs = 2592000
+abandoned_after_secs = 604800
+max_tasks = 512
+max_attempts_per_task = 32
 ```
 
 All fields under `outcome_metrics` are optional (`enabled` defaults to `false`).

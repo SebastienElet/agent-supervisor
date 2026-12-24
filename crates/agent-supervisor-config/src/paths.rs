@@ -10,25 +10,145 @@ pub struct TrustedDirectory {
     worktrees: Vec<PathBuf>,
 }
 
-impl TrustedDirectory {
-    pub fn open(path: &Path) -> Result<Self, ConfigError> {
-        let root = path.canonicalize().map_err(|error| {
-            ConfigError(format!(
-                "cannot read config directory {}: {error}",
-                path.display()
-            ))
-        })?;
-        if !root.is_dir() {
+/// Canonicalizes and verifies that `path` is a directory outside any Git worktree.
+///
+/// # Errors
+/// Returns a [`ConfigError`] if `path` cannot be canonicalized, is not a directory, or lies
+/// inside a Git worktree.
+pub fn validate_trusted_dir(path: &Path) -> Result<PathBuf, ConfigError> {
+    let root = path.canonicalize().map_err(|error| {
+        ConfigError(format!(
+            "cannot read config directory {}: {error}",
+            path.display()
+        ))
+    })?;
+    if !root.is_dir() {
+        return fail(format!(
+            "config directory is not a directory: {}",
+            root.display()
+        ));
+    }
+    reject_git_worktree(&root)?;
+    Ok(root)
+}
+
+/// Resolves a configured `secret_file` path without following a leaf symlink.
+///
+/// Relative paths are anchored inside `config_dir` and cannot traverse `..` or escape through a
+/// symlinked parent directory. Both relative and absolute paths must reside outside Git worktrees
+/// and declared analyzed worktrees.
+///
+/// # Errors
+/// Returns a [`ConfigError`] for empty/traversal paths, unreadable parents, escapes, or worktree
+/// locations.
+pub fn resolve_secret_file_path(
+    secret_file: &Path,
+    config_dir: &Path,
+    worktrees: &[PathBuf],
+) -> Result<PathBuf, ConfigError> {
+    if secret_file.as_os_str().is_empty()
+        || secret_file
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return fail(format!(
+            "invalid webhook secret_file path {:?}; parent traversal is forbidden",
+            secret_file.display()
+        ));
+    }
+    let Some(file_name) = secret_file.file_name() else {
+        return fail(format!(
+            "invalid webhook secret_file path {:?}; expected a file path",
+            secret_file.display()
+        ));
+    };
+
+    if secret_file.is_absolute() {
+        reject_git_worktree(secret_file)?;
+        if worktrees
+            .iter()
+            .any(|worktree| secret_file.starts_with(worktree))
+        {
             return fail(format!(
-                "config directory is not a directory: {}",
-                root.display()
+                "webhook secret_file {} is inside analyzed worktree",
+                secret_file.display()
             ));
         }
-        reject_git_worktree(&root)?;
+        let parent = secret_file.parent().ok_or_else(|| {
+            ConfigError(format!(
+                "invalid webhook secret_file path {:?}",
+                secret_file.display()
+            ))
+        })?;
+        let canonical_parent = parent.canonicalize().map_err(|error| {
+            ConfigError(format!(
+                "cannot resolve webhook secret_file directory {}: {error}",
+                parent.display()
+            ))
+        })?;
+        reject_git_worktree(&canonical_parent)?;
+        if worktrees
+            .iter()
+            .any(|worktree| canonical_parent.starts_with(worktree))
+        {
+            return fail(format!(
+                "webhook secret_file {} is inside analyzed worktree",
+                secret_file.display()
+            ));
+        }
+        return Ok(canonical_parent.join(file_name));
+    }
+
+    let canonical_root = validate_trusted_dir(config_dir)?;
+    let joined = canonical_root.join(secret_file);
+    let parent = joined.parent().unwrap_or(&canonical_root);
+    let canonical_parent = parent.canonicalize().map_err(|error| {
+        ConfigError(format!(
+            "cannot resolve webhook secret_file {:?}: {error}",
+            secret_file.display()
+        ))
+    })?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return fail(format!(
+            "webhook secret_file {:?} escapes trusted config directory",
+            secret_file.display()
+        ));
+    }
+    reject_git_worktree(&canonical_parent)?;
+    if worktrees
+        .iter()
+        .any(|worktree| canonical_parent.starts_with(worktree))
+    {
+        return fail(format!(
+            "webhook secret_file {:?} is inside analyzed worktree",
+            secret_file.display()
+        ));
+    }
+    Ok(canonical_parent.join(file_name))
+}
+
+impl TrustedDirectory {
+    pub fn open(path: &Path) -> Result<Self, ConfigError> {
+        let root = validate_trusted_dir(path)?;
         Ok(Self {
             root,
             worktrees: Vec::new(),
         })
+    }
+
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    #[must_use]
+    pub fn worktrees(&self) -> &[PathBuf] {
+        &self.worktrees
+    }
+
+    #[must_use]
+    pub fn exists_in_root(&self, name: &str) -> bool {
+        fs::symlink_metadata(self.root.join(name)).is_ok()
     }
 
     pub fn exclude_worktrees(&mut self, contexts: &SourceContexts) -> Result<(), ConfigError> {
@@ -38,7 +158,7 @@ impl TrustedDirectory {
         {
             for worktree in &scope.worktrees {
                 if !worktree.is_absolute() {
-                    return fail("sources.json: worktrees must be absolute paths");
+                    return fail("sources.toml: worktrees must be absolute paths");
                 }
                 let worktree = worktree.canonicalize().map_err(|error| {
                     ConfigError(format!(

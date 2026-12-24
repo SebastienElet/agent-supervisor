@@ -321,35 +321,34 @@ fn build_multi_context_sources(
         fs::create_dir_all(dir)?;
     }
 
-    let sources_path = cfg_dir.join("sources.json");
-    let sources_json = json!({
-        "github_repos": ["personal/repo-a"],
-        "dispatch": {
-            "config_dir": cfg_dir,
-            "context": "personal",
-            "bot": "personal-bot",
-            "repositories": {
-                "personal/repo-b": checkout_b
-            }
-        },
-        "contexts": {
-            "personal": {
-                "github": {
-                    "repos": ["personal/repo-a", "personal/repo-b", "personal/repo-c"],
-                    "bots": ["personal-bot"],
-                    "worktrees": [wt_c]
-                }
-            },
-            "work": {
-                "github": {
-                    "repos": ["work/secret-api"],
-                    "bots": ["work-bot"],
-                    "worktrees": [wt_work]
-                }
-            }
-        }
-    });
-    fs::write(&sources_path, sources_json.to_string())?;
+    let sources_path = cfg_dir.join("sources.toml");
+    let sources_toml = format!(
+        r#"github_repos = ["personal/repo-a"]
+
+[dispatch]
+config_dir = "{}"
+context = "personal"
+bot = "personal-bot"
+
+[dispatch.repositories]
+"personal/repo-b" = "{}"
+
+[contexts.personal.github]
+repos = ["personal/repo-a", "personal/repo-b", "personal/repo-c"]
+bots = ["personal-bot"]
+worktrees = ["{}"]
+
+[contexts.work.github]
+repos = ["work/secret-api"]
+bots = ["work-bot"]
+worktrees = ["{}"]
+"#,
+        cfg_dir.display(),
+        checkout_b.display(),
+        wt_c.display(),
+        wt_work.display(),
+    );
+    fs::write(&sources_path, sources_toml)?;
 
     let loaded = RunSources::load(&SourceOverrides {
         config: Some(sources_path),
@@ -369,7 +368,7 @@ fn build_multi_context_sources(
 }
 
 #[test]
-fn sources_json_active_context_scopes_blocked_observation_without_leaking_other_contexts()
+fn sources_toml_active_context_scopes_blocked_observation_without_leaking_other_contexts()
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("sources-active-context")?;
     let (scope, checkout_b, wt_work) = build_multi_context_sources(&tmp)?;
@@ -453,19 +452,19 @@ fn sources_json_active_context_scopes_blocked_observation_without_leaking_other_
 }
 
 #[test]
-fn sources_json_without_dispatch_does_not_leak_unrelated_contexts() -> Result<(), Box<dyn Error>> {
+fn sources_toml_without_dispatch_does_not_leak_unrelated_contexts() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("sources-no-dispatch")?;
-    let no_dispatch_path = tmp.path().join("sources-no-dispatch.json");
+    let no_dispatch_path = tmp.path().join("sources-no-dispatch.toml");
     fs::write(
         &no_dispatch_path,
-        json!({
-            "github_repos": ["personal/repo-a"],
-            "contexts": {
-                "personal": { "github": { "repos": ["personal/repo-a", "personal/repo-c"] } },
-                "work": { "github": { "repos": ["work/secret-api"] } }
-            }
-        })
-        .to_string(),
+        r#"github_repos = ["personal/repo-a"]
+
+[contexts.personal.github]
+repos = ["personal/repo-a", "personal/repo-c"]
+
+[contexts.work.github]
+repos = ["work/secret-api"]
+"#,
     )?;
     let no_dispatch = RunSources::load(&SourceOverrides {
         config: Some(no_dispatch_path),

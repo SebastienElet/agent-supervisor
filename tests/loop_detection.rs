@@ -974,8 +974,8 @@ fn legacy_config_validation_and_dry_run_preview_remain_compatible() -> Result<()
     let state_root = tmp.path().join("state");
     let store = StateStore::new(&state_root, RunMode::Live);
 
-    let legacy_cfg = tmp.path().join("legacy.json");
-    fs::write(&legacy_cfg, r#"{"github_repos":["acme-corp/service"]}"#)?;
+    let legacy_cfg = tmp.path().join("legacy.toml");
+    fs::write(&legacy_cfg, "github_repos = [\"acme-corp/service\"]\n")?;
     let loaded_legacy = RunSources::load(&SourceOverrides {
         config: Some(legacy_cfg),
         ..SourceOverrides::default()
@@ -983,15 +983,15 @@ fn legacy_config_validation_and_dry_run_preview_remain_compatible() -> Result<()
     assert!(loaded_legacy.loop_detection.is_none());
 
     for (idx, bad) in [
-        r#"{"github_repos":["a/b"],"loop_detection":{"enabled":true,"repeated_failure_threshold":1}}"#,
-        r#"{"github_repos":["a/b"],"loop_detection":{"enabled":true,"oscillation_cycles":1}}"#,
-        r#"{"github_repos":["a/b"],"loop_detection":{"enabled":true,"oscillation_cycles":3,"max_history_per_attempt":5}}"#,
-        r#"{"github_repos":["a/b"],"loop_detection":{"enabled":true,"bogus":true}}"#,
+        "github_repos = [\"a/b\"]\n[loop_detection]\nenabled = true\nrepeated_failure_threshold = 1\n",
+        "github_repos = [\"a/b\"]\n[loop_detection]\nenabled = true\noscillation_cycles = 1\n",
+        "github_repos = [\"a/b\"]\n[loop_detection]\nenabled = true\noscillation_cycles = 3\nmax_history_per_attempt = 5\n",
+        "github_repos = [\"a/b\"]\n[loop_detection]\nenabled = true\nbogus = true\n",
     ]
     .into_iter()
     .enumerate()
     {
-        let path = tmp.path().join(format!("bad-{idx}.json"));
+        let path = tmp.path().join(format!("bad-{idx}.toml"));
         fs::write(&path, bad)?;
         assert!(
             RunSources::load(&SourceOverrides {
@@ -999,23 +999,22 @@ fn legacy_config_validation_and_dry_run_preview_remain_compatible() -> Result<()
                 ..SourceOverrides::default()
             })
             .is_err(),
-            "expected invalid sources.json: {bad}"
+            "expected invalid sources.toml: {bad}"
         );
     }
 
-    let optin_cfg = tmp.path().join("optin.json");
+    let optin_cfg = tmp.path().join("optin.toml");
     fs::write(
         &optin_cfg,
-        r#"{
-            "github_repos": ["acme-corp/service"],
-            "loop_detection": {
-                "enabled": true,
-                "repeated_failure_threshold": 2,
-                "oscillation_cycles": 2,
-                "max_history_per_attempt": 16,
-                "max_tracked_attempts": 16
-            }
-        }"#,
+        r#"github_repos = ["acme-corp/service"]
+
+[loop_detection]
+enabled = true
+repeated_failure_threshold = 2
+oscillation_cycles = 2
+max_history_per_attempt = 16
+max_tracked_attempts = 16
+"#,
     )?;
     let loaded_optin = RunSources::load(&SourceOverrides {
         config: Some(optin_cfg),

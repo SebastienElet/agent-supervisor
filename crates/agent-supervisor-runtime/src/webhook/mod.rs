@@ -1,4 +1,5 @@
 mod recovery;
+mod resolve;
 mod retry;
 mod routing;
 

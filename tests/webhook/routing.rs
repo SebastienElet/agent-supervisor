@@ -13,25 +13,28 @@ impl RoutingCliEnv {
     fn write_config(config_dir: &Path, webhooks_toml: &str) -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(config_dir.join("prompts"))?;
         fs::write(
-            config_dir.join("sources.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "github_repos": ["acme/service", "acme/docs"],
-                "planning": {
-                    "caps": { "new_starts_per_pass": 2 },
-                    "repositories": {
-                        "acme/service": { "policy": "trusted", "user": "work-bot" },
-                        "acme/docs": { "policy": "trusted", "user": "work-bot" }
-                    }
-                },
-                "contexts": {
-                    "work": {
-                        "github": { "repos": ["acme/service"], "bots": ["work-bot"] }
-                    },
-                    "personal": {
-                        "github": { "repos": ["acme/docs"], "bots": [] }
-                    }
-                }
-            }))?,
+            config_dir.join("sources.toml"),
+            r#"github_repos = ["acme/service", "acme/docs"]
+
+[planning.caps]
+new_starts_per_pass = 2
+
+[planning.repositories."acme/service"]
+policy = "trusted"
+user = "work-bot"
+
+[planning.repositories."acme/docs"]
+policy = "trusted"
+user = "work-bot"
+
+[contexts.work.github]
+repos = ["acme/service"]
+bots = ["work-bot"]
+
+[contexts.personal.github]
+repos = ["acme/docs"]
+bots = []
+"#,
         )?;
         fs::write(config_dir.join("prompts/start.md"), "Work on {{repo}}.")?;
         fs::write(
@@ -178,7 +181,7 @@ variables = ["repo"]
         cmd.arg("run")
             .args(extra_args)
             .args(["--no-issues", "--config"])
-            .arg(self.config_dir.join("sources.json"))
+            .arg(self.config_dir.join("sources.toml"))
             .arg("--state-dir")
             .arg(&self.state_root)
             .env_clear()

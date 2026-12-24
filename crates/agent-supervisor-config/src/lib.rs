@@ -18,15 +18,15 @@ pub use model::{
     Action, BudgetConfig, CapOverrides, Permission, ProviderPoolPolicy, ProviderPoolQuota,
     ResolvedWorkflowConfig, ReviewConfig, SelfUpdateConfig, Step, Workflow, WorkflowForge,
 };
+pub use paths::{resolve_secret_file_path, validate_trusted_dir};
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use provenance::{FieldResolution, WorkflowResolution};
-pub use sources::{SourceContexts, SourceScope};
+pub use sources::{SourceCatalog, SourceContexts, SourceScope};
 pub use webhook::{ContextConfig, WebhookDestinationConfig};
 
 use model::Document;
 use paths::TrustedDirectory;
-use sources::SourceCatalog;
 
 #[derive(Debug)]
 pub struct ConfigError(String);
@@ -56,8 +56,15 @@ impl WorkflowConfig {
     /// Returns a diagnostic for untrusted paths, unreadable files or invalid configuration.
     pub fn load(directory: &Path) -> Result<Self, ConfigError> {
         let mut directory = TrustedDirectory::open(directory)?;
-        let sources: SourceCatalog = serde_json::from_str(&directory.read("sources.json")?)
-            .map_err(|error| ConfigError(format!("sources.json: {error}")))?;
+        if !directory.exists_in_root("sources.toml") && directory.exists_in_root("sources.json") {
+            return fail(format!(
+                "legacy sources.json found in {}; JSON configuration is no longer supported. Run `agent-supervisor migrate --config-dir {}` to convert to TOML",
+                directory.root().display(),
+                directory.root().display(),
+            ));
+        }
+        let sources: SourceCatalog = toml::from_str(&directory.read("sources.toml")?)
+            .map_err(|error| ConfigError(format!("sources.toml: {error}")))?;
         sources.validate()?;
         directory.exclude_worktrees(&sources.contexts)?;
         let mut document: Document = toml::from_str(&directory.read("workflows.toml")?)

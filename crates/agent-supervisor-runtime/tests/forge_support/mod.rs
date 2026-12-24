@@ -24,8 +24,19 @@ impl Harness {
         ));
         fs::create_dir_all(&root)?;
         fs::write(
-            root.join("sources.json"),
-            r#"{"contexts":{"work":{"github":{"repos":["acme-corp/service"],"bots":["1001","1002","work-bot"]},"bitbucket":{"repos":["acme-corp/service"],"bots":["{11111111-1111-1111-1111-111111111111}"]}},"personal":{"github":{"repos":["acme-corp/service"],"bots":["1001"]}}}}"#,
+            root.join("sources.toml"),
+            r#"[contexts.work.github]
+repos = ["acme-corp/service"]
+bots = ["1001", "1002", "work-bot"]
+
+[contexts.work.bitbucket]
+repos = ["acme-corp/service"]
+bots = ["{11111111-1111-1111-1111-111111111111}"]
+
+[contexts.personal.github]
+repos = ["acme-corp/service"]
+bots = ["1001"]
+"#,
         )?;
         fs::write(
             root.join("review.md"),

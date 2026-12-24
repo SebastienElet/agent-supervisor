@@ -1,3 +1,3 @@
 mod cli;
 
-pub use cli::{ValidateArgs, run_validate};
+pub use cli::{MigrateArgs, ValidateArgs, run_migrate, run_validate};

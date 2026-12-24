@@ -271,8 +271,8 @@ fn lock_contention_and_pause_control_short_circuit_without_dispatch() -> TestRes
 #[test]
 fn source_overrides_validate_configuration_without_cli_parser() -> TestResult {
     let temp = TempRoot::new("sources")?;
-    let missing_sources = temp.0.join("empty.json");
-    fs::write(&missing_sources, "{}")?;
+    let missing_sources = temp.0.join("empty.toml");
+    fs::write(&missing_sources, "")?;
     assert!(
         RunSources::load(&SourceOverrides {
             config: Some(missing_sources.clone()),

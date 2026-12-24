@@ -8,19 +8,19 @@ use workflow_support::{Harness, SOURCES};
 fn source_catalog_rejects_bad_identities_and_duplicates() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
     for (source, message) in [
-        ("{}".to_owned(), "declare at least one context"),
+        (String::new(), "declare at least one context"),
         (
-            SOURCES.replace("\"personal\"", "\"*\""),
+            SOURCES.replace("[contexts.personal.github]", "[contexts.\"*\".github]"),
             "invalid or empty source context",
         ),
         (
-            SOURCES.replace("\"personal\": {\"github\"", "\"personal\": {\"missing\""),
+            SOURCES.replace("[contexts.personal.github]", "[contexts.personal.missing]"),
             "unknown variant",
         ),
         (
             SOURCES.replace(
-                "\"acme-corp/api\", \"acme-corp/web\"",
-                "\"acme-corp/api\", \"acme-corp/api\"",
+                "repos = [\"acme-corp/api\", \"acme-corp/web\"]",
+                "repos = [\"acme-corp/api\", \"acme-corp/api\"]",
             ),
             "duplicate repository identity",
         ),
@@ -31,11 +31,14 @@ fn source_catalog_rejects_bad_identities_and_duplicates() -> Result<(), Box<dyn 
         (SOURCES.replace("work-bot", "*"), "bot identity"),
         (SOURCES.replace("work-bot", "Work Bot"), "bot identity"),
         (
-            SOURCES.replace("[\"work-bot\"]", "[\"work-bot\",\"work-bot\"]"),
+            SOURCES.replace(
+                "bots = [\"work-bot\"]",
+                "bots = [\"work-bot\", \"work-bot\"]",
+            ),
             "duplicate bot identity",
         ),
     ] {
-        fs::write(harness.0.join("sources.json"), source)?;
+        fs::write(harness.0.join("sources.toml"), source)?;
         harness.rejects(message)?;
     }
     Ok(())

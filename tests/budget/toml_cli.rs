@@ -13,23 +13,17 @@ impl CliBudgetEnv {
     fn write_config(config_dir: &Path, budget_toml: &str) -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(config_dir.join("prompts"))?;
         fs::write(
-            config_dir.join("sources.json"),
-            serde_json::to_vec(&json!({
-                "github_repos": ["acme/service"],
-                "planning": {
-                    "repositories": {
-                        "acme/service": { "policy": "trusted", "user": "work-bot" }
-                    }
-                },
-                "contexts": {
-                    "work": {
-                        "github": {
-                            "repos": ["acme/service"],
-                            "bots": ["work-bot"]
-                        }
-                    }
-                }
-            }))?,
+            config_dir.join("sources.toml"),
+            r#"github_repos = ["acme/service"]
+
+[planning.repositories."acme/service"]
+policy = "trusted"
+user = "work-bot"
+
+[contexts.work.github]
+repos = ["acme/service"]
+bots = ["work-bot"]
+"#,
         )?;
         fs::write(config_dir.join("prompts/start.md"), "Work on {{repo}}.")?;
         fs::write(
@@ -161,7 +155,7 @@ variables = ["repo"]
         Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
             .args(extra_args)
             .args(["--no-issues", "--json", "--config"])
-            .arg(self.config_dir.join("sources.json"))
+            .arg(self.config_dir.join("sources.toml"))
             .arg("--state-dir")
             .arg(&self.state_dir)
             .env_clear()

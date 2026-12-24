@@ -380,12 +380,46 @@ secret_env = "PERSONAL_WEBHOOK_SECRET"
             "unknown field",
         ),
         (
-            "[webhooks.work_bot]\nurl = \"https://example.invalid/hook\"\nsecret_env = \"A_SECRET\"\n",
-            "unknown field",
+            "[webhooks.work_bot]\nurl = \"http://example.invalid/hook\"\nsecret_env = \"A_SECRET\"\n",
+            "cleartext",
+        ),
+        (
+            "[webhooks.work_bot]\nurl = \"https://example.invalid/hook\"\nurl_env = \"A_URL\"\nsecret_env = \"A_SECRET\"\n",
+            "cannot set both url and url_env",
+        ),
+        (
+            "[webhooks.work_bot]\nurl = \"https://example.invalid/hook\"\nsecret_file = \"webhook-secret\"\nsecret_env = \"A_SECRET\"\n",
+            "cannot set both secret_file and secret_env",
+        ),
+        (
+            "[webhooks.work_bot]\nurl = \"https://example.invalid/hook\"\nsecret_env = \"A_SECRET\"\ntimeout_secs = 0\n",
+            "timeout_secs must be >= 1",
         ),
     ] {
         harness.write(&format!("{BASE}\n{webhook_toml}"))?;
         harness.rejects(diagnostic)?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let secret_path = harness.0.join("webhook-secret");
+        std::fs::write(&secret_path, "top-secret-token\n")?;
+        std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o644))?;
+        harness.write(&format!(
+            "{BASE}\n[webhooks.work_bot]\nurl = \"https://hooks.example.com/work\"\nsecret_file = \"webhook-secret\"\ntimeout_secs = 20\n"
+        ))?;
+        harness.rejects("0600")?;
+
+        std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600))?;
+        harness.load()?;
+
+        let link_path = harness.0.join("webhook-secret-link");
+        symlink(&secret_path, &link_path)?;
+        harness.write(&format!(
+            "{BASE}\n[webhooks.work_bot]\nurl = \"https://hooks.example.com/work\"\nsecret_file = \"webhook-secret-link\"\n"
+        ))?;
+        harness.rejects("symlink")?;
     }
     Ok(())
 }

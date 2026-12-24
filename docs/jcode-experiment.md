@@ -3,7 +3,7 @@
 ## Verdict
 
 **Defer (no-go for v0.5 production dispatch).** Claude Code remains the default
-harness. `workflows.toml` production profiles, `sources.json`, `observe`
+harness. `workflows.toml` production profiles, `sources.toml`, `observe`
 repository policies, and installations without `jcode` are unchanged.
 
 This decision rests on direct verification of pinned `jcode 1.11.7`
@@ -129,7 +129,7 @@ executables in CI).
   mutated, and temporary worktrees are deleted and verified clean after each
   arm.
 - **No publication or production writes:** The command never writes to
-  `state.json`, `sources.json`, `workflows.toml`, Herdr, webhooks, or remote
+  `state.json`, `sources.toml`, `workflows.toml`, Herdr, webhooks, or remote
   forges. Forge and webhook secrets (`GH_TOKEN`, `GITHUB_TOKEN`,
   `GH_ENTERPRISE_TOKEN`, `BKT_TOKEN`, `BITBUCKET_TOKEN`, `LINEAR_API_KEY`,
   `AGENT_SUPERVISOR_WEBHOOK_*`) are always stripped even if listed in

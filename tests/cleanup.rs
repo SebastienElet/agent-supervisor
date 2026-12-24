@@ -144,8 +144,13 @@ impl Fixture {
             serde_json::to_vec(&graphql)?,
         )?;
         fs::write(
-            self.root.join("sources.json"),
-            r#"{"github_repos":["acme-corp/service"],"planning":{"repositories":{"acme-corp/service":{"policy":"trusted","user":"acme-user"}}}}"#,
+            self.root.join("sources.toml"),
+            r#"github_repos = ["acme-corp/service"]
+
+[planning.repositories."acme-corp/service"]
+policy = "trusted"
+user = "acme-user"
+"#,
         )?;
         let snapshot: Value =
             serde_json::from_str(include_str!("fixtures/herdr/snapshot_no_agents.json"))?;
@@ -235,7 +240,7 @@ else:
             "--json",
             "--no-issues",
             "--config",
-            self.root.join("sources.json").to_str().ok_or("path")?,
+            self.root.join("sources.toml").to_str().ok_or("path")?,
         ])?;
         assert!(
             output.status.success(),

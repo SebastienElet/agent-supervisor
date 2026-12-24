@@ -268,8 +268,20 @@ fn overlap_emits_each_new_event_once_and_preserves_partial_repository_facts()
 #[test]
 fn config_merges_sources_and_cli_overrides_linear_options() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let path = harness.0.join("sources.json");
-    fs::write(&path, json!({"bitbucket_repos":["acme-corp/service"],"bitbucket_discover":true,"linear_team":"OLD","linear_workspace":"work","linear_assignee_id":"user-id", "contexts":{"work":{"github":{"repos":["acme-corp/api","acme-corp/web"],"bots":["work-bot"]}}}}).to_string())?;
+    let path = harness.0.join("sources.toml");
+    fs::write(
+        &path,
+        r#"bitbucket_repos = ["acme-corp/service"]
+bitbucket_discover = true
+linear_team = "OLD"
+linear_workspace = "work"
+linear_assignee_id = "user-id"
+
+[contexts.work.github]
+repos = ["acme-corp/api", "acme-corp/web"]
+bots = ["work-bot"]
+"#,
+    )?;
     let report = harness.report(&[
         "--config",
         path.to_str().ok_or("path")?,
@@ -302,7 +314,7 @@ fn config_merges_sources_and_cli_overrides_linear_options() -> Result<(), Box<dy
             .lines()
             .all(|line| line.ends_with("--method GET --context work"))
     );
-    let default = harness.0.join(".config/agent-supervisor/sources.json");
+    let default = harness.0.join(".config/agent-supervisor/sources.toml");
     fs::create_dir_all(default.parent().ok_or("parent")?)?;
     fs::write(default, fs::read(&path)?)?;
     assert_eq!(harness.report(&[])?.counters.events_detected, 0);
@@ -319,18 +331,18 @@ fn missing_default_retains_explicit_sources_and_invalid_configs_fail_before_coll
             .partial_errors
             .is_empty()
     );
-    let path = harness.0.join("invalid.json");
+    let path = harness.0.join("invalid.toml");
     for body in [
-        "{",
-        r#"{"bitbucket_repo":["acme-corp/service"]}"#,
-        r#"{"bitbucket_repos":null}"#,
-        r#"{"bitbucket_repos":["bad"]}"#,
-        r#"{"linear_workspace":"work"}"#,
-        r#"{"github_repos":["acme-corp/service"],"planning":{"caps":{"active_agents":0}}}"#,
-        r#"{"github_repos":["acme-corp/service"],"planning":{"repositories":{"acme-corp/service":{"policy":"trusted"}}}}"#,
-        r#"{"github_repos":["acme-corp/service"],"planning":{"repositories":{"acme-corp/service":{"policy":"assigned","user":"acme-user","active_cap":0}}}}"#,
-        r#"{"github_repos":["acme-corp/service"],"planning":{"repositories":{"acme-corp/service":{"policy":"invalid"}}}}"#,
-        "{}",
+        "[",
+        r#"bitbucket_repo = ["acme-corp/service"]"#,
+        r#"bitbucket_repos = "bad""#,
+        r#"bitbucket_repos = ["bad"]"#,
+        r#"linear_workspace = "work""#,
+        "github_repos = [\"acme-corp/service\"]\n[planning.caps]\nactive_agents = 0\n",
+        "github_repos = [\"acme-corp/service\"]\n[planning.repositories.\"acme-corp/service\"]\npolicy = \"trusted\"\n",
+        "github_repos = [\"acme-corp/service\"]\n[planning.repositories.\"acme-corp/service\"]\npolicy = \"assigned\"\nuser = \"acme-user\"\nactive_cap = 0\n",
+        "github_repos = [\"acme-corp/service\"]\n[planning.repositories.\"acme-corp/service\"]\npolicy = \"invalid\"\n",
+        "",
     ] {
         fs::write(&path, body)?;
         let output = harness.run(&["--config", path.to_str().ok_or("path")?])?;
@@ -355,9 +367,9 @@ fn missing_default_retains_explicit_sources_and_invalid_configs_fail_before_coll
     ])?;
     assert!(!unreadable.status.success());
     assert!(String::from_utf8_lossy(&unreadable.stderr).contains("cannot read"));
-    let default = harness.0.join(".config/agent-supervisor/sources.json");
+    let default = harness.0.join(".config/agent-supervisor/sources.toml");
     fs::create_dir_all(default.parent().ok_or("parent")?)?;
-    fs::write(&default, "invalid JSON")?;
+    fs::write(&default, "invalid = [")?;
     assert!(!harness.run(&["--bitbucket-discover"])?.status.success());
     fs::remove_file(&default)?;
     fs::create_dir(default)?;

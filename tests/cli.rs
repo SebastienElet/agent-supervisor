@@ -9,7 +9,7 @@ fn help_lists_the_supervisor_commands() -> Result<(), Box<dyn Error>> {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let help = String::from_utf8(output.stdout)?;
-    for command in ["route", "digest", "run", "validate"] {
+    for command in ["route", "digest", "run", "validate", "migrate"] {
         assert!(
             help.lines()
                 .any(|line| line.split_whitespace().next() == Some(command)),
