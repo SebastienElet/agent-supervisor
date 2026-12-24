@@ -186,6 +186,31 @@ impl BlockedTrackerState {
         &self.works
     }
 
+    pub(super) fn restore_herdr_tracked_decision(
+        &mut self,
+        key: WorkKey,
+        progress: ProgressSnapshot,
+        last_progress_at: Timestamp,
+        decision_id: DecisionId,
+    ) {
+        if self.works.contains_key(&key)
+            || self
+                .works
+                .values()
+                .any(|tracked| tracked.declared_decision_id.as_ref() == Some(&decision_id))
+        {
+            return;
+        }
+        self.works.insert(
+            key,
+            TrackedWork {
+                progress,
+                last_progress_at,
+                declared_decision_id: Some(decision_id),
+            },
+        );
+    }
+
     /// Seeds the initial baseline observations at `now` with zero blocked decisions.
     ///
     /// # Errors
