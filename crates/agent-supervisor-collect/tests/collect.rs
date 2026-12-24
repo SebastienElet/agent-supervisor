@@ -108,7 +108,7 @@ fn bitbucket_rejects_malformed_response_as_partial_and_enforces_poll_interval() 
     .with_polling(600, 1000, 100)?;
     let transport = StaticBitbucketTransport {
         responses: BTreeMap::from([(
-            "/repositories/acme/service/pullrequests?state=OPEN&pagelen=100".to_owned(),
+            "/repositories/acme/service/pullrequests?state=OPEN&pagelen=50".to_owned(),
             "{not valid json".to_owned(),
         )]),
         calls: RefCell::new(0),

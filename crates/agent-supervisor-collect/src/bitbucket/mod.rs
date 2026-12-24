@@ -16,6 +16,9 @@ use agent_supervisor_domain::{
 pub use config::{BitbucketConfig, BitbucketEdition};
 pub use transport::{BktCliTransport, BktTransport};
 
+const CLOUD_PULLREQUESTS_PAGELEN: usize = 50;
+const CLOUD_PULLREQUESTS_MAX_PAGES: usize = 10;
+
 #[derive(Debug)]
 pub enum BitbucketError {
     InvalidConfig(&'static str),
@@ -91,6 +94,52 @@ impl<T: BktTransport> Pass<'_, T> {
             })
     }
 
+    fn list_cloud_pull_requests(
+        &mut self,
+        initial_path: &str,
+    ) -> Result<Vec<Value>, BitbucketError> {
+        let expected_endpoint = initial_path
+            .split_once('?')
+            .map_or(initial_path, |(endpoint, _)| endpoint);
+        let mut current = initial_path.to_owned();
+        let mut seen_paths = std::collections::BTreeSet::from([current.clone()]);
+        let mut all_values = Vec::new();
+        loop {
+            let value = self.get(&current)?;
+            let mut page_values = value
+                .get("values")
+                .and_then(Value::as_array)
+                .cloned()
+                .filter(|values| values.len() <= CLOUD_PULLREQUESTS_PAGELEN)
+                .ok_or_else(|| {
+                    BitbucketError::InvalidResponse("missing or oversized values array".to_owned())
+                })?;
+            all_values.append(&mut page_values);
+            let next_raw = match value.get("next") {
+                None | Some(Value::Null) => break,
+                Some(Value::String(next)) => next,
+                Some(_) => {
+                    return Err(BitbucketError::InvalidResponse(
+                        "invalid Cloud next link".to_owned(),
+                    ));
+                }
+            };
+            let next_path = parser::cloud_next_path(expected_endpoint, next_raw)?;
+            if !seen_paths.insert(next_path.clone()) {
+                return Err(BitbucketError::InvalidResponse(
+                    "repeated Cloud pagination link".to_owned(),
+                ));
+            }
+            if seen_paths.len() > CLOUD_PULLREQUESTS_MAX_PAGES {
+                return Err(BitbucketError::InvalidResponse(
+                    "Bitbucket Cloud pull request page limit exceeded".to_owned(),
+                ));
+            }
+            current = next_path;
+        }
+        Ok(all_values)
+    }
+
     fn discover_repositories(&mut self) -> Result<Vec<RepositoryId>, BitbucketError> {
         let user = self.get("/user")?;
         let uuid = parser::string(&user, "uuid")?;
@@ -103,11 +152,11 @@ impl<T: BktTransport> Pass<'_, T> {
                 continue;
             }
             let path = format!(
-                "/workspaces/{}/pullrequests/{}?state=OPEN&pagelen=100",
+                "/workspaces/{}/pullrequests/{}?state=OPEN&pagelen={CLOUD_PULLREQUESTS_PAGELEN}",
                 parser::encode(workspace),
                 parser::encode(uuid)
             );
-            for pr in self.list(&path)? {
+            for pr in self.list_cloud_pull_requests(&path)? {
                 if parser::string(&pr, "state")? != "OPEN"
                     || parser::string(pr.get("author").unwrap_or(&Value::Null), "uuid")? != uuid
                 {
@@ -137,15 +186,19 @@ impl<T: BktTransport> Pass<'_, T> {
         errors: &mut Vec<PartialError>,
     ) -> Result<(), BitbucketError> {
         let root = self.edition.repo_path(repository);
-        let path = match self.edition {
-            BitbucketEdition::Cloud => format!("{root}/pullrequests?state=OPEN&pagelen=100"),
-            BitbucketEdition::DataCenter => format!("{root}/pull-requests?state=OPEN&limit=100"),
-        };
         let scope = PartialErrorScope::Repository {
             forge: Forge::Bitbucket,
             repository: repository.clone(),
         };
-        let raw_prs = match self.list(&path) {
+        let list_result = match self.edition {
+            BitbucketEdition::Cloud => self.list_cloud_pull_requests(&format!(
+                "{root}/pullrequests?state=OPEN&pagelen={CLOUD_PULLREQUESTS_PAGELEN}"
+            )),
+            BitbucketEdition::DataCenter => {
+                self.list(&format!("{root}/pull-requests?state=OPEN&limit=100"))
+            }
+        };
+        let raw_prs = match list_result {
             Ok(prs) => prs,
             Err(error) => {
                 errors.push(partial_error(

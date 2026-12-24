@@ -127,8 +127,11 @@ that time forward; Linear keeps its existing polling behavior. Use one serialize
 poller per context and retain its state. Source/context changes take effect at the
 next eligible poll; use separate state roots for unrelated contexts.
 
-Lists retain the adapter's 100-entry bound. Continuation metadata, malformed data,
-request failures and budget exhaustion produce partial errors. Incomplete discovery
+Bitbucket Cloud `/pullrequests` listings request `pagelen=50` and follow validated
+same-endpoint `next` links up to 10 pages within the pass request budget; other
+lists retain the adapter's 100-entry single-page bound. Continuation beyond those
+bounds, malformed data, request failures and budget exhaustion produce partial
+errors. Incomplete discovery
 preserves all previous Bitbucket facts and emits no Bitbucket events. An incomplete
 repository or PR preserves its previous facts and emits no events for that scope;
 complete scopes and other adapters can still progress. A new adapter's first read
