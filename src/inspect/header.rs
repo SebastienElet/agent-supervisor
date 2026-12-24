@@ -199,7 +199,9 @@ fn count_pipeline_statuses(snapshot: &Snapshot, statuses: &[&str]) -> usize {
         .pipeline
         .iter()
         .filter(|row| {
-            !rail::is_closed_status(&row.status) && statuses.contains(&row.status.as_str())
+            !row.historical_pass
+                && !rail::is_closed_status(&row.status)
+                && statuses.contains(&row.status.as_str())
         })
         .count()
 }

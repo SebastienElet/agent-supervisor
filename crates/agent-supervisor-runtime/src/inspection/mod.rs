@@ -39,6 +39,7 @@ pub struct RecordedDelivery {
 pub struct InspectionSnapshot {
     pub state: Option<MachineState>,
     pub observations: Observations,
+    pub evaluated_at: Timestamp,
     pub status: Value,
     pub decisions: Vec<DecisionRow>,
     pub deliveries: Vec<RecordedDelivery>,
@@ -132,6 +133,7 @@ pub fn read_snapshot_at(
     Ok(InspectionSnapshot {
         state,
         observations,
+        evaluated_at: now,
         status,
         decisions,
         deliveries,

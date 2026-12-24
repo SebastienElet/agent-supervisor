@@ -105,7 +105,7 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         .observations
         .passes
         .iter()
-        .filter(|pass| !pass.errors.is_empty() || pass.outcome == "failed")
+        .filter(|pass| !pass.errors.is_empty() || pass.failed_wakeup || pass.outcome == "failed")
         .count();
     let hooks = snapshot
         .state
@@ -199,7 +199,10 @@ fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
     let errors = snapshot
         .pipeline
         .iter()
-        .filter(|row| matches!(row.status.as_str(), "ERROR" | "EXPIRED" | "AWAITING_HUMAN"))
+        .filter(|row| {
+            !row.historical_pass
+                && matches!(row.status.as_str(), "ERROR" | "EXPIRED" | "AWAITING_HUMAN")
+        })
         .count();
     if errors > 0 {
         alerts.push(format!("{errors} error(s)"));
@@ -373,7 +376,7 @@ fn append_pass_and_session_sections(sections: &mut Vec<(String, String)>, snapsh
             .observations
             .passes
             .iter()
-            .filter(|p| p.outcome == "failed" || !p.errors.is_empty())
+            .filter(|p| p.outcome == "failed" || !p.errors.is_empty() || p.failed_wakeup)
             .count();
         let deferred = snapshot
             .observations
