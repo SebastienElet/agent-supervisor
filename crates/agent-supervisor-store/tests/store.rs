@@ -273,6 +273,9 @@ fn handled_record_readers_accept_extra_fields_and_validate_identity() -> Result<
 #[path = "store/persistence.rs"]
 mod persistence;
 
+#[path = "store/schema_compat.rs"]
+mod schema_compat;
+
 #[test]
 fn helper_print_default_root() -> Result<(), Box<dyn Error>> {
     if env::var(HELPER_ROLE_ENV).ok().as_deref() != Some("print_default_root") {

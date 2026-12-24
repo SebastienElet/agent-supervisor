@@ -40,6 +40,7 @@ pub struct PlanState {
         skip_serializing_if = "crate::outcome_metrics::OutcomeMetricsState::is_empty"
     )]
     pub outcome_metrics: crate::outcome_metrics::OutcomeMetricsState,
+    #[serde(alias = "pr_fixes")]
     pub reviews: BTreeMap<String, Progress>,
     pub executions: BTreeMap<String, Execution>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]

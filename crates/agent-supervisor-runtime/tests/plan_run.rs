@@ -430,3 +430,6 @@ mod reservations;
 
 #[path = "plan_run/pr_lifecycle.rs"]
 mod pr_lifecycle;
+
+#[path = "plan_run/upgrade.rs"]
+mod upgrade;

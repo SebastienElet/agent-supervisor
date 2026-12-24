@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:00:00Z",
+  "adapters": {
+    "github": {
+      "schema_version": 1,
+      "adapter": "github",
+      "collected_at": "2026-12-15T14:00:00Z",
+      "api_consumption": {
+        "unit": "points",
+        "consumed": 12,
+        "remaining": 4988,
+        "limit": 5000,
+        "reset_at": "2026-12-15T15:00:00Z"
+      },
+      "pull_requests": [],
+      "tickets": [],
+      "partial_errors": []
+    }
+  },
+  "decisions": [
+    {
+      "id": "v030-dec-1",
+      "kind": "handle_pr",
+      "event_ids": [
+        "github:acme-corp/service#7:comment=IC_v030"
+      ],
+      "summary": "Review comment needs follow-up",
+      "status": "pending",
+      "created_at": "2026-12-15T14:00:00Z",
+      "updated_at": "2026-12-15T14:00:00Z",
+      "last_claim_number": null,
+      "transitions": []
+    }
+  ],
+  "history": []
+}

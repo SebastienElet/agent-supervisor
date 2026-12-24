@@ -1,0 +1,245 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {},
+      "active": {},
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {}
+    },
+    "session_events": {
+      "seen_ids": {
+        "evt-1": "2026-12-15T13:59:00Z"
+      },
+      "retention_watermark": "2026-12-15T13:00:00Z",
+      "sessions": {
+        "sess-1": {
+          "session": "sess-1",
+          "source": "claude_code",
+          "terminal_id": "term_v042",
+          "work_id": "acme-corp/service#42",
+          "provider_pool": "claude",
+          "current_attempt": 1,
+          "last_event_id": "evt-1",
+          "last_kind": "start",
+          "last_error_class": "none",
+          "last_event_at": "2026-12-15T13:59:00Z",
+          "last_ingested_at": "2026-12-15T13:59:05Z",
+          "herdr_status": "working",
+          "reconciliation": "corroborated",
+          "stop_observed": false,
+          "permission_wait_observed": false,
+          "starts": 1,
+          "permission_waits": 0,
+          "tool_failures": 0,
+          "api_errors": 0,
+          "stops": 0
+        }
+      },
+      "recent_events": [
+        {
+          "event_id": "evt-1",
+          "source": "claude_code",
+          "session": "sess-1",
+          "terminal_id": "term_v042",
+          "attempt": 1,
+          "timestamp": "2026-12-15T13:59:00Z",
+          "ingested_at": "2026-12-15T13:59:05Z",
+          "kind": "start",
+          "error_class": "none",
+          "reconciliation": "corroborated",
+          "herdr_status": "working"
+        }
+      ],
+      "counters": {
+        "accepted": 1,
+        "duplicate": 0,
+        "late": 0,
+        "stale_attempt": 0,
+        "malformed": 0,
+        "evicted": 0
+      }
+    },
+    "loop_detection": {
+      "attempts": {
+        "task:acme-corp/service#42": {
+          "subject_key": "task:acme-corp/service#42",
+          "task": "acme-corp/service#42",
+          "session": "sess-1",
+          "terminal_id": "term_v042",
+          "attempt": 1,
+          "updated_at": "2026-12-15T13:59:30Z",
+          "episode_seq": 0
+        }
+      },
+      "counters": {
+        "episodes_emitted": 0,
+        "resets_on_progress": 1,
+        "resets_on_new_attempt": 0,
+        "suppressed_provider_outages": 0,
+        "suppressed_normal_waits": 0,
+        "unreadable_worktrees": 0
+      }
+    },
+    "outcome_metrics": {
+      "enabled": true,
+      "window_secs": 2592000,
+      "window_started_at": "2026-12-15T13:00:00Z",
+      "last_observed_at": "2026-12-15T14:00:00Z",
+      "tasks": {
+        "acme-corp/service#42": {
+          "task_id": "acme-corp/service#42",
+          "task_class": "bug",
+          "first_observed_at": "2026-12-15T13:55:00Z",
+          "last_observed_at": "2026-12-15T14:00:00Z",
+          "outcome": "pending",
+          "attempts": {
+            "att-1": {
+              "attempt_id": "att-1",
+              "workflow": "ticket",
+              "step": "start",
+              "profile_name": "codex",
+              "harness": "codex",
+              "model": "gpt-5",
+              "provider_pool": "codex",
+              "version": "0.4.2",
+              "started_at": "2026-12-15T13:55:00Z",
+              "last_seen_at": "2026-12-15T14:00:00Z",
+              "elapsed_seconds": 300,
+              "is_retry": false,
+              "outcome": "running"
+            }
+          },
+          "versions": [
+            "0.4.2"
+          ]
+        }
+      },
+      "pr_to_task": {
+        "github:acme-corp/service#7": "acme-corp/service#42"
+      },
+      "partial_read_passes": 0,
+      "evicted_tasks": 0
+    },
+    "reviews": {
+      "github:acme-corp/service#7": {
+        "started": true,
+        "evaluation": {
+          "head": "fedcba9876543210fedcba9876543210fedcba98",
+          "needs_fix": false,
+          "changes": "Verified diff",
+          "tests": "cargo test --locked",
+          "caveats": "none"
+        },
+        "completed": [
+          "publish"
+        ],
+        "intent": null
+      }
+    },
+    "executions": {
+      "acme-corp/service#42": {
+        "profile": {
+          "name": "codex",
+          "origin": "global.workflow",
+          "definition": {
+            "harness": "codex",
+            "model": "gpt-5",
+            "provider_pool": "codex"
+          }
+        },
+        "decision_id": "v042-dec-1",
+        "workflow": "ticket",
+        "step": "start",
+        "terminal_id": "term_v042",
+        "before_seq": 3,
+        "before_completion": 1,
+        "submitted": true,
+        "verified": true,
+        "expects_pr": true
+      }
+    },
+    "profiled_work": [
+      "acme-corp/service#42"
+    ],
+    "ci_attempts": {
+      "github:acme-corp/service#7": 1
+    },
+    "ci_failures": [
+      "github:acme-corp/service#7:ci=build:attempt=1:failure"
+    ],
+    "step_visits": {
+      "acme-corp/service#42:start": 1
+    },
+    "step_results": {
+      "acme-corp/service#42": {
+        "start": "launched"
+      }
+    },
+    "provider_circuits": {
+      "codex": {
+        "status": "open",
+        "consecutive_failures": 2,
+        "last_failure_at": "2026-12-15T13:58:00Z",
+        "last_failure_class": "provider_outage",
+        "opened_at": "2026-12-15T13:58:00Z",
+        "cooldown_until": "2026-12-15T14:08:00Z"
+      }
+    },
+    "cooldowns": {
+      "acme-corp/service#42": "2026-12-15T14:15:00Z"
+    },
+    "retry_after": {
+      "github:acme-corp/service#7": "2026-12-15T14:20:00Z"
+    },
+    "paused_repositories": [
+      "acme-corp/paused"
+    ],
+    "handled_events": [
+      "v042-dec-0"
+    ],
+    "ignored_work": [
+      "acme-corp/service#99"
+    ],
+    "wakeups": [
+      "2026-12-15T13:55:00Z"
+    ]
+  },
+  "cleanups": [],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:00:00Z",
+  "adapter_memory": {
+    "github": {
+      "collected_at": "2026-12-15T14:00:00Z",
+      "api_consumption": {
+        "unit": "points",
+        "consumed": 8,
+        "remaining": 4992,
+        "limit": 5000,
+        "reset_at": "2026-12-15T15:00:00Z"
+      },
+      "events": {
+        "github:acme-corp/service#7:comment=IC_v042": null
+      },
+      "partial_errors": []
+    }
+  },
+  "decisions": [
+    {
+      "id": "v042-dec-1",
+      "kind": "handle_pr",
+      "event_ids": [
+        "github:acme-corp/service#7:comment=IC_v042"
+      ],
+      "summary": "Review requested on PR #7",
+      "status": "pending",
+      "created_at": "2026-12-15T14:00:00Z",
+      "updated_at": "2026-12-15T14:00:00Z",
+      "last_claim_number": null,
+      "transitions": []
+    }
+  ],
+  "history": []
+}

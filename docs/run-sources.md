@@ -218,7 +218,8 @@ delivery. The atomic `state.json` replacement retains notification event identit
 API polling metadata, decision and delivery history, cooldowns, retry deadlines,
 attempt counters and workflow result memory. Workflow bindings are kept only
 while their terminals exist. Legacy adapter snapshots migrate into event memory;
-legacy reservations are discarded. The inspection file retains timestamped
+legacy reservations are discarded. Schema evolution rules for `state.json` are
+documented in [Persisted state schema compatibility](state-schema.md). The inspection file retains timestamped
 observations. Forge status and active compute are evaluated from fresh results.
 
 Webhook delivery checkpoints an acknowledgement deadline before submission; a
