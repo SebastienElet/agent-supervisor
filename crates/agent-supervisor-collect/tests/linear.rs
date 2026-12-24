@@ -147,7 +147,7 @@ fn cli_transport_uses_documented_arguments_and_preserves_partial_errors()
         r#"
 [ "$1" = api ] || exit 2
 [ "$3" = --variables-json ] || exit 2
-[ "$4" = '{{"filter":{{"team":{{"key":{{"eq":"ENG"}}}}}}}}' ] || exit 2
+[ "$4" = '{{"filter":{{"state":{{"type":{{"nin":["completed","canceled"]}}}},"team":{{"key":{{"eq":"ENG"}}}}}}}}' ] || exit 2
 [ "$5" = --no-input ] || exit 2
 [ "$6" = --workspace ] || exit 2
 [ "$7" = example ] || exit 2
@@ -242,5 +242,78 @@ fn cli_transport_fails_explicitly_and_kills_a_timed_out_child() -> Result<(), Bo
             .status
             .success()
     );
+    Ok(())
+}
+
+#[test]
+fn cli_transport_paginates_active_issues_beyond_20_with_cursor_and_state_filter()
+-> Result<(), Box<dyn Error>> {
+    let dir = TempDir::new()?;
+    let page1_nodes: Vec<_> = (1..=25)
+        .map(|index| {
+            serde_json::json!({
+                "id": format!("id-{index}"),
+                "identifier": format!("ENG-{index}"),
+                "title": format!("Active issue {index}"),
+                "state": { "type": "started" },
+                "updatedAt": "2026-12-01T10:00:00.000Z",
+                "labels": { "nodes": [], "pageInfo": { "hasNextPage": false } },
+                "comments": { "nodes": [], "pageInfo": { "hasNextPage": false } }
+            })
+        })
+        .collect();
+    let page1 = serde_json::json!({
+        "data": {
+            "issues": {
+                "nodes": page1_nodes,
+                "pageInfo": { "hasNextPage": true, "endCursor": "cursor-page-1" }
+            }
+        }
+    });
+    let page2 = serde_json::json!({
+        "data": {
+            "issues": {
+                "nodes": [{
+                    "id": "id-26",
+                    "identifier": "ENG-26",
+                    "title": "Active issue 26",
+                    "state": { "type": "unstarted" },
+                    "updatedAt": "2026-12-01T10:00:00.000Z",
+                    "labels": { "nodes": [], "pageInfo": { "hasNextPage": false } },
+                    "comments": { "nodes": [], "pageInfo": { "hasNextPage": false } }
+                }],
+                "pageInfo": { "hasNextPage": false, "endCursor": "cursor-page-2" }
+            }
+        }
+    });
+    let expected_page1_vars = r#"{"filter":{"assignee":{"id":{"eq":"user-1"}},"state":{"type":{"nin":["completed","canceled"]}},"team":{"key":{"eq":"ENG"}}}}"#;
+    let expected_page2_vars = r#"{"after":"cursor-page-1","filter":{"assignee":{"id":{"eq":"user-1"}},"state":{"type":{"nin":["completed","canceled"]}},"team":{"key":{"eq":"ENG"}}}}"#;
+    let script = format!(
+        r#"
+if [ "$4" = '{expected_page1_vars}' ]; then
+cat <<'LINEAR_RESPONSE'
+{page1}
+LINEAR_RESPONSE
+elif [ "$4" = '{expected_page2_vars}' ]; then
+cat <<'LINEAR_RESPONSE'
+{page2}
+LINEAR_RESPONSE
+else
+  exit 2
+fi
+"#
+    );
+    let binary = dir.script("linear", &script)?;
+    let config = LinearConfig::new("ENG".to_owned())?.with_assignee_id("user-1".to_owned())?;
+    let transport = LinearCliTransport::with_binary(binary, Duration::from_secs(2));
+    let pass = digest_linear(
+        &config,
+        None,
+        Timestamp::parse("2026-12-01T10:00:00Z")?,
+        &transport,
+    )?;
+    assert!(!pass.result.is_partial());
+    assert_eq!(pass.result.tickets().len(), 26);
+    assert_eq!(pass.result.api_consumption().consumed(), 2);
     Ok(())
 }

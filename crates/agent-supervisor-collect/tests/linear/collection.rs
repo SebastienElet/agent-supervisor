@@ -343,3 +343,437 @@ fn missing_complexity_is_unknown_and_invalid_headers_are_errors() -> Result<(), 
     assert!(digest_linear(&config, None, now, &transport).is_err());
     Ok(())
 }
+
+struct SequenceTransport {
+    calls: RefCell<Vec<LinearRequest>>,
+    responses: RefCell<std::collections::VecDeque<Result<LinearResponse, LinearError>>>,
+}
+
+impl SequenceTransport {
+    fn new(responses: impl IntoIterator<Item = Result<LinearResponse, LinearError>>) -> Self {
+        Self {
+            calls: RefCell::new(Vec::new()),
+            responses: RefCell::new(responses.into_iter().collect()),
+        }
+    }
+}
+
+impl LinearTransport for SequenceTransport {
+    fn execute(&self, request: &LinearRequest) -> Result<LinearResponse, LinearError> {
+        self.calls.borrow_mut().push(request.clone());
+        self.responses
+            .borrow_mut()
+            .pop_front()
+            .ok_or_else(|| LinearError::new("unexpected extra Linear request"))?
+    }
+}
+
+fn issue_node(id: &str, key: &str, state_type: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "identifier": key,
+        "title": format!("Work on {key}"),
+        "state": { "type": state_type },
+        "updatedAt": "2026-12-01T10:00:00.000Z",
+        "labels": {
+            "nodes": [{ "name": "coord:supervisor" }],
+            "pageInfo": { "hasNextPage": false }
+        },
+        "comments": {
+            "nodes": [],
+            "pageInfo": { "hasNextPage": false }
+        }
+    })
+}
+
+fn page_response(
+    nodes: &[serde_json::Value],
+    has_next_page: bool,
+    end_cursor: Option<&str>,
+    remaining: u64,
+    complexity: u64,
+) -> LinearResponse {
+    let page_info = end_cursor.map_or_else(
+        || {
+            serde_json::json!({
+                "hasNextPage": has_next_page
+            })
+        },
+        |cursor| {
+            serde_json::json!({
+                "hasNextPage": has_next_page,
+                "endCursor": cursor
+            })
+        },
+    );
+    LinearResponse {
+        status_code: 200,
+        body: serde_json::json!({
+            "data": {
+                "issues": {
+                    "nodes": nodes,
+                    "pageInfo": page_info
+                }
+            }
+        })
+        .to_string(),
+        headers: BTreeMap::from([
+            ("X-Complexity".to_owned(), complexity.to_string()),
+            ("X-RateLimit-Requests-Limit".to_owned(), "2500".to_owned()),
+            (
+                "X-RateLimit-Requests-Remaining".to_owned(),
+                remaining.to_string(),
+            ),
+            (
+                "X-RateLimit-Complexity-Limit".to_owned(),
+                "3000000".to_owned(),
+            ),
+            (
+                "X-RateLimit-Complexity-Remaining".to_owned(),
+                "2990000".to_owned(),
+            ),
+        ]),
+    }
+}
+
+#[test]
+fn query_excludes_terminal_states_and_requests_pagination_cursor() -> Result<(), Box<dyn Error>> {
+    let config = LinearConfig::new("ENG".to_owned())?
+        .with_assignee_id("c3201086-0134-4a90-b2d0-224aff570759".to_owned())?;
+    let request = config.request();
+    assert_eq!(
+        request.variables.pointer("/filter/state/type/nin"),
+        Some(&serde_json::json!(["completed", "canceled"]))
+    );
+    assert_eq!(
+        request.variables.pointer("/filter/team/key/eq"),
+        Some(&serde_json::json!("ENG"))
+    );
+    assert_eq!(
+        request.variables.pointer("/filter/assignee/id/eq"),
+        Some(&serde_json::json!("c3201086-0134-4a90-b2d0-224aff570759"))
+    );
+    assert!(request.variables.get("after").is_none());
+    assert!(request.query.contains("$after: String"));
+    assert!(request.query.contains("after: $after"));
+    assert!(request.query.contains("endCursor"));
+    graphql_parser::query::parse_query::<&str>(&request.query)?;
+    Ok(())
+}
+
+#[test]
+fn digest_paginates_beyond_20_active_issues_and_aggregates_budgets() -> Result<(), Box<dyn Error>> {
+    let page1_nodes: Vec<_> = (1..=25)
+        .map(|index| issue_node(&format!("id-{index}"), &format!("ENG-{index}"), "started"))
+        .collect();
+    let page2_nodes = vec![
+        issue_node("id-26", "ENG-26", "unstarted"),
+        issue_node("id-27", "ENG-27", "backlog"),
+    ];
+    let transport = SequenceTransport::new([
+        Ok(page_response(
+            &page1_nodes,
+            true,
+            Some("cursor-1"),
+            2499,
+            850,
+        )),
+        Ok(page_response(
+            &page2_nodes,
+            false,
+            Some("cursor-2"),
+            2498,
+            700,
+        )),
+    ]);
+    let config = LinearConfig::new("ENG".to_owned())?;
+    let pass = digest_linear(
+        &config,
+        None,
+        Timestamp::parse("2026-12-01T10:01:00Z")?,
+        &transport,
+    )?;
+    assert!(!pass.result.is_partial());
+    assert_eq!(pass.result.tickets().len(), 27);
+    assert_eq!(pass.result.api_consumption().consumed(), 2);
+    assert_eq!(pass.result.api_consumption().remaining(), Some(2498));
+    assert_eq!(
+        pass.complexity
+            .as_ref()
+            .map(agent_supervisor_domain::ApiConsumption::consumed),
+        Some(1550)
+    );
+    let calls = transport.calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .first()
+            .ok_or("page 1")?
+            .variables
+            .get("after")
+            .is_none()
+    );
+    assert_eq!(
+        calls.get(1).ok_or("page 2")?.variables.get("after"),
+        Some(&serde_json::json!("cursor-1"))
+    );
+    Ok(())
+}
+
+#[test]
+fn pagination_stops_on_missing_repeated_or_duplicate_cursors() -> Result<(), Box<dyn Error>> {
+    let config = LinearConfig::new("ENG".to_owned())?;
+    let now = Timestamp::parse("2026-12-01T10:01:00Z")?;
+
+    for cursor in [None, Some(""), Some("   ")] {
+        let missing_cursor = SequenceTransport::new([Ok(page_response(
+            &[issue_node("id-1", "ENG-1", "started")],
+            true,
+            cursor,
+            2499,
+            850,
+        ))]);
+        let pass = digest_linear(&config, None, now.clone(), &missing_cursor)?;
+        assert!(pass.result.is_partial());
+        assert!(pass.result.tickets().is_empty());
+        assert_eq!(
+            pass.result
+                .partial_errors()
+                .first()
+                .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
+            Some("graphql_truncated")
+        );
+        assert_eq!(missing_cursor.calls.borrow().len(), 1);
+    }
+
+    let repeated_cursor = SequenceTransport::new([
+        Ok(page_response(
+            &[issue_node("id-1", "ENG-1", "started")],
+            true,
+            Some("cursor-loop"),
+            2499,
+            850,
+        )),
+        Ok(page_response(
+            &[issue_node("id-2", "ENG-2", "started")],
+            true,
+            Some("cursor-loop"),
+            2498,
+            850,
+        )),
+    ]);
+    let pass = digest_linear(&config, None, now.clone(), &repeated_cursor)?;
+    assert!(pass.result.is_partial());
+    assert!(pass.result.tickets().is_empty());
+    assert_eq!(pass.result.api_consumption().consumed(), 2);
+    assert_eq!(
+        pass.result
+            .partial_errors()
+            .first()
+            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
+        Some("graphql_truncated")
+    );
+
+    let duplicate_across_pages = SequenceTransport::new([
+        Ok(page_response(
+            &[issue_node("id-1", "ENG-1", "started")],
+            true,
+            Some("cursor-1"),
+            2499,
+            850,
+        )),
+        Ok(page_response(
+            &[issue_node("id-1", "ENG-1", "started")],
+            false,
+            None,
+            2498,
+            850,
+        )),
+    ]);
+    let pass = digest_linear(&config, None, now.clone(), &duplicate_across_pages)?;
+    assert!(pass.result.is_partial());
+    assert!(pass.result.tickets().is_empty());
+    assert_eq!(
+        pass.result
+            .partial_errors()
+            .first()
+            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
+        Some("graphql_truncated")
+    );
+
+    let duplicate_within_page = SequenceTransport::new([Ok(page_response(
+        &[
+            issue_node("id-1", "ENG-1", "started"),
+            issue_node("id-1", "ENG-1", "started"),
+        ],
+        true,
+        Some("cursor-1"),
+        2499,
+        850,
+    ))]);
+    assert!(digest_linear(&config, None, now, &duplicate_within_page).is_err());
+    assert_eq!(duplicate_within_page.calls.borrow().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn pagination_stops_on_rate_limits_graphql_errors_and_transport_errors()
+-> Result<(), Box<dyn Error>> {
+    let config = LinearConfig::new("ENG".to_owned())?;
+    let now = Timestamp::parse("2026-12-01T10:01:00Z")?;
+
+    let low_budget_page1 = SequenceTransport::new([Ok(page_response(
+        &[issue_node("id-1", "ENG-1", "started")],
+        true,
+        Some("cursor-1"),
+        499,
+        850,
+    ))]);
+    let pass = digest_linear(&config, None, now.clone(), &low_budget_page1)?;
+    assert!(agent_supervisor_collect::github::is_rate_limit_skipped(
+        &pass.result
+    ));
+    assert!(pass.result.tickets().is_empty());
+    assert_eq!(low_budget_page1.calls.borrow().len(), 1);
+
+    let page2_rate_limited = SequenceTransport::new([
+        Ok(page_response(
+            &[issue_node("id-1", "ENG-1", "started")],
+            true,
+            Some("cursor-1"),
+            2499,
+            850,
+        )),
+        Ok(LinearResponse {
+            status_code: 429,
+            headers: BTreeMap::from([("Retry-After".to_owned(), "600".to_owned())]),
+            body: include_str!("../../../../tests/fixtures/linear/rate_limited.json").to_owned(),
+        }),
+    ]);
+    let pass = digest_linear(&config, None, now.clone(), &page2_rate_limited)?;
+    assert!(agent_supervisor_collect::github::is_rate_limit_skipped(
+        &pass.result
+    ));
+    assert!(pass.result.tickets().is_empty());
+    assert_eq!(pass.result.api_consumption().consumed(), 2);
+    assert_eq!(
+        pass.result
+            .api_consumption()
+            .next_poll_at()
+            .map(Timestamp::as_str),
+        Some("2026-12-01T10:11:00Z")
+    );
+
+    let page2_gql_error = SequenceTransport::new([
+        Ok(page_response(
+            &[issue_node("id-1", "ENG-1", "started")],
+            true,
+            Some("cursor-1"),
+            2499,
+            850,
+        )),
+        Ok(LinearResponse {
+            status_code: 200,
+            headers: BTreeMap::new(),
+            body: include_str!("../../../../tests/fixtures/linear/partial_errors.json").to_owned(),
+        }),
+    ]);
+    let pass = digest_linear(&config, None, now.clone(), &page2_gql_error)?;
+    assert!(pass.result.is_partial());
+    assert!(pass.result.tickets().is_empty());
+    assert_eq!(pass.result.api_consumption().consumed(), 2);
+    assert_eq!(
+        pass.result
+            .partial_errors()
+            .first()
+            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
+        Some("graphql_partial")
+    );
+
+    let page2_transport_err = SequenceTransport::new([
+        Ok(page_response(
+            &[issue_node("id-1", "ENG-1", "started")],
+            true,
+            Some("cursor-1"),
+            2499,
+            850,
+        )),
+        Err(LinearError::new("network timeout")),
+    ]);
+    assert!(digest_linear(&config, None, now, &page2_transport_err).is_err());
+    Ok(())
+}
+
+#[test]
+fn pagination_preserves_ticket_scoped_errors_across_pages() -> Result<(), Box<dyn Error>> {
+    let mut bad_issue = issue_node("id-bad", "ENG-1", "started");
+    *bad_issue
+        .pointer_mut("/comments/pageInfo/hasNextPage")
+        .ok_or("comments hasNextPage")? = serde_json::json!(true);
+    let transport = SequenceTransport::new([
+        Ok(page_response(
+            &[bad_issue, issue_node("id-1", "ENG-2", "started")],
+            true,
+            Some("cursor-1"),
+            2499,
+            850,
+        )),
+        Ok(page_response(
+            &[issue_node("id-2", "ENG-3", "unstarted")],
+            false,
+            None,
+            2498,
+            700,
+        )),
+    ]);
+    let config = LinearConfig::new("ENG".to_owned())?;
+    let pass = digest_linear(
+        &config,
+        None,
+        Timestamp::parse("2026-12-01T10:01:00Z")?,
+        &transport,
+    )?;
+    assert!(pass.result.is_partial());
+    assert_eq!(pass.result.tickets().len(), 2);
+    assert_eq!(pass.result.partial_errors().len(), 1);
+    assert_eq!(pass.result.api_consumption().consumed(), 2);
+    Ok(())
+}
+
+#[test]
+fn pagination_stops_at_documented_page_cap() -> Result<(), Box<dyn Error>> {
+    let cap = agent_supervisor_collect::linear::MAX_ISSUE_PAGES;
+    let responses = (0..cap).map(|page| {
+        Ok(page_response(
+            &[issue_node(
+                &format!("id-{page}"),
+                &format!("ENG-{}", page + 1),
+                "started",
+            )],
+            true,
+            Some(&format!("cursor-{page}")),
+            2499 - page as u64,
+            100,
+        ))
+    });
+    let transport = SequenceTransport::new(responses);
+    let config = LinearConfig::new("ENG".to_owned())?;
+    let pass = digest_linear(
+        &config,
+        None,
+        Timestamp::parse("2026-12-01T10:01:00Z")?,
+        &transport,
+    )?;
+    assert!(pass.result.is_partial());
+    assert!(pass.result.tickets().is_empty());
+    assert_eq!(transport.calls.borrow().len(), cap);
+    assert_eq!(pass.result.api_consumption().consumed(), cap as u64);
+    assert_eq!(
+        pass.result
+            .partial_errors()
+            .first()
+            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
+        Some("graphql_truncated")
+    );
+    Ok(())
+}

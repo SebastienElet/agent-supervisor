@@ -3,7 +3,16 @@ use serde_json::{Value, json};
 
 use super::LinearError;
 
-pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!) {\n  issues(first: 20, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage }\n  }\n}";
+/// Maximum issues requested per GraphQL page.
+///
+/// Kept at 25 because Linear enforces a 10,000 single-query complexity cap and nested
+/// `labels(first: 20)` plus `comments(first: 100)` evaluate to ~270 points per issue.
+pub const ISSUE_PAGE_SIZE: usize = 25;
+
+/// Maximum number of cursor-paginated issue pages fetched in a single pass (up to 500 active issues).
+pub const MAX_ISSUE_PAGES: usize = 20;
+
+pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!, $after: String) {\n  issues(first: 25, after: $after, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage endCursor }\n  }\n}";
 
 #[derive(Debug, Clone)]
 pub struct LinearConfig {
@@ -59,17 +68,32 @@ impl LinearConfig {
 
     #[must_use]
     pub fn request(&self) -> LinearRequest {
-        let mut filter =
-            serde_json::Map::from_iter([("team".to_owned(), json!({"key": {"eq": self.team}}))]);
+        self.request_page(None)
+    }
+
+    #[must_use]
+    pub(super) fn request_page(&self, after: Option<&str>) -> LinearRequest {
+        let mut filter = serde_json::Map::from_iter([
+            ("team".to_owned(), json!({"key": {"eq": self.team}})),
+            (
+                "state".to_owned(),
+                json!({"type": {"nin": ["completed", "canceled"]}}),
+            ),
+        ]);
         if let Some(assignee) = &self.assignee_id {
             filter.insert(
                 "assignee".to_owned(),
                 json!({"id": {"eq": assignee.as_str()}}),
             );
         }
+        let mut variables =
+            serde_json::Map::from_iter([("filter".to_owned(), Value::Object(filter))]);
+        if let Some(cursor) = after {
+            variables.insert("after".to_owned(), Value::String(cursor.to_owned()));
+        }
         LinearRequest {
             query: QUERY.to_owned(),
-            variables: json!({"filter": filter}),
+            variables: Value::Object(variables),
             workspace: self.workspace.clone(),
         }
     }
