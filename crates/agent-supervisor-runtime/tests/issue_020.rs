@@ -31,7 +31,7 @@ use agent_supervisor_store::claims::{
     ManualClock,
 };
 use agent_supervisor_store::store::{
-    DecisionId, DecisionRecord, DecisionStatus, RunMode, StateStore,
+    DecisionId, DecisionRecord, DecisionStatus, DeliveryChannel, RunMode, StateStore,
 };
 use agent_supervisor_webhook::{
     WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookRequest,
@@ -238,6 +238,10 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
         assert_eq!(sent.sent_decisions.len(), 1);
         assert_eq!(scenario.deliveries()?.len(), 1);
         assert_eq!(scenario.active_decision(id)?.status(), DecisionStatus::Sent);
+        assert_eq!(
+            scenario.active_decision(id)?.delivery_channel(),
+            Some(DeliveryChannel::Webhook)
+        );
         let claims = ClaimStore::from_store(&scenario.store);
         assert!(claims.read_lease(id)?.is_none());
         assert!(scenario.store.read_handled_record(id)?.is_none());
@@ -248,6 +252,10 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
             assert!(waiting.sent_decisions.is_empty());
             assert!(waiting.pending_decisions.is_empty());
             assert_eq!(scenario.active_decision(id)?.status(), DecisionStatus::Sent);
+            assert_eq!(
+                scenario.active_decision(id)?.delivery_channel(),
+                Some(DeliveryChannel::Webhook)
+            );
             assert_eq!(scenario.deliveries()?.len(), 1);
         }
 
@@ -262,6 +270,10 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
         assert_eq!(metadata.id.as_str(), id.as_str());
         assert_eq!(metadata.attempt, 2);
         assert_eq!(scenario.active_decision(id)?.status(), DecisionStatus::Sent);
+        assert_eq!(
+            scenario.active_decision(id)?.delivery_channel(),
+            Some(DeliveryChannel::Webhook)
+        );
         assert!(claims.read_lease(id)?.is_none());
         assert!(scenario.store.read_handled_record(id)?.is_none());
 
@@ -270,6 +282,10 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
         assert!(waiting_again.sent_decisions.is_empty());
         assert_eq!(scenario.deliveries()?.len(), 2);
         assert_eq!(scenario.active_decision(id)?.status(), DecisionStatus::Sent);
+        assert_eq!(
+            scenario.active_decision(id)?.delivery_channel(),
+            Some(DeliveryChannel::Webhook)
+        );
     }
     Ok(())
 }

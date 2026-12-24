@@ -1,3 +1,6 @@
+mod submissions;
+pub(super) use submissions::{has_unverified_submission, record_submission, verify_submission};
+
 use std::collections::BTreeSet;
 
 use agent_supervisor_domain::{AdapterResult, DegradedScopes, NonEmptyText, Timestamp};
@@ -5,7 +8,10 @@ use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrControlPort, HerdrS
 use agent_supervisor_store::{
     derive_decision_id,
     planning::ReservationDelivery,
-    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLock},
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState,
+        RunLock,
+    },
 };
 
 use super::{error, herdr};
@@ -67,7 +73,11 @@ pub(super) fn recover(
                 .is_some_and(|decision| decision.status() == DecisionStatus::Pending)
             {
                 state
-                    .mark_decision_sent(&id, now.clone())
+                    .mark_decision_sent_via(&id, now.clone(), DeliveryChannel::Direct)
+                    .map_err(RunError::Store)?;
+            } else if state.active_decision(&id).is_some() {
+                state
+                    .verify_direct_submission(&id)
                     .map_err(RunError::Store)?;
             }
             if let Some(execution) = state.planning_mut().executions.get_mut(&key) {
@@ -130,7 +140,7 @@ fn observe_finishes(
         let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
         if state.active_decision(&id).is_some() {
             state
-                .mark_decision_obsolete(
+                .mark_direct_decision_completed(
                     &id,
                     now.clone(),
                     NonEmptyText::parse("Workflow step completed").map_err(RunError::Validation)?,
@@ -202,7 +212,7 @@ pub(super) fn prune(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == execution.decision_id)
-            && origin.status() != DecisionStatus::Pending
+            && (origin.status() != DecisionStatus::Pending || execution.submitted)
         {
             retired.push(origin.id().clone());
         }

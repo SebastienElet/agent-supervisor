@@ -138,15 +138,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let session =
             Self::prepare_session(ports, candidate, batch, &launch, existing, cwd, state)?;
         ci::verify_head(ports.forge, batch, state)?;
-        if state
-            .planning()
-            .executions
-            .get(&candidate.work_id)
-            .is_some_and(|execution| {
-                execution.terminal_id == session.terminal_id
-                    && execution.submitted
-                    && !execution.verified
-            })
+        if recovery::has_unverified_submission(state, candidate, &session.terminal_id)
             && !candidate.resume_authorized
         {
             return Ok(WakeupOutcome::Skipped);
@@ -295,6 +287,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         );
         let visits = state.planning_mut().step_visits.entry(visit).or_default();
         *visits = visits.saturating_add(1);
+        recovery::record_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
         herdr_port
             .prompt_agent(&session.pane_id, prompt)
@@ -312,6 +305,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             ));
         }
         execution.verified = true;
+        recovery::verify_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
         Ok(WakeupOutcome::Sent)
     }

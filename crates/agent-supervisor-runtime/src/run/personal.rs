@@ -155,10 +155,10 @@ pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> bool {
             || !state.decisions().iter().any(|other| {
                 other.id() != decision.id()
                     && !super::dispatch::is_notification(other)
-                    && matches!(
+                    && (matches!(
                         other.status(),
                         DecisionStatus::Sent | DecisionStatus::Claimed
-                    )
+                    ) || other.has_unverified_direct_submission())
                     && other.event_ids().iter().any(|event| {
                         decision.event_ids().iter().any(|own| {
                             crate::control::work_key(own) == crate::control::work_key(event)

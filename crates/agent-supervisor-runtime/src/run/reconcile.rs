@@ -362,7 +362,7 @@ pub(super) fn classify_pending_decisions(
     for decision in state
         .decisions()
         .iter()
-        .filter(|d| d.status() == DecisionStatus::Pending)
+        .filter(|d| d.status() == DecisionStatus::Pending && !d.has_unverified_direct_submission())
     {
         if claims
             .read_lease(decision.id())

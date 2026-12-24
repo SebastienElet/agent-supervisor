@@ -40,16 +40,24 @@ pub(super) fn snapshot(
                 super::evaluate_pending_decision(decision, *adapter, degraded, state.adapters())
                     == super::ReevaluationOutcome::Justified
             });
-            if let Some(execution) = state.planning().executions.get(&candidate.work_id)
-                && !candidate.resume_authorized
-                && herdr.agents().iter().any(|agent| {
-                    agent.terminal_id().as_str() == execution.terminal_id
-                        && (!execution.verified
-                            || matches!(
-                                agent.status(),
-                                AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown
-                            ))
-                })
+            if decision.has_unverified_direct_submission()
+                || (!candidate.resume_authorized
+                    && state
+                        .planning()
+                        .executions
+                        .get(&candidate.work_id)
+                        .is_some_and(|execution| {
+                            herdr.agents().iter().any(|agent| {
+                                agent.terminal_id().as_str() == execution.terminal_id
+                                    && (!execution.verified
+                                        || matches!(
+                                            agent.status(),
+                                            AgentStatus::Working
+                                                | AgentStatus::Blocked
+                                                | AgentStatus::Unknown
+                                        ))
+                            })
+                        }))
             {
                 candidate.active_session = true;
             }
