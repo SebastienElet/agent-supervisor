@@ -4,6 +4,10 @@ use agent_supervisor_domain::RepositoryId;
 
 use super::BitbucketError;
 
+pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 600;
+pub const DEFAULT_REQUESTS_PER_HOUR: u64 = 1000;
+pub const DEFAULT_MAX_REQUESTS_PER_PASS: u64 = 166;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BitbucketEdition {
     Cloud,
@@ -78,11 +82,35 @@ impl BitbucketConfig {
         Ok(Self {
             repositories,
             edition,
-            poll_interval_secs: 600,
-            requests_per_hour: 1000,
-            max_requests_per_pass: 100,
+            poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
+            requests_per_hour: DEFAULT_REQUESTS_PER_HOUR,
+            max_requests_per_pass: DEFAULT_MAX_REQUESTS_PER_PASS,
             discover,
         })
+    }
+
+    /// Validates polling parameters against the edition's hourly quota.
+    ///
+    /// # Errors
+    /// Rejects zero limits, a Cloud quota above 1,000 or a per-pass budget exceeding the interval's quota.
+    pub fn validate_polling(
+        edition: BitbucketEdition,
+        interval_secs: u64,
+        requests_per_hour: u64,
+        max_requests_per_pass: u64,
+    ) -> Result<(), BitbucketError> {
+        if interval_secs == 0
+            || requests_per_hour == 0
+            || max_requests_per_pass == 0
+            || (edition == BitbucketEdition::Cloud && requests_per_hour > 1000)
+            || u128::from(max_requests_per_pass) * 3600
+                > u128::from(interval_secs) * u128::from(requests_per_hour)
+        {
+            return Err(BitbucketError::InvalidConfig(
+                "polling interval and request budget must fit the hourly quota",
+            ));
+        }
+        Ok(())
     }
 
     /// # Errors
@@ -93,17 +121,12 @@ impl BitbucketConfig {
         requests_per_hour: u64,
         max_requests_per_pass: u64,
     ) -> Result<Self, BitbucketError> {
-        if interval_secs == 0
-            || requests_per_hour == 0
-            || max_requests_per_pass == 0
-            || (self.edition == BitbucketEdition::Cloud && requests_per_hour > 1000)
-            || u128::from(max_requests_per_pass) * 3600
-                > u128::from(interval_secs) * u128::from(requests_per_hour)
-        {
-            return Err(BitbucketError::InvalidConfig(
-                "polling interval and request budget must fit the hourly quota",
-            ));
-        }
+        Self::validate_polling(
+            self.edition,
+            interval_secs,
+            requests_per_hour,
+            max_requests_per_pass,
+        )?;
         self.poll_interval_secs = interval_secs;
         self.requests_per_hour = requests_per_hour;
         self.max_requests_per_pass = max_requests_per_pass;

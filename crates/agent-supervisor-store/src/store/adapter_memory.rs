@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, DegradedScopes, EventId,
-    PartialError, SCHEMA_VERSION, TicketKey, Timestamp, ValidationError,
+    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CommitSha, DegradedScopes,
+    EventId, PartialError, PullRequestKey, SCHEMA_VERSION, TaskState, TicketKey, Timestamp,
+    ValidationError,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +77,39 @@ impl AdapterMemory {
                 None
             }
         })
+    }
+
+    #[must_use]
+    pub fn pull_request_heads(&self) -> BTreeMap<PullRequestKey, CommitSha> {
+        self.events
+            .keys()
+            .filter_map(|event| {
+                if let EventId::PullRequestHead { pr, head_sha } = event {
+                    Some((pr.clone(), head_sha.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn open_task_pull_requests(&self) -> BTreeSet<PullRequestKey> {
+        self.events
+            .keys()
+            .filter_map(|event| {
+                if let EventId::Task {
+                    pr,
+                    state: TaskState::Open,
+                    ..
+                } = event
+                {
+                    Some(pr.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     pub fn tickets(&self) -> impl Iterator<Item = &TicketKey> {

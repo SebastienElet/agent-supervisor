@@ -98,6 +98,9 @@ mod commit_sha;
 #[path = "bitbucket/pagination.rs"]
 mod pagination;
 
+#[path = "bitbucket/budget.rs"]
+mod budget;
+
 #[test]
 fn data_center_uses_native_endpoints_without_cloud_pipelines() -> Result<(), Box<dyn Error>> {
     let transport = FixtureTransport {

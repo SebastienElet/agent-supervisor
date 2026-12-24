@@ -1,5 +1,8 @@
 use agent_supervisor_collect::{
-    bitbucket::{BitbucketConfig, BktTransport, digest_bitbucket},
+    bitbucket::{
+        BitbucketConfig, BitbucketPassHints, BktTransport, digest_bitbucket,
+        digest_bitbucket_with_hints,
+    },
     github::{DigestConfig, GithubRepo, GraphqlTransport, digest_github},
     linear::{LinearConfig, LinearTransport, collect_linear, collect_linear_with_previous},
 };
@@ -9,7 +12,7 @@ use agent_supervisor_process::{
     herdr::HerdrSnapshot,
     route::{Agent, RouteDecision},
 };
-use agent_supervisor_store::store::{DecisionRecord, MachineState, RunLock};
+use agent_supervisor_store::store::{AdapterMemory, DecisionRecord, MachineState, RunLock};
 use agent_supervisor_webhook::{WebhookBatch, WebhookDecisionMeta, WebhookDelivery, WebhookError};
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +31,22 @@ pub trait AdapterSource {
     }
 
     fn adapter_id(&self) -> AdapterId;
+
+    /// Collects a pass with persisted adapter memory available for polling guards and read hints.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if memory conversion or collection fails.
+    fn collect_with_memory(
+        &self,
+        memory: Option<&AdapterMemory>,
+        collected_at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        let previous = memory
+            .map(|memory| memory.polling_result(self.adapter_id()))
+            .transpose()
+            .map_err(RunError::Validation)?;
+        self.collect_with_previous(previous.as_ref(), collected_at)
+    }
 
     /// Collects a pass with the previous observation available for adapter polling guards.
     ///
@@ -116,6 +135,29 @@ impl<T: BktTransport> AdapterSource for BitbucketAdapterSource<T> {
 
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Bitbucket
+    }
+
+    fn collect_with_memory(
+        &self,
+        memory: Option<&AdapterMemory>,
+        collected_at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        let previous = memory
+            .map(|memory| memory.polling_result(AdapterId::Bitbucket))
+            .transpose()
+            .map_err(RunError::Validation)?;
+        let hints = memory.map_or_else(BitbucketPassHints::default, |memory| BitbucketPassHints {
+            known_heads: memory.pull_request_heads(),
+            open_task_prs: memory.open_task_pull_requests(),
+        });
+        digest_bitbucket_with_hints(
+            &self.config,
+            previous.as_ref(),
+            &hints,
+            collected_at,
+            &self.transport,
+        )
+        .map_err(RunError::Bitbucket)
     }
 
     fn collect_with_previous(
