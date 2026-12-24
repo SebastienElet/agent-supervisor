@@ -51,10 +51,6 @@ pub trait GitRepositoryPort {
     fn branch_tip(&self, root: &Path, branch: &str) -> Result<Option<String>, String>;
 
     /// # Errors
-    /// Returns a machine-readable reason if comparing branch content to `target` fails.
-    fn branch_matches_target(&self, root: &Path, tip: &str, target: &str) -> Result<bool, String>;
-
-    /// # Errors
     /// Returns a machine-readable reason if resolving `--git-common-dir` fails.
     fn git_common_dir(&self, path: &Path) -> Result<String, String>;
 
@@ -211,50 +207,6 @@ impl GitRepositoryPort for SystemGitAdapter {
             line.strip_prefix(&format!("{reference} "))
                 .map(str::to_owned)
         }))
-    }
-
-    fn branch_matches_target(&self, root: &Path, tip: &str, target: &str) -> Result<bool, String> {
-        if self.is_ancestor(root, tip, target)? {
-            return Ok(true);
-        }
-        let base = self.read(root, &["merge-base", target, tip])?;
-        let base = base.trim();
-        let changed = self.read(
-            root,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                base,
-                tip,
-                "--",
-            ],
-        )?;
-        for path in changed.split('\0').filter(|path| !path.is_empty()) {
-            let result = self.git(
-                root,
-                &[
-                    "--literal-pathspecs",
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--quiet",
-                    tip,
-                    target,
-                    "--",
-                    path,
-                ],
-            )?;
-            match result.exit_code {
-                Some(0) => {}
-                Some(1) if result.stderr.is_empty() => return Ok(false),
-                _ => return Err("git_diff_failed".to_owned()),
-            }
-        }
-        Ok(true)
     }
 
     fn git_common_dir(&self, path: &Path) -> Result<String, String> {

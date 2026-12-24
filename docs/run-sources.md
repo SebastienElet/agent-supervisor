@@ -181,8 +181,8 @@ The supervisor matches the PR branch and repository to a linked Herdr checkout.
 Before closing anything, it checks for tracked or untracked changes, worktree
 locks and a `working` agent. It delegates closure and checkout removal to
 `herdr worktree remove --workspace ID`, without `--force`. Local branch deletion
-requires ancestry or identical contents on `main` for every changed path, including
-squash merges. Remote deletion follows local deletion and uses the PR head SHA as
+requires the branch tip to match the merged PR head commit while the merge commit
+is reachable from `origin/main`, including squash merges. Remote deletion follows local deletion and uses the PR head SHA as
 a lease, preserving a branch that has since changed.
 
 Progress and distinct skip reasons persist in `state.json`; `status --json`

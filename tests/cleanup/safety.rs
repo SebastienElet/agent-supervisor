@@ -190,7 +190,7 @@ fn remote_pushurl_cannot_redirect_branch_deletion() -> Result<(), Box<dyn Error>
 }
 
 #[test]
-fn squash_deletions_renames_and_literal_pathnames_are_compared() -> Result<(), Box<dyn Error>> {
+fn squash_deletions_renames_and_literal_pathnames_clean_up() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::new(true)?;
     git(&fixture.checkout, &["mv", "feature.txt", ":(glob)*.txt"])?;
     git(&fixture.checkout, &["rm", "shared.txt"])?;
@@ -213,6 +213,19 @@ fn squash_deletions_renames_and_literal_pathnames_are_compared() -> Result<(), B
     fixture.observe_merge()?;
     assert!(!fixture.checkout.exists());
     assert!(!fixture.local_branch_exists()?);
+    assert!(git(&fixture.remote, &["branch", "--list", "issue-41-feature"])?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn checkout_switched_to_another_branch_is_preserved() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new(true)?;
+    fs::write(fixture.root.join("refuse"), "")?;
+    fixture.observe_merge()?;
+    fs::remove_file(fixture.root.join("refuse"))?;
+    git(&fixture.checkout, &["checkout", "-b", "other-branch"])?;
+    fixture.run()?;
+    fixture.assert_preserved("checkout_branch_changed")?;
     Ok(())
 }
 

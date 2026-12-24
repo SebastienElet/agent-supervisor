@@ -272,13 +272,10 @@ fn prepare(
     {
         return Err("merge_not_on_main".to_owned());
     }
-    if let Some(tip) = ports.git.branch_tip(&target.root, &target.branch)? {
-        if tip != target.head.as_str() {
-            return Err("branch_changed".to_owned());
-        }
-        if !ports.git.branch_matches_target(&target.root, &tip, &main)? {
-            return Err("branch_differs_from_main".to_owned());
-        }
+    if let Some(tip) = ports.git.branch_tip(&target.root, &target.branch)?
+        && tip != target.head.as_str()
+    {
+        return Err("branch_changed".to_owned());
     }
     let trees = ports.git.worktrees(&target.root)?;
     if let Some(tree) = trees.iter().find(|tree| tree.path == target.checkout) {
