@@ -3,20 +3,25 @@ mod parser;
 mod query;
 mod transport;
 
-use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialError,
-    SCHEMA_VERSION, Ticket, Timestamp, ValidationError, add_duration,
+    PartialErrorScope, SCHEMA_VERSION, Ticket, Timestamp, ValidationError, add_duration,
 };
 
 use crate::polling::{POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, is_rate_limit_skipped};
 
 pub use limits::parse_pass;
 pub use parser::parse_response;
-pub use query::{LinearConfig, LinearRequest};
+pub use query::{ISSUE_PAGE_SIZE, LinearConfig, LinearRequest, MAX_ISSUE_PAGES};
 pub use transport::LinearCliTransport;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +93,8 @@ pub struct LinearPass {
     pub endpoint_consumption: Option<ApiConsumption>,
 }
 
-/// Collects one filtered Linear page, checking previously observed budgets first.
+/// Collects active Linear issues via cursor pagination up to [`MAX_ISSUE_PAGES`] pages,
+/// checking previously observed budgets first.
 ///
 /// # Errors
 /// Returns [`LinearError`] on transport or response validation failure.
@@ -112,7 +118,127 @@ pub fn digest_linear(
             return limits::skipped(previous, now);
         }
     }
-    limits::parse_pass(&transport.execute(&config.request())?, &now)
+    collect_pages(config, now, transport)
+}
+
+fn finish_adapter_error(
+    budget: limits::PassBudget,
+    now: Timestamp,
+    code: &str,
+    message: &str,
+) -> Result<LinearPass, LinearError> {
+    budget.finish(
+        now,
+        Vec::new(),
+        vec![parser::partial(PartialErrorScope::Adapter, code, message)?],
+    )
+}
+
+enum CursorDecision {
+    Done,
+    Continue(String),
+    Truncated(String),
+}
+
+fn next_cursor(
+    page: usize,
+    has_next_page: bool,
+    end_cursor: Option<String>,
+    seen_cursors: &mut BTreeSet<String>,
+) -> CursorDecision {
+    if !has_next_page {
+        return CursorDecision::Done;
+    }
+    let Some(cursor) = end_cursor.filter(|value| !value.trim().is_empty()) else {
+        return CursorDecision::Truncated(
+            "Linear pagination omitted endCursor; previous tickets must be retained".to_owned(),
+        );
+    };
+    if !seen_cursors.insert(cursor.clone()) {
+        return CursorDecision::Truncated(
+            "Linear pagination repeated endCursor; previous tickets must be retained".to_owned(),
+        );
+    }
+    if page == MAX_ISSUE_PAGES {
+        return CursorDecision::Truncated(format!(
+            "Linear issues exceeded the {MAX_ISSUE_PAGES}-page collection cap; narrow the configured filter"
+        ));
+    }
+    CursorDecision::Continue(cursor)
+}
+
+fn collect_pages(
+    config: &LinearConfig,
+    now: Timestamp,
+    transport: &impl LinearTransport,
+) -> Result<LinearPass, LinearError> {
+    let mut budget = limits::PassBudget::new(&now)?;
+    let mut tickets = Vec::new();
+    let mut ticket_errors = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_cursors = BTreeSet::new();
+    let mut after: Option<String> = None;
+    let mut page: usize = 0;
+
+    loop {
+        page += 1;
+        let response = transport.execute(&config.request_page(after.as_deref()))?;
+        limits::check_status(&response)?;
+        if response.status_code == 429 {
+            let _ = budget.record(&response, &now, true)?;
+            return budget.finish(now, Vec::new(), Vec::new());
+        }
+        let parsed = parser::parse_page(&response.body)?;
+        let body_rate_limited = matches!(
+            parsed,
+            parser::ParsedPage::AdapterError {
+                code: RATE_LIMIT_LOW_CODE,
+                ..
+            }
+        );
+        if budget.record(&response, &now, body_rate_limited)? {
+            return budget.finish(now, Vec::new(), Vec::new());
+        }
+        match parsed {
+            parser::ParsedPage::AdapterError { code, message } => {
+                return finish_adapter_error(budget, now, code, &message);
+            }
+            parser::ParsedPage::Issues {
+                node_ids,
+                tickets: page_tickets,
+                ticket_errors: page_errors,
+                has_next_page,
+                end_cursor,
+            } => {
+                let mut page_ids = BTreeSet::new();
+                for id in node_ids {
+                    if !page_ids.insert(id.clone()) {
+                        return Err(LinearError(format!(
+                            "duplicate Linear issue identifier `{id}`"
+                        )));
+                    }
+                    if seen_ids.contains(&id) {
+                        return finish_adapter_error(
+                            budget,
+                            now,
+                            "graphql_truncated",
+                            "Linear pagination returned duplicate issue; previous tickets must be retained",
+                        );
+                    }
+                }
+                seen_ids.extend(page_ids);
+                tickets.extend(page_tickets);
+                ticket_errors.extend(page_errors);
+                match next_cursor(page, has_next_page, end_cursor, &mut seen_cursors) {
+                    CursorDecision::Done => return budget.finish(now, tickets, ticket_errors),
+                    CursorDecision::Continue(cursor) => after = Some(cursor),
+                    CursorDecision::Truncated(message) => {
+                        return finish_adapter_error(budget, now, "graphql_truncated", &message);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Collects a Linear pass using the previous [`AdapterResult`] to honor polling and rate-limit
