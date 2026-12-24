@@ -69,7 +69,7 @@ after the forced pass finishes. There is no background polling process.
 Wake-ups can run around the clock unless a [weekday window](run-sources.md#planning-policies)
 is configured. The default debounce is 10 minutes with a rolling limit of four
 wake-ups per hour. Grok Bot usage does not block delivery unless
-`[global.budget] max_grok_bot_usage_percent` is set in `workflows.toml`; when
+`[budget] max_grok_bot_usage_percent` is set in `config.toml`; when
 configured, usage at or above that exclusive upper bound or unavailable usage
 defers webhook delivery (shown as `budget_deferral` in the pass report and
 `DEFERRED` in `top`), while local coding-agent dispatch stays independent. Daily
@@ -183,14 +183,14 @@ selection is transient and does not change the saved repository configuration.
 Arbitration shows the blocker and available actions. In the panel, `Enter` joins,
 `i` ignores and `r` requests a guarded relaunch of a retained decision. Resolve
 missing scheduling metadata or dependencies in the forge; resolve an ambiguous
-Linear target in `planning.linear_targets` in the source configuration, then
+Linear target in `[linear.targets]` in `config.toml`, then
 refresh with `f`. Arbitration does not turn incomplete work into launchable work.
 Unknown repository identities remain read-only. `Esc` closes the panel;
 `PgUp`/`PgDn` scroll decision details and field-by-field workflow provenance.
 Saved planning rules and currently loaded workflow rules are labeled separately.
 
 When opt-in [worktree overlap advisories](run-sources.md#worktree-overlap-advisories-opt-in)
-are enabled in `sources.toml`, `top`'s Attention view shows one read-only
+are enabled in `config.toml`, `top`'s Attention view shows one read-only
 advisory row per affected worktree pair within the same repository (labeling
 overlapping hunks, nearby hunks or shared paths, along with rename, binary and
 untracked indicators and base-relative line ranges). Missing bases, unreadable
@@ -200,7 +200,7 @@ Advisories never trigger checkouts, merges, rebases, automatic holds or patch
 content sharing.
 
 When opt-in [loop detection warnings](run-sources.md#loop-detection-warnings-opt-in)
-are enabled in `sources.toml`, `top`'s Attention view shows one `WARNING` row
+are enabled in `config.toml`, `top`'s Attention view shows one `WARNING` row
 per active repeated-tool-failure or oscillating-diff episode (with bounded
 sanitized evidence: normalized error class and event IDs, or shortened SHA-256
 diff fingerprints and cycle counts). If a confirmed incident already exists for
@@ -210,7 +210,7 @@ Warnings are observation-only and never kill, relaunch, publish an issue or wake
 a bot.
 
 When opt-in [autonomous outcome metrics](outcome-metrics.md) are enabled in
-`sources.toml`, `top` adds a compact header summary line and exposes the
+`config.toml`, `top` adds a compact header summary line and exposes the
 `Metrics` view (`7` / `m`, or `top --snapshot --view metrics`) showing sample
 size, observation window, pending work, missing coverage, comparable workloads
 and workflow step attempts. `status --json` exposes the full structure under

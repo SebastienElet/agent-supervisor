@@ -378,22 +378,28 @@ fn run_cli_command(state_dir: &Path, args: &[&str]) -> Result<String, Box<dyn Er
 }
 
 fn assert_sources_opt_in_parsing(root: &Path) -> TestResult {
-    let legacy_path = root.join("legacy-sources.toml");
-    fs::write(&legacy_path, "github_repos = [\"acme-corp/service\"]\n")?;
+    let legacy_path = root.join("legacy-config.toml");
+    fs::write(
+        &legacy_path,
+        "version = 1\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"github\"\n",
+    )?;
     let legacy = RunSources::load(&SourceOverrides {
         config: Some(legacy_path),
         ..SourceOverrides::default()
     })?;
     assert!(legacy.outcome_metrics.is_none());
 
-    let optin_path = root.join("optin-sources.toml");
+    let optin_path = root.join("optin-config.toml");
     fs::write(
         &optin_path,
-        r#"github_repos = ["acme-corp/service"]
+        r#"version = 1
 
 [outcome_metrics]
 enabled = true
 window_secs = 86400
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 "#,
     )?;
     let optin = RunSources::load(&SourceOverrides {

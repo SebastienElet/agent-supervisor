@@ -235,7 +235,7 @@ pub struct TopArgs {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Source configuration used by a forced pass"
+        help = "Config TOML file used by a forced pass (default: ~/.config/agent-supervisor/config.toml)"
     )]
     pub config: Option<PathBuf>,
     #[arg(

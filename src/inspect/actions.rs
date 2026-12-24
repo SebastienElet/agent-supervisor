@@ -6,7 +6,7 @@ use super::{
     action_context::{self, Target},
     tui::TopArgs,
 };
-use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
+use agent_supervisor_config::WorkflowForge;
 use agent_supervisor_domain::now_utc_timestamp;
 use agent_supervisor_forge::priority::{CliPriorityAdapter, github_target};
 use agent_supervisor_planning::{CandidateKind, Priority, Reason, RepositoryPolicy};
@@ -208,16 +208,18 @@ fn explain(store: &StateStore, args: &TopArgs, target: &Target) -> Result<String
         );
     }
     let sources = action_context::sources(args)?;
-    if let (Some(dispatch), Some(repo)) = (&sources.dispatch, &target.repository) {
-        let resolution = WorkflowConfig::load(&dispatch.config_dir)
-            .and_then(|config| {
-                config.resolve_with_origins(
-                    &dispatch.context,
-                    WorkflowForge::Github,
-                    repo.as_str(),
-                    dispatch.bot.as_deref(),
-                )
-            })
+    if let (Some(dispatch), Some(repo)) = (&sources.dispatch, &target.repository)
+        && let Some(entry) = dispatch.entry(repo)
+    {
+        let resolution = dispatch
+            .load_config()
+            .map_err(|error| error.to_string())?
+            .resolve_with_origins(
+                &entry.context,
+                WorkflowForge::Github,
+                repo.as_str(),
+                entry.bot.as_deref(),
+            )
             .map_err(|error| error.to_string())?;
         text.push_str("Current workflow rule winners (saved planning decision shown above):\n");
         for (field, resolved) in resolution.fields {

@@ -5,39 +5,26 @@ use std::error::Error;
 use agent_supervisor_config::{Action, Harness as AgentHarness, Permission, WorkflowForge};
 use workflow_support::{BASE, Harness};
 
-const CONTEXT: &str = r#"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "*"
-[rules.config.caps]
+const CONTEXT_OVERRIDES: &str = r#"
+[contexts.work.caps]
 active_agents = 2
-[rules.config.steps.ticket.start]
+[contexts.work.steps.ticket.start]
 on = ["issue_assigned"]
 when = ["ready", "available"]
 priority = 70
 skills = ["review", "implement"]
 "#;
 
-const OWNER: &str = r#"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/*"
-[rules.config.steps.ticket.start]
+const OWNER_OVERRIDES: &str = r#"
+[contexts.work.owners."acme-corp".steps.ticket.start]
 priority = 90
 skills = ["review"]
 "#;
 
-const EXACT: &str = r#"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/api"
-bot = "work-bot"
-[rules.config]
+const BOT_OVERRIDES: &str = r#"
+[contexts.work.repositories."acme-corp/api".bots."work-bot"]
 permissions = ["publish", "approve"]
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."acme-corp/api".bots."work-bot".steps.ticket.start]
 priority = 100
 prompt = "prompts/api.md"
 when = []
@@ -46,17 +33,17 @@ next = { pr_opened = "human" }
 "#;
 
 #[test]
-fn four_levels_resolve_fields_in_all_six_declaration_orders() -> Result<(), Box<dyn Error>> {
+fn hierarchical_levels_resolve_fields_in_all_declaration_orders() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    for rules in [
-        [CONTEXT, OWNER, EXACT],
-        [CONTEXT, EXACT, OWNER],
-        [OWNER, CONTEXT, EXACT],
-        [OWNER, EXACT, CONTEXT],
-        [EXACT, CONTEXT, OWNER],
-        [EXACT, OWNER, CONTEXT],
+    for overrides in [
+        [CONTEXT_OVERRIDES, OWNER_OVERRIDES, BOT_OVERRIDES],
+        [CONTEXT_OVERRIDES, BOT_OVERRIDES, OWNER_OVERRIDES],
+        [OWNER_OVERRIDES, CONTEXT_OVERRIDES, BOT_OVERRIDES],
+        [OWNER_OVERRIDES, BOT_OVERRIDES, CONTEXT_OVERRIDES],
+        [BOT_OVERRIDES, CONTEXT_OVERRIDES, OWNER_OVERRIDES],
+        [BOT_OVERRIDES, OWNER_OVERRIDES, CONTEXT_OVERRIDES],
     ] {
-        harness.write(&format!("{BASE}{}", rules.concat()))?;
+        harness.write(&format!("{BASE}{}", overrides.concat()))?;
         let config = harness.load()?;
         let api = config.resolve(
             "work",
@@ -92,34 +79,37 @@ fn four_levels_resolve_fields_in_all_six_declaration_orders() -> Result<(), Box<
             Some("human")
         );
         assert_eq!(start.next.get("blocked").map(String::as_str), Some("human"));
-        let start = web
+
+        let web_start = web
             .workflows
             .get("ticket")
             .and_then(|w| w.steps.get("start"))
             .ok_or("web start")?;
-        assert_eq!(start.priority, Some(90));
+        assert_eq!(web_start.priority, Some(90));
         assert_eq!(
-            start.skills.as_deref(),
+            web_start.skills.as_deref(),
             Some(["review".to_owned()].as_slice())
         );
-        assert_eq!(start.prompt.as_deref(), Some("prompts/start.md"));
+        assert_eq!(web_start.prompt.as_deref(), Some("prompts/start.md"));
         assert!(web.permissions.is_empty());
-        for (context, forge) in [
-            ("personal", WorkflowForge::Github),
-            ("work", WorkflowForge::Bitbucket),
-        ] {
-            let isolated = config.resolve(context, forge, "acme-corp/api", Some("work-bot"))?;
-            assert_eq!(isolated.caps.active_agents, 3);
-            assert!(isolated.permissions.is_empty());
-            assert_eq!(
-                isolated
-                    .workflows
-                    .get("ticket")
-                    .and_then(|w| w.steps.get("start"))
-                    .and_then(|s| s.priority),
-                Some(60)
-            );
-        }
+
+        let isolated = config.resolve(
+            "personal",
+            WorkflowForge::Github,
+            "personal-org/tool",
+            Some("work-bot"),
+        )?;
+        assert_eq!(isolated.caps.active_agents, 3);
+        assert!(isolated.permissions.is_empty());
+        assert_eq!(
+            isolated
+                .workflows
+                .get("ticket")
+                .and_then(|w| w.steps.get("start"))
+                .and_then(|s| s.priority),
+            Some(60)
+        );
+
         let anonymous = config.resolve("work", WorkflowForge::Github, "acme-corp/api", None)?;
         assert!(anonymous.permissions.is_empty());
         assert_eq!(
@@ -135,9 +125,9 @@ fn four_levels_resolve_fields_in_all_six_declaration_orders() -> Result<(), Box<
 }
 
 #[test]
-fn wildcard_only_covers_declared_repos_and_exact_owner() -> Result<(), Box<dyn Error>> {
+fn resolution_rejects_undeclared_contexts_forges_repos_and_bots() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    harness.write(&format!("{BASE}{CONTEXT}{OWNER}"))?;
+    harness.write(&format!("{BASE}{CONTEXT_OVERRIDES}{OWNER_OVERRIDES}"))?;
     let config = harness.load()?;
     for (context, forge, repo, bot, message) in [
         (
@@ -159,14 +149,14 @@ fn wildcard_only_covers_declared_repos_and_exact_owner() -> Result<(), Box<dyn E
             WorkflowForge::Github,
             "acme-corp/api",
             None,
-            "unknown context/forge",
+            "unknown context",
         ),
         (
             "personal",
             WorkflowForge::Bitbucket,
-            "acme-corp/api",
+            "personal-org/tool",
             None,
-            "unknown context/forge",
+            "unknown repository",
         ),
         (
             "work",
@@ -193,11 +183,20 @@ fn wildcard_only_covers_declared_repos_and_exact_owner() -> Result<(), Box<dyn E
 #[test]
 fn workflow_lists_replace_and_caps_cannot_be_lifted() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    harness.write(&format!("{BASE}{CONTEXT}\n[[rules]]\ncontext='work'\nforge='github'\nrepo='acme-corp/api'\n[rules.config]\nworkflows=[]\n[rules.config.caps]\nactive_agents=3"))?;
+    let cleared = BASE.replace(
+        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"",
+        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"\nworkflows = []\n[contexts.work.repositories.\"acme-corp/api\".caps]\nactive_agents = 3",
+    );
+    harness.write(&format!("{cleared}{CONTEXT_OVERRIDES}"))?;
     let resolved = harness.resolve()?;
     assert_eq!(resolved.caps.active_agents, 3);
     assert!(resolved.workflows.is_empty());
-    harness.write(&format!("{BASE}{CONTEXT}\n[[rules]]\ncontext='work'\nforge='github'\nrepo='acme-corp/api'\n[rules.config.caps]\nactive_agents=4"))?;
+
+    let lifted = BASE.replace(
+        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"",
+        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"\n[contexts.work.repositories.\"acme-corp/api\".caps]\nactive_agents = 4",
+    );
+    harness.write(&format!("{lifted}{CONTEXT_OVERRIDES}"))?;
     harness.rejects("global hard cap")?;
     Ok(())
 }
@@ -207,67 +206,67 @@ fn resolve_with_origins_reports_winning_fields_and_inherited_transitions()
 -> Result<(), Box<dyn Error>> {
     use serde_json::json;
     let harness = Harness::new()?;
-    for rules in [[CONTEXT, OWNER, EXACT], [EXACT, CONTEXT, OWNER]] {
-        harness.write(&format!("{BASE}{}", rules.concat()))?;
-        let resolution = harness.load()?.resolve_with_origins(
-            "work",
-            WorkflowForge::Github,
-            "acme-corp/api",
-            Some("work-bot"),
-        )?;
-        for (field, value, winner) in [
-            ("caps.active_agents", json!(2), "work / Github / *"),
-            ("caps.open_tasks", json!(6), "global.caps"),
-            (
-                "steps.ticket.start.priority",
-                json!(100),
-                "work / Github / acme-corp/api / work-bot",
-            ),
-            (
-                "steps.ticket.start.on",
-                json!(["issue_assigned"]),
-                "work / Github / *",
-            ),
-            (
-                "steps.ticket.start.skills",
-                json!([]),
-                "work / Github / acme-corp/api / work-bot",
-            ),
-            (
-                "steps.ticket.start.action",
-                json!("agent"),
-                "global.workflow",
-            ),
-            (
-                "steps.ticket.start.next.pr_opened",
-                json!("human"),
-                "work / Github / acme-corp/api / work-bot",
-            ),
-            (
-                "steps.ticket.start.next.blocked",
-                json!("human"),
-                "global.workflow",
-            ),
-            ("prohibited", json!(["merge"]), "global.prohibited"),
-        ] {
-            let resolved = resolution.fields.get(field).ok_or("field")?;
-            assert_eq!(resolved.value, value, "{field}");
-            assert_eq!(resolved.winner, winner, "{field}");
-        }
-        let web = harness.load()?.resolve_with_origins(
-            "work",
-            WorkflowForge::Github,
-            "acme-corp/web",
-            Some("work-bot"),
-        )?;
-        assert_eq!(
-            web.fields
-                .get("steps.ticket.start.priority")
-                .ok_or("web score")?
-                .winner,
-            "work / Github / acme-corp/*"
-        );
+    harness.write(&format!(
+        "{BASE}{CONTEXT_OVERRIDES}{OWNER_OVERRIDES}{BOT_OVERRIDES}"
+    ))?;
+    let resolution = harness.load()?.resolve_with_origins(
+        "work",
+        WorkflowForge::Github,
+        "acme-corp/api",
+        Some("work-bot"),
+    )?;
+    for (field, value, winner) in [
+        ("caps.active_agents", json!(2), "contexts.work"),
+        ("caps.open_tasks", json!(6), "global.caps"),
+        (
+            "steps.ticket.start.priority",
+            json!(100),
+            "contexts.work.repositories.acme-corp/api.bots.work-bot",
+        ),
+        (
+            "steps.ticket.start.on",
+            json!(["issue_assigned"]),
+            "contexts.work",
+        ),
+        (
+            "steps.ticket.start.skills",
+            json!([]),
+            "contexts.work.repositories.acme-corp/api.bots.work-bot",
+        ),
+        (
+            "steps.ticket.start.action",
+            json!("agent"),
+            "global.workflow",
+        ),
+        (
+            "steps.ticket.start.next.pr_opened",
+            json!("human"),
+            "contexts.work.repositories.acme-corp/api.bots.work-bot",
+        ),
+        (
+            "steps.ticket.start.next.blocked",
+            json!("human"),
+            "global.workflow",
+        ),
+        ("prohibited", json!(["merge"]), "global.prohibited"),
+    ] {
+        let resolved = resolution.fields.get(field).ok_or("field")?;
+        assert_eq!(resolved.value, value, "{field}");
+        assert_eq!(resolved.winner, winner, "{field}");
     }
+    let web = harness.load()?.resolve_with_origins(
+        "work",
+        WorkflowForge::Github,
+        "acme-corp/web",
+        Some("work-bot"),
+    )?;
+    assert_eq!(
+        web.fields
+            .get("steps.ticket.start.priority")
+            .ok_or("web score")?
+            .winner,
+        "contexts.work.owners.acme-corp"
+    );
     Ok(())
 }
 
@@ -288,11 +287,7 @@ provider_pool = "local"
 harness = "claude"
 model = "gpt-oss-120b"
 provider_pool = "local"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/api"
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."acme-corp/api".steps.ticket.start]
 profile = "oss"
 "#
     ))?;
@@ -302,7 +297,7 @@ profile = "oss"
             "acme-corp/api",
             "oss",
             "gpt-oss-120b",
-            "work / Github / acme-corp/api",
+            "contexts.work.repositories.acme-corp/api",
         ),
         ("acme-corp/web", "qwen", "qwen3-coder", "global.workflow"),
     ] {
@@ -341,17 +336,9 @@ provider_pool = "codex"
 harness = "cursor"
 model = "grok-4.7"
 provider_pool = "cursor"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/api"
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."acme-corp/api".steps.ticket.start]
 profiles = ["cursor", "codex"]
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/web"
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."acme-corp/web".steps.ticket.start]
 profile = "codex"
 "#
     ))?;
@@ -363,7 +350,7 @@ profile = "codex"
     assert_eq!(api_names, vec!["cursor", "codex"]);
     assert_eq!(
         api_profiles.first().map(|p| p.origin.as_str()),
-        Some("work / Github / acme-corp/api")
+        Some("contexts.work.repositories.acme-corp/api")
     );
     assert!(api.fields.contains_key("steps.ticket.start.profiles"));
     assert!(!api.fields.contains_key("steps.ticket.start.profile"));
@@ -371,12 +358,19 @@ profile = "codex"
     let web = config.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/web", None)?;
     let web_profile = web.profile("ticket", "start").ok_or("web profile")?;
     assert_eq!(web_profile.name, "codex");
-    assert_eq!(web_profile.origin, "work / Github / acme-corp/web");
+    assert_eq!(
+        web_profile.origin,
+        "contexts.work.repositories.acme-corp/web"
+    );
     assert!(web.fields.contains_key("steps.ticket.start.profile"));
     assert!(!web.fields.contains_key("steps.ticket.start.profiles"));
 
-    let personal =
-        config.resolve_with_origins("personal", WorkflowForge::Github, "acme-corp/api", None)?;
+    let personal = config.resolve_with_origins(
+        "personal",
+        WorkflowForge::Github,
+        "personal-org/tool",
+        None,
+    )?;
     let personal_profiles = personal.profiles("ticket", "start");
     let personal_names: Vec<_> = personal_profiles.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(personal_names, vec!["agy", "codex"]);
@@ -388,12 +382,12 @@ profile = "codex"
 }
 
 #[test]
-fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invalid()
+fn budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invalid()
 -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
     assert_eq!(harness.load()?.max_grok_bot_usage_percent(), None);
 
-    harness.write(&format!("{BASE}\n[global.budget]\n"))?;
+    harness.write(&format!("{BASE}\n[budget]\n"))?;
     assert_eq!(harness.load()?.max_grok_bot_usage_percent(), None);
 
     for (raw, expected) in [
@@ -406,7 +400,7 @@ fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invali
         ("100.0", 100.0),
     ] {
         harness.write(&format!(
-            "{BASE}\n[global.budget]\nmax_grok_bot_usage_percent = {raw}\n"
+            "{BASE}\n[budget]\nmax_grok_bot_usage_percent = {raw}\n"
         ))?;
         let config = harness.load()?;
         let actual = config
@@ -436,16 +430,16 @@ fn global_budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invali
         ("nan", "max_grok_bot_usage_percent"),
         ("inf", "max_grok_bot_usage_percent"),
         ("-inf", "max_grok_bot_usage_percent"),
-        ("\"95\"", "workflows.toml"),
-        ("true", "workflows.toml"),
+        ("\"95\"", "config.toml"),
+        ("true", "config.toml"),
     ] {
         harness.write(&format!(
-            "{BASE}\n[global.budget]\nmax_grok_bot_usage_percent = {raw}\n"
+            "{BASE}\n[budget]\nmax_grok_bot_usage_percent = {raw}\n"
         ))?;
         harness.rejects(diagnostic)?;
     }
 
-    harness.write(&format!("{BASE}\n[global.budget]\nunknown_limit = 90\n"))?;
+    harness.write(&format!("{BASE}\n[budget]\nunknown_limit = 90\n"))?;
     harness.rejects("unknown field")?;
     Ok(())
 }
@@ -468,8 +462,8 @@ fn webhook_destinations_bind_per_context_and_default_to_none_when_omitted()
     assert_eq!(default_resolution.resolved.webhook, None);
     assert!(!default_resolution.fields.contains_key("webhook"));
 
-    harness.write(&format!(
-        r#"{BASE}
+    let with_webhooks = format!(
+        r#"{}
 [webhooks.work_bot]
 url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
 secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
@@ -477,11 +471,13 @@ secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
 [webhooks.personal_bot]
 url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_PERSONAL"
 secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_PERSONAL"
-
-[contexts.work]
-webhook = "work_bot"
-"#
-    ))?;
+"#,
+        BASE.replace(
+            "[contexts.work]\nbots = [\"work-bot\"]",
+            "[contexts.work]\nwebhook = \"work_bot\"\nbots = [\"work-bot\"]"
+        )
+    );
+    harness.write(&with_webhooks)?;
     let config = harness.load()?;
     assert_eq!(config.webhooks().len(), 2);
     assert_eq!(
@@ -496,23 +492,27 @@ webhook = "work_bot"
     assert_eq!(field.value, json!("work_bot"));
     assert_eq!(field.winner, "contexts.work");
 
-    let personal =
-        config.resolve_with_origins("personal", WorkflowForge::Github, "acme-corp/api", None)?;
+    let personal = config.resolve_with_origins(
+        "personal",
+        WorkflowForge::Github,
+        "personal-org/tool",
+        None,
+    )?;
     assert_eq!(personal.resolved.webhook, None);
     assert!(!personal.fields.contains_key("webhook"));
     Ok(())
 }
 
 #[test]
-fn global_self_update_is_optional_validates_checkout_and_records_provenance()
--> Result<(), Box<dyn Error>> {
+fn self_update_is_optional_validates_checkout_and_records_provenance() -> Result<(), Box<dyn Error>>
+{
     use std::path::PathBuf;
 
     let harness = Harness::new()?;
     assert_eq!(harness.load()?.self_update(), None);
 
     harness.write(&format!(
-        "{BASE}\n[global.self_update]\ncheckout = \"/opt/agent-supervisor\"\n"
+        "{BASE}\n[self_update]\ncheckout = \"/opt/agent-supervisor\"\n"
     ))?;
     let config = harness.load()?;
     let self_update = config
@@ -538,7 +538,7 @@ fn global_self_update_is_optional_validates_checkout_and_records_provenance()
     assert_eq!(checkout.winner, "global.self_update");
     assert_eq!(checkout.value.as_str(), Some("/opt/agent-supervisor"));
 
-    harness.write(&format!("{BASE}\n[global.self_update]\nenabled = true\n"))?;
+    harness.write(&format!("{BASE}\n[self_update]\nenabled = true\n"))?;
     let auto_config = harness.load()?;
     let auto = auto_config
         .self_update()
@@ -546,7 +546,7 @@ fn global_self_update_is_optional_validates_checkout_and_records_provenance()
     assert!(auto.enabled);
     assert_eq!(auto.checkout, None);
 
-    harness.write(&format!("{BASE}\n[global.self_update]\nenabled = false\n"))?;
+    harness.write(&format!("{BASE}\n[self_update]\nenabled = false\n"))?;
     let disabled_config = harness.load()?;
     let disabled = disabled_config
         .self_update()
@@ -563,7 +563,7 @@ fn global_self_update_is_optional_validates_checkout_and_records_provenance()
         ),
         ("branch = \"dev\"", "unknown field"),
     ] {
-        harness.write(&format!("{BASE}\n[global.self_update]\n{raw}\n"))?;
+        harness.write(&format!("{BASE}\n[self_update]\n{raw}\n"))?;
         harness.rejects(diagnostic)?;
     }
 

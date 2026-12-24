@@ -40,20 +40,23 @@ cargo install --path . --locked
 Requires authenticated local CLIs (`gh`, `bkt`, or `linear`, plus `herdr` and
 `codexbar`). Keep
 `~/.config/agent-supervisor/` outside any Git repository or worktree. Configure
-each webhook destination in TOML with `url` and its own `0600` `secret_file`
-(`0400` also accepted): `[webhook]` in `sources.toml` for a single default
-destination, or `[webhooks.<name>]` in `workflows.toml` when routing contexts to
-separate destinations (see [workflow-config.md](docs/workflow-config.md#per-context-webhook-destinations)).
+each webhook destination in `config.toml` with `url` and its own `0600` `secret_file`
+(`0400` also accepted): `[webhook]` for a single default destination, or
+`[webhooks.<name>]` when routing contexts to separate destinations (see
+[workflow-config.md](docs/workflow-config.md#per-context-webhook-destinations)).
 Scheduled jobs invoke `agent-supervisor run` directly with no shell wrapper or
 webhook environment variables (see [run-sources.md](docs/run-sources.md#scheduled-execution-launchd-and-systemd)).
 
 ```toml
-# ~/.config/agent-supervisor/sources.toml (repos default to `observe`: no dispatch or forge writes)
-github_repos = ["acme-corp/service"]
+# ~/.config/agent-supervisor/config.toml (repos default to `observe`: no dispatch or forge writes)
+version = 1
 
 [webhook]
 url = "https://hooks.example.com/work-bot"
 secret_file = "webhook-secret" # regular file in ~/.config/agent-supervisor/, chmod 600
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 ```
 
 ```sh
@@ -71,9 +74,9 @@ agent-supervisor top                    # interactive console over saved state
 | --- | --- |
 | `tick --dry-run` | Reads current sources and previews against live state with no persistence, lock, dispatch, or cleanup (`--dry-run` is required). |
 | `run --dry-run` | Keeps simulated state in `<state-dir>/dry-run/`; no webhooks, Herdr mutations, cleanup, or incident publication. |
-| `run --observation-only` | Persists live state and suppresses wake-ups, direct agent launches, and incident publication; live merged GitHub PR cleanup remains active for eligible `sources.toml` `github_repos`. |
+| `run --observation-only` | Persists live state and suppresses wake-ups, direct agent launches, and incident publication; live merged GitHub PR cleanup remains active for eligible `config.toml` GitHub repositories. |
 
-- **`observe` repo policy** (default per repo in `sources.toml`, unless set to
+- **`observe` repo policy** (default per repo in `config.toml`, unless set to
   `assigned` or `trusted`): blocks dispatch, merged PR cleanup, and forge
   writes for that repo (and vetoes `[incidents].target` writes when set on the
   target).

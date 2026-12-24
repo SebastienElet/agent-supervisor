@@ -129,31 +129,19 @@ impl WebhookDestinationConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ContextConfig {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub webhook: Option<String>,
-}
-
-pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
+pub fn validate_definitions(config: &WorkflowConfig) -> Result<(), ConfigError> {
+    if let Some(webhook) = &config.document.webhook {
+        webhook.validate_definition("webhook")?;
+    }
     for (name, destination) in &config.document.webhooks {
         if !identifier(name) {
             return fail(format!("invalid webhook destination identity {name:?}"));
         }
         let label = format!("webhook destination {name:?}");
         destination.validate_definition(&label)?;
-        destination.validate_secret_file(
-            &label,
-            config.directory.root(),
-            config.directory.worktrees(),
-        )?;
     }
 
     for (context, settings) in &config.document.contexts {
-        if !config.sources.contexts.contains_key(context) {
-            return fail(format!("unknown context {context:?} in workflows.toml"));
-        }
         if let Some(destination) = &settings.webhook
             && (!identifier(destination) || !config.document.webhooks.contains_key(destination))
         {
@@ -163,6 +151,25 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
         }
     }
 
+    Ok(())
+}
+
+pub fn validate_secrets(config: &WorkflowConfig) -> Result<(), ConfigError> {
+    if let Some(webhook) = &config.document.webhook {
+        webhook.validate_secret_file(
+            "webhook",
+            config.directory.root(),
+            config.directory.worktrees(),
+        )?;
+    }
+    for (name, destination) in &config.document.webhooks {
+        let label = format!("webhook destination {name:?}");
+        destination.validate_secret_file(
+            &label,
+            config.directory.root(),
+            config.directory.worktrees(),
+        )?;
+    }
     Ok(())
 }
 

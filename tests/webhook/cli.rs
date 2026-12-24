@@ -8,12 +8,18 @@ fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, PathBuf, String), Box<dyn
     let config_dir = state_root.join(".config/agent-supervisor");
     fs::create_dir_all(&config_dir)?;
     fs::write(
-        config_dir.join("sources.toml"),
-        r#"[planning.repositories."acme/service"]
+        config_dir.join("config.toml"),
+        r#"version = 1
+
+[contexts.work.repositories."acme/service"]
+forge = "github"
+collect = false
 policy = "trusted"
 user = "work-bot"
 
-[planning.repositories."acme/web"]
+[contexts.work.repositories."acme/web"]
+forge = "github"
+collect = false
 policy = "trusted"
 user = "work-bot"
 "#,
@@ -249,18 +255,24 @@ fn cli_run_delivers_webhook_from_toml_secret_file_and_supports_env_override()
     fs::write(&secret_file, format!("{toml_secret}\n"))?;
     fs::set_permissions(&secret_file, fs::Permissions::from_mode(0o600))?;
     fs::write(
-        config_dir.join("sources.toml"),
+        config_dir.join("config.toml"),
         format!(
-            r#"[webhook]
+            r#"version = 1
+
+[webhook]
 url = "{}"
 timeout_secs = 20
 secret_file = "webhook-secret"
 
-[planning.repositories."acme/service"]
+[contexts.work.repositories."acme/service"]
+forge = "github"
+collect = false
 policy = "trusted"
 user = "work-bot"
 
-[planning.repositories."acme/web"]
+[contexts.work.repositories."acme/web"]
+forge = "github"
+collect = false
 policy = "trusted"
 user = "work-bot"
 "#,
@@ -295,8 +307,8 @@ user = "work-bot"
     let override_cfg = override_state.join(".config/agent-supervisor");
     fs::create_dir_all(&override_cfg)?;
     fs::copy(
-        config_dir.join("sources.toml"),
-        override_cfg.join("sources.toml"),
+        config_dir.join("config.toml"),
+        override_cfg.join("config.toml"),
     )?;
     let override_secret_file = override_cfg.join("webhook-secret");
     fs::copy(&secret_file, &override_secret_file)?;

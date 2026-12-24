@@ -135,16 +135,19 @@ fn incomplete_discovery_preserves_previous_facts_and_ignores_non_authored_or_clo
 fn bitbucket_source_config_table_is_applied_validated_and_overridden_by_cli()
 -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let config_path = harness.0.join("sources.toml");
+    let config_path = harness.0.join("config.toml");
     fs::write(
         &config_path,
-        r#"bitbucket_repos = ["acme-corp/service"]
+        r#"version = 1
 
 [bitbucket]
 bkt_context = "from-toml"
 poll_interval_secs = 900
 requests_per_hour = 1000
 max_requests_per_pass = 250
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "bitbucket"
 "#,
     )?;
     let config_arg = config_path.to_str().ok_or("config path")?;
@@ -177,11 +180,11 @@ max_requests_per_pass = 250
     );
 
     for invalid_toml in [
-        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\nbkt_context = \"   \"\n",
-        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\nmax_requests_per_pass = 0\n",
-        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\nrequests_per_hour = 1001\n",
-        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\npoll_interval_secs = 120\nmax_requests_per_pass = 100\n",
-        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\nunknown = 1\n",
+        "version = 1\n[bitbucket]\nbkt_context = \"   \"\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"bitbucket\"\n",
+        "version = 1\n[bitbucket]\nmax_requests_per_pass = 0\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"bitbucket\"\n",
+        "version = 1\n[bitbucket]\nrequests_per_hour = 1001\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"bitbucket\"\n",
+        "version = 1\n[bitbucket]\npoll_interval_secs = 120\nmax_requests_per_pass = 100\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"bitbucket\"\n",
+        "version = 1\n[bitbucket]\nunknown = 1\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"bitbucket\"\n",
     ] {
         let invalid_path = harness.0.join("invalid-bb.toml");
         fs::write(&invalid_path, invalid_toml)?;

@@ -55,7 +55,7 @@ fn rejects_each_workflow_failure_in_cli_and_resolver() -> Result<(), Box<dyn Err
         ),
         (
             BASE.replace("version = 1", "version = 2"),
-            "unsupported workflow version",
+            "unsupported config version",
         ),
         (
             BASE.replace("skills = [\"implement\"]", "skills = [\"missing\"]"),
@@ -117,99 +117,108 @@ fn rejects_each_workflow_failure_in_cli_and_resolver() -> Result<(), Box<dyn Err
 }
 
 #[test]
-fn rejects_each_invalid_rule_in_cli_and_resolver() -> Result<(), Box<dyn Error>> {
+fn rejects_each_invalid_override_in_cli_and_resolver() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    for (selector, diagnostic) in [
-        ("acme*/*", "invalid repository wildcard"),
-        ("*/api", "invalid repository wildcard"),
-        ("acme-corp/api/*", "invalid repository wildcard"),
-        ("acme-corp/a*", "invalid repository wildcard"),
-        ("acme-corp", "invalid repository wildcard"),
-        ("/api", "invalid repository wildcard"),
-        ("acme-corp/../api", "invalid repository wildcard"),
-        ("missing/*", "unknown repository reference"),
-        ("acme-corp/missing", "unknown repository reference"),
+    for (owner, diagnostic) in [
+        ("acme*", "invalid owner identity"),
+        ("missing", "unknown owner reference"),
     ] {
         harness.write(&format!(
-            "{BASE}\n[[rules]]\ncontext='work'\nforge='github'\nrepo='{selector}'"
+            "{BASE}\n[contexts.work.owners.\"{owner}\"]\nworkflows = [\"ticket\"]\n"
         ))?;
         harness.rejects(diagnostic)?;
     }
-    let rule = "\n[[rules]]\ncontext='work'\nforge='github'\nrepo='acme-corp/api'";
+
     for (suffix, diagnostic) in [
-        ("\nbot='*'", "unknown bot identity"),
-        ("\nbot='Work Bot'", "unknown bot identity"),
         (
-            "\n[rules.config]\nworkflows=['missing']",
+            "\n[contexts.work.repositories.\"acme-corp/api\".bots.\"*\"]\nworkflows = [\"ticket\"]",
+            "invalid bot identity",
+        ),
+        (
+            "\n[contexts.work.repositories.\"acme-corp/api\".bots.\"Work Bot\"]\nworkflows = [\"ticket\"]",
+            "invalid bot identity",
+        ),
+        (
+            "\n[contexts.work.repositories.\"acme-corp/api\".bots.\"work-bot\"]\nworkflows = [\"missing\"]",
             "unknown workflow reference",
         ),
         (
-            "\n[rules.config.steps.missing.start]\npriority=5",
+            "\n[contexts.work.repositories.\"acme-corp/api\".steps.missing.start]\npriority = 5",
             "unknown workflow reference",
         ),
         (
-            "\n[rules.config.steps.ticket.missing]\npriority=5",
+            "\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.missing]\npriority = 5",
             "unknown step reference",
         ),
         (
-            "\n[rules.config.steps.ticket.start]\nprompt='prompts/missing.md'",
+            "\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprompt = \"prompts/missing.md\"",
             "prompt",
         ),
         (
-            "\n[rules.config.steps.ticket.start]\nnext={done=''}",
+            "\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nnext = { done = \"\" }",
             "without target",
         ),
         (
-            "\n[rules.config.steps.ticket.start]\nnext={done='start'}",
+            "\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nnext = { done = \"start\" }",
             "unbounded cycle",
         ),
         (
-            "\n[rules.config]\npermissions=['approve']",
-            "exact declared bot identity",
-        ),
-        (
-            "\nbot='work-bot'\n[rules.config]\npermissions=['merge']",
+            "\n[contexts.work.repositories.\"acme-corp/api\".bots.\"work-bot\"]\npermissions = [\"merge\"]",
             "prohibited globally",
         ),
-        ("\n[rules.config.caps]\nopen_tasks=7", "global hard cap"),
         (
-            "\n[rules.config.caps]\nactive_per_repo=2",
+            "\n[contexts.work.repositories.\"acme-corp/api\".caps]\nopen_tasks = 7",
             "global hard cap",
         ),
         (
-            "\n[rules.config.caps]\nnew_starts_per_pass=2",
+            "\n[contexts.work.repositories.\"acme-corp/api\".caps]\nactive_per_repo = 2",
             "global hard cap",
         ),
-        ("\n[rules.config]\nprohibited=[]", "unknown field"),
+        (
+            "\n[contexts.work.repositories.\"acme-corp/api\".caps]\nnew_starts_per_pass = 2",
+            "global hard cap",
+        ),
+        (
+            "\n[contexts.work.repositories.\"acme-corp/api\".bots.\"work-bot\"]\nprohibited = []",
+            "unknown field",
+        ),
     ] {
-        harness.write(&format!("{BASE}{rule}{suffix}"))?;
+        harness.write(&format!("{BASE}{suffix}"))?;
         harness.rejects(diagnostic)?;
     }
-    for selector in ["*", "acme-corp/*", "acme-corp/api"] {
-        let rule = rule.replace("acme-corp/api", selector);
-        harness.write(&format!("{BASE}{rule}{rule}"))?;
-        harness.rejects("competing definitions")?;
-        if selector != "acme-corp/api" {
-            harness.write(&format!(
-                "{BASE}{rule}\nbot='work-bot'\n[rules.config]\npermissions=['publish']"
-            ))?;
-            harness.rejects("sensitive permissions")?;
-        }
+
+    for (snippet, diagnostic) in [
+        (
+            BASE.replace(
+                "[contexts.work]\nbots = [\"work-bot\"]",
+                "[contexts.work]\nbots = [\"work-bot\"]\npermissions = [\"approve\"]",
+            ),
+            "unknown field",
+        ),
+        (
+            format!("{BASE}\n[contexts.work.owners.\"acme-corp\"]\npermissions = [\"publish\"]\n"),
+            "unknown field",
+        ),
+        (
+            BASE.replace(
+                "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"",
+                "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"\npermissions = [\"approve\"]",
+            ),
+            "unknown field",
+        ),
+    ] {
+        harness.write(&snippet)?;
+        harness.rejects(diagnostic)?;
     }
-    harness.write(&format!(
-        "{BASE}{}",
-        rule.replace("context='work'", "context='missing'")
-    ))?;
-    harness.rejects("unknown context/forge")?;
     Ok(())
 }
 
 #[test]
 fn rejects_invalid_definitions_even_when_overridden_or_unused() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    harness.write(&format!(
-        "{}\n[[rules]]\ncontext='work'\nforge='github'\nrepo='*'\n[rules.config]\nworkflows=[]",
-        BASE.replace("max_visits = 3", "")
+    harness.write(&BASE.replace("max_visits = 3", "").replace(
+        "[contexts.work]\nbots = [\"work-bot\"]",
+        "[contexts.work]\nbots = [\"work-bot\"]\nworkflows = []",
     ))?;
     harness.rejects("unbounded cycle")?;
     harness.write(&format!(
@@ -328,7 +337,7 @@ provider_pool = "codex"
         ),
     ] {
         harness.write(&format!(
-            "{BASE}{catalog}\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"*\"\n[rules.config.steps.ticket.start]\n{rule_lines}\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"acme-corp/api\"\n[rules.config.steps.ticket.start]\nprofiles = [\"codex\"]\n"
+            "{BASE}{catalog}\n[contexts.work.steps.ticket.start]\n{rule_lines}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprofiles = [\"codex\"]\n"
         ))?;
         harness.rejects(diagnostic)?;
     }
@@ -465,14 +474,13 @@ secret_env = "PERSONAL_WEBHOOK_SECRET"
 "#;
 
     harness.write(&format!(
-        "{BASE}{catalog}\n[contexts.work]\nwebhook = \"missing_bot\"\n"
+        "{}{catalog}",
+        BASE.replace(
+            "[contexts.work]\nbots = [\"work-bot\"]",
+            "[contexts.work]\nwebhook = \"missing_bot\"\nbots = [\"work-bot\"]"
+        )
     ))?;
     harness.rejects("unknown webhook destination")?;
-
-    harness.write(&format!(
-        "{BASE}{catalog}\n[contexts.unknown_ctx]\nwebhook = \"personal_bot\"\n"
-    ))?;
-    harness.rejects("unknown context")?;
 
     for (webhook_toml, diagnostic) in [
         (

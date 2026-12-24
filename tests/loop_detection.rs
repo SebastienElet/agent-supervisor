@@ -975,7 +975,10 @@ fn legacy_config_validation_and_dry_run_preview_remain_compatible() -> Result<()
     let store = StateStore::new(&state_root, RunMode::Live);
 
     let legacy_cfg = tmp.path().join("legacy.toml");
-    fs::write(&legacy_cfg, "github_repos = [\"acme-corp/service\"]\n")?;
+    fs::write(
+        &legacy_cfg,
+        "version = 1\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"github\"\n",
+    )?;
     let loaded_legacy = RunSources::load(&SourceOverrides {
         config: Some(legacy_cfg),
         ..SourceOverrides::default()
@@ -983,10 +986,10 @@ fn legacy_config_validation_and_dry_run_preview_remain_compatible() -> Result<()
     assert!(loaded_legacy.loop_detection.is_none());
 
     for (idx, bad) in [
-        "github_repos = [\"a/b\"]\n[loop_detection]\nenabled = true\nrepeated_failure_threshold = 1\n",
-        "github_repos = [\"a/b\"]\n[loop_detection]\nenabled = true\noscillation_cycles = 1\n",
-        "github_repos = [\"a/b\"]\n[loop_detection]\nenabled = true\noscillation_cycles = 3\nmax_history_per_attempt = 5\n",
-        "github_repos = [\"a/b\"]\n[loop_detection]\nenabled = true\nbogus = true\n",
+        "version = 1\n[contexts.w.repositories.\"a/b\"]\nforge = \"github\"\n[loop_detection]\nenabled = true\nrepeated_failure_threshold = 1\n",
+        "version = 1\n[contexts.w.repositories.\"a/b\"]\nforge = \"github\"\n[loop_detection]\nenabled = true\noscillation_cycles = 1\n",
+        "version = 1\n[contexts.w.repositories.\"a/b\"]\nforge = \"github\"\n[loop_detection]\nenabled = true\noscillation_cycles = 3\nmax_history_per_attempt = 5\n",
+        "version = 1\n[contexts.w.repositories.\"a/b\"]\nforge = \"github\"\n[loop_detection]\nenabled = true\nbogus = true\n",
     ]
     .into_iter()
     .enumerate()
@@ -999,14 +1002,14 @@ fn legacy_config_validation_and_dry_run_preview_remain_compatible() -> Result<()
                 ..SourceOverrides::default()
             })
             .is_err(),
-            "expected invalid sources.toml: {bad}"
+            "expected invalid config.toml: {bad}"
         );
     }
 
     let optin_cfg = tmp.path().join("optin.toml");
     fs::write(
         &optin_cfg,
-        r#"github_repos = ["acme-corp/service"]
+        r#"version = 1
 
 [loop_detection]
 enabled = true
@@ -1014,6 +1017,9 @@ repeated_failure_threshold = 2
 oscillation_cycles = 2
 max_history_per_attempt = 16
 max_tracked_attempts = 16
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 "#,
     )?;
     let loaded_optin = RunSources::load(&SourceOverrides {

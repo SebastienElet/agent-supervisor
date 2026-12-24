@@ -8,7 +8,7 @@ used for evaluation. No additional scheduling order is introduced by inspection.
 ## Preview a pass
 
 ```sh
-agent-supervisor tick --dry-run --config /path/to/sources.toml --json
+agent-supervisor tick --dry-run --config /path/to/config.toml --json
 ```
 
 This collects sources and Herdr, reconciles observations, decisions, live workflow bindings,

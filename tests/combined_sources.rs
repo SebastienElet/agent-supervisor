@@ -54,7 +54,7 @@ impl Harness {
             .ok_or("github data object")?;
         data.remove("r1");
         if let Some(name) = graphql.pointer_mut("/data/r0/nameWithOwner") {
-            *name = json!("acme-corp/service");
+            *name = json!("acme-corp/gh-service");
         }
         Ok(graphql)
     }
@@ -160,7 +160,7 @@ impl Harness {
 
     fn write_config(dir: &Path, body: &str) -> Result<PathBuf, Box<dyn Error>> {
         fs::create_dir_all(dir)?;
-        let path = dir.join("sources.toml");
+        let path = dir.join("config.toml");
         fs::write(&path, body)?;
         Ok(path)
     }
@@ -353,10 +353,17 @@ fn combined_github_linear_and_bitbucket_config_validates_plans_and_evaluates_onc
     let cfg_dir = harness.0.join("config");
     let cfg_path = Harness::write_config(
         &cfg_dir,
-        r#"github_repos = ["acme-corp/service"]
-linear_team = "ENG"
-linear_workspace = "work"
-bitbucket_repos = ["acme-corp/service"]
+        r#"version = 1
+
+[linear]
+team = "ENG"
+workspace = "work"
+
+[contexts.work.repositories."acme-corp/gh-service"]
+forge = "github"
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "bitbucket"
 "#,
     )?;
     let cfg_dir_str = cfg_dir.to_str().ok_or("cfg dir")?;
@@ -378,7 +385,7 @@ bitbucket_repos = ["acme-corp/service"]
             .items
             .iter()
             .any(|item| item.candidate.kind == CandidateKind::Issue
-                && item.candidate.work_id == "acme-corp/service#101")
+                && item.candidate.work_id == "acme-corp/gh-service#101")
     );
     assert!(
         baseline_plan
@@ -420,7 +427,7 @@ fn single_source_github_and_linear_configs_behave_unchanged_and_linear_workspace
     let gh_harness = Harness::new("github-only")?;
     let gh_cfg = Harness::write_config(
         &gh_harness.0.join("cfg"),
-        "github_repos = [\"acme-corp/service\"]\n",
+        "version = 1\n[contexts.work.repositories.\"acme-corp/gh-service\"]\nforge = \"github\"\n",
     )?;
     let gh_report = gh_harness.run_pass(&["--config", gh_cfg.to_str().ok_or("cfg")?])?;
     assert_eq!(gh_report.status, RunStatus::BaselineInitialized);
@@ -437,7 +444,7 @@ fn single_source_github_and_linear_configs_behave_unchanged_and_linear_workspace
     let linear_harness = Harness::new("linear-only")?;
     let linear_cfg = Harness::write_config(
         &linear_harness.0.join("cfg"),
-        "linear_team = \"ENG\"\nlinear_workspace = \"work\"\n",
+        "version = 1\n[linear]\nteam = \"ENG\"\nworkspace = \"work\"\n",
     )?;
     let linear_report =
         linear_harness.run_pass(&["--config", linear_cfg.to_str().ok_or("cfg")?])?;
@@ -455,7 +462,7 @@ fn single_source_github_and_linear_configs_behave_unchanged_and_linear_workspace
     let invalid_harness = Harness::new("invalid-linear-ws")?;
     let invalid_cfg = Harness::write_config(
         &invalid_harness.0.join("cfg"),
-        "github_repos = [\"acme-corp/service\"]\nlinear_workspace = \"work\"\n",
+        "version = 1\n[linear]\nworkspace = \"work\"\n[contexts.work.repositories.\"acme-corp/gh-service\"]\nforge = \"github\"\n",
     )?;
     let failed = invalid_harness.run_bin(&[
         "run",

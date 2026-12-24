@@ -275,18 +275,19 @@ fn prepare_overlapping_pair(tmp: &TempDir) -> Result<(PathBuf, PathBuf), Box<dyn
 }
 
 fn load_optin_policies(tmp: &TempDir) -> Result<RunPolicies, Box<dyn Error>> {
-    let optin_cfg_path = tmp.path().join("optin-sources.toml");
+    let optin_cfg_path = tmp.path().join("optin-config.toml");
     fs::write(
         &optin_cfg_path,
-        r#"github_repos = ["acme-corp/service"]
-
-[planning.repositories."acme-corp/service"]
-policy = "observe"
+        r#"version = 1
 
 [worktree_overlaps]
 enabled = true
 base_refs = ["main"]
 proximity_lines = 3
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+policy = "observe"
 "#,
     )?;
     let optin_sources = RunSources::load(&SourceOverrides {
@@ -515,18 +516,22 @@ fn config_validation_corrupt_cache_recovery_and_workflow_validate_compatibility(
     fs::create_dir_all(cfg_dir.join("prompts"))?;
     fs::write(cfg_dir.join("prompts/start.md"), "Implement {{repo}}.\n")?;
     fs::write(
-        cfg_dir.join("sources.toml"),
-        r#"[contexts.personal.github]
-repos = ["acme-corp/service"]
-bots = []
+        cfg_dir.join("config.toml"),
+        r#"version = 1
 
 [worktree_overlaps]
 enabled = true
+
+[workflows.ticket.steps.start]
+on = ["ticket_ready"]
+priority = 10
+action = "agent"
+prompt = "prompts/start.md"
+variables = ["repo"]
+
+[contexts.personal.repositories."acme-corp/service"]
+forge = "github"
 "#,
-    )?;
-    fs::write(
-        cfg_dir.join("workflows.toml"),
-        "version = 1\n[workflows.ticket.steps.start]\non = [\"ticket_ready\"]\npriority = 10\naction = \"agent\"\nprompt = \"prompts/start.md\"\nvariables = [\"repo\"]\n",
     )?;
     let validate_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args(["validate", "--config-dir"])

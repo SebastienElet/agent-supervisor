@@ -22,7 +22,9 @@ pub(super) use workflow::resolved_step_for_candidate;
 
 pub use ci::{FailureClass, classify_failure};
 pub use command::{CommandRunnerBridge, DispatchCommand, SystemDispatchCommand};
-pub use model::{DEFAULT_COMPLETION_CONFIRM_SECS, DispatchConfig, Execution, Session};
+pub use model::{
+    DEFAULT_COMPLETION_CONFIRM_SECS, DispatchConfig, DispatchRepository, Execution, Session,
+};
 
 use agent_supervisor_config::{Action, ResolvedProfile};
 use agent_supervisor_domain::Timestamp;

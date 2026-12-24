@@ -399,8 +399,11 @@ fn missing_hooks_and_disabled_config_preserve_snapshot_behavior() -> Result<(), 
     let raw_state_a = fs::read_to_string(store_a.paths().state_file())?;
     assert!(!raw_state_a.contains("session_events"));
 
-    let cfg_path = root_a.join("sources.toml");
-    fs::write(&cfg_path, "github_repos = [\"acme/api\"]\n")?;
+    let cfg_path = root_a.join("config.toml");
+    fs::write(
+        &cfg_path,
+        "version = 1\n[contexts.default.repositories.\"acme/api\"]\nforge = \"github\"\n",
+    )?;
     let loaded = RunSources::load(&SourceOverrides {
         config: Some(cfg_path),
         ..SourceOverrides::default()

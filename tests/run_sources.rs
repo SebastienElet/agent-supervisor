@@ -268,18 +268,32 @@ fn overlap_emits_each_new_event_once_and_preserves_partial_repository_facts()
 #[test]
 fn config_merges_sources_and_cli_overrides_linear_options() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let path = harness.0.join("sources.toml");
+    let path = harness.0.join("config.toml");
     fs::write(
         &path,
-        r#"bitbucket_repos = ["acme-corp/service"]
-bitbucket_discover = true
-linear_team = "OLD"
-linear_workspace = "work"
-linear_assignee_id = "user-id"
+        r#"version = 1
 
-[contexts.work.github]
-repos = ["acme-corp/api", "acme-corp/web"]
+[bitbucket]
+discover = true
+
+[linear]
+team = "OLD"
+workspace = "work"
+assignee_id = "user-id"
+
+[contexts.work]
 bots = ["work-bot"]
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "bitbucket"
+
+[contexts.work.repositories."acme-corp/api"]
+forge = "github"
+collect = false
+
+[contexts.work.repositories."acme-corp/web"]
+forge = "github"
+collect = false
 "#,
     )?;
     let report = harness.report(&[
@@ -314,7 +328,7 @@ bots = ["work-bot"]
             .lines()
             .all(|line| line.ends_with("--method GET --context work"))
     );
-    let default = harness.0.join(".config/agent-supervisor/sources.toml");
+    let default = harness.0.join(".config/agent-supervisor/config.toml");
     fs::create_dir_all(default.parent().ok_or("parent")?)?;
     fs::write(default, fs::read(&path)?)?;
     assert_eq!(harness.report(&[])?.counters.events_detected, 0);
@@ -334,15 +348,15 @@ fn missing_default_retains_explicit_sources_and_invalid_configs_fail_before_coll
     let path = harness.0.join("invalid.toml");
     for body in [
         "[",
-        r#"bitbucket_repo = ["acme-corp/service"]"#,
-        r#"bitbucket_repos = "bad""#,
-        r#"bitbucket_repos = ["bad"]"#,
-        r#"linear_workspace = "work""#,
-        "github_repos = [\"acme-corp/service\"]\n[planning.caps]\nactive_agents = 0\n",
-        "github_repos = [\"acme-corp/service\"]\n[planning.repositories.\"acme-corp/service\"]\npolicy = \"trusted\"\n",
-        "github_repos = [\"acme-corp/service\"]\n[planning.repositories.\"acme-corp/service\"]\npolicy = \"assigned\"\nuser = \"acme-user\"\nactive_cap = 0\n",
-        "github_repos = [\"acme-corp/service\"]\n[planning.repositories.\"acme-corp/service\"]\npolicy = \"invalid\"\n",
-        "",
+        "version = 1\nbitbucket_repo = [\"acme-corp/service\"]",
+        "version = 1\n[bitbucket]\ndiscover = \"bad\"",
+        "version = 1\n[contexts.work.repositories.\"bad\"]\nforge = \"bitbucket\"",
+        "version = 1\n[linear]\nworkspace = \"work\"",
+        "version = 1\n[caps]\nactive_agents = 0\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"github\"\n",
+        "version = 1\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"github\"\npolicy = \"trusted\"\n",
+        "version = 1\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"github\"\npolicy = \"assigned\"\nuser = \"acme-user\"\n[contexts.work.repositories.\"acme-corp/service\".caps]\nactive_per_repo = 0\n",
+        "version = 1\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"github\"\npolicy = \"invalid\"\n",
+        "version = 1\n",
     ] {
         fs::write(&path, body)?;
         let output = harness.run(&["--config", path.to_str().ok_or("path")?])?;
@@ -367,7 +381,7 @@ fn missing_default_retains_explicit_sources_and_invalid_configs_fail_before_coll
     ])?;
     assert!(!unreadable.status.success());
     assert!(String::from_utf8_lossy(&unreadable.stderr).contains("cannot read"));
-    let default = harness.0.join(".config/agent-supervisor/sources.toml");
+    let default = harness.0.join(".config/agent-supervisor/config.toml");
     fs::create_dir_all(default.parent().ok_or("parent")?)?;
     fs::write(&default, "invalid = [")?;
     assert!(!harness.run(&["--bitbucket-discover"])?.status.success());

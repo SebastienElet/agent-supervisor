@@ -9,8 +9,7 @@ use clap::Args;
 use serde_json::json;
 
 use super::{Snapshot, StateArgs};
-use agent_supervisor_config::{FieldResolution, WorkflowConfig, WorkflowForge};
-use agent_supervisor_runtime::plan::resolve_new_starts_per_pass;
+use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
 
 #[derive(Debug, Clone, Args)]
 pub struct ExplainArgs {
@@ -18,14 +17,14 @@ pub struct ExplainArgs {
     pub state: StateArgs,
     #[arg(long)]
     pub json: bool,
-    #[arg(long, requires_all = ["context", "repo"])]
+    #[arg(long, requires = "repo")]
     pub config_dir: Option<PathBuf>,
     #[arg(long, requires = "config_dir")]
     pub context: Option<String>,
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = "github", value_parser = ["github", "bitbucket"])]
-    pub forge: String,
+    #[arg(long, value_parser = ["github", "bitbucket"])]
+    pub forge: Option<String>,
     #[arg(long, requires = "config_dir")]
     pub bot: Option<String>,
 }
@@ -50,39 +49,40 @@ fn resolve_config(
         .as_ref()
         .map(|directory| {
             let config = WorkflowConfig::load(directory).map_err(|error| error.to_string())?;
-            let mut resolution = config
-                .resolve_with_origins(
-                    args.context.as_deref().unwrap_or_default(),
-                    if args.forge == "github" {
+            let repo = args.repo.as_deref().unwrap_or_default();
+            let (context, forge) = match (&args.context, &args.forge) {
+                (Some(ctx), Some(forge)) => (
+                    ctx.as_str(),
+                    if forge == "github" {
                         WorkflowForge::Github
                     } else {
                         WorkflowForge::Bitbucket
                     },
-                    args.repo.as_deref().unwrap_or_default(),
-                    args.bot.as_deref(),
-                )
-                .map_err(|error| error.to_string())?;
-            let workflow_cap = resolution
-                .fields
-                .get("caps.new_starts_per_pass")
-                .filter(|field| field.winner != "default")
-                .map(|field| {
-                    (
-                        resolution.resolved.caps.new_starts_per_pass,
-                        field.winner.as_str(),
-                    )
-                });
-            let effective =
-                resolve_new_starts_per_pass(config.planning_new_starts_per_pass(), workflow_cap);
-            resolution.resolved.caps.new_starts_per_pass = effective.value;
-            resolution.fields.insert(
-                "caps.new_starts_per_pass".to_owned(),
-                FieldResolution {
-                    value: json!(effective.value),
-                    winner: effective.origin,
-                },
-            );
-            Ok(resolution)
+                ),
+                (Some(ctx), None) => {
+                    let forge = config
+                        .find_repository_context(repo)
+                        .filter(|(found_ctx, _)| found_ctx == ctx)
+                        .map_or(WorkflowForge::Github, |(_, forge)| forge);
+                    (ctx.as_str(), forge)
+                }
+                (None, explicit_forge) => {
+                    let (found_ctx, found_forge) = config
+                        .find_repository_context(repo)
+                        .ok_or_else(|| format!("unknown repository {repo:?} in config.toml"))?;
+                    let forge = explicit_forge.as_deref().map_or(found_forge, |value| {
+                        if value == "github" {
+                            WorkflowForge::Github
+                        } else {
+                            WorkflowForge::Bitbucket
+                        }
+                    });
+                    (found_ctx, forge)
+                }
+            };
+            config
+                .resolve_with_origins(context, forge, repo, args.bot.as_deref())
+                .map_err(|error| error.to_string())
         })
         .transpose()
 }
@@ -172,7 +172,7 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
                 serde_json::to_string(&input.policy).map_err(|error| error.to_string())?
             ));
             lines.push(
-                "Use --config-dir, --context and --repo to inspect trusted workflow rule winners."
+                "Use --config-dir and --repo (with optional --context) to inspect trusted workflow rule winners."
                     .to_owned(),
             );
         }

@@ -13,12 +13,11 @@ impl DispatchConfig {
     /// # Errors
     /// Returns trusted configuration or scope resolution errors.
     pub fn configure_policy(&self, policy: &mut PlanPolicy) -> Result<(), RunError> {
-        let loaded =
-            WorkflowConfig::load(&self.config_dir).map_err(|failure| error(failure.to_string()))?;
+        let loaded = self.load_config()?;
         self.apply_policy(&loaded, policy)
     }
 
-    /// Applies resolved planning policy and optional global budget settings from `workflows.toml`.
+    /// Applies resolved planning policy and optional global budget settings from `config.toml`.
     ///
     /// # Errors
     /// Returns trusted configuration, scope resolution or budget validation errors.
@@ -36,9 +35,17 @@ impl DispatchConfig {
         policy: &mut PlanPolicy,
         budget: &mut BudgetPolicy,
     ) -> Result<(WebhookRoutingConfig, Option<SelfUpdateConfig>), RunError> {
-        let loaded =
-            WorkflowConfig::load(&self.config_dir).map_err(|failure| error(failure.to_string()))?;
-        self.apply_policy(&loaded, policy)?;
+        let loaded = self.load_config()?;
+        self.configure_from_loaded(&loaded, policy, budget)
+    }
+
+    pub(crate) fn configure_from_loaded(
+        &self,
+        loaded: &WorkflowConfig,
+        policy: &mut PlanPolicy,
+        budget: &mut BudgetPolicy,
+    ) -> Result<(WebhookRoutingConfig, Option<SelfUpdateConfig>), RunError> {
+        self.apply_policy(loaded, policy)?;
         if let Some(limit) = loaded.max_grok_bot_usage_percent() {
             *budget = budget
                 .with_max_grok_bot_usage_percent(limit)
@@ -48,14 +55,15 @@ impl DispatchConfig {
             .self_update()
             .filter(|config| config.enabled)
             .cloned();
+        let active_context = single_context(&self.repositories);
         Ok((
-            WebhookRoutingConfig::from_workflow_config(&loaded, Some(self.context.clone()))
+            WebhookRoutingConfig::from_workflow_config(loaded, active_context)
                 .with_workflow_config_dir(self.config_dir.clone()),
             self_update,
         ))
     }
 
-    fn apply_policy(
+    pub(crate) fn apply_policy(
         &self,
         loaded: &WorkflowConfig,
         policy: &mut PlanPolicy,
@@ -67,13 +75,13 @@ impl DispatchConfig {
         );
         let planning_cap = policy.explicit_planning_new_starts_per_pass();
         let mut workflow_cap: Option<(usize, String)> = None;
-        for repository in self.repositories.keys() {
+        for (repository, entry) in &self.repositories {
             let resolution = loaded
                 .resolve_with_origins(
-                    &self.context,
+                    &entry.context,
                     WorkflowForge::Github,
                     repository.as_str(),
-                    self.bot.as_deref(),
+                    entry.bot.as_deref(),
                 )
                 .map_err(|failure| error(failure.to_string()))?;
             let resolved = &resolution.resolved;
@@ -135,4 +143,12 @@ impl DispatchConfig {
         policy.new_starts_per_pass_origin = Some(resolved_cap.origin);
         Ok(())
     }
+}
+
+fn single_context(
+    repositories: &BTreeMap<agent_supervisor_domain::RepositoryId, super::DispatchRepository>,
+) -> Option<String> {
+    let mut contexts = repositories.values().map(|entry| entry.context.as_str());
+    let first = contexts.next()?;
+    contexts.all(|ctx| ctx == first).then(|| first.to_owned())
 }

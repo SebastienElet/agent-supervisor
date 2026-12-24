@@ -122,12 +122,12 @@ During each periodic `run` pass:
 
 ## Retention and configuration
 
-Existing `sources.toml` files without `[session_events]` work unchanged with
+Existing `config.toml` files without `[session_events]` work unchanged with
 defaults. Optional `[session_events]` settings configure retention bounds or
 disable ingestion explicitly:
 
 ```toml
-github_repos = ["acme-corp/service"]
+version = 1
 
 [session_events]
 enabled = true
@@ -135,6 +135,9 @@ max_retained_events = 256
 max_seen_ids = 1024
 max_sessions = 64
 max_age_secs = 604800
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 ```
 
 Setting `enabled = false` skips spool ingestion and preserves snapshot-only

@@ -103,7 +103,7 @@ impl Harness {
             "--at",
             "2026-12-15T14:00:00Z",
             "--config",
-            root.join("sources.toml").to_str().ok_or("path")?,
+            root.join("config.toml").to_str().ok_or("path")?,
         ])?
         .args;
         let h = Self {
@@ -130,9 +130,9 @@ impl Harness {
     }
     fn sources(&self, policy: &str) -> Result<(), Box<dyn Error>> {
         fs::write(
-            self.root.join("sources.toml"),
+            self.root.join("config.toml"),
             format!(
-                "github_repos = [\"acme-corp/service\"]\n\n[planning.repositories.\"acme-corp/service\"]\npolicy = \"{policy}\"\nuser = \"work-bot\"\n"
+                "version = 1\n\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"github\"\npolicy = \"{policy}\"\nuser = \"work-bot\"\n"
             ),
         )?;
         Ok(())

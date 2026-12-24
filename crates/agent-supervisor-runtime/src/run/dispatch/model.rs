@@ -1,24 +1,65 @@
-use std::{collections::BTreeMap, num::NonZeroU32, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+};
 
-use serde::Deserialize;
-
+use agent_supervisor_config::{
+    DEFAULT_COMPLETION_CONFIRM_SECS as CONFIG_DEFAULT_COMPLETION_CONFIRM_SECS, WorkflowConfig,
+};
 use agent_supervisor_domain::RepositoryId;
 
-pub const DEFAULT_COMPLETION_CONFIRM_SECS: u32 = 300;
+use crate::run::RunError;
 
-fn default_completion_confirm_secs() -> NonZeroU32 {
-    NonZeroU32::new(DEFAULT_COMPLETION_CONFIRM_SECS).unwrap_or(NonZeroU32::MIN)
-}
+pub const DEFAULT_COMPLETION_CONFIRM_SECS: u32 = CONFIG_DEFAULT_COMPLETION_CONFIRM_SECS;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DispatchConfig {
-    pub config_dir: PathBuf,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchRepository {
     pub context: String,
     pub bot: Option<String>,
-    pub repositories: BTreeMap<RepositoryId, PathBuf>,
-    #[serde(default = "default_completion_confirm_secs")]
+    pub user: Option<String>,
+    pub checkout: PathBuf,
+}
+
+impl DispatchRepository {
+    #[must_use]
+    pub fn assignee(&self) -> Option<&str> {
+        self.bot.as_deref().or(self.user.as_deref())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DispatchConfig {
+    pub config_dir: PathBuf,
+    pub config_path: Option<PathBuf>,
+    pub repositories: BTreeMap<RepositoryId, DispatchRepository>,
     pub completion_confirm_secs: NonZeroU32,
+}
+
+impl DispatchConfig {
+    /// Loads the trusted `config.toml` (or explicit config file) backing this dispatch setup.
+    ///
+    /// # Errors
+    /// Returns [`RunError::WakeupDispatch`] if the configuration cannot be read or fails validation.
+    pub fn load_config(&self) -> Result<WorkflowConfig, RunError> {
+        let loaded = self.config_path.as_ref().map_or_else(
+            || WorkflowConfig::load_dir_for_run(&self.config_dir),
+            |path| WorkflowConfig::load_file(path),
+        );
+        loaded.map_err(|failure| super::error(failure.to_string()))
+    }
+
+    #[must_use]
+    pub fn entry(&self, repository: &RepositoryId) -> Option<&DispatchRepository> {
+        self.repositories.get(repository)
+    }
+
+    #[must_use]
+    pub fn checkout(&self, repository: &RepositoryId) -> Option<&Path> {
+        self.repositories
+            .get(repository)
+            .map(|entry| entry.checkout.as_path())
+    }
 }
 
 pub use agent_supervisor_store::planning::Execution;
@@ -44,33 +85,20 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use agent_supervisor_config::DispatchSettings;
+
     use super::*;
 
     #[test]
     fn completion_confirm_secs_uses_documented_default_and_rejects_invalid_values()
     -> Result<(), Box<dyn std::error::Error>> {
-        let omitted: DispatchConfig = toml::from_str(
-            r#"
-            config_dir = "/tmp/config"
-            context = "work"
-            [repositories]
-            "acme-corp/service" = "/tmp/checkout"
-            "#,
-        )?;
+        let omitted: DispatchSettings = toml::from_str("")?;
         assert_eq!(
             omitted.completion_confirm_secs.get(),
             DEFAULT_COMPLETION_CONFIRM_SECS
         );
 
-        let custom: DispatchConfig = toml::from_str(
-            r#"
-            config_dir = "/tmp/config"
-            context = "work"
-            completion_confirm_secs = 120
-            [repositories]
-            "acme-corp/service" = "/tmp/checkout"
-            "#,
-        )?;
+        let custom: DispatchSettings = toml::from_str("completion_confirm_secs = 120\n")?;
         assert_eq!(custom.completion_confirm_secs.get(), 120);
 
         for invalid in [
@@ -79,12 +107,9 @@ mod tests {
             "completion_confirm_secs = \"300\"",
             "completion_confirm_secs = 4294967296",
         ] {
-            let body = format!(
-                "config_dir = \"/tmp/config\"\ncontext = \"work\"\n{invalid}\n[repositories]\n\"acme-corp/service\" = \"/tmp/checkout\"\n"
-            );
             assert!(
-                toml::from_str::<DispatchConfig>(&body).is_err(),
-                "expected invalid dispatch config to fail: {invalid}"
+                toml::from_str::<DispatchSettings>(invalid).is_err(),
+                "expected invalid dispatch settings to fail: {invalid}"
             );
         }
         Ok(())

@@ -45,7 +45,7 @@ fn generic_grants_and_opt_ins_are_rejected() -> TestResult {
         );
         assert!(harness.config("work", selector, "1001", &[], true).is_err());
     }
-    let path = harness.0.join("workflows.toml");
+    let path = harness.0.join("config.toml");
     harness.config("work", "acme-corp/service", "1001", &["publish"], true)?;
     let unknown = std::fs::read_to_string(&path)?.replace(
         "workflow = \"review-loop\"",
@@ -123,13 +123,24 @@ fn wrong_account_ids_display_names_and_personal_context_never_approve_or_merge()
         if scenario == "wrong_authenticated_id" {
             forge.current.borrow_mut().bot = "1002".into();
         }
-        let config = harness.config(
-            &target.context,
-            "acme-corp/service",
-            grant,
-            &["publish", "approve", "merge"],
-            true,
-        )?;
+        let config = if scenario == "wrong_forge" {
+            harness.config_for_forge(
+                &target.context,
+                "bitbucket",
+                "acme-corp/service",
+                grant,
+                &["publish", "approve", "merge"],
+                true,
+            )?
+        } else {
+            harness.config(
+                &target.context,
+                "acme-corp/service",
+                grant,
+                &["publish", "approve", "merge"],
+                true,
+            )?
+        };
         let result = advance(
             &config,
             &target,

@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    collections::{BTreeMap, BTreeSet},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -8,17 +9,20 @@ use agent_supervisor_collect::bitbucket::{
     DEFAULT_REQUESTS_PER_HOUR,
 };
 use agent_supervisor_config::{
-    SelfUpdateConfig, SourceCatalog, SourceContexts, WebhookDestinationConfig, WorkflowConfig,
+    CONFIG_FILE_NAME, SelfUpdateConfig, SourceContexts, WebhookDestinationConfig, WorkflowConfig,
+    WorkflowForge, detect_legacy_files, legacy_migration_hint,
 };
-use agent_supervisor_domain::RepositoryId;
-use agent_supervisor_planning::{RepositoryPolicy, budget::BudgetPolicy};
+use agent_supervisor_domain::{ProviderPoolPolicy, ProviderPoolQuota, RepositoryId};
+use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule, budget::BudgetPolicy};
 use agent_supervisor_store::{
     incidents::PublicationConfig, loop_detection::LoopDetectionConfig,
     outcome_metrics::OutcomeMetricsConfig, session_events::SessionEventConfig,
 };
-use serde::Deserialize;
 
-use super::{BlockedScope, RunError, dispatch::DispatchConfig};
+use super::{
+    BlockedScope, RunError,
+    dispatch::{DispatchConfig, DispatchRepository},
+};
 use crate::{
     plan::PlanPolicy, webhook::WebhookRoutingConfig, worktree_overlaps::WorktreeOverlapConfig,
 };
@@ -38,8 +42,7 @@ pub struct SourceOverrides {
     pub linear_assignee_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BitbucketSourceConfig {
     pub bkt_context: Option<String>,
     pub poll_interval_secs: Option<u64>,
@@ -48,6 +51,15 @@ pub struct BitbucketSourceConfig {
 }
 
 impl BitbucketSourceConfig {
+    fn from_settings(settings: Option<&agent_supervisor_config::BitbucketSettings>) -> Self {
+        settings.map_or_else(Self::default, |bb| Self {
+            bkt_context: bb.bkt_context.clone(),
+            poll_interval_secs: bb.poll_interval_secs,
+            requests_per_hour: bb.requests_per_hour,
+            max_requests_per_pass: bb.max_requests_per_pass,
+        })
+    }
+
     fn apply_overrides(&mut self, overrides: &SourceOverrides) {
         self.bkt_context = overrides
             .bitbucket_bkt_context
@@ -90,8 +102,7 @@ impl BitbucketSourceConfig {
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 pub struct RunSources {
     pub github_repos: Vec<String>,
     pub bitbucket_repos: Vec<String>,
@@ -109,81 +120,65 @@ pub struct RunSources {
     pub loop_detection: Option<LoopDetectionConfig>,
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub contexts: SourceContexts,
-    #[serde(skip)]
     pub cleanup_repos: Vec<String>,
-    #[serde(skip)]
     pub config_dir: Option<PathBuf>,
-    #[serde(skip)]
+    pub config_path: Option<PathBuf>,
     pub webhook_routing: WebhookRoutingConfig,
-    #[serde(skip)]
     pub self_update: Option<SelfUpdateConfig>,
+    active_contexts: BTreeSet<String>,
+    loaded_config: Option<WorkflowConfig>,
 }
 
 impl RunSources {
-    /// Parses and validates a single `sources.toml` file without requiring a non-empty source
+    /// Parses and validates a single `config.toml` file without requiring a non-empty source
     /// selection or applying CLI overrides.
     ///
     /// # Errors
-    /// Returns [`RunError`] if `path` is a legacy JSON file, cannot be read, contains invalid
+    /// Returns [`RunError`] if `path` is a legacy config file, cannot be read, contains invalid
     /// TOML, or fails configuration validation.
     pub fn load_file(path: &Path) -> Result<Self, RunError> {
-        if is_json_config_path(path) {
-            return Err(RunError::SourceConfig {
-                message: format!(
-                    "legacy JSON configuration {} is no longer supported; run `agent-supervisor migrate` to convert to sources.toml",
-                    path.display()
-                ),
-            });
-        }
-        let body = fs::read_to_string(path).map_err(|error| RunError::SourceConfig {
-            message: format!("cannot read {}: {error}", path.display()),
+        let loaded = WorkflowConfig::load_file(path).map_err(|error| RunError::SourceConfig {
+            message: error.to_string(),
         })?;
-        let mut sources = parse_sources_toml(path, &body)?;
-        sources.config_dir = parent_dir(path);
-        sources.validate_loaded()?;
-        Ok(sources)
+        Self::from_loaded(loaded, path.to_path_buf())
     }
 
-    /// Loads source configuration and applies explicit CLI/caller overrides.
+    /// Loads source configuration from `config.toml` and applies explicit CLI/caller overrides.
     ///
     /// # Errors
-    /// Returns [`RunError`] if configuration files cannot be read or fail validation.
+    /// Returns [`RunError`] if configuration files cannot be read, legacy files exist without
+    /// `config.toml`, or validation fails.
     pub fn load(overrides: &SourceOverrides) -> Result<Self, RunError> {
-        let path = overrides.config.clone().map_or_else(
-            || {
-                std::env::var_os("HOME")
-                    .map(|home| PathBuf::from(home).join(".config/agent-supervisor/sources.toml"))
-                    .ok_or_else(|| RunError::SourceConfig {
-                        message: "HOME is unavailable; supply --config PATH".to_owned(),
-                    })
-            },
-            Ok,
-        )?;
-        let mut sources = if overrides.config.is_some() {
-            Self::load_file(&path)?
+        let mut sources = if let Some(path) = &overrides.config {
+            Self::load_file(path)?
         } else {
-            match fs::read_to_string(&path) {
-                Ok(body) => parse_sources_toml(&path, &body)?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    let legacy_json = path.with_extension("json");
-                    if fs::symlink_metadata(&legacy_json).is_ok() {
-                        return Err(RunError::SourceConfig {
-                            message: format!(
-                                "legacy {} found without sources.toml; JSON configuration is no longer supported. Run `agent-supervisor migrate` to convert to TOML",
-                                legacy_json.display()
-                            ),
-                        });
+            let dir = std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".config/agent-supervisor"))
+                .ok_or_else(|| RunError::SourceConfig {
+                    message: "HOME is unavailable; supply --config PATH".to_owned(),
+                })?;
+            let path = dir.join(CONFIG_FILE_NAME);
+            if fs::symlink_metadata(&path).is_ok() {
+                let loaded = WorkflowConfig::load_dir_for_run(&dir).map_err(|error| {
+                    RunError::SourceConfig {
+                        message: error.to_string(),
                     }
-                    Self::default()
-                }
-                Err(error) => {
+                })?;
+                Self::from_loaded(loaded, path)?
+            } else {
+                let legacy = detect_legacy_files(&dir);
+                if !legacy.is_empty() {
                     return Err(RunError::SourceConfig {
-                        message: format!("cannot read {}: {error}", path.display()),
+                        message: legacy_migration_hint(&dir, &legacy),
                     });
+                }
+                Self {
+                    config_dir: Some(dir),
+                    ..Self::default()
                 }
             }
         };
-        sources.config_dir = parent_dir(&path);
+
         sources.cleanup_repos.clone_from(&sources.github_repos);
         sources.github_repos.extend(overrides.repos.iter().cloned());
         sources
@@ -191,6 +186,7 @@ impl RunSources {
             .extend(overrides.bitbucket_repos.iter().cloned());
         sources.bitbucket_discover |= overrides.bitbucket_discover;
         sources.bitbucket.apply_overrides(overrides);
+        sources.bitbucket.validate()?;
         sources.linear_team = overrides.linear_team.clone().or(sources.linear_team);
         sources.linear_workspace = overrides
             .linear_workspace
@@ -200,6 +196,7 @@ impl RunSources {
             .linear_assignee_id
             .clone()
             .or(sources.linear_assignee_id);
+
         if sources.github_repos.is_empty()
             && sources.bitbucket_repos.is_empty()
             && !sources.bitbucket_discover
@@ -216,7 +213,7 @@ impl RunSources {
                 reason: "Linear workspace and assignee require a Linear team",
             });
         }
-        sources.validate_loaded()?;
+
         sources.webhook_routing.default_webhook = sources.webhook.clone();
         sources.webhook_routing.config_dir = sources.config_dir.clone();
         sources.cleanup_repos.retain(|repo| {
@@ -229,115 +226,114 @@ impl RunSources {
         Ok(sources)
     }
 
-    pub(crate) fn validate_loaded(&self) -> Result<(), RunError> {
-        let caps = self.planning.caps;
-        if [
-            caps.active_agents,
-            caps.open_tasks,
-            caps.active_per_repo,
-            caps.new_starts_per_pass,
-        ]
-        .contains(&0)
-            || self.planning.repositories.values().any(|rule| {
-                rule.active_cap == Some(0)
-                    || rule.policy != RepositoryPolicy::Observe
-                        && rule.user.as_ref().is_none_or(|user| user.trim().is_empty())
-            })
-        {
-            return Err(RunError::SourceConfig {
-                message: "planning caps must be positive and dispatch policies require a user"
-                    .to_owned(),
-            });
-        }
-        self.bitbucket.validate()?;
-        if self.linear_team.is_none()
-            && (self.linear_workspace.is_some() || self.linear_assignee_id.is_some())
-        {
-            return Err(RunError::InvalidConfig {
-                reason: "Linear workspace and assignee require a Linear team",
-            });
-        }
-        for (pool, pool_policy) in &self.planning.provider_pools {
-            agent_supervisor_domain::validate_pool_policy(
-                pool,
-                pool_policy,
-                Some(self.planning.caps.active_agents),
-            )
-            .map_err(|message| RunError::SourceConfig { message })?;
-        }
-        if let Some(webhook) = &self.webhook {
-            webhook
-                .validate_definition("webhook")
-                .map_err(|error| RunError::SourceConfig {
-                    message: error.to_string(),
-                })?;
-        }
-        if !self.contexts.is_empty() {
-            SourceCatalog {
-                contexts: self.contexts.clone(),
-                planning: None,
-            }
-            .validate()
-            .map_err(|error| RunError::SourceConfig {
-                message: error.to_string(),
-            })?;
-        }
-        self.session_events
-            .validate()
-            .map_err(|error| RunError::SourceConfig {
-                message: error.to_string(),
-            })?;
-        if let Some(overlaps) = &self.worktree_overlaps {
-            overlaps
-                .validate()
-                .map_err(|message| RunError::SourceConfig { message })?;
-        }
-        if let Some(loop_detection) = self.loop_detection {
-            loop_detection
-                .validate()
-                .map_err(|error| RunError::SourceConfig {
-                    message: error.to_string(),
-                })?;
-        }
-        if let Some(outcome_metrics) = self.outcome_metrics {
-            outcome_metrics
-                .validate()
-                .map_err(|error| RunError::SourceConfig {
-                    message: error.to_string(),
-                })?;
-        }
-        Ok(())
+    fn from_loaded(loaded: WorkflowConfig, config_path: PathBuf) -> Result<Self, RunError> {
+        let doc = loaded.document();
+        let config_dir = loaded.config_dir().to_path_buf();
+        let extracted = extract_context_repositories(&loaded)?;
+        let dispatch = (!extracted.dispatch_repos.is_empty()).then(|| DispatchConfig {
+            config_dir: config_dir.clone(),
+            config_path: Some(config_path.clone()),
+            repositories: extracted.dispatch_repos,
+            completion_confirm_secs: doc.dispatch.unwrap_or_default().completion_confirm_secs,
+        });
+        let planning = PlanPolicy {
+            only_work: None,
+            repositories: extracted.planning_repos,
+            caps: doc.effective_caps(),
+            new_starts_per_pass_origin: doc
+                .caps
+                .new_starts_per_pass
+                .map(|_| "global.caps".to_owned()),
+            provider_pools: doc.provider_pools.clone(),
+            step_scores: doc.step_scores,
+            workflow_resolutions: BTreeMap::new(),
+            workflow_priorities: BTreeMap::new(),
+            linear_targets: doc
+                .linear
+                .as_ref()
+                .map(|linear| linear.targets.clone())
+                .unwrap_or_default(),
+            wakeup: doc.wakeup,
+            webhook_retry: doc.webhook_retry,
+        };
+        let mut webhook_routing = WebhookRoutingConfig::from_workflow_config(&loaded, None)
+            .with_workflow_config_dir(config_dir.clone());
+        webhook_routing.default_webhook.clone_from(&doc.webhook);
+        webhook_routing.config_dir = Some(config_dir.clone());
+        let self_update = doc
+            .self_update
+            .as_ref()
+            .filter(|config| config.enabled)
+            .cloned();
+
+        Ok(Self {
+            github_repos: extracted.github_repos,
+            bitbucket_repos: extracted.bitbucket_repos,
+            bitbucket_discover: doc.bitbucket.as_ref().is_some_and(|b| b.discover),
+            bitbucket: BitbucketSourceConfig::from_settings(doc.bitbucket.as_ref()),
+            linear_team: doc.linear.as_ref().and_then(|l| l.team.clone()),
+            linear_workspace: doc.linear.as_ref().and_then(|l| l.workspace.clone()),
+            linear_assignee_id: doc.linear.as_ref().and_then(|l| l.assignee_id.clone()),
+            webhook: doc.webhook.clone(),
+            planning,
+            dispatch,
+            incidents: doc.incidents.clone(),
+            session_events: doc.session_events,
+            worktree_overlaps: doc.worktree_overlaps.clone(),
+            loop_detection: doc.loop_detection,
+            outcome_metrics: doc.outcome_metrics,
+            contexts: loaded.source_contexts().clone(),
+            cleanup_repos: Vec::new(),
+            config_dir: Some(config_dir),
+            config_path: Some(config_path),
+            webhook_routing,
+            self_update,
+            active_contexts: extracted.active_contexts,
+            loaded_config: Some(loaded),
+        })
     }
 
     /// Resolves trusted workflow policies and optional Grok Bot budget limits into `self.planning`
-    /// and `budget`.
+    /// and `budget` from the already-loaded `config.toml`.
     ///
     /// # Errors
-    /// Returns [`RunError`] if `workflows.toml` cannot be read or fails validation.
+    /// Returns [`RunError`] if workflow resolution or budget validation fails.
     pub fn configure_workflow_policies(
         &mut self,
         budget: &mut BudgetPolicy,
     ) -> Result<(), RunError> {
-        if let Some(config) = &self.dispatch {
+        if let Some(loaded) = &self.loaded_config {
+            if let Some(config) = &self.dispatch {
+                let (mut webhook_routing, self_update) =
+                    config.configure_from_loaded(loaded, &mut self.planning, budget)?;
+                webhook_routing.default_webhook.clone_from(&self.webhook);
+                webhook_routing.config_dir.clone_from(&self.config_dir);
+                self.webhook_routing = webhook_routing;
+                self.self_update = self_update;
+            } else {
+                if let Some(limit) = loaded.max_grok_bot_usage_percent() {
+                    *budget = budget
+                        .with_max_grok_bot_usage_percent(limit)
+                        .map_err(RunError::Budget)?;
+                }
+                self.self_update = loaded
+                    .self_update()
+                    .filter(|config| config.enabled)
+                    .cloned();
+                merge_provider_pools(&mut self.planning.provider_pools, loaded.provider_pools());
+            }
+        } else if let Some(config) = &self.dispatch {
             let (mut webhook_routing, self_update) =
                 config.configure_all_policies(&mut self.planning, budget)?;
             webhook_routing.default_webhook.clone_from(&self.webhook);
             webhook_routing.config_dir.clone_from(&self.config_dir);
             self.webhook_routing = webhook_routing;
             self.self_update = self_update;
-        } else if let Some(config_dir) = self.config_dir.as_deref() {
-            let (mut webhook_routing, self_update, provider_pools) =
-                load_optional_workflow_config(config_dir, budget)?;
-            webhook_routing.default_webhook.clone_from(&self.webhook);
-            webhook_routing.config_dir.clone_from(&self.config_dir);
-            self.webhook_routing = webhook_routing;
-            self.self_update = self_update;
-            merge_provider_pools(&mut self.planning.provider_pools, &provider_pools);
         }
         Ok(())
     }
 
-    /// Collects the repositories and worktree roots configured for the active supervisor context.
+    /// Collects the repositories and worktree roots configured for the active supervisor contexts.
     #[must_use]
     pub fn blocked_scope(&self) -> BlockedScope {
         let mut scope = BlockedScope::default();
@@ -346,9 +342,11 @@ impl RunSources {
                 scope.repositories.insert(parsed);
             }
         }
-        scope
-            .repositories
-            .extend(self.planning.repositories.keys().cloned());
+        for (repo, rule) in &self.planning.repositories {
+            if rule.policy != RepositoryPolicy::Observe || self.active_contexts.is_empty() {
+                scope.repositories.insert(repo.clone());
+            }
+        }
         scope
             .repositories
             .extend(self.planning.workflow_resolutions.keys().cloned());
@@ -356,28 +354,25 @@ impl RunSources {
             scope.repositories.extend(targets.iter().cloned());
         }
         if let Some(dispatch) = &self.dispatch {
-            for (repo, checkout) in &dispatch.repositories {
+            let mut dispatch_contexts = BTreeSet::new();
+            for (repo, entry) in &dispatch.repositories {
                 scope.repositories.insert(repo.clone());
-                scope.worktrees.insert(checkout.clone());
+                scope.worktrees.insert(entry.checkout.clone());
+                dispatch_contexts.insert(entry.context.as_str());
             }
-        }
-        let active_context = self
-            .dispatch
-            .as_ref()
-            .map(|dispatch| dispatch.context.as_str())
-            .or(self.webhook_routing.active_context.as_deref());
-        if let Some(context) = active_context {
-            for contexts in [&self.contexts, &self.webhook_routing.contexts] {
-                if let Some(forges) = contexts.get(context) {
-                    for source_scope in forges.values() {
-                        for repo in &source_scope.repos {
-                            if let Ok(parsed) = RepositoryId::parse(repo) {
-                                scope.repositories.insert(parsed);
+            for context in dispatch_contexts {
+                for contexts in [&self.contexts, &self.webhook_routing.contexts] {
+                    if let Some(forges) = contexts.get(context) {
+                        for source_scope in forges.values() {
+                            for repo in &source_scope.repos {
+                                if let Ok(parsed) = RepositoryId::parse(repo) {
+                                    scope.repositories.insert(parsed);
+                                }
                             }
+                            scope
+                                .worktrees
+                                .extend(source_scope.worktrees.iter().cloned());
                         }
-                        scope
-                            .worktrees
-                            .extend(source_scope.worktrees.iter().cloned());
                     }
                 }
             }
@@ -386,50 +381,84 @@ impl RunSources {
     }
 }
 
-fn parse_sources_toml(path: &Path, body: &str) -> Result<RunSources, RunError> {
-    let mut sources: RunSources = toml::from_str(body).map_err(|error| RunError::SourceConfig {
-        message: format!("{}: {error}", path.display()),
-    })?;
-    if has_explicit_new_starts_per_pass(body) {
-        sources.planning.new_starts_per_pass_origin = Some("planning.caps".to_owned());
-    }
-    Ok(sources)
+struct ExtractedRepositories {
+    github_repos: Vec<String>,
+    bitbucket_repos: Vec<String>,
+    planning_repos: BTreeMap<RepositoryId, RepositoryRule>,
+    dispatch_repos: BTreeMap<RepositoryId, DispatchRepository>,
+    active_contexts: BTreeSet<String>,
 }
 
-fn has_explicit_new_starts_per_pass(body: &str) -> bool {
-    toml::from_str::<toml::Value>(body).is_ok_and(|value| {
-        value
-            .get("planning")
-            .and_then(|planning| planning.get("caps"))
-            .and_then(|caps| caps.get("new_starts_per_pass"))
-            .is_some()
-    })
-}
+fn extract_context_repositories(
+    loaded: &WorkflowConfig,
+) -> Result<ExtractedRepositories, RunError> {
+    let doc = loaded.document();
+    let effective_caps = doc.effective_caps();
+    let mut github_repos = Vec::new();
+    let mut bitbucket_repos = Vec::new();
+    let mut planning_repos = BTreeMap::new();
+    let mut dispatch_repos = BTreeMap::new();
+    let mut active_contexts = BTreeSet::new();
 
-fn is_json_config_path(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-}
-
-fn parent_dir(path: &Path) -> Option<PathBuf> {
-    path.parent().map(|parent| {
-        if parent.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            parent.to_path_buf()
+    for (context_name, context) in &doc.contexts {
+        let mut context_active = false;
+        for (repo_name, repo) in &context.repositories {
+            let repo_id = RepositoryId::parse(repo_name).map_err(RunError::Validation)?;
+            if repo.collect {
+                context_active = true;
+                match repo.forge {
+                    WorkflowForge::Github => github_repos.push(repo_name.clone()),
+                    WorkflowForge::Bitbucket => bitbucket_repos.push(repo_name.clone()),
+                }
+            }
+            let effective_bot = repo.bot.as_deref().or(context.bot.as_deref());
+            let resolved = loaded
+                .resolve(context_name, repo.forge, repo_name, effective_bot)
+                .map_err(|error| RunError::SourceConfig {
+                    message: error.to_string(),
+                })?;
+            let active_cap = (resolved.caps.active_per_repo != effective_caps.active_per_repo)
+                .then_some(resolved.caps.active_per_repo);
+            planning_repos.insert(
+                repo_id.clone(),
+                RepositoryRule {
+                    policy: repo.policy,
+                    user: repo.user.clone(),
+                    active_cap,
+                },
+            );
+            if let Some(checkout) = &repo.checkout
+                && repo.forge == WorkflowForge::Github
+            {
+                context_active = true;
+                dispatch_repos.insert(
+                    repo_id,
+                    DispatchRepository {
+                        context: context_name.clone(),
+                        bot: effective_bot.map(str::to_owned),
+                        user: repo.user.clone(),
+                        checkout: checkout.clone(),
+                    },
+                );
+            }
         }
+        if context_active {
+            active_contexts.insert(context_name.clone());
+        }
+    }
+
+    Ok(ExtractedRepositories {
+        github_repos,
+        bitbucket_repos,
+        planning_repos,
+        dispatch_repos,
+        active_contexts,
     })
 }
 
-type OptionalWorkflowLoad = (
-    WebhookRoutingConfig,
-    Option<SelfUpdateConfig>,
-    std::collections::BTreeMap<String, agent_supervisor_domain::ProviderPoolPolicy>,
-);
-
-pub(super) fn merge_provider_pools(
-    target: &mut std::collections::BTreeMap<String, agent_supervisor_domain::ProviderPoolPolicy>,
-    source: &std::collections::BTreeMap<String, agent_supervisor_domain::ProviderPoolPolicy>,
+pub(crate) fn merge_provider_pools(
+    target: &mut BTreeMap<String, ProviderPoolPolicy>,
+    source: &BTreeMap<String, ProviderPoolPolicy>,
 ) {
     for (pool, incoming) in source {
         match target.get_mut(pool) {
@@ -445,7 +474,7 @@ pub(super) fn merge_provider_pools(
                     existing.failure_threshold = incoming.failure_threshold;
                     existing.cooldown_secs = incoming.cooldown_secs;
                 }
-                if incoming.quota == agent_supervisor_domain::ProviderPoolQuota::None {
+                if incoming.quota == ProviderPoolQuota::None {
                     existing.quota = incoming.quota;
                 }
             }
@@ -453,43 +482,5 @@ pub(super) fn merge_provider_pools(
                 target.insert(pool.clone(), *incoming);
             }
         }
-    }
-}
-
-fn load_optional_workflow_config(
-    config_dir: &Path,
-    budget: &mut BudgetPolicy,
-) -> Result<OptionalWorkflowLoad, RunError> {
-    let workflow_path = config_dir.join("workflows.toml");
-    match fs::symlink_metadata(&workflow_path) {
-        Ok(_) => {
-            let loaded =
-                WorkflowConfig::load(config_dir).map_err(|failure| RunError::SourceConfig {
-                    message: failure.to_string(),
-                })?;
-            if let Some(limit) = loaded.max_grok_bot_usage_percent() {
-                *budget = budget
-                    .with_max_grok_bot_usage_percent(limit)
-                    .map_err(RunError::Budget)?;
-            }
-            let self_update = loaded
-                .self_update()
-                .filter(|config| config.enabled)
-                .cloned();
-            Ok((
-                WebhookRoutingConfig::from_workflow_config(&loaded, None)
-                    .with_workflow_config_dir(config_dir.to_path_buf()),
-                self_update,
-                loaded.provider_pools().clone(),
-            ))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((
-            WebhookRoutingConfig::default(),
-            None,
-            std::collections::BTreeMap::new(),
-        )),
-        Err(error) => Err(RunError::SourceConfig {
-            message: format!("cannot inspect {}: {error}", workflow_path.display()),
-        }),
     }
 }

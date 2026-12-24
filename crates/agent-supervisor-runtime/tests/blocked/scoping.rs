@@ -321,37 +321,42 @@ fn build_multi_context_sources(
         fs::create_dir_all(dir)?;
     }
 
-    let sources_path = cfg_dir.join("sources.toml");
-    let sources_toml = format!(
-        r#"github_repos = ["personal/repo-a"]
+    let config_path = cfg_dir.join("config.toml");
+    let config_toml = format!(
+        r#"version = 1
 
-[dispatch]
-config_dir = "{}"
-context = "personal"
+[contexts.personal]
 bot = "personal-bot"
-
-[dispatch.repositories]
-"personal/repo-b" = "{}"
-
-[contexts.personal.github]
-repos = ["personal/repo-a", "personal/repo-b", "personal/repo-c"]
-bots = ["personal-bot"]
 worktrees = ["{}"]
 
-[contexts.work.github]
-repos = ["work/secret-api"]
+[contexts.personal.repositories."personal/repo-a"]
+forge = "github"
+
+[contexts.personal.repositories."personal/repo-b"]
+forge = "github"
+collect = false
+checkout = "{}"
+
+[contexts.personal.repositories."personal/repo-c"]
+forge = "github"
+collect = false
+
+[contexts.work]
 bots = ["work-bot"]
 worktrees = ["{}"]
+
+[contexts.work.repositories."work/secret-api"]
+forge = "github"
+collect = false
 "#,
-        cfg_dir.display(),
-        checkout_b.display(),
         wt_c.display(),
+        checkout_b.display(),
         wt_work.display(),
     );
-    fs::write(&sources_path, sources_toml)?;
+    fs::write(&config_path, config_toml)?;
 
     let loaded = RunSources::load(&SourceOverrides {
-        config: Some(sources_path),
+        config: Some(config_path),
         ..SourceOverrides::default()
     })?;
     let scope = loaded.blocked_scope();
@@ -454,16 +459,21 @@ fn sources_toml_active_context_scopes_blocked_observation_without_leaking_other_
 #[test]
 fn sources_toml_without_dispatch_does_not_leak_unrelated_contexts() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("sources-no-dispatch")?;
-    let no_dispatch_path = tmp.path().join("sources-no-dispatch.toml");
+    let no_dispatch_path = tmp.path().join("config-no-dispatch.toml");
     fs::write(
         &no_dispatch_path,
-        r#"github_repos = ["personal/repo-a"]
+        r#"version = 1
 
-[contexts.personal.github]
-repos = ["personal/repo-a", "personal/repo-c"]
+[contexts.personal.repositories."personal/repo-a"]
+forge = "github"
 
-[contexts.work.github]
-repos = ["work/secret-api"]
+[contexts.personal.repositories."personal/repo-c"]
+forge = "github"
+collect = false
+
+[contexts.work.repositories."work/secret-api"]
+forge = "github"
+collect = false
 "#,
     )?;
     let no_dispatch = RunSources::load(&SourceOverrides {

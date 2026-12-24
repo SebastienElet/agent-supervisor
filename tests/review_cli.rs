@@ -77,10 +77,6 @@ impl Harness {
     }
     fn config(&self) -> TestResult {
         fs::write(
-            self.root.join("trusted/sources.toml"),
-            "[contexts.work.github]\nrepos = [\"acme-corp/service\"]\nbots = [\"1001\"]\n",
-        )?;
-        fs::write(
             self.root.join("trusted/review.md"),
             "Review {{pr.head}} in {{repo}} with body {{pr.description}}.",
         )?;
@@ -89,7 +85,7 @@ impl Harness {
             "Fix {{pr.head}} in {{repo}} using {{steps.review-loop.review.result}}.",
         )?;
         fs::write(
-            self.root.join("trusted/workflows.toml"),
+            self.root.join("trusted/config.toml"),
             format!(
                 r#"
 version = 1
@@ -105,15 +101,14 @@ action = "agent"
 priority = 90
 prompt = "fix.md"
 variables = ["repo","pr.head","steps.review-loop.review.result"]
-[[rules]]
-context = "work"
+[contexts.work]
+bots = ["1001"]
+[contexts.work.repositories."acme-corp/service"]
 forge = "github"
-repo = "acme-corp/service"
-bot = "1001"
-[rules.config]
+[contexts.work.repositories."acme-corp/service".bots."1001"]
 permissions = ["publish","approve","merge"]
 workflows = ["review-loop"]
-[rules.config.review]
+[contexts.work.repositories."acme-corp/service".bots."1001".review]
 workflow = "review-loop"
 reviewer = "2001"
 checkout = "{}/checkout"
@@ -343,7 +338,7 @@ fn failed_tests_malformed_results_and_dirty_checkouts_never_publish() -> TestRes
         } else if failure == "branch" {
             harness.git(&["branch", "-m", "different-branch"])?;
         } else if failure == "home" {
-            let path = harness.root.join("trusted/workflows.toml");
+            let path = harness.root.join("trusted/config.toml");
             let config = fs::read_to_string(&path)?.replace(
                 &format!("{}/agent", harness.root.display()),
                 &format!("{}/engine", harness.root.display()),
@@ -356,7 +351,7 @@ fn failed_tests_malformed_results_and_dirty_checkouts_never_publish() -> TestRes
                 fs::read_to_string(&path)?.replace("acme-corp/service.git", "acme-corp/other.git"),
             )?;
         } else if failure == "human-step" {
-            let path = harness.root.join("trusted/workflows.toml");
+            let path = harness.root.join("trusted/config.toml");
             fs::write(
                 &path,
                 fs::read_to_string(&path)?.replacen("action = \"agent\"", "action = \"human\"", 1),

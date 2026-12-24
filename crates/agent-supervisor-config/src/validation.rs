@@ -1,31 +1,30 @@
 use std::{collections::BTreeSet, path::Component};
 
-use agent_supervisor_planning::{CapacityCaps, budget::BudgetPolicy};
+use agent_supervisor_planning::{CapacityCaps, RepositoryPolicy, budget::BudgetPolicy};
 
 use super::{
     ConfigError, ResolvedWorkflowConfig, WorkflowConfig, fail,
     model::Settings,
-    resolve::{apply, matches_repo},
-    sources::{exact_repo, identifier},
+    resolve::apply,
+    sources::{exact_repo, identifier, valid_bot_id},
 };
 
 pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
     let document = &config.document;
     if document.version != 1 {
         return fail(format!(
-            "unsupported workflow version {}; expected 1",
+            "unsupported config version {}; expected 1",
             document.version
         ));
     }
-    let global_caps = document.global.effective_caps();
+    let global_caps = document.effective_caps();
     validate_caps(global_caps, global_caps)?;
-    if let Some(limit) = document.global.budget.max_grok_bot_usage_percent {
+    if let Some(limit) = document.budget.max_grok_bot_usage_percent {
         BudgetPolicy::default()
             .with_max_grok_bot_usage_percent(limit)
-            .map_err(|error| ConfigError(format!("workflows.toml: {error}")))?;
+            .map_err(|error| ConfigError(format!("config.toml: {error}")))?;
     }
     if let Some(checkout) = document
-        .global
         .self_update
         .as_ref()
         .and_then(|self_update| self_update.checkout.as_ref())
@@ -36,14 +35,11 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
                 .any(|component| matches!(component, Component::ParentDir)))
     {
         return fail(
-            "workflows.toml: self_update.checkout must be an absolute path without parent traversal",
+            "config.toml: self_update.checkout must be an absolute path without parent traversal",
         );
     }
     unique(&document.skills, "skill")?;
-    unique(&document.global.prohibited, "prohibition")?;
-    if document.workflows.is_empty() {
-        return fail("declare at least one workflow");
-    }
+    unique(&document.prohibited, "prohibition")?;
     for (name, profile) in &document.profiles {
         super::profile::validate(config, name, profile)?;
     }
@@ -55,77 +51,146 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
         )
         .map_err(ConfigError)?;
     }
-    super::webhook::validate(config)?;
+    super::webhook::validate_definitions(config)?;
     for (name, workflow) in &document.workflows {
         if !identifier(name) {
             return fail(format!("invalid workflow identity {name:?}"));
         }
         super::workflow::validate(config, name, workflow)?;
     }
-    validate_settings(config, &document.global.defaults, false)?;
-    for (index, rule) in document.rules.iter().enumerate() {
-        let scope = config
-            .sources
-            .contexts
-            .get(&rule.context)
-            .and_then(|forges| forges.get(&rule.forge))
-            .ok_or_else(|| {
-                ConfigError(format!(
-                    "unknown context/forge {:?}/{:?}",
-                    rule.context, rule.forge
-                ))
-            })?;
-        let valid_selector = rule.repo == "*"
-            || exact_repo(&rule.repo)
-            || rule.repo.strip_suffix("/*").is_some_and(identifier);
-        if !valid_selector {
-            return fail(format!(
-                "invalid repository wildcard/identity {:?}; use *, org/* or org/repo",
-                rule.repo
-            ));
+    validate_settings(config, &document.defaults.as_settings(), false)?;
+    validate_contexts(config)?;
+    validate_runtime_sections(config)?;
+    validate_all_resolutions(config)?;
+    Ok(())
+}
+
+fn validate_contexts(config: &WorkflowConfig) -> Result<(), ConfigError> {
+    let document = &config.document;
+    let mut seen_repos = BTreeSet::new();
+
+    for (context_name, context) in &document.contexts {
+        if !identifier(context_name) {
+            return fail(format!("invalid source context {context_name:?}"));
         }
-        if !scope
-            .repos
-            .iter()
-            .any(|repo| matches_repo(&rule.repo, repo))
+        if let Some(bot) = &context.bot
+            && !valid_bot_id(bot)
         {
-            return fail(format!(
-                "unknown repository reference {:?} in {}",
-                rule.repo, rule.context
-            ));
+            return fail(format!("invalid bot identity {bot:?}"));
         }
-        if rule
-            .bot
-            .as_ref()
-            .is_some_and(|bot| !scope.bots.contains(bot))
-        {
-            return fail(format!("unknown bot identity {:?}", rule.bot));
-        }
-        for previous in document.rules.iter().take(index) {
-            if previous.context == rule.context
-                && previous.forge == rule.forge
-                && previous.repo == rule.repo
-                && (previous.bot.is_none() || rule.bot.is_none() || previous.bot == rule.bot)
-            {
-                return fail(format!(
-                    "competing definitions at the same rank for {}/{:?}/{}",
-                    rule.context, rule.forge, rule.repo
-                ));
+        let mut seen_ctx_bots = BTreeSet::new();
+        for bot in &context.bots {
+            if !valid_bot_id(bot) || !seen_ctx_bots.insert(bot) {
+                return fail(format!("invalid or duplicate bot identity {bot:?}"));
             }
         }
-        validate_settings(
-            config,
-            &rule.config,
-            exact_repo(&rule.repo) && rule.bot.is_some(),
-        )?;
-    }
-    for (context, forges) in &config.sources.contexts {
-        for (forge, scope) in forges {
-            for repo in &scope.repos {
-                config.resolve_validated(context, *forge, repo, None)?;
-                for bot in &scope.bots {
-                    config.resolve_validated(context, *forge, repo, Some(bot))?;
+        validate_settings(config, &context.as_settings(), false)?;
+
+        for (repo_name, repo) in &context.repositories {
+            if !exact_repo(repo_name) || !seen_repos.insert(repo_name.to_ascii_lowercase()) {
+                return fail(format!(
+                    "invalid or duplicate repository identity {repo_name:?}"
+                ));
+            }
+            if repo.policy != RepositoryPolicy::Observe
+                && repo.user.as_ref().is_none_or(|user| user.trim().is_empty())
+            {
+                return fail(format!(
+                    "repository {repo_name:?}: dispatch policies require a non-empty user"
+                ));
+            }
+            if let Some(bot) = &repo.bot
+                && !valid_bot_id(bot)
+            {
+                return fail(format!("invalid bot identity {bot:?}"));
+            }
+            validate_settings(config, &repo.as_settings(), false)?;
+            for (bot_name, bot_override) in &repo.bots {
+                if !valid_bot_id(bot_name) {
+                    return fail(format!("invalid bot identity {bot_name:?}"));
                 }
+                validate_settings(config, &bot_override.as_settings(), true)?;
+            }
+        }
+
+        for (owner, owner_override) in &context.owners {
+            if !identifier(owner) {
+                return fail(format!("invalid owner identity {owner:?}"));
+            }
+            let has_match = context.repositories.keys().any(|repo| {
+                repo.split_once('/')
+                    .is_some_and(|(candidate, _)| candidate == owner)
+            });
+            if !has_match {
+                return fail(format!(
+                    "unknown owner reference {owner:?} in context {context_name:?}"
+                ));
+            }
+            validate_settings(config, &owner_override.as_settings(), false)?;
+        }
+    }
+
+    if let Some(linear) = &document.linear
+        && linear.team.is_none()
+        && (linear.workspace.is_some() || linear.assignee_id.is_some())
+    {
+        return fail("Linear workspace and assignee require a Linear team");
+    }
+    Ok(())
+}
+
+fn validate_runtime_sections(config: &WorkflowConfig) -> Result<(), ConfigError> {
+    let document = &config.document;
+    if let Some(bitbucket) = &document.bitbucket {
+        if let Some(context) = &bitbucket.bkt_context
+            && context.trim().is_empty()
+        {
+            return fail("bitbucket.bkt_context must not be empty");
+        }
+        if bitbucket.poll_interval_secs.is_some()
+            || bitbucket.requests_per_hour.is_some()
+            || bitbucket.max_requests_per_pass.is_some()
+        {
+            let interval = bitbucket.poll_interval_secs.unwrap_or(600);
+            let requests_per_hour = bitbucket.requests_per_hour.unwrap_or(1000);
+            let max_requests_per_pass = bitbucket.max_requests_per_pass.unwrap_or(166);
+            if interval == 0
+                || requests_per_hour == 0
+                || max_requests_per_pass == 0
+                || requests_per_hour > 1000
+                || u128::from(max_requests_per_pass) * 3600
+                    > u128::from(interval) * u128::from(requests_per_hour)
+            {
+                return fail("polling interval and request budget must fit the hourly quota");
+            }
+        }
+    }
+    document
+        .session_events
+        .validate()
+        .map_err(|error| ConfigError(error.to_string()))?;
+    if let Some(overlaps) = &document.worktree_overlaps {
+        overlaps.validate().map_err(ConfigError)?;
+    }
+    if let Some(loop_detection) = document.loop_detection {
+        loop_detection
+            .validate()
+            .map_err(|error| ConfigError(error.to_string()))?;
+    }
+    if let Some(outcome_metrics) = document.outcome_metrics {
+        outcome_metrics
+            .validate()
+            .map_err(|error| ConfigError(error.to_string()))?;
+    }
+    Ok(())
+}
+
+fn validate_all_resolutions(config: &WorkflowConfig) -> Result<(), ConfigError> {
+    for (context_name, context) in &config.document.contexts {
+        for (repo_name, repo) in &context.repositories {
+            config.resolve_validated(context_name, repo.forge, repo_name, None)?;
+            for bot in context.declared_bots_for(repo) {
+                config.resolve_validated(context_name, repo.forge, repo_name, Some(&bot))?;
             }
         }
     }
@@ -168,7 +233,7 @@ fn validate_settings(
             );
         }
         for permission in permissions {
-            if config.document.global.prohibited.contains(permission) {
+            if config.document.prohibited.contains(permission) {
                 return fail(format!("permission {permission:?} is prohibited globally"));
             }
         }
@@ -195,7 +260,7 @@ fn validate_settings(
         profiles: config.document.profiles.clone(),
         provider_pools: config.document.provider_pools.clone(),
         webhook: None,
-        caps: config.document.global.effective_caps(),
+        caps: config.document.effective_caps(),
         workflows: config.document.workflows.clone(),
         permissions: Vec::new(),
         review: None,
@@ -208,7 +273,7 @@ pub fn validate_resolved(
     config: &WorkflowConfig,
     resolved: &ResolvedWorkflowConfig,
 ) -> Result<(), ConfigError> {
-    validate_caps(resolved.caps, config.document.global.effective_caps())?;
+    validate_caps(resolved.caps, config.document.effective_caps())?;
     for (name, workflow) in &resolved.workflows {
         super::workflow::validate(config, name, workflow)?;
     }
