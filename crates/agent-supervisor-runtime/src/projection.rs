@@ -1,127 +1,23 @@
-use std::collections::{BTreeMap, BTreeSet};
+mod sources;
+use sources::ticket_source;
+pub use sources::{Source, event_source, pr_source, sources};
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
-    AdapterResult, CiConclusion, CiStatus, EventId, Forge, PullRequest, PullRequestKey,
-    PullRequestState, RepositoryId, ReviewDecision, Ticket, Timestamp, Tracker,
+    CiConclusion, CiStatus, EventId, PullRequest, PullRequestState, ReviewDecision, Timestamp,
 };
 use agent_supervisor_store::{
     claims::ClaimStore,
+    planning::ReservationDelivery,
     store::{
         DecisionRecord, DecisionStatus, DecisionTransition, MachineState, StateStore, StoreError,
     },
 };
 
 use crate::{observations::Observations, webhook::DecisionRetryPolicy};
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Source {
-    pub reference: String,
-    pub repository: Option<String>,
-    pub url: Option<String>,
-}
-
-#[must_use]
-pub fn pr_source(key: &PullRequestKey) -> Source {
-    let repository = key.repository().to_string();
-    let number = key.number();
-    let url = match key.forge() {
-        Forge::Github => format!("https://github.com/{repository}/pull/{number}"),
-        Forge::Bitbucket => format!("https://bitbucket.org/{repository}/pull-requests/{number}"),
-        Forge::Gitlab => format!("https://gitlab.com/{repository}/-/merge_requests/{number}"),
-    };
-    Source {
-        reference: key.to_string(),
-        repository: Some(repository),
-        url: Some(url),
-    }
-}
-
-fn url_segment(raw: &str) -> String {
-    raw.bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                char::from(byte).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect()
-}
-
-fn ticket_source(ticket: &Ticket) -> Source {
-    let key = ticket.key().as_str();
-    let (repository, url) = match ticket.tracker() {
-        Tracker::GithubIssues | Tracker::GitlabIssues => {
-            key.rsplit_once('#').map_or((None, None), |(repo, number)| {
-                if RepositoryId::parse(repo).is_err() || number.parse::<u64>().is_err() {
-                    return (None, None);
-                }
-                let url = if ticket.tracker() == Tracker::GithubIssues {
-                    format!("https://github.com/{repo}/issues/{number}")
-                } else {
-                    format!("https://gitlab.com/{repo}/-/issues/{number}")
-                };
-                (Some(repo.to_owned()), Some(url))
-            })
-        }
-        Tracker::Linear => (
-            None,
-            Some(format!("https://linear.app/issue/{}", url_segment(key))),
-        ),
-    };
-    Source {
-        reference: format!("{}:{key}", ticket.tracker()),
-        repository,
-        url,
-    }
-}
-
-#[must_use]
-pub fn event_source(event: &EventId, state: &MachineState) -> Source {
-    match event {
-        EventId::PullRequestHead { pr, .. }
-        | EventId::CiRun { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => pr_source(pr),
-        EventId::Ticket {
-            tracker, ticket_id, ..
-        }
-        | EventId::TicketComment {
-            tracker, ticket_id, ..
-        } => state
-            .adapters()
-            .values()
-            .flat_map(AdapterResult::tickets)
-            .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
-            .map_or_else(
-                || Source {
-                    reference: format!("{tracker}:{ticket_id}"),
-                    repository: None,
-                    url: None,
-                },
-                ticket_source,
-            ),
-        EventId::Herdr { .. } => Source {
-            reference: event.to_string(),
-            repository: None,
-            url: None,
-        },
-    }
-}
-
-#[must_use]
-pub fn sources(decision: &DecisionRecord, state: &MachineState) -> Vec<Source> {
-    decision
-        .event_ids()
-        .iter()
-        .map(|event| event_source(event, state))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DecisionRow {
@@ -190,24 +86,10 @@ pub fn decision_rows(
             source.clone_from(saved);
         }
         let observation_only = !crate::run::is_personal(decision, state);
-        let pending_blocker = if status == "pending" {
-            if observation_only {
-                Some("Work source · no wake-up")
-            } else if crate::run::has_active_session(
-                decision,
-                state,
-                &observations.active_issue_sessions,
-            ) {
-                Some("Active issue session")
-            } else if !crate::run::may_dispatch(decision, state) {
-                Some("Another decision is active")
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let next_retry_at = webhook_retry_at(decision, state, retry, &status)?;
+        let pending_blocker = (status == "pending")
+            .then(|| pending_blocker(decision, state, observations, now, observation_only))
+            .flatten();
+        let next_retry_at = webhook_retry_at(decision, state, retry, &status, now)?;
         rows.push(DecisionRow {
             id: decision.id().to_string(),
             status,
@@ -311,6 +193,10 @@ pub fn queue_rows(state: &MachineState, decisions: &[DecisionRow]) -> Vec<QueueR
                 "sent" => "agent: acknowledgement",
                 "claimed" => "agent: completion",
                 "expired" => "human: inspect expired claim; recovery requires trace checking",
+                "awaiting_human" => "human: inspect reason and relaunch or acknowledge",
+                "pending" if decision.next_retry_at.is_some() => {
+                    "human: inspect uncertain delivery before relaunch or wait for retry"
+                }
                 _ => "supervisor: next eligible grouped wake-up",
             }
             .clone_into(&mut row.waiting_for);
@@ -454,12 +340,51 @@ pub fn history_rows(state: &MachineState, store: &StateStore) -> Result<Vec<Hist
     Ok(rows)
 }
 
+fn pending_blocker(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    observations: &Observations,
+    now: &Timestamp,
+    observation_only: bool,
+) -> Option<&'static str> {
+    if observation_only {
+        return Some("Work source · no wake-up");
+    }
+    if crate::run::has_active_session(decision, state, &observations.active_issue_sessions) {
+        return Some("Active issue session");
+    }
+    if state
+        .planning()
+        .retry_after
+        .get(decision.id().as_str())
+        .is_some_and(|until| until > now)
+    {
+        return Some("Uncertain delivery · inspect before relaunch or wait");
+    }
+    if state.planning().reservations.values().any(|reservation| {
+        reservation.delivery == ReservationDelivery::Starting
+            && reservation.candidate_id == decision.id().as_str()
+    }) {
+        return Some("Unresolved starting reservation · inspect before relaunch");
+    }
+    (!crate::run::may_dispatch(decision, state)).then_some("Another decision is active")
+}
+
 fn webhook_retry_at(
     decision: &DecisionRecord,
     state: &MachineState,
     policy: DecisionRetryPolicy,
     status: &str,
+    now: &Timestamp,
 ) -> Result<Option<Timestamp>, String> {
+    if status == "pending" {
+        return Ok(state
+            .planning()
+            .retry_after
+            .get(decision.id().as_str())
+            .filter(|until| *until > now)
+            .cloned());
+    }
     if status != "sent"
         || state
             .planning()

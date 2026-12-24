@@ -1,7 +1,10 @@
+use std::collections::BTreeSet;
+
 use agent_supervisor_domain::{AdapterResult, DegradedScopes, NonEmptyText, Timestamp};
 use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrControlPort, HerdrSnapshot};
 use agent_supervisor_store::{
     derive_decision_id,
+    planning::ReservationDelivery,
     store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLock},
 };
 
@@ -190,8 +193,10 @@ pub(super) fn prune(
         .filter(|(_, execution)| !execution.submitted || !terminal_exists(&execution.terminal_id))
         .map(|(work, execution)| (work.clone(), execution.clone()))
         .collect();
+    let mut dead_works = BTreeSet::new();
     let mut retired = Vec::new();
     for (work, execution) in dead {
+        dead_works.insert(work.clone());
         state.planning_mut().executions.remove(&work);
         if let Some(origin) = state
             .decisions()
@@ -202,21 +207,7 @@ pub(super) fn prune(
             retired.push(origin.id().clone());
         }
     }
-    let legacy = std::mem::take(&mut state.planning_mut().reservations);
-    for reservation in legacy.values().filter(|reservation| reservation.active) {
-        if !state
-            .planning()
-            .executions
-            .contains_key(&reservation.work_id)
-            && let Ok(id) = DecisionId::parse(&reservation.candidate_id)
-            && state
-                .active_decision(&id)
-                .is_some_and(|decision| decision.status() != DecisionStatus::Pending)
-            && !retired.contains(&id)
-        {
-            retired.push(id);
-        }
-    }
+    reconcile_legacy_reservations(state, now, &dead_works, &mut retired)?;
     for decision in state.decisions().iter().filter(|decision| {
         matches!(
             decision.kind().as_str(),
@@ -263,6 +254,58 @@ pub(super) fn prune(
             .map_err(RunError::Store)?;
     }
     Ok(retired)
+}
+
+fn reconcile_legacy_reservations(
+    state: &mut MachineState,
+    now: &Timestamp,
+    dead_works: &BTreeSet<String>,
+    retired: &mut Vec<DecisionId>,
+) -> Result<(), RunError> {
+    let legacy = std::mem::take(&mut state.planning_mut().reservations);
+    for reservation in legacy.values() {
+        if state
+            .planning()
+            .executions
+            .contains_key(&reservation.work_id)
+            || dead_works.contains(&reservation.work_id)
+        {
+            continue;
+        }
+        let Ok(id) = DecisionId::parse(&reservation.candidate_id) else {
+            continue;
+        };
+        if reservation.delivery == ReservationDelivery::Starting {
+            if state.active_decision(&id).is_some_and(|decision| {
+                matches!(
+                    decision.status(),
+                    DecisionStatus::Pending | DecisionStatus::Sent
+                )
+            }) {
+                state
+                    .await_decision_human(
+                        &id,
+                        now.clone(),
+                        NonEmptyText::parse(
+                            "Unresolved starting reservation; previous delivery result is uncertain; inspect existing session or pull request before relaunch",
+                        )
+                        .map_err(RunError::Validation)?,
+                    )
+                    .map_err(RunError::Store)?;
+                state.planning_mut().retry_after.remove(id.as_str());
+            }
+            continue;
+        }
+        if reservation.active
+            && state
+                .active_decision(&id)
+                .is_some_and(|decision| decision.status() != DecisionStatus::Pending)
+            && !retired.contains(&id)
+        {
+            retired.push(id);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn verify_session_profile(

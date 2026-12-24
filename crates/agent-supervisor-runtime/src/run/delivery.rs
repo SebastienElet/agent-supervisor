@@ -385,7 +385,15 @@ pub(super) fn verify_dispatch(
     super::dispatch::prune_bindings(&mut verified, &fresh_herdr, now)?;
     planning::refresh_ignored(&mut verified, &fresh_herdr, paths)?;
     let route = route_for_policy(sources.codexbar, policy);
-    let planned = planning::evaluate(&verified, &fresh_herdr, &route, &refreshed, policy, now)?;
+    let planned = planning::evaluate(
+        &verified,
+        &fresh_herdr,
+        &route,
+        &refreshed,
+        policy,
+        now,
+        paths,
+    )?;
     Ok(VerifiedDispatch {
         plan: planned,
         route,
