@@ -83,13 +83,13 @@ agent-supervisor top                    # interactive console over saved state
 
 ## Commands and guides
 
-Run `cargo run --locked -- --help` for all 14 subcommands (`tick --help`,
+Run `cargo run --locked -- --help` for all 13 subcommands (`tick --help`,
 `run --help` for pass flags).
 
 - **Workflows & sources**: [run-sources.md](docs/run-sources.md) · [workflow-config.md](docs/workflow-config.md) · [direct-dispatch.md](docs/direct-dispatch.md) · [common-queue.md](docs/common-queue.md) · [planning-inspection.md](docs/planning-inspection.md)
 - **Service units**: [com.example.agent-supervisor.plist](docs/examples/com.example.agent-supervisor.plist) · [agent-supervisor.service](docs/examples/agent-supervisor.service) · [agent-supervisor.timer](docs/examples/agent-supervisor.timer)
 - **Console, incidents & PRs**: [operator-console.md](docs/operator-console.md) · [incidents.md](docs/incidents.md) · [review.md](docs/review.md)
-- **More**: [session-events.md](docs/session-events.md) · [outcome-metrics.md](docs/outcome-metrics.md) · [state-schema.md](docs/state-schema.md) · [jcode-experiment.md](docs/jcode-experiment.md)
+- **More**: [session-events.md](docs/session-events.md) · [outcome-metrics.md](docs/outcome-metrics.md) · [state-schema.md](docs/state-schema.md)
 
 ## Development
 

@@ -1,7 +1,6 @@
 mod config;
 mod digest;
 mod events;
-mod experiment;
 mod forge;
 mod incidents;
 mod inspect;
@@ -59,8 +58,6 @@ enum SupervisorCommand {
     Incidents(incidents::IncidentArgs),
     #[command(about = "Ingest optional native coding-agent session events")]
     Events(events::EventsArgs),
-    #[command(about = "Run opt-in isolated adapter comparison experiments")]
-    Experiment(experiment::ExperimentArgs),
 }
 
 fn main() -> ExitCode {
@@ -78,6 +75,5 @@ fn main() -> ExitCode {
         SupervisorCommand::Review(args) => forge::run_cli(&args),
         SupervisorCommand::Incidents(args) => incidents::run_cli(&args),
         SupervisorCommand::Events(args) => events::run_cli(&args),
-        SupervisorCommand::Experiment(args) => experiment::run_cli(&args),
     }
 }
