@@ -77,9 +77,7 @@ impl RunSources {
         let body = fs::read_to_string(path).map_err(|error| RunError::SourceConfig {
             message: format!("cannot read {}: {error}", path.display()),
         })?;
-        let mut sources: Self = toml::from_str(&body).map_err(|error| RunError::SourceConfig {
-            message: format!("{}: {error}", path.display()),
-        })?;
+        let mut sources = parse_sources_toml(path, &body)?;
         sources.config_dir = parent_dir(path);
         sources.validate_loaded()?;
         Ok(sources)
@@ -104,13 +102,7 @@ impl RunSources {
             Self::load_file(&path)?
         } else {
             match fs::read_to_string(&path) {
-                Ok(body) => {
-                    let parsed: Self =
-                        toml::from_str(&body).map_err(|error| RunError::SourceConfig {
-                            message: format!("{}: {error}", path.display()),
-                        })?;
-                    parsed
-                }
+                Ok(body) => parse_sources_toml(&path, &body)?,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     let legacy_json = path.with_extension("json");
                     if fs::symlink_metadata(&legacy_json).is_ok() {
@@ -230,6 +222,7 @@ impl RunSources {
         if !self.contexts.is_empty() {
             SourceCatalog {
                 contexts: self.contexts.clone(),
+                planning: None,
             }
             .validate()
             .map_err(|error| RunError::SourceConfig {
@@ -338,6 +331,26 @@ impl RunSources {
         }
         scope
     }
+}
+
+fn parse_sources_toml(path: &Path, body: &str) -> Result<RunSources, RunError> {
+    let mut sources: RunSources = toml::from_str(body).map_err(|error| RunError::SourceConfig {
+        message: format!("{}: {error}", path.display()),
+    })?;
+    if has_explicit_new_starts_per_pass(body) {
+        sources.planning.new_starts_per_pass_origin = Some("planning.caps".to_owned());
+    }
+    Ok(sources)
+}
+
+fn has_explicit_new_starts_per_pass(body: &str) -> bool {
+    toml::from_str::<toml::Value>(body).is_ok_and(|value| {
+        value
+            .get("planning")
+            .and_then(|planning| planning.get("caps"))
+            .and_then(|caps| caps.get("new_starts_per_pass"))
+            .is_some()
+    })
 }
 
 fn is_json_config_path(path: &Path) -> bool {

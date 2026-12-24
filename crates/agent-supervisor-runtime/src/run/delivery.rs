@@ -24,6 +24,7 @@ use agent_supervisor_store::{
 };
 use std::collections::BTreeMap;
 
+mod direct;
 #[cfg(test)]
 mod tests;
 
@@ -136,39 +137,20 @@ fn dispatch_wakeups_if_allowed(
         )?;
         return Ok(result);
     }
-    let previous = state.clone();
-    let batch = WakeupBatch {
-        evaluated_at: inputs.now.clone(),
-        route,
-        decisions: decisions.clone(),
-    };
-    let (outcome, receipt) = match inputs.mode {
-        RunMode::Live => {
-            match dispatcher.dispatch_planned(lock, state, &batch, &selected, options.planning) {
-                Ok(delivery) => delivery,
-                Err(error) => {
-                    let rejected = matches!(
-                        error,
-                        RunError::WebhookRejected {
-                            status_code: 300..=599
-                        }
-                    );
-                    let failed_start = matches!(error, RunError::WakeupDispatch { .. })
-                        && selected
-                            .iter()
-                            .all(|candidate| unsubmitted(state, candidate));
-                    if rejected || failed_start {
-                        *state = previous;
-                        lock.save_state(state).map_err(RunError::Store)?;
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        RunMode::DryRun => (WakeupOutcome::Sent, None),
-    };
-    if let Some(receipt) = receipt {
-        result.webhook_deliveries.push(receipt);
+    if inputs.mode == RunMode::Live {
+        direct::dispatch_direct_batch(
+            lock,
+            state,
+            &inputs.now,
+            &route,
+            &selected_items,
+            &selected,
+            &decisions,
+            dispatcher,
+            options.planning,
+            &mut result,
+        )?;
+        return Ok(result);
     }
     let channel = if dispatcher.uses_webhook_for_planned_dispatch() {
         DeliveryChannel::Webhook
@@ -182,7 +164,7 @@ fn dispatch_wakeups_if_allowed(
         &selected_items,
         &inputs.now,
         channel,
-        outcome,
+        WakeupOutcome::Sent,
         &mut result,
     )?;
     Ok(result)
@@ -418,6 +400,37 @@ pub(super) fn verify_dispatch(
     })
 }
 
+fn record_sent_items(
+    state: &mut MachineState,
+    decisions: &[DecisionRecord],
+    selected_items: &[crate::plan::PlannedItem],
+    now: &Timestamp,
+    channel: DeliveryChannel,
+    result: &mut DispatchResult,
+) -> Result<(), RunError> {
+    for item in selected_items {
+        if let Some(pool) = item.provider_pool.as_deref() {
+            super::provider_circuits::activate_probe_if_due(
+                state,
+                pool,
+                &item.candidate.work_id,
+                now,
+            )?;
+        }
+    }
+    for decision in decisions {
+        state
+            .mark_decision_sent_via(decision.id(), now.clone(), channel)
+            .map_err(RunError::Store)?;
+        state
+            .planning_mut()
+            .retry_after
+            .remove(decision.id().as_str());
+        result.sent_decisions.push(decision.id().clone());
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "delivery finalization commits channel, decision transitions, probe state and wakeups"
@@ -434,26 +447,7 @@ fn finalize_delivery(
 ) -> Result<(), RunError> {
     match outcome {
         WakeupOutcome::Sent => {
-            for item in selected_items {
-                if let Some(pool) = item.provider_pool.as_deref() {
-                    super::provider_circuits::activate_probe_if_due(
-                        state,
-                        pool,
-                        &item.candidate.work_id,
-                        now,
-                    )?;
-                }
-            }
-            for decision in decisions {
-                state
-                    .mark_decision_sent_via(decision.id(), now.clone(), channel)
-                    .map_err(RunError::Store)?;
-                state
-                    .planning_mut()
-                    .retry_after
-                    .remove(decision.id().as_str());
-                result.sent_decisions.push(decision.id().clone());
-            }
+            record_sent_items(state, decisions, selected_items, now, channel, result)?;
             result.wakeups += 1;
             state.planning_mut().wakeups = extract_wakeup_timestamps(state)?;
             lock.save_state(state).map_err(RunError::Store)?;

@@ -11,6 +11,43 @@ use serde::{Deserialize, Serialize};
 use super::{PlanInput, PlannedItem};
 use crate::webhook::DecisionRetryPolicy;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedCap {
+    pub value: usize,
+    pub origin: String,
+}
+
+impl Default for ResolvedCap {
+    fn default() -> Self {
+        Self {
+            value: CapacityCaps::default().new_starts_per_pass,
+            origin: "default".to_owned(),
+        }
+    }
+}
+
+#[must_use]
+pub fn resolve_new_starts_per_pass(
+    planning_cap: Option<usize>,
+    workflow_cap: Option<(usize, &str)>,
+) -> ResolvedCap {
+    match (planning_cap, workflow_cap) {
+        (Some(planning), Some((workflow, origin))) if workflow < planning => ResolvedCap {
+            value: workflow,
+            origin: origin.to_owned(),
+        },
+        (Some(planning), _) => ResolvedCap {
+            value: planning,
+            origin: "planning.caps".to_owned(),
+        },
+        (None, Some((workflow, origin))) => ResolvedCap {
+            value: workflow,
+            origin: origin.to_owned(),
+        },
+        (None, None) => ResolvedCap::default(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanPolicy {
@@ -18,6 +55,8 @@ pub struct PlanPolicy {
     pub only_work: Option<String>,
     pub repositories: BTreeMap<RepositoryId, RepositoryRule>,
     pub caps: CapacityCaps,
+    #[serde(skip)]
+    pub new_starts_per_pass_origin: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_pools: BTreeMap<String, ProviderPoolPolicy>,
     pub step_scores: StepScores,
@@ -31,6 +70,37 @@ pub struct PlanPolicy {
 }
 
 impl PlanPolicy {
+    #[must_use]
+    pub fn new_starts_per_pass(&self) -> ResolvedCap {
+        ResolvedCap {
+            value: self.caps.new_starts_per_pass,
+            origin: self.effective_new_starts_per_pass_origin().to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn effective_new_starts_per_pass_origin(&self) -> &str {
+        self.new_starts_per_pass_origin
+            .as_deref()
+            .unwrap_or_else(|| {
+                if self.caps.new_starts_per_pass == CapacityCaps::default().new_starts_per_pass {
+                    "default"
+                } else {
+                    "planning.caps"
+                }
+            })
+    }
+
+    #[must_use]
+    pub fn explicit_planning_new_starts_per_pass(&self) -> Option<usize> {
+        match self.new_starts_per_pass_origin.as_deref() {
+            Some("planning.caps") => Some(self.caps.new_starts_per_pass),
+            Some(_) => None,
+            None => (self.caps.new_starts_per_pass != CapacityCaps::default().new_starts_per_pass)
+                .then_some(self.caps.new_starts_per_pass),
+        }
+    }
+
     pub(crate) fn candidate_repository<'a>(
         &'a self,
         candidate: &'a Candidate,
@@ -57,6 +127,8 @@ pub struct Plan {
     pub items: Vec<PlannedItem>,
     #[serde(default)]
     pub capacity: CapacityCounters,
+    #[serde(default)]
+    pub new_starts_per_pass: ResolvedCap,
     #[serde(default)]
     pub input: Option<PlanInput>,
 }

@@ -22,7 +22,7 @@ pub use paths::{resolve_secret_file_path, validate_trusted_dir};
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use provenance::{FieldResolution, WorkflowResolution};
-pub use sources::{SourceCatalog, SourceContexts, SourceScope};
+pub use sources::{SourceCatalog, SourceContexts, SourcePlanning, SourceScope};
 pub use webhook::{ContextConfig, WebhookDestinationConfig};
 
 use model::Document;
@@ -141,6 +141,14 @@ impl WorkflowConfig {
     #[must_use]
     pub const fn source_contexts(&self) -> &SourceContexts {
         &self.sources.contexts
+    }
+
+    #[must_use]
+    pub fn planning_new_starts_per_pass(&self) -> Option<usize> {
+        self.sources
+            .planning
+            .as_ref()
+            .and_then(|planning| planning.caps.new_starts_per_pass)
     }
 
     /// Resolves global, context/forge, owner and repository fields in that order.

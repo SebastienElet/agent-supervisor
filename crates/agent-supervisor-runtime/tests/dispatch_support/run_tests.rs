@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "run_tests/new_starts.rs"]
+mod new_starts;
 #[path = "run_tests/planning.rs"]
 mod planning;
 

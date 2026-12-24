@@ -181,12 +181,20 @@ impl Default for SelfUpdateConfig {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Global {
-    pub caps: CapacityCaps,
+    pub caps: CapOverrides,
     pub budget: BudgetConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_update: Option<SelfUpdateConfig>,
     pub prohibited: Vec<Permission>,
     pub defaults: Settings,
+}
+
+impl Global {
+    pub(super) fn effective_caps(&self) -> CapacityCaps {
+        let mut caps = CapacityCaps::default();
+        self.caps.apply(&mut caps);
+        caps
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

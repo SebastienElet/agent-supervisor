@@ -3,8 +3,10 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::Value;
 
+use agent_supervisor_planning::CapacityCaps;
+
 use super::{
-    BudgetConfig, ConfigError, Permission, ResolvedWorkflowConfig, SelfUpdateConfig,
+    BudgetConfig, CapOverrides, ConfigError, Permission, ResolvedWorkflowConfig, SelfUpdateConfig,
     WorkflowConfig, WorkflowForge, model::Settings,
 };
 
@@ -39,12 +41,19 @@ impl WorkflowConfig {
 
 pub fn initial(
     resolved: &ResolvedWorkflowConfig,
+    global_caps: &CapOverrides,
     budget: &BudgetConfig,
     self_update: Option<&SelfUpdateConfig>,
     prohibited: &[Permission],
 ) -> Result<BTreeMap<String, FieldResolution>, ConfigError> {
     let mut fields = BTreeMap::new();
-    flatten(&mut fields, "caps", &value(&resolved.caps)?, "global.caps");
+    flatten(
+        &mut fields,
+        "caps",
+        &value(&CapacityCaps::default())?,
+        "default",
+    );
+    flatten(&mut fields, "caps", &value(global_caps)?, "global.caps");
     flatten(&mut fields, "budget", &value(budget)?, "global.budget");
     if let Some(self_update) = self_update {
         flatten(

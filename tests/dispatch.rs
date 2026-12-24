@@ -849,3 +849,170 @@ fn non_launching_wait_and_human_steps_display_in_explain_and_queue_and_dispatch_
     }
     Ok(())
 }
+
+fn assert_explain_new_starts_cap(
+    root: &std::path::Path,
+    at: &Timestamp,
+    expected_value: usize,
+    expected_origin: &str,
+) -> TestResult {
+    let state_dir = root.join("state");
+    let explain = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--at", at.as_str(), "--state-dir"])
+        .arg(&state_dir)
+        .output()?;
+    assert!(
+        explain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explain.stderr)
+    );
+    let explain_stdout = String::from_utf8(explain.stdout)?;
+    assert!(
+        explain_stdout.contains(&format!(
+            "caps.new_starts_per_pass = {expected_value} <- {expected_origin}"
+        )),
+        "{explain_stdout}"
+    );
+
+    let explain_json = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--json", "--at", at.as_str(), "--state-dir"])
+        .arg(&state_dir)
+        .output()?;
+    assert!(explain_json.status.success());
+    let explained: serde_json::Value = serde_json::from_slice(&explain_json.stdout)?;
+    assert_eq!(
+        explained.pointer("/plan/new_starts_per_pass/value"),
+        Some(&serde_json::json!(expected_value))
+    );
+    assert_eq!(
+        explained.pointer("/plan/new_starts_per_pass/origin"),
+        Some(&serde_json::json!(expected_origin))
+    );
+
+    let explain_cfg = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["explain", "--json", "--config-dir"])
+        .arg(root)
+        .args([
+            "--context",
+            "work",
+            "--repo",
+            "acme-corp/service",
+            "--bot",
+            "work-bot",
+            "--at",
+            at.as_str(),
+            "--state-dir",
+        ])
+        .arg(&state_dir)
+        .output()?;
+    assert!(
+        explain_cfg.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explain_cfg.stderr)
+    );
+    let explained_cfg: serde_json::Value = serde_json::from_slice(&explain_cfg.stdout)?;
+    assert_eq!(
+        explained_cfg.pointer("/resolution/resolved/caps/new_starts_per_pass"),
+        Some(&serde_json::json!(expected_value))
+    );
+    assert_eq!(
+        explained_cfg.pointer("/resolution/fields/caps.new_starts_per_pass/value"),
+        Some(&serde_json::json!(expected_value))
+    );
+    assert_eq!(
+        explained_cfg.pointer("/resolution/fields/caps.new_starts_per_pass/winner"),
+        Some(&serde_json::json!(expected_origin))
+    );
+    Ok(())
+}
+
+#[test]
+fn explain_and_pass_report_show_effective_new_starts_per_pass_and_origin() -> TestResult {
+    use agent_supervisor_planning::budget::BudgetPolicy;
+    use agent_supervisor_runtime::run::sources::RunSources;
+
+    let cases = [
+        (
+            "[planning.caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 3\n",
+            "",
+            3usize,
+            "planning.caps",
+        ),
+        (
+            "[planning.caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\n",
+            "[global.caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 4\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"acme-corp/service\"\n[rules.config.caps]\nnew_starts_per_pass = 3\n",
+            3usize,
+            "work / Github / acme-corp/service",
+        ),
+    ];
+
+    for (planning_caps, workflow_extra, expected_value, expected_origin) in cases {
+        let h = Harness::new(false)?;
+        let base_workflow = fs::read_to_string(h.root.join("workflows.toml"))?;
+        fs::write(
+            h.root.join("sources.toml"),
+            format!(
+                r#"github_repos = ["acme-corp/service"]
+{planning_caps}
+[planning.repositories."acme-corp/service"]
+policy = "trusted"
+user = "work-bot"
+
+[dispatch]
+config_dir = "{}"
+context = "work"
+bot = "work-bot"
+
+[dispatch.repositories]
+"acme-corp/service" = "/tmp/acme-corp/service"
+
+[contexts.work.github]
+repos = ["acme-corp/service"]
+bots = ["work-bot"]
+"#,
+                h.root.display()
+            ),
+        )?;
+        fs::write(
+            h.root.join("workflows.toml"),
+            format!("{base_workflow}\n{workflow_extra}"),
+        )?;
+
+        let mut sources = RunSources::load_file(&h.root.join("sources.toml"))?;
+        let mut budget = BudgetPolicy::default();
+        sources.configure_workflow_policies(&mut budget)?;
+        let dispatcher = WorkflowDispatcher {
+            config: sources.dispatch.clone().ok_or("dispatch config")?,
+            commands: Commands::default(),
+            notifications: Box::new(DisabledWakeupDispatcher),
+        };
+        dispatcher.commands.exists.set(false);
+        dispatcher.commands.has_agent.set(false);
+        let adapter = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
+        let policies = RunPolicies {
+            planning: sources.planning.clone(),
+            ..RunPolicies::default()
+        };
+        let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+        let report = run_pass_with_planning(
+            &h.store,
+            at.clone(),
+            &EmptyHerdr,
+            &[&StaticSource(adapter)],
+            &Quota,
+            &dispatcher,
+            &policies,
+        )?;
+        let report_json = serde_json::to_value(&report)?;
+        assert_eq!(
+            report_json.pointer("/plan/new_starts_per_pass/value"),
+            Some(&serde_json::json!(expected_value))
+        );
+        assert_eq!(
+            report_json.pointer("/plan/new_starts_per_pass/origin"),
+            Some(&serde_json::json!(expected_origin))
+        );
+        assert_explain_new_starts_cap(&h.root, &at, expected_value, expected_origin)?;
+    }
+    Ok(())
+}

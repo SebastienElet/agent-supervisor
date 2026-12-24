@@ -9,7 +9,8 @@ use clap::Args;
 use serde_json::json;
 
 use super::{Snapshot, StateArgs};
-use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
+use agent_supervisor_config::{FieldResolution, WorkflowConfig, WorkflowForge};
+use agent_supervisor_runtime::plan::resolve_new_starts_per_pass;
 
 #[derive(Debug, Clone, Args)]
 pub struct ExplainArgs {
@@ -42,15 +43,14 @@ pub fn run_explain(args: &ExplainArgs) -> ExitCode {
     }
 }
 
-fn execute(args: &ExplainArgs) -> Result<String, String> {
-    let store = args.state.store()?;
-    let snapshot = Snapshot::read_at(&store, args.state.at.as_deref())?;
-    let resolution = args
-        .config_dir
+fn resolve_config(
+    args: &ExplainArgs,
+) -> Result<Option<agent_supervisor_config::WorkflowResolution>, String> {
+    args.config_dir
         .as_ref()
         .map(|directory| {
             let config = WorkflowConfig::load(directory).map_err(|error| error.to_string())?;
-            config
+            let mut resolution = config
                 .resolve_with_origins(
                     args.context.as_deref().unwrap_or_default(),
                     if args.forge == "github" {
@@ -61,9 +61,36 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
                     args.repo.as_deref().unwrap_or_default(),
                     args.bot.as_deref(),
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            let workflow_cap = resolution
+                .fields
+                .get("caps.new_starts_per_pass")
+                .filter(|field| field.winner != "default")
+                .map(|field| {
+                    (
+                        resolution.resolved.caps.new_starts_per_pass,
+                        field.winner.as_str(),
+                    )
+                });
+            let effective =
+                resolve_new_starts_per_pass(config.planning_new_starts_per_pass(), workflow_cap);
+            resolution.resolved.caps.new_starts_per_pass = effective.value;
+            resolution.fields.insert(
+                "caps.new_starts_per_pass".to_owned(),
+                FieldResolution {
+                    value: json!(effective.value),
+                    winner: effective.origin,
+                },
+            );
+            Ok(resolution)
         })
-        .transpose()?;
+        .transpose()
+}
+
+fn execute(args: &ExplainArgs) -> Result<String, String> {
+    let store = args.state.store()?;
+    let snapshot = Snapshot::read_at(&store, args.state.at.as_deref())?;
+    let resolution = resolve_config(args)?;
     if args.json {
         return serde_json::to_string_pretty(&json!({
             "plan": snapshot.planned,
@@ -121,21 +148,34 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
         }
     }
     if let Some(resolution) = resolution {
+        if snapshot.planned.input.is_some() {
+            lines.push(format!(
+                "Effective caps.new_starts_per_pass = {} <- {}",
+                snapshot.planned.new_starts_per_pass.value,
+                snapshot.planned.new_starts_per_pass.origin
+            ));
+        }
         for (field, resolved) in resolution.fields {
             lines.push(format!(
                 "{field} = {} <- {}",
                 resolved.value, resolved.winner
             ));
         }
-    } else if let Some(input) = &snapshot.planned.input {
+    } else {
         lines.push(format!(
-            "Planning policy: {}",
-            serde_json::to_string(&input.policy).map_err(|error| error.to_string())?
+            "caps.new_starts_per_pass = {} <- {}",
+            snapshot.planned.new_starts_per_pass.value, snapshot.planned.new_starts_per_pass.origin
         ));
-        lines.push(
-            "Use --config-dir, --context and --repo to inspect trusted workflow rule winners."
-                .to_owned(),
-        );
+        if let Some(input) = &snapshot.planned.input {
+            lines.push(format!(
+                "Planning policy: {}",
+                serde_json::to_string(&input.policy).map_err(|error| error.to_string())?
+            ));
+            lines.push(
+                "Use --config-dir, --context and --repo to inspect trusted workflow rule winners."
+                    .to_owned(),
+            );
+        }
     }
     Ok(lines.join("\n"))
 }
