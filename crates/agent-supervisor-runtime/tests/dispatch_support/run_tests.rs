@@ -429,3 +429,365 @@ fn rejected_agent_start_releases_capacity_and_a_later_pass_can_retry() -> TestRe
     );
     Ok(())
 }
+
+struct SwitchingSource(std::cell::RefCell<AdapterResult>);
+impl AdapterSource for SwitchingSource {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Github
+    }
+    fn collect(
+        &self,
+        _previous: Option<&ApiConsumption>,
+        _now: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        Ok(self.0.borrow().clone())
+    }
+}
+
+fn mutate_github_read(
+    base: &AdapterResult,
+    omit_tickets: bool,
+    has_open_pr: bool,
+    partial_errors: Vec<agent_supervisor_domain::PartialError>,
+) -> Result<AdapterResult, Box<dyn std::error::Error>> {
+    let mut value = serde_json::to_value(base)?;
+    if omit_tickets {
+        *value.get_mut("tickets").ok_or("tickets")? = serde_json::json!([]);
+    } else {
+        *value
+            .pointer_mut("/tickets/0/has_open_pull_request")
+            .ok_or("has_open_pull_request")? = serde_json::json!(has_open_pr);
+    }
+    *value.get_mut("partial_errors").ok_or("partial_errors")? =
+        serde_json::to_value(partial_errors)?;
+    Ok(serde_json::from_value(value)?)
+}
+
+fn run_minute(
+    h: &Harness,
+    source: &SwitchingSource,
+    dispatcher: &WorkflowDispatcher<Commands>,
+    minute: u8,
+) -> Result<agent_supervisor_runtime::run::RunReport, RunError> {
+    let policies = RunPolicies {
+        planning: h.policy.clone(),
+        ..RunPolicies::default()
+    };
+    run_pass_with_planning(
+        &h.store,
+        Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z")).map_err(RunError::Validation)?,
+        &dispatcher.commands,
+        &[source],
+        &Quota,
+        dispatcher,
+        &policies,
+    )
+}
+
+#[test]
+fn partial_github_read_defers_missing_pr_alert_until_complete_read() -> TestResult {
+    use crate::dispatch_support::REPO;
+    use agent_supervisor_domain::{
+        ErrorCode, Forge, NonEmptyText, PartialError, PartialErrorScope, RepositoryId,
+    };
+
+    let h = Harness::new(false)?;
+    let initial = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
+    let source = SwitchingSource(std::cell::RefCell::new(initial.clone()));
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    run_minute(&h, &source, &dispatcher, 0)?;
+    assert_eq!(
+        run_minute(&h, &source, &dispatcher, 2)?
+            .sent_decisions
+            .len(),
+        1
+    );
+
+    dispatcher.commands.completion.set(Some(1));
+    "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    *source.0.borrow_mut() = mutate_github_read(
+        &initial,
+        true,
+        false,
+        vec![PartialError::new(
+            PartialErrorScope::Repository {
+                forge: Forge::Github,
+                repository: RepositoryId::parse(REPO)?,
+            },
+            Some(ErrorCode::parse("graphql_partial")?),
+            NonEmptyText::parse("Repository read failed")?,
+        )],
+    )?;
+    let partial_report = run_minute(&h, &source, &dispatcher, 4)?;
+    assert_eq!(partial_report.partial_errors.len(), 1);
+    let partial_state = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        partial_state
+            .adapter_memory(AdapterId::Github)
+            .ok_or("adapter memory")?
+            .tickets()
+            .any(|key| key.as_str() == WORK)
+    );
+    assert!(
+        !partial_state
+            .decisions()
+            .iter()
+            .any(|d| d.kind().as_str() == "finished_without_pr")
+    );
+    assert!(partial_state.planning().incidents.active.is_empty());
+
+    *source.0.borrow_mut() = mutate_github_read(
+        &initial,
+        false,
+        false,
+        vec![PartialError::new(
+            PartialErrorScope::GithubPullRequests {
+                repository: RepositoryId::parse(REPO)?,
+            },
+            Some(ErrorCode::parse("graphql_partial")?),
+            NonEmptyText::parse("PR connection failed")?,
+        )],
+    )?;
+    run_minute(&h, &source, &dispatcher, 5)?;
+    let pr_partial = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        !pr_partial
+            .decisions()
+            .iter()
+            .any(|d| d.kind().as_str() == "finished_without_pr")
+    );
+    assert!(pr_partial.planning().incidents.active.is_empty());
+
+    *source.0.borrow_mut() = mutate_github_read(&initial, false, true, Vec::new())?;
+    run_minute(&h, &source, &dispatcher, 6)?;
+    let resolved = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        !resolved
+            .decisions()
+            .iter()
+            .any(|d| d.kind().as_str() == "finished_without_pr")
+    );
+    assert!(resolved.planning().incidents.active.is_empty());
+    Ok(())
+}
+
+#[test]
+fn unrelated_repository_error_does_not_suppress_confirmed_missing_pr_alert() -> TestResult {
+    use agent_supervisor_domain::{
+        ErrorCode, ExternalId, Forge, NonEmptyText, PartialError, PartialErrorScope, RepositoryId,
+        Tracker,
+    };
+
+    let h = Harness::new(false)?;
+    let initial = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
+    let source = SwitchingSource(std::cell::RefCell::new(initial.clone()));
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    run_minute(&h, &source, &dispatcher, 0)?;
+    assert_eq!(
+        run_minute(&h, &source, &dispatcher, 2)?
+            .sent_decisions
+            .len(),
+        1
+    );
+    dispatcher.commands.completion.set(Some(1));
+    "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+
+    *source.0.borrow_mut() = mutate_github_read(
+        &initial,
+        true,
+        false,
+        vec![PartialError::new(
+            PartialErrorScope::Ticket {
+                tracker: Tracker::GithubIssues,
+                id: ExternalId::parse("work-item")?,
+            },
+            Some(ErrorCode::parse("graphql_partial")?),
+            NonEmptyText::parse("Ticket read failed")?,
+        )],
+    )?;
+    run_minute(&h, &source, &dispatcher, 3)?;
+    let ticket_partial = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        !ticket_partial
+            .decisions()
+            .iter()
+            .any(|d| d.kind().as_str() == "finished_without_pr")
+    );
+    assert!(ticket_partial.planning().incidents.active.is_empty());
+
+    *source.0.borrow_mut() = mutate_github_read(
+        &initial,
+        false,
+        false,
+        vec![PartialError::new(
+            PartialErrorScope::Repository {
+                forge: Forge::Github,
+                repository: RepositoryId::parse("acme-corp/other")?,
+            },
+            Some(ErrorCode::parse("graphql_partial")?),
+            NonEmptyText::parse("Unrelated repository failed")?,
+        )],
+    )?;
+    let report = run_minute(&h, &source, &dispatcher, 4)?;
+    assert_eq!(report.partial_errors.len(), 1);
+    let alerted = h.store.load_state()?.ok_or("state")?;
+    assert_eq!(
+        alerted
+            .decisions()
+            .iter()
+            .filter(|d| d.kind().as_str() == "finished_without_pr")
+            .count(),
+        1
+    );
+    assert_eq!(alerted.planning().incidents.active.len(), 1);
+
+    *source.0.borrow_mut() = mutate_github_read(&initial, false, true, Vec::new())?;
+    run_minute(&h, &source, &dispatcher, 6)?;
+    let after_pr = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        !after_pr
+            .decisions()
+            .iter()
+            .any(|d| d.kind().as_str() == "finished_without_pr")
+    );
+    assert!(after_pr.planning().incidents.active.is_empty());
+    Ok(())
+}
+
+#[test]
+fn stale_missing_pr_alert_is_retired_when_linked_pr_appears_before_notification_or_incident()
+-> TestResult {
+    use agent_supervisor_domain::{
+        ErrorCode, NonEmptyText, PartialError, PartialErrorScope, RepositoryId,
+    };
+    use agent_supervisor_runtime::run::{
+        DegradedScopes, ReevaluationOutcome, WakeupBatch, WakeupOutcome, evaluate_pending_decision,
+    };
+    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+    struct SpyNotifications(Rc<RefCell<Vec<String>>>);
+    impl WakeupDispatcher for SpyNotifications {
+        fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+            for decision in &batch.decisions {
+                self.0
+                    .borrow_mut()
+                    .push(decision.kind().as_str().to_owned());
+            }
+            Ok(WakeupOutcome::Sent)
+        }
+    }
+
+    let h = Harness::new(false)?;
+    let initial = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
+    let source = SwitchingSource(RefCell::new(initial.clone()));
+    let sent_kinds = Rc::new(RefCell::new(Vec::new()));
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(SpyNotifications(Rc::clone(&sent_kinds))),
+    };
+    run_minute(&h, &source, &dispatcher, 0)?;
+    assert_eq!(
+        run_minute(&h, &source, &dispatcher, 2)?
+            .sent_decisions
+            .len(),
+        1
+    );
+    dispatcher.commands.completion.set(Some(1));
+    "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+
+    let alert = seed_stale_missing_pr_alert(&h)?;
+    let pr_partial = mutate_github_read(
+        &initial,
+        false,
+        false,
+        vec![PartialError::new(
+            PartialErrorScope::GithubPullRequests {
+                repository: RepositoryId::parse(crate::dispatch_support::REPO)?,
+            },
+            Some(ErrorCode::parse("graphql_partial")?),
+            NonEmptyText::parse("PR connection failed")?,
+        )],
+    )?;
+    assert_eq!(
+        evaluate_pending_decision(
+            &alert,
+            AdapterId::Github,
+            &DegradedScopes::from_adapter_result(&pr_partial),
+            &BTreeMap::from([(AdapterId::Github, pr_partial)]),
+        ),
+        ReevaluationOutcome::DeferredDegraded
+    );
+
+    let with_pr = mutate_github_read(&initial, false, true, Vec::new())?;
+    let outcome = evaluate_pending_decision(
+        &alert,
+        AdapterId::Github,
+        &DegradedScopes::from_adapter_result(&with_pr),
+        &BTreeMap::from([(AdapterId::Github, with_pr.clone())]),
+    );
+    assert!(matches!(outcome, ReevaluationOutcome::Obsolete { .. }));
+
+    *source.0.borrow_mut() = with_pr;
+    let report = run_minute(&h, &source, &dispatcher, 14)?;
+    let state = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        !state
+            .decisions()
+            .iter()
+            .any(|d| d.kind().as_str() == "finished_without_pr")
+    );
+    assert!(
+        state
+            .history()
+            .iter()
+            .any(|d| d.kind().as_str() == "finished_without_pr"
+                && d.status() == DecisionStatus::Obsolete)
+    );
+    assert!(sent_kinds.borrow().is_empty(), "stale alert was notified");
+    assert!(state.planning().incidents.incidents.is_empty());
+    assert!(state.planning().incidents.active.is_empty());
+    assert!(report.sent_decisions.is_empty());
+    Ok(())
+}
+
+fn seed_stale_missing_pr_alert(
+    h: &Harness,
+) -> Result<agent_supervisor_store::store::DecisionRecord, Box<dyn std::error::Error>> {
+    let lock = h.lock()?;
+    let mut persisted = lock.load_state()?.ok_or("state")?;
+    let origin_id = persisted
+        .planning()
+        .executions
+        .get(WORK)
+        .ok_or("execution")?
+        .decision_id
+        .clone();
+    let origin = persisted
+        .find_decision(&agent_supervisor_store::store::DecisionId::parse(
+            &origin_id,
+        )?)
+        .ok_or("origin")?
+        .clone();
+    let kind = agent_supervisor_store::store::DecisionKind::parse("finished_without_pr")?;
+    let alert_id = agent_supervisor_store::derive_decision_id(&kind, origin.event_ids())?;
+    let alert = agent_supervisor_store::store::DecisionRecord::new_pending(
+        alert_id,
+        kind,
+        origin.event_ids().to_vec(),
+        agent_supervisor_domain::NonEmptyText::parse("Stale missing PR alert")?,
+        Timestamp::parse("2026-12-15T14:03:00Z")?,
+    )?;
+    persisted.insert_pending_decision(alert.clone())?;
+    lock.save_state(&persisted)?;
+    lock.release()?;
+    Ok(alert)
+}

@@ -70,6 +70,25 @@ impl DegradedScopes {
     }
 
     #[must_use]
+    pub fn covers_repository(&self, forge: Forge, repository: &RepositoryId) -> bool {
+        self.all_prs || self.repos.contains(&(forge, repository.clone()))
+    }
+
+    #[must_use]
+    pub fn covers_ticket_pull_requests(&self, ticket: &Ticket) -> bool {
+        if self.covers_ticket(ticket.tracker(), ticket.id(), Some(ticket)) {
+            return true;
+        }
+        ticket.tracker() == Tracker::GithubIssues
+            && ticket
+                .key()
+                .as_str()
+                .rsplit_once('#')
+                .and_then(|(repo, _)| RepositoryId::parse(repo).ok())
+                .is_some_and(|repo| self.covers_repository(Forge::Github, &repo))
+    }
+
+    #[must_use]
     pub fn covers_ticket(
         &self,
         tracker: Tracker,

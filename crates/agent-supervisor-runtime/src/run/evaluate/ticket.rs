@@ -1,6 +1,47 @@
-use super::{ReevaluationOutcome, find_ticket};
+use super::{DegradedScopes, ReevaluationOutcome, find_ticket};
 use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, TicketState};
 use std::collections::BTreeMap;
+
+pub(super) fn evaluate_finished_without_pr(
+    event_ids: &[EventId],
+    degraded: &DegradedScopes,
+    adapters: &BTreeMap<AdapterId, AdapterResult>,
+) -> ReevaluationOutcome {
+    for event in event_ids {
+        let EventId::Ticket {
+            tracker, ticket_id, ..
+        } = event
+        else {
+            continue;
+        };
+        let Some(ticket) = find_ticket(adapters, *tracker, ticket_id) else {
+            return ReevaluationOutcome::Obsolete {
+                reason: format!("ticket `{tracker}:{ticket_id}` is no longer present"),
+            };
+        };
+        if degraded.covers_ticket_pull_requests(ticket) {
+            return ReevaluationOutcome::DeferredDegraded;
+        }
+        if !matches!(ticket.state().as_str(), "open" | "todo" | "in_progress") {
+            return ReevaluationOutcome::Obsolete {
+                reason: format!(
+                    "ticket `{tracker}:{ticket_id}` is now in state `{}`",
+                    ticket.state()
+                ),
+            };
+        }
+        if ticket.has_open_pull_request() || !ticket.scheduling().linked_pull_requests.is_empty() {
+            return ReevaluationOutcome::Obsolete {
+                reason: "Issue already has a linked pull request".to_owned(),
+            };
+        }
+        return ReevaluationOutcome::Justified;
+    }
+
+    ReevaluationOutcome::Obsolete {
+        reason: "finished_without_pr decision lacks a ticket event".to_owned(),
+    }
+}
 
 pub(super) fn evaluate_ticket_update(
     event_ids: &[EventId],

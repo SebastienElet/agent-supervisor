@@ -1,13 +1,13 @@
-use agent_supervisor_domain::{AdapterResult, AgentStatus, SessionEventKind};
+use agent_supervisor_domain::{AgentStatus, DegradedScopes, SessionEventKind};
 use agent_supervisor_store::{session_events::ReconciliationStatus, store::MachineState};
 
 pub(super) fn forge_pr_present(state: &MachineState, work_id: &str) -> Option<bool> {
-    let ticket = state
-        .adapters()
-        .values()
-        .filter(|adapter| adapter.partial_errors().is_empty())
-        .flat_map(AdapterResult::tickets)
-        .find(|ticket| ticket.key().as_str() == work_id)?;
+    let ticket = state.adapters().values().find_map(|adapter| {
+        let degraded = DegradedScopes::from_adapter_result(adapter);
+        adapter.tickets().iter().find(|ticket| {
+            ticket.key().as_str() == work_id && !degraded.covers_ticket_pull_requests(ticket)
+        })
+    })?;
     Some(ticket.has_open_pull_request() || !ticket.scheduling().linked_pull_requests.is_empty())
 }
 
