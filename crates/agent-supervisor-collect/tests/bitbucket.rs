@@ -92,6 +92,9 @@ fn events(result: &AdapterResult) -> Vec<String> {
 #[path = "bitbucket/collection.rs"]
 mod collection;
 
+#[path = "bitbucket/commit_sha.rs"]
+mod commit_sha;
+
 #[path = "bitbucket/pagination.rs"]
 mod pagination;
 

@@ -163,12 +163,33 @@ fn actor(value: &Value, edition: BitbucketEdition) -> Result<ActorId, BitbucketE
     }
 }
 
+fn is_abbreviated_cloud_sha(raw: &str) -> bool {
+    (7..40).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+pub(super) fn cloud_commit_sha(
+    value: &Value,
+    expected_prefix: &str,
+) -> Result<CommitSha, BitbucketError> {
+    let sha = CommitSha::parse(string(value, "hash")?)?;
+    if !sha.as_str().starts_with(expected_prefix) {
+        return Err(BitbucketError::InvalidResponse(
+            "resolved commit hash does not match abbreviated pull request hash".to_owned(),
+        ));
+    }
+    Ok(sha)
+}
+
 pub(super) fn pull_request(
     repository: &RepositoryId,
     value: &Value,
     edition: BitbucketEdition,
+    resolve_cloud_sha: impl FnOnce(&str) -> Result<CommitSha, BitbucketError>,
 ) -> Result<PullRequestInput, BitbucketError> {
-    let (head_sha, author, updated_at) = match edition {
+    let (raw_head_sha, author, updated_at) = match edition {
         BitbucketEdition::Cloud => (
             string(nested(nested(value, "source")?, "commit")?, "hash")?,
             actor(nested(value, "author")?, edition)?,
@@ -190,14 +211,23 @@ pub(super) fn pull_request(
         None => false,
         Some(value) => value.as_bool().ok_or_else(|| invalid("draft"))?,
     };
+    let number = PullRequestNumber::new(integer(value, "id")?)?;
+    let title = NonEmptyText::parse(string(value, "title")?)?;
+    let head_sha = match CommitSha::parse(raw_head_sha) {
+        Ok(sha) => sha,
+        Err(_) if edition == BitbucketEdition::Cloud && is_abbreviated_cloud_sha(raw_head_sha) => {
+            resolve_cloud_sha(raw_head_sha)?
+        }
+        Err(error) => return Err(error.into()),
+    };
     Ok(PullRequestInput {
         forge: Forge::Bitbucket,
         repository: repository.clone(),
-        number: PullRequestNumber::new(integer(value, "id")?)?,
-        title: NonEmptyText::parse(string(value, "title")?)?,
+        number,
+        title,
         state,
         is_draft,
-        head_sha: CommitSha::parse(head_sha)?,
+        head_sha,
         author,
         updated_at,
         ci_runs: Vec::new(),
