@@ -350,6 +350,9 @@ fn pending_blocker(
     if observation_only {
         return Some("Work source · no wake-up");
     }
+    if decision.has_unverified_direct_submission() {
+        return Some("Direct start unverified");
+    }
     if crate::run::has_active_session(decision, state, &observations.active_issue_sessions) {
         return Some("Active issue session");
     }
@@ -385,13 +388,7 @@ fn webhook_retry_at(
             .filter(|until| *until > now)
             .cloned());
     }
-    if status != "sent"
-        || state
-            .planning()
-            .executions
-            .values()
-            .any(|execution| execution.submitted && execution.decision_id == decision.id().as_str())
-    {
+    if status != "sent" || crate::webhook::is_direct_delivery(decision, state) {
         return Ok(None);
     }
     policy.retry_at(decision).map_err(|error| error.to_string())

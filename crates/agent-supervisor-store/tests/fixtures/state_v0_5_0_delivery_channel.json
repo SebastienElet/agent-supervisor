@@ -1,0 +1,127 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {},
+      "active": {},
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {}
+    },
+    "reviews": {},
+    "executions": {
+      "pr:github:acme-corp/service#7": {
+        "decision_id": "dec-direct-unverified",
+        "workflow": "ticket",
+        "step": "start",
+        "terminal_id": "term-1",
+        "before_seq": 1,
+        "before_completion": 1,
+        "submitted": true,
+        "verified": false,
+        "expects_pr": false
+      }
+    },
+    "ci_attempts": {},
+    "ci_failures": [],
+    "step_visits": {},
+    "step_results": {},
+    "cooldowns": {},
+    "retry_after": {},
+    "paused_repositories": [],
+    "handled_events": [],
+    "ignored_work": [],
+    "wakeups": []
+  },
+  "cleanups": [],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:14:00Z",
+  "adapter_memory": {
+    "github": {
+      "collected_at": "2026-12-15T14:14:00Z",
+      "api_consumption": {
+        "unit": "points",
+        "consumed": 1,
+        "remaining": 4999,
+        "limit": 5000,
+        "reset_at": null
+      },
+      "events": {
+        "github:acme-corp/service#7:comment=comment-a": null,
+        "github:acme-corp/service#7:comment=comment-b": null
+      },
+      "partial_errors": []
+    }
+  },
+  "decisions": [
+    {
+      "id": "dec-direct-unverified",
+      "kind": "pr_comment",
+      "event_ids": [
+        "github:acme-corp/service#7:comment=comment-b"
+      ],
+      "summary": "New comment on PR #7",
+      "status": "pending",
+      "created_at": "2026-12-15T14:14:00Z",
+      "updated_at": "2026-12-15T14:14:00Z",
+      "last_claim_number": null,
+      "delivery_channel": "direct",
+      "direct_submission_unverified": true,
+      "transitions": []
+    },
+    {
+      "id": "dec-webhook-sent",
+      "kind": "workflow_human",
+      "event_ids": [
+        "github:acme-corp/service#7:comment=comment-b"
+      ],
+      "summary": "Human review required",
+      "status": "sent",
+      "created_at": "2026-12-15T14:14:00Z",
+      "updated_at": "2026-12-15T14:14:00Z",
+      "last_claim_number": null,
+      "delivery_channel": "webhook",
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "sent",
+          "at": "2026-12-15T14:14:00Z",
+          "claim_number": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "id": "dec-direct-done",
+      "kind": "pr_comment",
+      "event_ids": [
+        "github:acme-corp/service#7:comment=comment-a"
+      ],
+      "summary": "First comment on PR #7",
+      "status": "handled",
+      "created_at": "2026-12-15T14:02:00Z",
+      "updated_at": "2026-12-15T14:04:00Z",
+      "last_claim_number": null,
+      "delivery_channel": "direct",
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "sent",
+          "at": "2026-12-15T14:02:00Z",
+          "claim_number": null,
+          "reason": null
+        },
+        {
+          "from": "sent",
+          "to": "handled",
+          "at": "2026-12-15T14:04:00Z",
+          "claim_number": null,
+          "reason": "Workflow step completed"
+        }
+      ]
+    }
+  ]
+}

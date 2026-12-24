@@ -3,7 +3,10 @@ use std::{error::Error, fmt, num::NonZeroU32, time::Duration};
 use agent_supervisor_domain::{NonEmptyText, Timestamp};
 use agent_supervisor_store::{
     claims::{ClaimError, ClaimStore},
-    store::{DecisionId, DecisionStatus, MachineState, StatePaths, StateStore, StoreError},
+    store::{
+        DecisionId, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState, StatePaths,
+        StateStore, StoreError,
+    },
 };
 
 use super::DecisionRetryPolicy;
@@ -106,6 +109,16 @@ pub fn reconcile_unacknowledged_sent(
     )
 }
 
+pub fn is_direct_delivery(decision: &DecisionRecord, state: &MachineState) -> bool {
+    match decision.delivery_channel() {
+        Some(DeliveryChannel::Direct) => true,
+        Some(DeliveryChannel::Webhook) => false,
+        None => state.planning().executions.values().any(|execution| {
+            execution.submitted && execution.decision_id == decision.id().as_str()
+        }),
+    }
+}
+
 /// Reconciles handled records for all active decisions and bounds unclaimed webhook retries.
 ///
 /// Claims, including expired leases, prevent automatic retries. Exhausted decisions wait for
@@ -152,13 +165,7 @@ pub fn reconcile_decisions(
             summary.claimed_decisions.push(id);
             continue;
         }
-        if state
-            .planning()
-            .executions
-            .values()
-            .any(|execution| execution.submitted && execution.decision_id == id.as_str())
-            || decision.status() == DecisionStatus::Claimed
-        {
+        if is_direct_delivery(&decision, state) || decision.status() == DecisionStatus::Claimed {
             continue;
         }
         if decision.status() == DecisionStatus::AwaitingHuman {
