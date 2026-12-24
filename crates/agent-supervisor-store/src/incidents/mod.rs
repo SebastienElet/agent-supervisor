@@ -5,7 +5,7 @@ use agent_supervisor_domain::{RepositoryId, Timestamp};
 
 use crate::claims::elapsed_seconds;
 pub use memory::{FixAssessment, FixLead, FixScope, ValidatedFix, version};
-pub use metrics::{IncidentMetrics, VersionMetrics};
+pub use metrics::{BuildMetrics, IncidentMetrics, VersionMetrics};
 pub use model::*;
 
 #[must_use]
@@ -54,6 +54,7 @@ impl IncidentState {
             fix_work: std::collections::BTreeMap::new(),
             fixes: std::collections::BTreeMap::new(),
             tasks_by_version: std::collections::BTreeMap::new(),
+            tasks_by_build: std::collections::BTreeMap::new(),
         }
     }
 
@@ -68,95 +69,137 @@ impl IncidentState {
             return Err("Incident clock regressed".into());
         }
         for observation in observations {
-            self.record_task(&observation.task, &observation.harness_version);
-            let version_changed = self
+            let build_id = observation
+                .harness_build_id
+                .as_deref()
+                .and_then(agent_supervisor_domain::normalize_build_id);
+            self.record_task_for_build(
+                &observation.task,
+                &observation.harness_version,
+                build_id.as_deref(),
+            );
+            let build_changed = self
                 .active
                 .get(&observation.task)
                 .and_then(|id| self.incidents.get(id))
-                .is_some_and(|incident| incident.harness_version != observation.harness_version);
-            if !observation.blocked || observation.wait.is_some() || version_changed {
+                .is_some_and(|incident| {
+                    incident.harness_version != observation.harness_version
+                        || incident
+                            .harness_build_id
+                            .as_deref()
+                            .and_then(agent_supervisor_domain::normalize_build_id)
+                            != build_id
+                });
+            if !observation.blocked || observation.wait.is_some() || build_changed {
                 self.resolve(&observation.task, now);
                 if !observation.blocked || observation.wait.is_some() {
                     continue;
                 }
             }
-            if let Some(id) = self.active.get(&observation.task)
-                && let Some(incident) = self.incidents.get_mut(id)
-            {
-                incident.last_seen = now.clone();
-                incident.blocked_seconds = elapsed_seconds(&incident.first_seen, now).unwrap_or(0);
-                incident.attempts = incident.attempts.max(observation.attempts);
-                if incident.evidence == Evidence::Unknown
-                    && observation.evidence != Evidence::Unknown
-                    && !self
-                        .intents
-                        .values()
-                        .any(|intent| intent.incident_id == incident.id)
-                {
-                    incident.evidence = observation.evidence;
-                    incident.filtered_errors = vec![observation.evidence.fact().into()];
-                    incident.fingerprint = fingerprint(
-                        observation.evidence.component(),
-                        &incident.step,
-                        observation.evidence.fact(),
-                    );
-                    let id = id.clone();
-                    self.refresh_history(&id);
-                    let incident = self.incidents.get_mut(&id).ok_or("Missing incident")?;
-                    incident.publication = if incident.parent.is_some() {
-                        Publication::Arbitration
-                    } else {
-                        Publication::Local
-                    };
-                }
+            if self.update_active_incident(observation, now)? {
                 continue;
             }
-            let id = digest(&format!(
-                "{}\0{}\0{}\0{now}",
-                observation.task, observation.epoch, observation.harness_version
-            ));
-            self.active.insert(observation.task.clone(), id.clone());
-            let parent = self.fix_work.get(&observation.task).cloned();
-            let evidence = if parent.is_some() && observation.evidence == Evidence::Unknown {
-                Evidence::FixBlocked
-            } else {
-                observation.evidence
-            };
-            let mut qualified = observation.clone();
-            qualified.evidence = evidence;
-            let history = self.consult(&qualified, now);
-            self.incidents
-                .entry(id.clone())
-                .or_insert_with(|| Incident {
-                    id,
-                    task: observation.task.clone(),
-                    source: observation.source.clone(),
-                    step: observation.step.clone(),
-                    harness_version: observation.harness_version.clone(),
-                    attempts: observation.attempts,
-                    evidence,
-                    filtered_errors: vec![evidence.fact().into()],
-                    fingerprint: fingerprint(
-                        evidence.component(),
-                        &observation.step,
-                        evidence.fact(),
-                    ),
-                    first_seen: now.clone(),
-                    last_seen: now.clone(),
-                    blocked_seconds: 0,
-                    resolved: false,
-                    parent: parent.clone(),
-                    publication: if parent.is_some() || evidence == Evidence::Unknown {
-                        Publication::Arbitration
-                    } else {
-                        Publication::Local
-                    },
-                    receipt: None,
-                    target: None,
-                    history,
-                });
+            self.open_incident(observation, build_id, now);
         }
         Ok(())
+    }
+
+    fn update_active_incident(
+        &mut self,
+        observation: &Observation,
+        now: &Timestamp,
+    ) -> Result<bool, String> {
+        let Some(id) = self.active.get(&observation.task).cloned() else {
+            return Ok(false);
+        };
+        let Some(incident) = self.incidents.get_mut(&id) else {
+            return Ok(false);
+        };
+        incident.last_seen = now.clone();
+        incident.blocked_seconds = elapsed_seconds(&incident.first_seen, now).unwrap_or(0);
+        incident.attempts = incident.attempts.max(observation.attempts);
+        if incident.evidence == Evidence::Unknown
+            && observation.evidence != Evidence::Unknown
+            && !self
+                .intents
+                .values()
+                .any(|intent| intent.incident_id == incident.id)
+        {
+            incident.evidence = observation.evidence;
+            incident.filtered_errors = vec![observation.evidence.fact().into()];
+            incident.fingerprint = fingerprint(
+                observation.evidence.component(),
+                &incident.step,
+                observation.evidence.fact(),
+            );
+            self.refresh_history(&id);
+            let incident = self.incidents.get_mut(&id).ok_or("Missing incident")?;
+            incident.publication = if incident.parent.is_some() {
+                Publication::Arbitration
+            } else {
+                Publication::Local
+            };
+        }
+        Ok(true)
+    }
+
+    fn open_incident(
+        &mut self,
+        observation: &Observation,
+        build_id: Option<String>,
+        now: &Timestamp,
+    ) {
+        let id = build_id.as_deref().map_or_else(
+            || {
+                digest(&format!(
+                    "{}\0{}\0{}\0{now}",
+                    observation.task, observation.epoch, observation.harness_version
+                ))
+            },
+            |build| {
+                digest(&format!(
+                    "{}\0{}\0{}\0{build}\0{now}",
+                    observation.task, observation.epoch, observation.harness_version
+                ))
+            },
+        );
+        self.active.insert(observation.task.clone(), id.clone());
+        let parent = self.fix_work.get(&observation.task).cloned();
+        let evidence = if parent.is_some() && observation.evidence == Evidence::Unknown {
+            Evidence::FixBlocked
+        } else {
+            observation.evidence
+        };
+        let mut qualified = observation.clone();
+        qualified.evidence = evidence;
+        let history = self.consult(&qualified, now);
+        self.incidents
+            .entry(id.clone())
+            .or_insert_with(|| Incident {
+                id,
+                task: observation.task.clone(),
+                source: observation.source.clone(),
+                step: observation.step.clone(),
+                harness_version: observation.harness_version.clone(),
+                harness_build_id: build_id,
+                attempts: observation.attempts,
+                evidence,
+                filtered_errors: vec![evidence.fact().into()],
+                fingerprint: fingerprint(evidence.component(), &observation.step, evidence.fact()),
+                first_seen: now.clone(),
+                last_seen: now.clone(),
+                blocked_seconds: 0,
+                resolved: false,
+                parent: parent.clone(),
+                publication: if parent.is_some() || evidence == Evidence::Unknown {
+                    Publication::Arbitration
+                } else {
+                    Publication::Local
+                },
+                receipt: None,
+                target: None,
+                history,
+            });
     }
 
     pub fn resolve(&mut self, task: &str, now: &Timestamp) {

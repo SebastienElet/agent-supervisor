@@ -185,3 +185,119 @@ fn top_reports_distinct_incidents_time_recurrences_and_version_rates() -> TestRe
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+fn write_multi_build_state(root: &std::path::Path) -> TestResult {
+    fs::create_dir_all(root)?;
+    let store = StateStore::new(root, RunMode::Live);
+    let mut incidents = agent_supervisor_store::incidents::IncidentState::default();
+    for (minute, task, build_id) in [
+        (0, "acme-corp/service#42", Some("e077986")),
+        (1, "acme-corp/service#43", Some("2cda288")),
+        (2, "acme-corp/service#44", None),
+    ] {
+        let mut obs = observation(&minute.to_string())?;
+        obs.task = task.into();
+        obs.harness_version = "0.5.0".into();
+        obs.harness_build_id = build_id.map(str::to_owned);
+        incidents.observe(&[obs], &time(minute)?)?;
+    }
+    let mut state = MachineState::empty(RunMode::Live, time(2)?);
+    state.planning_mut().incidents = incidents;
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("busy".into());
+    };
+    lock.save_state(&state)?;
+    lock.release()?;
+    Ok(())
+}
+
+#[test]
+fn local_diagnostics_distinguish_same_version_builds_and_unknown_without_git_checkout() -> TestResult
+{
+    let root =
+        std::env::temp_dir().join(format!("supervisor-incident-builds-{}", std::process::id()));
+    write_multi_build_state(&root)?;
+
+    let run_cli = |args: &[&str]| -> Result<std::process::Output, Box<dyn std::error::Error>> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .current_dir(&root)
+            .env_clear()
+            .args(args)
+            .arg("--state-dir")
+            .arg(&root)
+            .output()?)
+    };
+
+    let status_json = run_cli(&["status", "--json"])?;
+    assert!(status_json.status.success());
+    let status: Value = serde_json::from_slice(&status_json.stdout)?;
+    assert_eq!(
+        status.pointer("/build/version").and_then(Value::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert!(status.pointer("/build/build_id").is_some());
+    assert_eq!(
+        status.pointer("/metrics/incidents/by_version/0.5.0/occurrences"),
+        Some(&json!(3))
+    );
+    let by_build = status
+        .pointer("/metrics/incidents/by_build")
+        .and_then(Value::as_array)
+        .ok_or("missing by_build")?;
+    assert_eq!(by_build.len(), 3);
+    for expected in [json!("e077986"), json!("2cda288"), Value::Null] {
+        assert!(by_build.iter().any(|entry| {
+            entry.get("version") == Some(&json!("0.5.0"))
+                && entry.get("build_id") == Some(&expected)
+                && entry.get("occurrences") == Some(&json!(1))
+        }));
+    }
+
+    let status_text = run_cli(&["status"])?;
+    assert!(status_text.status.success());
+    let digest = String::from_utf8(status_text.stdout)?;
+    for token in [
+        "Build      ",
+        "0.5.0+e077986:",
+        "0.5.0+2cda288:",
+        "0.5.0+unknown:",
+    ] {
+        assert!(digest.contains(token), "missing {token}:\n{digest}");
+    }
+
+    let list = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .current_dir(&root)
+        .env_clear()
+        .args(["incidents", "--state-dir"])
+        .arg(&root)
+        .arg("list")
+        .output()?;
+    assert!(list.status.success());
+    let listed: Value = serde_json::from_slice(&list.stdout)?;
+    let listed_incidents = listed
+        .pointer("/incidents")
+        .and_then(Value::as_object)
+        .ok_or("incidents map")?;
+    for expected in [json!("e077986"), json!("2cda288"), Value::Null] {
+        assert!(
+            listed_incidents
+                .values()
+                .any(|item| item.get("harness_build_id") == Some(&expected))
+        );
+    }
+
+    let top_metrics = run_cli(&["top", "--snapshot", "--view", "metrics"])?;
+    assert!(top_metrics.status.success());
+    let frame = String::from_utf8(top_metrics.stdout)?;
+    for token in ["0.5.0+e077986", "0.5.0+2cda288", "0.5.0+unknown"] {
+        assert!(frame.contains(token), "missing {token}:\n{frame}");
+    }
+
+    let top_attention = run_cli(&["top", "--snapshot", "--view", "attention"])?;
+    assert!(top_attention.status.success());
+    let attention_frame = String::from_utf8(top_attention.stdout)?;
+    assert!(attention_frame.contains("Build"), "{attention_frame}");
+
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

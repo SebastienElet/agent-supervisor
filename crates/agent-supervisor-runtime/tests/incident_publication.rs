@@ -465,3 +465,34 @@ fn explicit_observe_target_vetoes_writes_and_cut_after_write_recovery() -> TestR
     );
     Ok(())
 }
+
+#[test]
+fn local_build_metadata_never_enters_public_incident_payloads() -> TestResult {
+    for raw_build in [
+        "e077986-local",
+        "feat/private-branch",
+        "/Users/work-bot/agent-supervisor",
+    ] {
+        let (mut state, config, policy) = setup()?;
+        let incident = state
+            .incidents
+            .values_mut()
+            .next()
+            .ok_or("missing incident")?;
+        incident.harness_build_id = Some(raw_build.into());
+        let forge = MemoryForge::default();
+        publish(&mut state, &config, &policy, &forge, &mut |_| Ok(()))?;
+        let writes = forge.writes.borrow();
+        assert_eq!(writes.len(), 1);
+        let body = &writes.first().ok_or("publication")?.body;
+        assert!(body.contains("Harness version: 0.3.0"));
+        assert!(
+            !body.contains(raw_build),
+            "leaked build metadata {raw_build}"
+        );
+        assert!(!body.contains("e077986"));
+        assert!(!body.contains("private-branch"));
+        assert!(!body.contains("/Users/"));
+    }
+    Ok(())
+}

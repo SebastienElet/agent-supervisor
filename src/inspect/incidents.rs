@@ -1,8 +1,9 @@
 use std::fmt::Write as _;
 
 use super::pipeline::PipelineRow;
+use agent_supervisor_domain::build_id_label;
 use agent_supervisor_store::{
-    incidents::{Incident, Publication},
+    incidents::{Incident, IncidentMetrics, Publication},
     store::MachineState,
 };
 
@@ -29,18 +30,20 @@ fn row(incident: &Incident) -> PipelineRow {
             lead.fix.repository, lead.fix.pull_request
         )
     }));
+    let build = build_id_label(incident.harness_build_id.as_deref());
     let mut history = String::new();
     for lead in &incident.history {
         let _ = write!(
             history,
-            "\nLocal history: {:?}; merged fix {}#{}; regression test {}; scope {:?}; fixed version {}. Verify applicability against installed version {} before escalation.",
+            "\nLocal history: {:?}; merged fix {}#{}; regression test {}; scope {:?}; fixed version {}. Verify applicability against installed version {} (build {}) before escalation.",
             lead.assessment,
             lead.fix.repository,
             lead.fix.pull_request,
             lead.fix.regression_test,
             lead.fix.scope,
             lead.fix.fixed_version,
-            incident.harness_version
+            incident.harness_version,
+            build
         );
     }
     let short_id = if incident.id.chars().count() > 12 {
@@ -61,11 +64,12 @@ fn row(incident: &Incident) -> PipelineRow {
         .into(),
         delivery: "Supervisor incident loop · human review required".into(),
         detail: format!(
-            "Incident      {}\nTask          {}\nStep          {}\nHarness       {}\nAttempts      {}\nObservable    {}\nBlocked       {}s\nPublication   {:?}\nArbitration: inspect the agent and qualify the observable fact with `agent-supervisor incidents qualify {} <evidence>`. Allowed evidence: start-unverified, missing-pull-request, infrastructure-unavailable, regression-failed. Unknown evidence suspends publication. Fixes require a regression test and human review; automatic approval and merge are disabled.",
+            "Incident      {}\nTask          {}\nStep          {}\nHarness       {}\nBuild         {}\nAttempts      {}\nObservable    {}\nBlocked       {}s\nPublication   {:?}\nArbitration: inspect the agent and qualify the observable fact with `agent-supervisor incidents qualify {} <evidence>`. Allowed evidence: start-unverified, missing-pull-request, infrastructure-unavailable, regression-failed. Unknown evidence suspends publication. Fixes require a regression test and human review; automatic approval and merge are disabled.",
             incident.id,
             incident.task,
             incident.step,
             incident.harness_version,
+            build,
             incident.attempts,
             incident.evidence.fact(),
             incident.blocked_seconds,
@@ -89,4 +93,39 @@ fn row(incident: &Incident) -> PipelineRow {
         ),
         ..PipelineRow::default()
     }
+}
+
+pub(super) fn render_status_build(out: &mut String, status: &serde_json::Value) {
+    let version = status
+        .pointer("/build/version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(agent_supervisor_domain::PACKAGE_VERSION);
+    let build_label = build_id_label(
+        status
+            .pointer("/build/build_id")
+            .and_then(serde_json::Value::as_str),
+    );
+    let _ = writeln!(out, "Build      {version} (build {build_label})");
+}
+
+pub(super) fn render_status_builds(out: &mut String, incidents: &IncidentMetrics) {
+    if incidents.occurrences == 0 || incidents.by_build.is_empty() {
+        return;
+    }
+    let summary = incidents
+        .by_build
+        .iter()
+        .map(|entry| {
+            let build = build_id_label(entry.build_id.as_deref());
+            let rate = entry
+                .incidents_per_100_tasks
+                .map_or_else(|| "n/a".to_owned(), |r| format!("{r:.1}/100"));
+            format!(
+                "{}+{build}: {} inc/{} occ ({}t, {rate})",
+                entry.version, entry.distinct_incidents, entry.occurrences, entry.tasks
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let _ = writeln!(out, "Incidents  {summary}");
 }

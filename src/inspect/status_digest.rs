@@ -75,6 +75,7 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         terminal_text(last_pass),
         terminal_text(next_pass)
     );
+    super::incidents::render_status_build(out, &snapshot.status);
 
     let cap = &snapshot.planned.capacity;
     let _ = writeln!(
@@ -126,6 +127,9 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         out,
         "Activity   passes {passes} ({pass_errors} err) · hooks {hooks} · webhooks {webhooks} ({failed_wakeups} fail) · cleanups {cleanups}"
     );
+    if let Some(state) = &snapshot.state {
+        super::incidents::render_status_builds(out, &state.planning().incidents.metrics());
+    }
     render_provider_pools(out, snapshot);
 }
 

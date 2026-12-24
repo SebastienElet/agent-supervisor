@@ -74,6 +74,7 @@ pub struct Observation {
     pub source: Option<RepositoryId>,
     pub step: String,
     pub harness_version: String,
+    pub harness_build_id: Option<String>,
     pub attempts: u32,
     pub blocked: bool,
     pub wait: Option<Wait>,
@@ -104,6 +105,8 @@ pub struct Incident {
     pub source: Option<RepositoryId>,
     pub step: String,
     pub harness_version: String,
+    #[serde(default)]
+    pub harness_build_id: Option<String>,
     pub attempts: u32,
     pub evidence: Evidence,
     pub filtered_errors: Vec<String>,
@@ -151,6 +154,7 @@ pub struct IncidentState {
     pub fix_work: BTreeMap<String, String>,
     pub fixes: BTreeMap<String, super::ValidatedFix>,
     pub tasks_by_version: BTreeMap<String, std::collections::BTreeSet<String>>,
+    pub tasks_by_build: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

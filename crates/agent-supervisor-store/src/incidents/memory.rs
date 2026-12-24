@@ -153,6 +153,7 @@ impl IncidentState {
             source: incident.source.clone(),
             step: incident.step.clone(),
             harness_version: incident.harness_version.clone(),
+            harness_build_id: incident.harness_build_id.clone(),
             attempts: incident.attempts,
             blocked: !incident.resolved,
             wait: None,

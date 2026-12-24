@@ -1,4 +1,5 @@
 mod adapter;
+mod build_id;
 mod entities;
 mod error;
 mod event_id;
@@ -14,6 +15,10 @@ mod usage;
 pub use adapter::{
     AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialError,
     PartialErrorScope, SCHEMA_VERSION,
+};
+pub use build_id::{
+    BuildIdentity, CLI_VERSION, PACKAGE_VERSION, UNKNOWN_BUILD_ID, build_id_label, current_build,
+    current_build_id, is_valid_build_id, normalize_build_id,
 };
 pub use entities::{
     CiConclusion, CiRun, CiStatus, Comment, CommentThread, PullRequest, PullRequestInput,

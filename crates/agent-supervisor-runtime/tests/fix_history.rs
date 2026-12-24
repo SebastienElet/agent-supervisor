@@ -201,31 +201,45 @@ fn legacy_state_preserves_publication_and_does_not_invent_task_denominators() ->
     let object = legacy.as_object_mut().ok_or("state")?;
     object.remove("fixes");
     object.remove("tasks_by_version");
+    object.remove("tasks_by_build");
     for incident in object
         .get_mut("incidents")
         .and_then(serde_json::Value::as_object_mut)
         .ok_or("incidents")?
         .values_mut()
     {
-        incident
-            .as_object_mut()
-            .ok_or("incident")?
-            .remove("history");
+        let entry = incident.as_object_mut().ok_or("incident")?;
+        entry.remove("history");
+        entry.remove("harness_build_id");
     }
     let mut restored: IncidentState = serde_json::from_value(legacy)?;
     assert!(restored.fixes.is_empty());
     assert!(restored.tasks_by_version.is_empty());
+    assert!(restored.tasks_by_build.is_empty());
+    assert!(
+        restored
+            .incidents
+            .values()
+            .all(|incident| incident.harness_build_id.is_none())
+    );
     assert_eq!(restored.intents, state.intents);
     assert_eq!(restored.active, state.active);
+    let metrics = restored.metrics();
     assert_eq!(
-        restored
-            .metrics()
+        metrics
             .by_version
             .get("0.3.0")
             .ok_or("version")?
             .incidents_per_100_tasks,
         None
     );
+    let unknown_build = metrics
+        .by_build
+        .iter()
+        .find(|entry| entry.version == "0.3.0" && entry.build_id.is_none())
+        .ok_or("unknown build")?;
+    assert_eq!(unknown_build.tasks, 0);
+    assert_eq!(unknown_build.incidents_per_100_tasks, None);
     let (_, config, policy) = setup()?;
     let forge = MemoryForge::default();
     publish(&mut restored, &config, &policy, &forge, &mut |_| Ok(()))?;
@@ -283,6 +297,68 @@ fn qualification_consults_the_incident_step_and_does_not_rewrite_its_origin() ->
     assert_eq!(
         next.history.first().ok_or("lead")?.assessment,
         FixAssessment::PossibleRecurrence
+    );
+    Ok(())
+}
+
+#[test]
+fn build_identifiers_never_override_numeric_version_comparisons_for_fix_memory() -> TestResult {
+    let (mut state, _) = remember(FixScope::Harness)?;
+    for (minute, task, version, build_id, expected) in [
+        (
+            2,
+            "acme-corp/service#43",
+            "0.3.9",
+            Some("2cda288"),
+            FixAssessment::UpgradeRequired,
+        ),
+        (
+            3,
+            "acme-corp/service#44",
+            "0.4.0",
+            Some("e077986"),
+            FixAssessment::PossibleRecurrence,
+        ),
+        (
+            4,
+            "acme-corp/service#45",
+            "0.4.0",
+            Some("2cda288"),
+            FixAssessment::PossibleRecurrence,
+        ),
+        (
+            5,
+            "acme-corp/service#46",
+            "0.4.0",
+            None,
+            FixAssessment::PossibleRecurrence,
+        ),
+    ] {
+        let mut obs = observation("next")?;
+        obs.task = task.into();
+        obs.harness_version = version.into();
+        obs.harness_build_id = build_id.map(str::to_owned);
+        state.observe(&[obs], &time(minute)?)?;
+        let recorded = state
+            .incidents
+            .values()
+            .find(|incident| incident.task == task)
+            .ok_or("recorded incident")?;
+        assert_eq!(recorded.harness_build_id.as_deref(), build_id);
+        assert_eq!(recorded.history.first().ok_or("lead")?.assessment, expected);
+    }
+
+    let metrics = state.metrics();
+    let v040 = metrics.by_version.get("0.4.0").ok_or("v0.4.0 metrics")?;
+    assert_eq!(v040.occurrences, 3);
+    assert_eq!(v040.tasks, 3);
+    assert_eq!(
+        metrics
+            .by_build
+            .iter()
+            .filter(|entry| entry.version == "0.4.0")
+            .count(),
+        3
     );
     Ok(())
 }

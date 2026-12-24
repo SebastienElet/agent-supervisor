@@ -1,0 +1,131 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "task": "acme-corp/service#42",
+          "source": "acme-corp/service",
+          "step": "implement",
+          "harness_version": "0.5.0",
+          "harness_build_id": "e077986",
+          "attempts": 1,
+          "evidence": "start_unverified",
+          "filtered_errors": [
+            "Submitted workflow execution has no verified agent start"
+          ],
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "first_seen": "2026-12-15T13:55:00Z",
+          "last_seen": "2026-12-15T14:00:00Z",
+          "blocked_seconds": 300,
+          "resolved": false,
+          "parent": null,
+          "publication": "local",
+          "receipt": null,
+          "target": null,
+          "history": []
+        },
+        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": {
+          "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "task": "acme-corp/service#43",
+          "source": "acme-corp/service",
+          "step": "implement",
+          "harness_version": "0.5.0",
+          "harness_build_id": null,
+          "attempts": 1,
+          "evidence": "start_unverified",
+          "filtered_errors": [
+            "Submitted workflow execution has no verified agent start"
+          ],
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "first_seen": "2026-12-15T13:56:00Z",
+          "last_seen": "2026-12-15T14:00:00Z",
+          "blocked_seconds": 240,
+          "resolved": false,
+          "parent": null,
+          "publication": "local",
+          "receipt": null,
+          "target": null,
+          "history": []
+        }
+      },
+      "active": {
+        "acme-corp/service#42": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "acme-corp/service#43": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {
+        "0.5.0": [
+          "1111111111111111111111111111111111111111111111111111111111111111",
+          "2222222222222222222222222222222222222222222222222222222222222222"
+        ]
+      },
+      "tasks_by_build": {
+        "0.5.0": [
+          "2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "0.5.0+e077986": [
+          "1111111111111111111111111111111111111111111111111111111111111111"
+        ]
+      }
+    },
+    "session_events": {
+      "seen_ids": {},
+      "retention_watermark": null,
+      "sessions": {},
+      "recent_events": [],
+      "counters": {
+        "accepted": 0,
+        "duplicate": 0,
+        "late": 0,
+        "stale_attempt": 0,
+        "malformed": 0,
+        "evicted": 0
+      }
+    },
+    "loop_detection": {
+      "attempts": {},
+      "counters": {
+        "episodes_emitted": 0,
+        "resets_on_progress": 0,
+        "resets_on_new_attempt": 0,
+        "suppressed_provider_outages": 0,
+        "suppressed_normal_waits": 0,
+        "unreadable_worktrees": 0
+      }
+    },
+    "outcome_metrics": {
+      "enabled": false,
+      "window_secs": 2592000,
+      "window_started_at": null,
+      "last_observed_at": null,
+      "tasks": {},
+      "pr_to_task": {},
+      "partial_read_passes": 0,
+      "evicted_tasks": 0
+    },
+    "reviews": {},
+    "executions": {},
+    "profiled_work": [],
+    "ci_attempts": {},
+    "ci_failures": [],
+    "step_visits": {},
+    "step_results": {},
+    "provider_circuits": {},
+    "cooldowns": {},
+    "retry_after": {},
+    "paused_repositories": [],
+    "handled_events": [],
+    "ignored_work": [],
+    "wakeups": []
+  },
+  "cleanups": [],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:00:00Z",
+  "adapter_memory": {},
+  "decisions": [],
+  "history": []
+}
