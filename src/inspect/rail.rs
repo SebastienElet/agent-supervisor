@@ -47,7 +47,11 @@ pub(super) fn is_active_declared_blocked(row: &PipelineRow) -> bool {
 }
 
 pub(super) fn classify_row(row: &PipelineRow) -> Section {
-    if is_closed_status(&row.status) || row.status == "CLEANUP" || row.observation {
+    if is_closed_status(&row.status)
+        || row.status == "CLEANUP"
+        || row.observation
+        || row.historical_pass
+    {
         return Section::Recent;
     }
     if is_active_declared_blocked(row) {

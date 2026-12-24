@@ -135,6 +135,7 @@ impl Snapshot {
             store,
             &projection.observations,
             &projection.decisions,
+            &projection.evaluated_at,
         );
         pipeline_plan::apply_to_pipeline(&mut pipeline, &projection.planned);
         let history = projection
