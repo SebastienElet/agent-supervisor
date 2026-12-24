@@ -4,12 +4,10 @@ use agent_supervisor_config::{
     Action, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step, StepProfileSelection,
     WorkflowConfig, WorkflowForge, WorkflowResolution,
 };
-use agent_supervisor_domain::{
-    AdapterResult, EventId, NonEmptyText, PullRequest, PullRequestState, RepositoryId, Timestamp,
-};
+use agent_supervisor_domain::{AdapterResult, PullRequest, PullRequestState, RepositoryId};
 use agent_supervisor_forge::dispatch::DispatchForgePort;
 use agent_supervisor_planning::{Candidate, CandidateKind, RepositoryPolicy};
-use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState};
+use agent_supervisor_store::store::{DecisionRecord, MachineState};
 
 use super::{DispatchConfig, error};
 use crate::{
@@ -144,19 +142,8 @@ fn select(
 ) -> Result<(String, String, Step), RunError> {
     let (name, id, step) = selected_step(resolved, candidate, batch.decisions.first(), state)
         .map_err(|event| error(format!("no resolved workflow step for {event}")))?;
-    for condition in step.when.iter().flatten() {
-        let allowed = match condition.as_str() {
-            "assigned" => config
-                .bot
-                .as_ref()
-                .is_some_and(|bot| candidate.assignees.contains(bot)),
-            "structured" => true,
-            "open" => candidate.open,
-            _ => false,
-        };
-        if !allowed {
-            return Err(error(format!("unmet workflow condition {condition:?}")));
-        }
+    if let Some(condition) = first_unmet_condition(config, candidate, step) {
+        return Err(error(format!("unmet workflow condition {condition:?}")));
     }
     if step.max_visits.is_some_and(|maximum| {
         state
@@ -174,14 +161,73 @@ fn select(
     Ok(((*name).clone(), (*id).clone(), (*step).clone()))
 }
 
-pub(in crate::run) fn profile_selection_for_candidate(
+fn first_unmet_condition<'a>(
+    config: &DispatchConfig,
+    candidate: &Candidate,
+    step: &'a Step,
+) -> Option<&'a str> {
+    step.when.iter().flatten().find_map(|condition| {
+        let allowed = match condition.as_str() {
+            "assigned" => config
+                .bot
+                .as_ref()
+                .is_some_and(|bot| candidate.assignees.contains(bot)),
+            "structured" => true,
+            "open" => candidate.open,
+            _ => false,
+        };
+        (!allowed).then_some(condition.as_str())
+    })
+}
+
+pub(in crate::run) struct ResolvedCandidateStep {
+    pub workflow: String,
+    pub step: String,
+    pub action: Option<Action>,
+    pub profile_selection: Option<StepProfileSelection>,
+}
+
+pub(in crate::run) fn resolved_step_for_candidate(
     resolution: &WorkflowResolution,
     candidate: &Candidate,
     decision: Option<&DecisionRecord>,
     state: &MachineState,
-) -> Result<Option<StepProfileSelection>, &'static str> {
-    let (name, id, _) = selected_step(&resolution.resolved, candidate, decision, state)?;
-    Ok(resolution.profile_selection(name, id))
+) -> Result<ResolvedCandidateStep, &'static str> {
+    let (name, id, step) = selected_step(&resolution.resolved, candidate, decision, state)?;
+    Ok(ResolvedCandidateStep {
+        workflow: name.clone(),
+        step: id.clone(),
+        action: step.action,
+        profile_selection: resolution.profile_selection(name, id),
+    })
+}
+
+pub(super) fn human_step_ready(
+    loaded: &WorkflowConfig,
+    config: &DispatchConfig,
+    candidate: &Candidate,
+    decision: &DecisionRecord,
+    state: &MachineState,
+) -> Result<bool, RunError> {
+    let Some(repo) = candidate.repository.as_ref() else {
+        return Ok(false);
+    };
+    if !config.repositories.contains_key(repo) {
+        return Ok(false);
+    }
+    let resolved = loaded
+        .resolve(
+            &config.context,
+            WorkflowForge::Github,
+            repo.as_str(),
+            config.bot.as_deref(),
+        )
+        .map_err(|failure| error(failure.to_string()))?;
+    let Ok((_, _, step)) = selected_step(&resolved, candidate, Some(decision), state) else {
+        return Ok(false);
+    };
+    Ok(step.action == Some(Action::Human)
+        && first_unmet_condition(config, candidate, step).is_none())
 }
 
 fn selected_step<'a>(
@@ -267,60 +313,6 @@ fn values(
         format!("issue-{number}-workflow")
     };
     Ok((values, branch))
-}
-
-pub(super) fn silence_waits(
-    config: &DispatchConfig,
-    state: &mut MachineState,
-    now: &Timestamp,
-) -> Result<(), RunError> {
-    let pending: Vec<_> = state
-        .decisions()
-        .iter()
-        .filter(|decision| {
-            decision.status() == DecisionStatus::Pending && decision.kind().as_str() == "ci_passed"
-        })
-        .cloned()
-        .collect();
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let loaded =
-        WorkflowConfig::load(&config.config_dir).map_err(|failure| error(failure.to_string()))?;
-    for decision in pending {
-        let Some(pr) = decision.event_ids().iter().find_map(|event| {
-            if let EventId::CiRun { pr, .. } = event {
-                Some(pr)
-            } else {
-                None
-            }
-        }) else {
-            continue;
-        };
-        let resolved = loaded
-            .resolve(
-                &config.context,
-                WorkflowForge::Github,
-                pr.repository().as_str(),
-                config.bot.as_deref(),
-            )
-            .map_err(|failure| error(failure.to_string()))?;
-        let work = super::super::planning::pr_work_id(&pr.to_string(), state);
-        let previous = state.planning().executions.get(&work);
-        let waits = matching_step(&resolved, previous, "ci_passed", true)
-            .is_some_and(|(_, _, step)| matches!(step.action, Some(Action::Wait | Action::Human)));
-        if waits {
-            state
-                .mark_decision_obsolete(
-                    decision.id(),
-                    now.clone(),
-                    NonEmptyText::parse("Green CI awaits human review")
-                        .map_err(RunError::Validation)?,
-                )
-                .map_err(RunError::Store)?;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn resolve_checkout<'a, 'b>(
@@ -418,7 +410,7 @@ pub(super) fn can_locally_handle_ci_failed(
     Ok(true)
 }
 
-fn matching_step<'a>(
+pub(super) fn matching_step<'a>(
     resolved: &'a ResolvedWorkflowConfig,
     previous: Option<&super::Execution>,
     event: &str,

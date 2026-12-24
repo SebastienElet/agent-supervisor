@@ -137,6 +137,22 @@ pub struct PlanSnapshot<P> {
     pub profile_routes: BTreeMap<String, ProfileRoute<P>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unresolved_workflow_events: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub non_launching_steps: BTreeMap<String, NonLaunchingStep>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NonLaunchingAction {
+    Wait,
+    Human,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NonLaunchingStep {
+    pub action: NonLaunchingAction,
+    pub workflow: String,
+    pub step: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +248,8 @@ pub enum Reason {
     Cooldown,
     Retry,
     UnresolvedWorkflowStep,
+    WorkflowWait,
+    WorkflowHuman,
     QuotaUnknown,
     QuotaExceeded,
     OutsideWindow,
@@ -274,6 +292,8 @@ impl Reason {
             Self::Cooldown => "COOLDOWN",
             Self::Retry => "RETRY",
             Self::UnresolvedWorkflowStep => "UNRESOLVED_WORKFLOW_STEP",
+            Self::WorkflowWait => "WORKFLOW_WAIT",
+            Self::WorkflowHuman => "WORKFLOW_HUMAN",
             Self::QuotaUnknown => "QUOTA_UNKNOWN",
             Self::QuotaExceeded => "QUOTA_EXCEEDED",
             Self::OutsideWindow => "OUTSIDE_WINDOW",

@@ -10,6 +10,7 @@ use agent_supervisor_webhook::{
     CurlWebhookTransport, WebhookConfig, WebhookDecisionMeta, WebhookDelivery, WebhookError,
     WebhookTransport, WebhookWakeupDispatcher,
 };
+pub(crate) use recovery::is_direct_delivery;
 pub use recovery::{
     DEFAULT_SENT_ACK_TIMEOUT, DEFAULT_SENT_ACK_TIMEOUT_SECS, SentReconcileSummary,
     WebhookRecoveryError, reconcile_decisions, reconcile_unacknowledged_sent,

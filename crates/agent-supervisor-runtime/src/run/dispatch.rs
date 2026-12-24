@@ -10,7 +10,7 @@ pub(crate) use recovery::has_confirmed_missing_pr;
 pub(in crate::run) use recovery::prune_bindings;
 use recovery::verify_session_profile;
 mod workflow;
-pub(super) use workflow::profile_selection_for_candidate;
+pub(super) use workflow::resolved_step_for_candidate;
 
 pub use ci::{FailureClass, classify_failure};
 pub use command::{CommandRunnerBridge, DispatchCommand, SystemDispatchCommand};
@@ -187,15 +187,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         launch: &workflow::Launch,
         ci: Option<&ci::CiFixContext>,
     ) -> Option<Session> {
-        if state
-            .planning()
-            .executions
-            .get(&candidate.work_id)
-            .is_some_and(|execution| {
-                execution.terminal_id == session.terminal_id
-                    && execution.submitted
-                    && !execution.verified
-            })
+        if recovery::has_unverified_submission(state, candidate, &session.terminal_id)
             && !candidate.resume_authorized
         {
             return None;
@@ -332,6 +324,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         );
         let visits = state.planning_mut().step_visits.entry(visit).or_default();
         *visits = visits.saturating_add(1);
+        recovery::record_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
         herdr_port
             .prompt_agent(&session.pane_id, prompt)
@@ -349,6 +342,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             ));
         }
         execution.verified = true;
+        recovery::verify_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
         Ok(WakeupOutcome::Sent)
     }
@@ -419,7 +413,27 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         let bridge = CommandRunnerBridge(&self.commands);
         let herdr_port = HerdrCliAdapter { commands: &bridge };
         recovery::recover(&herdr_port, lock, state, now)?;
-        workflow::silence_waits(&self.config, state, now)
+        recovery::silence_waits(&self.config, state, now)
+    }
+
+    fn record_human_steps(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        planned: &crate::plan::Plan,
+        justified_pending: &[DecisionRecord],
+        policy: &PlanPolicy,
+        now: &Timestamp,
+    ) -> Result<(), RunError> {
+        recovery::record_human_steps(
+            &self.config,
+            lock,
+            state,
+            planned,
+            justified_pending,
+            policy,
+            now,
+        )
     }
 
     fn dispatch_planned(
@@ -446,12 +460,8 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
             .as_ref()
             .and_then(|repo| policy.workflow_resolutions.get(repo))
             .map(|resolution| {
-                profile_selection_for_candidate(
-                    resolution,
-                    candidate,
-                    batch.decisions.first(),
-                    state,
-                )
+                resolved_step_for_candidate(resolution, candidate, batch.decisions.first(), state)
+                    .map(|resolved| resolved.profile_selection)
             })
             .transpose()
             .map_err(|event| error(format!("no resolved workflow step for {event}")))?

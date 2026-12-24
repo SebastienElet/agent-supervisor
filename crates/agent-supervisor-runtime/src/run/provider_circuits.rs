@@ -138,7 +138,7 @@ pub(super) fn recover_live_pass(
 ) -> Result<crate::plan::Plan, RunError> {
     dispatcher.recover(lock, state, &inputs.now)?;
     reconcile_circuits(state, &inputs.herdr_snapshot, policy, &inputs.now, &[])?;
-    inputs.plan(state, policy)
+    inputs.plan(state, policy, lock.paths())
 }
 
 pub(super) fn reconcile_circuits(

@@ -20,7 +20,7 @@ use agent_supervisor_process::{
 };
 use agent_supervisor_store::{
     claims::add_duration,
-    store::{DecisionRecord, MachineState, RunLock, RunMode, StatePaths},
+    store::{DecisionRecord, DeliveryChannel, MachineState, RunLock, RunMode, StatePaths},
 };
 use std::collections::BTreeMap;
 
@@ -169,12 +169,18 @@ fn dispatch_wakeups_if_allowed(
     if let Some(receipt) = receipt {
         result.webhook_deliveries.push(receipt);
     }
+    let channel = if dispatcher.uses_webhook_for_planned_dispatch() {
+        DeliveryChannel::Webhook
+    } else {
+        DeliveryChannel::Direct
+    };
     finalize_delivery(
         lock,
         state,
         &decisions,
         &selected_items,
         &inputs.now,
+        channel,
         outcome,
         &mut result,
     )?;
@@ -266,7 +272,16 @@ fn dispatch_routed_webhooks(
         if let Some(receipt) = receipt {
             result.webhook_deliveries.push(receipt);
         }
-        finalize_delivery(lock, state, &group_decisions, &[], now, outcome, result)?;
+        finalize_delivery(
+            lock,
+            state,
+            &group_decisions,
+            &[],
+            now,
+            DeliveryChannel::Webhook,
+            outcome,
+            result,
+        )?;
     }
     Ok(())
 }
@@ -385,7 +400,15 @@ pub(super) fn verify_dispatch(
     super::dispatch::prune_bindings(&mut verified, &fresh_herdr, now)?;
     planning::refresh_ignored(&mut verified, &fresh_herdr, paths)?;
     let route = route_for_policy(sources.codexbar, policy);
-    let planned = planning::evaluate(&verified, &fresh_herdr, &route, &refreshed, policy, now)?;
+    let planned = planning::evaluate(
+        &verified,
+        &fresh_herdr,
+        &route,
+        &refreshed,
+        policy,
+        now,
+        paths,
+    )?;
     Ok(VerifiedDispatch {
         plan: planned,
         route,
@@ -394,12 +417,17 @@ pub(super) fn verify_dispatch(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "delivery finalization commits channel, decision transitions, probe state and wakeups"
+)]
 fn finalize_delivery(
     lock: &RunLock,
     state: &mut MachineState,
     decisions: &[DecisionRecord],
     selected_items: &[crate::plan::PlannedItem],
     now: &Timestamp,
+    channel: DeliveryChannel,
     outcome: WakeupOutcome,
     result: &mut DispatchResult,
 ) -> Result<(), RunError> {
@@ -417,7 +445,7 @@ fn finalize_delivery(
             }
             for decision in decisions {
                 state
-                    .mark_decision_sent(decision.id(), now.clone())
+                    .mark_decision_sent_via(decision.id(), now.clone(), channel)
                     .map_err(RunError::Store)?;
                 state
                     .planning_mut()

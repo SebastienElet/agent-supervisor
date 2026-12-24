@@ -31,7 +31,11 @@ identity breaking ties. A known PR also resolves the intervening `pr_opened`
 wait transition before a CI reaction. Resolved priorities feed the common queue and resolved
 caps tighten its limits. A candidate with no matching step is excluded during planning,
 with the unresolved event shown in the pass report and the inspection queue. Other
-eligible candidates can still be dispatched. Conditions currently supported at the
+eligible candidates can still be dispatched. A candidate whose matched step uses
+`wait` or `human` remains visible in the plan as `WORKFLOW_WAIT` or `WORKFLOW_HUMAN`
+without consuming a launch slot or blocking other eligible candidates; live passes
+record a `workflow_human` decision for eligible `human` steps without sending an
+agent prompt. Conditions currently supported at the
 execution boundary are `assigned` and `open`; unsupported or unmet conditions
 refuse execution. The obsolete `structured` condition is accepted as a no-op.
 For GitHub tickets, `ticket.acceptance` receives the complete issue body. Step visit
