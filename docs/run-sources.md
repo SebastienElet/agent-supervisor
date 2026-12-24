@@ -145,7 +145,9 @@ live cleanup. Herdr and Git subprocesses use the configured command timeout.
 ## Planning policies
 
 Repositories default to `observe`: events remain visible, without agent dispatch or
-forge mutation, including cleanup. Opt GitHub repositories into scheduling explicitly:
+forge mutation, including cleanup. An explicit `observe` policy on a repository
+also vetoes incident publication writes to that target (see [blocked incident loop](incidents.md)).
+Opt GitHub repositories into scheduling explicitly:
 
 ```json
 {

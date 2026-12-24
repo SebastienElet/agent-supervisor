@@ -377,3 +377,91 @@ fn invalid_target_is_refused_before_any_forge_operation() -> TestResult {
     assert!(forge.reads.borrow().is_empty());
     Ok(())
 }
+
+#[test]
+fn explicit_observe_target_vetoes_writes_and_cut_after_write_recovery() -> TestResult {
+    let (mut state, config, mut policy) = setup()?;
+    policy.repositories.insert(
+        config.target.clone(),
+        agent_supervisor_planning::RepositoryRule {
+            policy: RepositoryPolicy::Assigned,
+            user: Some("work-bot".into()),
+            active_cap: None,
+        },
+    );
+    let forge = MemoryForge::default();
+    publish(&mut state, &config, &policy, &forge, &mut |_| Ok(()))?;
+    assert_eq!(forge.writes.borrow().len(), 1);
+
+    let (mut state, config, mut policy) = setup()?;
+    policy.repositories.insert(
+        config.target.clone(),
+        agent_supervisor_planning::RepositoryRule {
+            policy: RepositoryPolicy::Trusted,
+            user: Some("work-bot".into()),
+            active_cap: None,
+        },
+    );
+    let forge = MemoryForge::default();
+    let mut durable = state.clone();
+    forge.cut.set(true);
+    assert!(
+        publish(&mut state, &config, &policy, &forge, &mut |saved| {
+            durable = saved.clone();
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(forge.writes.borrow().len(), 1);
+    assert!(
+        durable
+            .intents
+            .values()
+            .any(|intent| intent.result.is_none())
+    );
+
+    forge.cut.set(false);
+    forge.reads.borrow_mut().clear();
+    policy.repositories.insert(
+        config.target.clone(),
+        agent_supervisor_planning::RepositoryRule {
+            policy: RepositoryPolicy::Observe,
+            ..agent_supervisor_planning::RepositoryRule::default()
+        },
+    );
+    let error = match publish(&mut durable, &config, &policy, &forge, &mut |_| Ok(())) {
+        Ok(()) => return Err("expected observe target to block recovery".into()),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_ascii_lowercase().contains("observe"),
+        "missing clear observe reason: {error}"
+    );
+    assert!(forge.reads.borrow().is_empty());
+    assert_eq!(forge.writes.borrow().len(), 1);
+    assert!(
+        durable
+            .intents
+            .values()
+            .any(|intent| intent.result.is_none())
+    );
+
+    policy.repositories.insert(
+        config.target.clone(),
+        agent_supervisor_planning::RepositoryRule {
+            policy: RepositoryPolicy::Trusted,
+            user: Some("work-bot".into()),
+            active_cap: None,
+        },
+    );
+    publish(&mut durable, &config, &policy, &forge, &mut |_| Ok(()))?;
+    assert!(!forge.reads.borrow().is_empty());
+    assert_eq!(forge.writes.borrow().len(), 1);
+    assert!(
+        durable
+            .intents
+            .values()
+            .all(|intent| intent.result.is_some())
+    );
+    Ok(())
+}
