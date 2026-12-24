@@ -132,9 +132,7 @@ pub(super) fn initialize_baseline_pass(
         baseline.upsert_adapter(result.clone());
     }
     baseline.set_live_adapters(&inputs.adapter_results);
-    if let Some(cleanup) = options.cleanup {
-        crate::cleanup::track(&mut baseline, cleanup);
-    }
+    track_cleanup(&mut baseline, options.cleanup);
     let blocked_ctx = inputs.blocked_context();
     let mut created_decisions = personal::enqueue_open_issues(
         &mut baseline,
@@ -169,8 +167,7 @@ pub(super) fn initialize_baseline_pass(
         &inputs.now,
         lock.paths(),
     )?;
-    crate::incidents::collect(&mut baseline, &inputs.herdr_snapshot, &inputs.now, &planned)
-        .map_err(|message| RunError::SourceConfig { message })?;
+    inputs.collect_incidents(&mut baseline, &planned)?;
     let (loop_warnings, outcome_metrics) = evaluate_advisories(
         &mut baseline,
         &inputs,
@@ -187,6 +184,7 @@ pub(super) fn initialize_baseline_pass(
         &inputs,
         options,
     )?;
+    let scoped_terminals = inputs.scoped_terminals(inputs.herdr_snapshot.agents(), &baseline);
     Ok(RunReport {
         preview: false,
         plan: Some(planned),
@@ -203,26 +201,19 @@ pub(super) fn initialize_baseline_pass(
         route: Some(inputs.route_decision),
         rate_limit_skipped,
         partial_errors,
-        new_events: Vec::new(),
         created_decisions: created_decisions.clone(),
-        obsoleted_decisions: Vec::new(),
         pending_decisions: created_decisions,
-        sent_decisions: Vec::new(),
         active_issue_sessions: inputs.herdr_snapshot.active_issue_sessions().to_vec(),
         observed_agents: inputs.herdr_snapshot.agents().to_vec(),
-        observed_adapters: inputs.adapter_results.clone(),
+        observed_adapters: inputs.adapter_results,
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
-        webhook_deliveries: Vec::new(),
-        eligible_decisions: Vec::new(),
-        delivery_skipped: false,
-        event_reasons: BTreeMap::new(),
-        wakeup_deferral: None,
-        budget_deferral: None,
-        self_update: None,
+        scoped_terminals,
+        scoped_repositories: Some(inputs.blocked_scope.repositories),
         session_events: prepared_session_events.report,
         worktree_overlaps,
         loop_warnings,
         outcome_metrics,
+        ..locked_busy_report(inputs.mode, baseline.updated_at().clone(), String::new())
     })
 }
 
@@ -237,9 +228,7 @@ pub(super) fn evaluate_diff_pass(
     let rate_limit_skipped = inputs.rate_limit_skipped();
     let partial_errors = inputs.partial_errors();
     let herdr_counters = inputs.herdr_snapshot.counters();
-    if let Some(cleanup) = options.cleanup {
-        crate::cleanup::track(&mut state, cleanup);
-    }
+    track_cleanup(&mut state, options.cleanup);
     state
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
@@ -250,9 +239,7 @@ pub(super) fn evaluate_diff_pass(
         options.planning,
         options.session_events,
     )?;
-    if let Some(cleanup) = options.cleanup {
-        crate::cleanup::track(&mut state, cleanup);
-    }
+    track_cleanup(&mut state, options.cleanup);
     if inputs.mode == RunMode::Live {
         prepared.planned = super::provider_circuits::recover_live_pass(
             lock,
@@ -299,6 +286,7 @@ pub(super) fn evaluate_diff_pass(
     );
     let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
+    let scoped_terminals = inputs.scoped_terminals(observed_herdr.agents(), &state);
     Ok(RunReport {
         preview: false,
         plan: Some(dispatch.plan.unwrap_or(prepared.planned)),
@@ -320,6 +308,8 @@ pub(super) fn evaluate_diff_pass(
         observed_agents: observed_herdr.agents().to_vec(),
         observed_adapters: dispatch.adapters.unwrap_or(inputs.adapter_results),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
+        scoped_terminals,
+        scoped_repositories: Some(inputs.blocked_scope.repositories),
         webhook_deliveries: dispatch.webhook_deliveries,
         eligible_decisions: justified_pending.iter().map(|r| r.id().clone()).collect(),
         delivery_skipped: dispatch.skipped,
@@ -370,6 +360,12 @@ fn dispatch_and_record_human_steps(
         )?;
     }
     Ok(dispatch)
+}
+
+fn track_cleanup(state: &mut MachineState, cleanup: Option<&crate::cleanup::CleanupConfig>) {
+    if let Some(cleanup) = cleanup {
+        crate::cleanup::track(state, cleanup);
+    }
 }
 
 const fn diff_counters(
@@ -425,8 +421,7 @@ pub(super) fn record_incidents(
     ),
     RunError,
 > {
-    crate::incidents::collect(state, &inputs.herdr_snapshot, &inputs.now, planned)
-        .map_err(|message| RunError::SourceConfig { message })?;
+    inputs.collect_incidents(state, planned)?;
     lock.save_state(state).map_err(RunError::Store)?;
     publish_incidents(lock, state, options)?;
     evaluate_advisories(

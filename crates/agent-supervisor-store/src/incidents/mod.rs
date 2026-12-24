@@ -116,17 +116,18 @@ impl IncidentState {
         let Some(id) = self.active.get(&observation.task).cloned() else {
             return Ok(false);
         };
+        let has_intent = self.intents.values().any(|intent| intent.incident_id == id);
         let Some(incident) = self.incidents.get_mut(&id) else {
             return Ok(false);
         };
         record_blocked_step(incident, now, DEFAULT_MAX_OBSERVATION_GAP_SECS);
         incident.attempts = incident.attempts.max(observation.attempts);
+        if incident.source.is_none() && observation.source.is_some() && !has_intent {
+            incident.source.clone_from(&observation.source);
+        }
         if incident.evidence == Evidence::Unknown
             && observation.evidence != Evidence::Unknown
-            && !self
-                .intents
-                .values()
-                .any(|intent| intent.incident_id == incident.id)
+            && !has_intent
         {
             incident.evidence = observation.evidence;
             incident.filtered_errors = vec![observation.evidence.fact().into()];
@@ -270,6 +271,43 @@ impl IncidentState {
         };
         self.refresh_history(id);
         Ok(())
+    }
+
+    #[must_use]
+    pub fn filter_incidents(&self, keep: impl Fn(&Incident) -> bool) -> Self {
+        let incidents: std::collections::BTreeMap<_, _> = self
+            .incidents
+            .iter()
+            .filter(|(_, incident)| keep(incident))
+            .map(|(id, incident)| (id.clone(), incident.clone()))
+            .collect();
+        let active = self
+            .active
+            .iter()
+            .filter(|(_, id)| incidents.contains_key(*id))
+            .map(|(task, id)| (task.clone(), id.clone()))
+            .collect();
+        let intents = self
+            .intents
+            .iter()
+            .filter(|(_, intent)| incidents.contains_key(&intent.incident_id))
+            .map(|(key, intent)| (key.clone(), intent.clone()))
+            .collect();
+        let fix_work = self
+            .fix_work
+            .iter()
+            .filter(|(_, id)| incidents.contains_key(*id))
+            .map(|(work, id)| (work.clone(), id.clone()))
+            .collect();
+        Self {
+            incidents,
+            active,
+            intents,
+            fix_work,
+            fixes: self.fixes.clone(),
+            tasks_by_version: self.tasks_by_version.clone(),
+            tasks_by_build: self.tasks_by_build.clone(),
+        }
     }
 }
 

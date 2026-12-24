@@ -134,20 +134,34 @@ pub fn preview_pass_with_session_events(
     report.wakeup_deferral = gate.and_then(|g| g.wakeup_deferral);
     report.budget_deferral = budget_deferral;
     report.session_events = prepared.session_events_report;
-    report.herdr = Some(inputs.herdr_snapshot.counters());
-    report.active_issue_sessions = inputs.herdr_snapshot.active_issue_sessions().to_vec();
-    report.observed_agents = inputs.herdr_snapshot.agents().to_vec();
-    report.observed_adapters.clone_from(&inputs.adapter_results);
-    report.partial_errors = inputs.partial_errors();
-    report.rate_limit_skipped = inputs.rate_limit_skipped();
     report.event_reasons = prepared.event_reasons;
+    populate_preview_inputs(&mut report, &inputs, &state);
     attach_preview_advisories(&mut report, store, &mut state, &inputs, &policy, policies)?;
-    report.route = Some(inputs.route_decision);
     report.delivery_skipped = true;
     if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
         report.status = RunStatus::Paused;
     }
     Ok(report)
+}
+
+fn populate_preview_inputs(
+    report: &mut RunReport,
+    inputs: &super::PassInputs,
+    state: &MachineState,
+) {
+    report.herdr = Some(inputs.herdr_snapshot.counters());
+    report.active_issue_sessions = inputs.herdr_snapshot.active_issue_sessions().to_vec();
+    report.observed_agents = inputs.herdr_snapshot.agents().to_vec();
+    report.observed_adapters.clone_from(&inputs.adapter_results);
+    report.scoped_repositories = Some(inputs.blocked_scope.repositories.clone());
+    report.scoped_terminals = inputs.blocked_scope.matching_terminals(
+        inputs.herdr_snapshot.agents(),
+        &inputs.active_worktrees,
+        &state.planning().executions,
+    );
+    report.partial_errors = inputs.partial_errors();
+    report.rate_limit_skipped = inputs.rate_limit_skipped();
+    report.route = Some(inputs.route_decision.clone());
 }
 
 fn attach_preview_advisories(

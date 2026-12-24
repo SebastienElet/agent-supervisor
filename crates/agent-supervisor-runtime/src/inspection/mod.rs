@@ -1,4 +1,5 @@
 mod actions;
+mod scope;
 
 pub use actions::{check_start_candidate, is_writable, join_session, write_priority};
 
@@ -63,10 +64,11 @@ pub fn read_snapshot_at(
         .map_err(|_| "cannot read state.json (I/O, schema or mode mismatch)")?;
     let observations =
         Observations::load(store.paths()).map_err(|_| "cannot read observations.json")?;
-    if let Some(state) = &mut state
-        && !observations.adapters.is_empty()
-    {
-        state.set_live_adapters(&observations.adapters);
+    if let Some(state) = &mut state {
+        if !observations.adapters.is_empty() {
+            state.set_live_adapters(&observations.adapters);
+        }
+        scope::filter_incidents_for_inspection(state, &observations);
     }
     let now = at
         .map_or_else(now_utc_timestamp, Timestamp::parse)

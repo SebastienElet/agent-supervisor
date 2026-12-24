@@ -1,12 +1,18 @@
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_collect::github::DigestError;
 use agent_supervisor_domain::{
-    AdapterResult, EventId, PartialError, PullRequestState, TicketKey, Timestamp,
+    AdapterResult, EventId, PartialError, PullRequestState, RepositoryId, TicketKey, Timestamp,
 };
-use agent_supervisor_process::{herdr::AgentSnapshot, route::Agent};
+use agent_supervisor_process::{
+    herdr::{AgentSnapshot, HerdrId},
+    route::Agent,
+};
 use agent_supervisor_store::{
     cleanup::CleanupRecord,
     store::{
@@ -51,6 +57,10 @@ pub struct Observations {
     pub adapters: Vec<AdapterResult>,
     #[serde(default)]
     pub blocked_threshold_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_repositories: Option<BTreeSet<RepositoryId>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub scoped_terminals: BTreeSet<HerdrId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_self_update: Option<SelfUpdateObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,6 +240,12 @@ fn apply_report_observations(observations: &mut Observations, report: &RunReport
         observations.agents.clone_from(&report.observed_agents);
         observations.adapters.clone_from(&report.observed_adapters);
         observations.blocked_threshold_secs = report.blocked_threshold_secs;
+        observations
+            .scoped_repositories
+            .clone_from(&report.scoped_repositories);
+        observations
+            .scoped_terminals
+            .clone_from(&report.scoped_terminals);
     }
     observations
         .active_issue_sessions

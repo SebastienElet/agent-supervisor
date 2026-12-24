@@ -2,14 +2,26 @@ use agent_supervisor_domain::{
     EventId, PACKAGE_VERSION, RepositoryId, Timestamp, current_build_id,
 };
 use agent_supervisor_planning::Reason;
-use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
+use agent_supervisor_process::herdr::{ActiveWorktree, AgentStatus, HerdrSnapshot};
 use agent_supervisor_store::{
     incidents::{Evidence, IncidentState, Observation, PublicationConfig, Wait},
     planning::Execution,
     store::{MachineState, RunLock},
 };
 
-use crate::plan::{Plan, PlanPolicy};
+use crate::{
+    plan::{Plan, PlanPolicy},
+    run::{BlockedScope, resolve_agent_repository},
+};
+
+struct ObservationContext<'a> {
+    snapshot: &'a HerdrSnapshot,
+    worktrees: &'a [ActiveWorktree],
+    scope: &'a BlockedScope,
+    plan: &'a Plan,
+    harness_version: &'a str,
+    harness_build_id: Option<&'a str>,
+}
 
 /// Collects incident observations from active agents, plans, and dispatch alerts.
 ///
@@ -18,37 +30,34 @@ use crate::plan::{Plan, PlanPolicy};
 pub fn collect(
     state: &mut MachineState,
     snapshot: &HerdrSnapshot,
+    worktrees: &[ActiveWorktree],
+    scope: &BlockedScope,
     now: &Timestamp,
     plan: &Plan,
 ) -> Result<(), String> {
     collect_with_build(
         state,
-        snapshot,
+        &ObservationContext {
+            snapshot,
+            worktrees,
+            scope,
+            plan,
+            harness_version: PACKAGE_VERSION,
+            harness_build_id: current_build_id(),
+        },
         now,
-        plan,
-        PACKAGE_VERSION,
-        current_build_id(),
     )
 }
 
 fn collect_with_build(
     state: &mut MachineState,
-    snapshot: &HerdrSnapshot,
+    ctx: &ObservationContext<'_>,
     now: &Timestamp,
-    plan: &Plan,
-    harness_version: &str,
-    harness_build_id: Option<&str>,
 ) -> Result<(), String> {
-    let mut observations =
-        agent_observations(state, snapshot, plan, harness_version, harness_build_id);
-    observe_dispatch_alerts(
-        state,
-        snapshot,
-        &mut observations,
-        harness_version,
-        harness_build_id,
-    );
-    let tasks: Vec<_> = plan
+    let mut observations = agent_observations(state, ctx);
+    observe_dispatch_alerts(state, ctx, &mut observations);
+    let tasks: Vec<_> = ctx
+        .plan
         .input
         .iter()
         .flat_map(|input| {
@@ -70,8 +79,8 @@ fn collect_with_build(
     for task in tasks {
         state.planning_mut().incidents.record_task_for_build(
             &task,
-            harness_version,
-            harness_build_id,
+            ctx.harness_version,
+            ctx.harness_build_id,
         );
     }
     let incidents = &mut state.planning_mut().incidents;
@@ -99,10 +108,8 @@ fn collect_with_build(
 
 fn observe_dispatch_alerts(
     state: &MachineState,
-    snapshot: &HerdrSnapshot,
+    ctx: &ObservationContext<'_>,
     observations: &mut Vec<Observation>,
-    harness_version: &str,
-    harness_build_id: Option<&str>,
 ) {
     for decision in state.decisions() {
         let evidence = match decision.kind().as_str() {
@@ -128,13 +135,20 @@ fn observe_dispatch_alerts(
         let Some((task, binding)) = execution else {
             continue;
         };
-        let Some(agent) = snapshot
+        let Some(agent) = ctx
+            .snapshot
             .agents()
             .iter()
             .find(|agent| agent.terminal_id().as_str() == binding.terminal_id)
         else {
             continue;
         };
+        if !ctx
+            .scope
+            .matches_herdr_agent(agent, ctx.worktrees, &state.planning().executions)
+        {
+            continue;
+        }
         let observed = match evidence {
             Evidence::StartUnverified => binding.submitted && !binding.verified,
             Evidence::MissingPullRequest => {
@@ -155,26 +169,34 @@ fn observe_dispatch_alerts(
         if !observed {
             continue;
         }
+        let worktree = ctx
+            .worktrees
+            .iter()
+            .find(|entry| entry.workspace_id == *agent.workspace_id());
         let task = task.clone();
         observations.retain(|observation| observation.task != task);
         observations.push(Observation {
-            source: task_repository(&task).or_else(|| {
-                decision.event_ids().iter().find_map(|event| match event {
-                    EventId::PullRequestHead { pr, .. }
-                    | EventId::CiRun { pr, .. }
-                    | EventId::Review { pr, .. }
-                    | EventId::Comment { pr, .. }
-                    | EventId::Task { pr, .. } => Some(pr.repository().clone()),
-                    EventId::Ticket { .. }
-                    | EventId::TicketComment { .. }
-                    | EventId::Herdr { .. } => None,
+            source: task_repository(&task)
+                .or_else(|| {
+                    decision.event_ids().iter().find_map(|event| match event {
+                        EventId::PullRequestHead { pr, .. }
+                        | EventId::CiRun { pr, .. }
+                        | EventId::Review { pr, .. }
+                        | EventId::Comment { pr, .. }
+                        | EventId::Task { pr, .. } => Some(pr.repository().clone()),
+                        EventId::Ticket { .. }
+                        | EventId::TicketComment { .. }
+                        | EventId::Herdr { .. } => None,
+                    })
                 })
-            }),
+                .or_else(|| {
+                    resolve_agent_repository(agent, worktree, &state.planning().executions)
+                }),
             task: task.clone(),
             epoch: decision.id().to_string(),
             step: binding.step.clone(),
-            harness_version: harness_version.to_owned(),
-            harness_build_id: harness_build_id.map(str::to_owned),
+            harness_version: ctx.harness_version.to_owned(),
+            harness_build_id: ctx.harness_build_id.map(str::to_owned),
             attempts: attempts(state, &task, Some(binding)),
             blocked: decision.status().is_active(),
             wait: None,
@@ -183,18 +205,20 @@ fn observe_dispatch_alerts(
     }
 }
 
-fn agent_observations(
-    state: &MachineState,
-    snapshot: &HerdrSnapshot,
-    plan: &Plan,
-    harness_version: &str,
-    harness_build_id: Option<&str>,
-) -> Vec<Observation> {
+fn agent_observations(state: &MachineState, ctx: &ObservationContext<'_>) -> Vec<Observation> {
     let mut observations = Vec::new();
-    for agent in snapshot.agents() {
-        if agent.agent().is_none() {
+    for agent in ctx.snapshot.agents() {
+        if agent.agent().is_none()
+            || !ctx
+                .scope
+                .matches_herdr_agent(agent, ctx.worktrees, &state.planning().executions)
+        {
             continue;
         }
+        let worktree = ctx
+            .worktrees
+            .iter()
+            .find(|entry| entry.workspace_id == *agent.workspace_id());
         let execution = state
             .planning()
             .executions
@@ -209,11 +233,8 @@ fn agent_observations(
             },
             |(work, _)| work.clone(),
         );
-        let source = task_repository(&task).or_else(|| {
-            agent
-                .issue_key()
-                .and_then(|key| task_repository(key.as_str()))
-        });
+        let source = resolve_agent_repository(agent, worktree, &state.planning().executions)
+            .or_else(|| task_repository(&task));
         let step =
             execution.map_or_else(|| "agent".into(), |(_, execution)| execution.step.clone());
         let attempts = attempts(state, &task, execution.map(|(_, execution)| execution));
@@ -225,7 +246,11 @@ fn agent_observations(
         let wait = if reported {
             None
         } else {
-            normal_wait(plan, &task, fallback.map(|decision| decision.id().as_str()))
+            normal_wait(
+                ctx.plan,
+                &task,
+                fallback.map(|decision| decision.id().as_str()),
+            )
         };
         observations.push(Observation {
             task,
@@ -235,8 +260,8 @@ fn agent_observations(
             ),
             source,
             step,
-            harness_version: harness_version.to_owned(),
-            harness_build_id: harness_build_id.map(str::to_owned),
+            harness_version: ctx.harness_version.to_owned(),
+            harness_build_id: ctx.harness_build_id.map(str::to_owned),
             attempts,
             blocked: reported || (agent.status() == AgentStatus::Working && fallback.is_some()),
             wait,
