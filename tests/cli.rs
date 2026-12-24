@@ -36,3 +36,18 @@ fn run_help_exposes_dry_run_and_json_flags() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn version_reports_package_version_and_explicit_build_identity() -> Result<(), Box<dyn Error>> {
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .arg("--version")
+        .env_clear()
+        .output()?;
+
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let version = String::from_utf8(output.stdout)?;
+    assert!(version.contains(env!("CARGO_PKG_VERSION")), "{version}");
+    assert!(version.contains("(build "), "{version}");
+    Ok(())
+}

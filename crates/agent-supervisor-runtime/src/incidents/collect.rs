@@ -1,4 +1,6 @@
-use agent_supervisor_domain::{AdapterResult, EventId, RepositoryId, Timestamp};
+use agent_supervisor_domain::{
+    AdapterResult, EventId, PACKAGE_VERSION, RepositoryId, Timestamp, current_build_id,
+};
 use agent_supervisor_planning::Reason;
 use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
 use agent_supervisor_store::{
@@ -19,8 +21,33 @@ pub fn collect(
     now: &Timestamp,
     plan: &Plan,
 ) -> Result<(), String> {
-    let mut observations = agent_observations(state, snapshot, plan);
-    observe_dispatch_alerts(state, snapshot, &mut observations);
+    collect_with_build(
+        state,
+        snapshot,
+        now,
+        plan,
+        PACKAGE_VERSION,
+        current_build_id(),
+    )
+}
+
+fn collect_with_build(
+    state: &mut MachineState,
+    snapshot: &HerdrSnapshot,
+    now: &Timestamp,
+    plan: &Plan,
+    harness_version: &str,
+    harness_build_id: Option<&str>,
+) -> Result<(), String> {
+    let mut observations =
+        agent_observations(state, snapshot, plan, harness_version, harness_build_id);
+    observe_dispatch_alerts(
+        state,
+        snapshot,
+        &mut observations,
+        harness_version,
+        harness_build_id,
+    );
     let tasks: Vec<_> = plan
         .input
         .iter()
@@ -41,10 +68,11 @@ pub fn collect(
         .chain(state.planning().executions.keys().cloned())
         .collect();
     for task in tasks {
-        state
-            .planning_mut()
-            .incidents
-            .record_task(&task, env!("CARGO_PKG_VERSION"));
+        state.planning_mut().incidents.record_task_for_build(
+            &task,
+            harness_version,
+            harness_build_id,
+        );
     }
     let incidents = &mut state.planning_mut().incidents;
     let absent: Vec<_> = incidents
@@ -73,6 +101,8 @@ fn observe_dispatch_alerts(
     state: &MachineState,
     snapshot: &HerdrSnapshot,
     observations: &mut Vec<Observation>,
+    harness_version: &str,
+    harness_build_id: Option<&str>,
 ) {
     for decision in state.decisions() {
         let evidence = match decision.kind().as_str() {
@@ -138,7 +168,8 @@ fn observe_dispatch_alerts(
             task: task.clone(),
             epoch: decision.id().to_string(),
             step: binding.step.clone(),
-            harness_version: env!("CARGO_PKG_VERSION").into(),
+            harness_version: harness_version.to_owned(),
+            harness_build_id: harness_build_id.map(str::to_owned),
             attempts: attempts(state, &task, Some(binding)),
             blocked: decision.status().is_active(),
             wait: None,
@@ -151,6 +182,8 @@ fn agent_observations(
     state: &MachineState,
     snapshot: &HerdrSnapshot,
     plan: &Plan,
+    harness_version: &str,
+    harness_build_id: Option<&str>,
 ) -> Vec<Observation> {
     let mut observations = Vec::new();
     for agent in snapshot.agents() {
@@ -197,7 +230,8 @@ fn agent_observations(
             ),
             source,
             step,
-            harness_version: env!("CARGO_PKG_VERSION").into(),
+            harness_version: harness_version.to_owned(),
+            harness_build_id: harness_build_id.map(str::to_owned),
             attempts,
             blocked: reported || (agent.status() == AgentStatus::Working && fallback.is_some()),
             wait,

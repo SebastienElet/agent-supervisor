@@ -4,6 +4,7 @@ use agent_supervisor_domain::Permission;
 const FIXTURE_V0_3_0: &str = include_str!("../fixtures/state_v0_3_0.json");
 const FIXTURE_V0_4_1_PR_FIXES: &str = include_str!("../fixtures/state_v0_4_1_pr_fixes.json");
 const FIXTURE_V0_4_2_CURRENT: &str = include_str!("../fixtures/state_v0_4_2_current.json");
+const FIXTURE_V0_5_0_BUILD_ID: &str = include_str!("../fixtures/state_v0_5_0_build_id.json");
 
 #[test]
 fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
@@ -74,6 +75,28 @@ fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
     let round_tripped: MachineState =
         serde_json::from_str(&serde_json::to_string_pretty(&current)?)?;
     assert_eq!(round_tripped, current);
+
+    let v050: MachineState = serde_json::from_str(FIXTURE_V0_5_0_BUILD_ID)?;
+    assert_eq!(v050.planning().incidents.incidents.len(), 2);
+    assert_eq!(v050.planning().incidents.tasks_by_build.len(), 2);
+    let metrics = v050.planning().incidents.metrics();
+    assert_eq!(metrics.by_version.len(), 1);
+    assert_eq!(metrics.by_build.len(), 2);
+    assert!(
+        metrics
+            .by_build
+            .iter()
+            .any(|entry| entry.version == "0.5.0" && entry.build_id.as_deref() == Some("e077986"))
+    );
+    assert!(
+        metrics
+            .by_build
+            .iter()
+            .any(|entry| entry.version == "0.5.0" && entry.build_id.is_none())
+    );
+    let v050_round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&v050)?)?;
+    assert_eq!(v050_round_tripped, v050);
 
     Ok(())
 }

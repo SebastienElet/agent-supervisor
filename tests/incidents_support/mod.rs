@@ -84,6 +84,7 @@ pub fn observation(epoch: &str) -> Result<Observation, Box<dyn std::error::Error
         source: Some(RepositoryId::parse("acme-corp/service")?),
         step: "implement".into(),
         harness_version: "0.3.0".into(),
+        harness_build_id: None,
         attempts: 2,
         blocked: true,
         wait: None,

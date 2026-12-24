@@ -2,7 +2,7 @@ mod actions;
 
 pub use actions::{check_start_candidate, is_writable, join_session, write_priority};
 
-use agent_supervisor_domain::{AdapterResult, Timestamp, now_utc_timestamp};
+use agent_supervisor_domain::{AdapterResult, Timestamp, current_build, now_utc_timestamp};
 use agent_supervisor_planning::CandidateKind;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
@@ -91,6 +91,7 @@ pub fn read_snapshot_at(
     let (events, cleanup_events) = collect_events(state.as_ref(), &observations, store)?;
 
     let status = json!({
+        "build": current_build(),
         "decisions": decisions,
         "incidents": state.as_ref().map(|state| &state.planning().incidents),
         "session_events": state.as_ref().map(|state| &state.planning().session_events),

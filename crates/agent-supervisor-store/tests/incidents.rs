@@ -8,6 +8,7 @@ fn observation() -> Result<Observation, Box<dyn std::error::Error>> {
         source: Some(RepositoryId::parse("acme-corp/service")?),
         step: "implement".into(),
         harness_version: "0.3.0".into(),
+        harness_build_id: None,
         attempts: 2,
         blocked: true,
         wait: None,
@@ -119,5 +120,101 @@ fn qualification_distinguishes_project_environment_and_unknown_and_refuses_missi
             .is_err()
     );
     assert_eq!(before, serde_json::to_string(&state)?);
+    Ok(())
+}
+
+#[test]
+fn distinguishes_local_builds_sharing_one_version_while_preserving_release_aggregates() -> TestResult
+{
+    let mut state = IncidentState::default();
+    state.record_task_for_build("acme-corp/service#41", "0.3.0", Some("e077986"));
+    state.record_task_for_build("acme-corp/service#42", "0.3.0", Some("e077986"));
+    state.record_task_for_build("acme-corp/service#42", "0.3.0", Some("2cda288"));
+    state.record_task_for_build("acme-corp/service#43", "0.3.0", Some("2cda288"));
+    state.record_task_for_build("acme-corp/service#44", "0.3.0", None);
+
+    let mut obs_a = observation()?;
+    obs_a.harness_build_id = Some("e077986".into());
+    state.observe(&[obs_a], &Timestamp::parse("2026-01-01T00:00:00Z")?)?;
+
+    let mut obs_b = observation()?;
+    obs_b.harness_build_id = Some("2cda288".into());
+    state.observe(&[obs_b], &Timestamp::parse("2026-01-01T00:01:00Z")?)?;
+
+    let mut obs_unknown = observation()?;
+    obs_unknown.task = "acme-corp/service#44".into();
+    obs_unknown.harness_build_id = Some("feat/invalid-path".into());
+    state.observe(&[obs_unknown], &Timestamp::parse("2026-01-01T00:02:00Z")?)?;
+
+    assert_eq!(state.incidents.len(), 3);
+    assert!(
+        state
+            .incidents
+            .values()
+            .any(
+                |incident| incident.harness_build_id.as_deref() == Some("e077986")
+                    && incident.resolved
+                    && incident.blocked_seconds == 60
+            )
+    );
+    assert!(
+        state
+            .incidents
+            .values()
+            .any(
+                |incident| incident.harness_build_id.as_deref() == Some("2cda288")
+                    && !incident.resolved
+            )
+    );
+    assert!(
+        state
+            .incidents
+            .values()
+            .any(|incident| incident.task == "acme-corp/service#44"
+                && incident.harness_build_id.is_none())
+    );
+
+    let metrics = state.metrics();
+    let release = metrics.by_version.get("0.3.0").ok_or("release metrics")?;
+    assert_eq!(release.distinct_incidents, 1);
+    assert_eq!(release.occurrences, 3);
+    assert_eq!(release.tasks, 4);
+    assert_eq!(release.incidents_per_100_tasks, Some(25.0));
+
+    assert_eq!(metrics.by_build.len(), 3);
+    let unknown = metrics
+        .by_build
+        .iter()
+        .find(|entry| entry.version == "0.3.0" && entry.build_id.is_none())
+        .ok_or("unknown build metrics")?;
+    assert_eq!(unknown.occurrences, 1);
+    assert_eq!(unknown.tasks, 1);
+    assert_eq!(unknown.incidents_per_100_tasks, Some(100.0));
+
+    let build_a = metrics
+        .by_build
+        .iter()
+        .find(|entry| entry.version == "0.3.0" && entry.build_id.as_deref() == Some("e077986"))
+        .ok_or("build a metrics")?;
+    assert_eq!(build_a.occurrences, 1);
+    assert_eq!(build_a.tasks, 2);
+    assert_eq!(build_a.incidents_per_100_tasks, Some(50.0));
+
+    let build_b = metrics
+        .by_build
+        .iter()
+        .find(|entry| entry.version == "0.3.0" && entry.build_id.as_deref() == Some("2cda288"))
+        .ok_or("build b metrics")?;
+    assert_eq!(build_b.occurrences, 1);
+    assert_eq!(build_b.tasks, 2);
+    assert_eq!(build_b.incidents_per_100_tasks, Some(50.0));
+
+    assert!(
+        state
+            .tasks_by_build
+            .values()
+            .flatten()
+            .all(|task| !task.contains("acme-corp"))
+    );
     Ok(())
 }

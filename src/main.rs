@@ -20,7 +20,7 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version = agent_supervisor_domain::CLI_VERSION, about)]
 struct Cli {
     #[command(subcommand)]
     command: SupervisorCommand,

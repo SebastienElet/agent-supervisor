@@ -226,6 +226,24 @@ fn render_incidents_summary(lines: &mut Vec<Line<'static>>, incidents: &Incident
         let _ = write!(line, " · versions [{versions}]");
     }
     lines.push(Line::raw(terminal_text(&line)));
+    if !incidents.by_build.is_empty() {
+        let builds = incidents
+            .by_build
+            .iter()
+            .take(4)
+            .map(|entry| {
+                let build = agent_supervisor_domain::build_id_label(entry.build_id.as_deref());
+                let rate = entry
+                    .incidents_per_100_tasks
+                    .map_or_else(|| "n/a".to_owned(), |r| format!("{r:.1}/100"));
+                format!("{}+{build}:{}t/{rate}", entry.version, entry.tasks)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(Line::raw(terminal_text(&format!(
+            "  Incident builds: [{builds}]"
+        ))));
+    }
 }
 
 fn render_comparable_workloads(

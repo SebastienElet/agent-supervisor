@@ -67,10 +67,11 @@ recovery with a clear error (without forge reads or writes); omitting
 
 The supervisor builds issue bodies from fixed neutral templates and typed facts.
 Task identities, repository names, custom step names, prompts, arbitrary errors,
-raw logs and environment values never enter the body. The version must be three
-numeric components. Unknown evidence, changed filtered errors or a journal body
-that differs from its sanitized template suspend publication. Transport errors are
-reported without subprocess output. Raw errors are not collected into incidents.
+raw logs, local build identifiers, branch names and environment values never enter
+the body. The version must be three numeric components. Unknown evidence, changed
+filtered errors or a journal body that differs from its sanitized template suspend
+publication. Transport errors are reported without subprocess output. Raw errors
+are not collected into incidents.
 
 A fingerprint covers the component, normalized step and normalized error; dates,
 paths and variable identifiers are replaced before hashing. The supervisor lists
@@ -159,9 +160,18 @@ and stops at the last observation or observed recovery; it does not extrapolate
 through downtime. Repeated passes do not add occurrences or tasks.
 
 The header also shows up to three identified versions; `status --json` exposes all
-versions under `metrics.incidents.by_version`. Each rate is distinct observed
+versions under `metrics.incidents.by_version`, per-build aggregates under
+`metrics.incidents.by_build`, and the running binary identity under `build`.
+Each build may carry an optional compile-time local build identifier (from
+`AGENT_SUPERVISOR_BUILD_ID` or the Git `HEAD` commit at build time, without
+requiring a Git checkout at runtime; absent identifiers are reported explicitly as
+`null` / `unknown`). Build identifiers distinguish local builds sharing one Cargo
+version in `--version`, `status`, `top` and `incidents list`, while keeping
+release-level `by_version` aggregates and numeric fix-memory comparisons separate.
+Neither a merge nor a matching build identifier proves deployment, and build
+metadata never enters public incident payloads. Each rate is distinct observed
 fingerprints per 100 distinct observed task identities for that installed supervisor
-version. Candidates, workload, executions and attached-agent observations feed the
+version (or local build). Candidates, workload, executions and attached-agent observations feed the
 runtime task census, including healthy tasks. Task identities are stored as digests.
 A task observed on two supervisor versions belongs to each version's denominator.
 Unknown versions are excluded from version rates but retained in overall totals.

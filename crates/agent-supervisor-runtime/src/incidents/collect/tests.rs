@@ -1,4 +1,4 @@
-use super::collect;
+use super::{collect, collect_with_build};
 use crate::plan::{Plan, PlanInput, PlanPolicy, PlanSnapshot, PlannedItem};
 use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId, Timestamp};
 use agent_supervisor_planning::{CapacityCounters, Reason};
@@ -108,6 +108,7 @@ fn observed_work_on_a_published_incident_is_bound_to_the_original_without_cascad
             source: Some(RepositoryId::parse("acme-corp/service")?),
             step: "implement".into(),
             harness_version: "0.3.0".into(),
+            harness_build_id: None,
             attempts: 1,
             blocked: true,
             wait: None,
@@ -151,6 +152,52 @@ fn observed_work_on_a_published_incident_is_bound_to_the_original_without_cascad
             .values()
             .any(|incident| incident.parent.as_ref() == Some(&original)
                 && incident.evidence == Evidence::FixBlocked)
+    );
+    Ok(())
+}
+
+#[test]
+fn collect_records_optional_build_id_separately_for_same_package_version() -> TestResult {
+    let (mut state, snapshot, plan, now) = context(Reason::Selected)?;
+    collect_with_build(&mut state, &snapshot, &now, &plan, "0.5.0", Some("e077986"))?;
+    let later = Timestamp::parse("2026-01-01T00:01:00Z")?;
+    collect_with_build(
+        &mut state,
+        &snapshot,
+        &later,
+        &plan,
+        "0.5.0",
+        Some("2cda288"),
+    )?;
+    let even_later = Timestamp::parse("2026-01-01T00:02:00Z")?;
+    collect_with_build(&mut state, &snapshot, &even_later, &plan, "0.5.0", None)?;
+
+    let incidents = &state.planning().incidents;
+    assert_eq!(incidents.incidents.len(), 3);
+    let metrics = incidents.metrics();
+    assert_eq!(metrics.by_version.len(), 1);
+    let release = metrics.by_version.get("0.5.0").ok_or("release metrics")?;
+    assert_eq!(release.occurrences, 3);
+    assert_eq!(release.tasks, 1);
+
+    assert_eq!(metrics.by_build.len(), 3);
+    assert!(
+        metrics
+            .by_build
+            .iter()
+            .any(|entry| entry.version == "0.5.0" && entry.build_id.as_deref() == Some("e077986"))
+    );
+    assert!(
+        metrics
+            .by_build
+            .iter()
+            .any(|entry| entry.version == "0.5.0" && entry.build_id.as_deref() == Some("2cda288"))
+    );
+    assert!(
+        metrics
+            .by_build
+            .iter()
+            .any(|entry| entry.version == "0.5.0" && entry.build_id.is_none())
     );
     Ok(())
 }
