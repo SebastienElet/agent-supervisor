@@ -254,7 +254,9 @@ assert that the underlying work is complete.
 ## Merged GitHub PR cleanup
 
 For repositories in the file's `github_repos`, live passes check previously tracked
-PRs that leave the open-PR snapshot. A confirmed merge must target `main`, and its
+PRs that leave the open-PR snapshot and also discover linked Herdr worktrees whose
+checked-out branch matches an already-merged PR (including PRs opened and merged
+between two passes). A confirmed merge must target `main`, and its
 merge commit must be reachable from freshly fetched `origin/main`. Fork PRs and
 ambiguous workspace matches are skipped.
 

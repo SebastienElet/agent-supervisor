@@ -1,4 +1,6 @@
-use std::time::Duration;
+mod discover;
+
+use std::{ops::Range, time::Duration};
 
 use agent_supervisor_domain::{AdapterId, Forge, PullRequestState, Timestamp};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, GithubCleanupAdapter};
@@ -80,11 +82,28 @@ pub fn run_with_ports(
     herdr: &dyn HerdrWorkspacePort,
     git: &dyn GitRepositoryPort,
 ) -> Result<(), crate::run::RunError> {
-    if state.mode() == RunMode::DryRun {
+    if state.mode() == RunMode::DryRun || config.repositories.is_empty() {
         return Ok(());
     }
     let ports = CleanupPorts { forge, herdr, git };
-    for index in 0..state.cleanups().len() {
+    let initial_len = state.cleanups().len();
+    process_records(lock, state, config, &ports, 0..initial_len)?;
+    discover::discover_untracked_worktrees(state, config, &ports);
+    let total_len = state.cleanups().len();
+    if total_len > initial_len {
+        process_records(lock, state, config, &ports, initial_len..total_len)?;
+    }
+    Ok(())
+}
+
+fn process_records(
+    lock: &RunLock,
+    state: &mut MachineState,
+    config: &CleanupConfig,
+    ports: &CleanupPorts<'_>,
+    indices: Range<usize>,
+) -> Result<(), crate::run::RunError> {
+    for index in indices {
         let Some(mut record) = state.cleanups().get(index).cloned() else {
             continue;
         };
@@ -116,7 +135,7 @@ pub fn run_with_ports(
                 slot.clone_from(record);
                 lock.save_state(state).map_err(crate::run::RunError::Store)
             };
-        if let Err(reason) = attempt(&ports, &mut record, &now, &mut persist)? {
+        if let Err(reason) = attempt(ports, &mut record, &now, &mut persist)? {
             record.event(&now, &format!("skipped:{reason}"));
         }
         persist(&record)?;
@@ -125,10 +144,10 @@ pub fn run_with_ports(
 }
 
 #[derive(Clone, Copy)]
-struct CleanupPorts<'a> {
-    forge: &'a dyn CleanupForgePort,
-    herdr: &'a dyn HerdrWorkspacePort,
-    git: &'a dyn GitRepositoryPort,
+pub(super) struct CleanupPorts<'a> {
+    pub(super) forge: &'a dyn CleanupForgePort,
+    pub(super) herdr: &'a dyn HerdrWorkspacePort,
+    pub(super) git: &'a dyn GitRepositoryPort,
 }
 
 fn discover(ports: &CleanupPorts<'_>, record: &CleanupRecord) -> Result<Option<Target>, String> {
