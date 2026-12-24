@@ -56,8 +56,12 @@ No config file is created automatically.
 
 ## Webhook configuration
 
-Configure the default outbound webhook under `[webhook]` in `sources.toml` instead
-of keeping loose `webhook-url` files or wiring launchd environment variables by hand:
+The recommended local setup declares each webhook destination in TOML with
+`url` and its own `0600` `secret_file` (`0400` is also accepted), one secret
+file per destination. Keep loose `webhook-url` files and webhook environment
+wiring out of local service definitions.
+
+For a single default destination, configure `[webhook]` in `sources.toml`:
 
 ```toml
 [webhook]
@@ -66,22 +70,38 @@ timeout_secs = 15
 secret_file = "webhook-secret"
 ```
 
+For multiple destinations bound to separate contexts, declare one
+`[webhooks.<name>]` table and one dedicated `0600` `secret_file` per
+destination in `workflows.toml`; see
+[Per-context webhook destinations](workflow-config.md#per-context-webhook-destinations).
+
 - Specify exactly one URL source (`url` or `url_env`) and exactly one secret source
   (`secret_file` or `secret_env`). Inline `secret` fields are rejected.
 - `timeout_secs` is optional and must be positive (defaults to the CLI timeout / 15s).
 - `secret_file` may be relative to the configuration directory or absolute, outside
   Git and analyzed worktrees. It must be a regular file (never a symlink) with
   owner-only permissions (`0600` or `0400`); looser permissions are refused.
-- `AGENT_SUPERVISOR_WEBHOOK_URL` and `AGENT_SUPERVISOR_WEBHOOK_SECRET` still
-  override `[webhook]` values in CI or ad-hoc runs.
-- Run `agent-supervisor validate` to validate `sources.toml`, `[webhook]` (including
-  `secret_file` permissions and readability) and `workflows.toml` without printing
-  any secret values.
+  Create each secret file with `0600` permissions (for example
+  `install -m 600 /dev/null ~/.config/agent-supervisor/webhook-secret`, then
+  populate it from your secret manager without echoing secrets into shell
+  history).
+- **Environment variable overrides (CI and ad-hoc runs only)**:
+  `AGENT_SUPERVISOR_WEBHOOK_URL` and `AGENT_SUPERVISOR_WEBHOOK_SECRET` remain
+  supported as explicit overrides for the default `[webhook]` table (or to supply
+  a default webhook when `[webhook]` is omitted) during CI or ad-hoc CLI runs.
+  Named `[webhooks.<name>]` destinations also accept `url_env` / `secret_env`
+  for CI or ad-hoc runs, but local deployments should use `url` and `secret_file`.
+- Run `agent-supervisor validate` to validate `sources.toml`, `[webhook]` and
+  `[webhooks.*]` (including `secret_file` permissions and readability) and
+  `workflows.toml` without printing any secret values.
 
 ## Migration from legacy JSON and webhook files
 
-Run the built-in migration command to convert an existing `sources.json` (plus
-optional loose `webhook-url` / `webhook-secret` files while keeping `workflows.toml`):
+### Automatic migration (`sources.json` and loose `webhook-url` / `webhook-secret`)
+
+When `sources.toml` does not exist yet, run the built-in migration command to
+convert `sources.json` and optional loose `webhook-url` / `webhook-secret`
+files while keeping `workflows.toml`:
 
 ```sh
 agent-supervisor migrate --dry-run
@@ -94,15 +114,75 @@ the legacy JSON, writes `sources.toml` atomically, moves `webhook-url` into
 `[webhook].url`, tightens `webhook-secret` to `0600` and references it via
 `secret_file = "webhook-secret"`, backs up `sources.json` to `sources.json.bak` and
 `webhook-url` to `webhook-url.bak`, and validates the resulting TOML layout.
+`migrate` refuses to overwrite an existing `sources.toml` or existing `.bak`
+files.
 
-Manual equivalent:
+### Moving off shell wrappers, environment wiring, or an existing `sources.toml`
 
-1. Convert `sources.json` to `sources.toml` (keeping `workflows.toml` unchanged).
-2. Add a `[webhook]` table with `url = "..."` and `secret_file = "webhook-secret"`
-   (or `secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET"`).
-3. Run `chmod 600 ~/.config/agent-supervisor/webhook-secret`.
-4. Move `sources.json` and `webhook-url` out of the configuration directory.
-5. Verify with `agent-supervisor validate`.
+If `sources.toml` already exists alongside loose `webhook-url` / `webhook-secret`
+files, or if your scheduled job still exports `AGENT_SUPERVISOR_WEBHOOK_URL` and
+`AGENT_SUPERVISOR_WEBHOOK_SECRET` through a shell wrapper:
+
+1. Convert `sources.json` to `sources.toml` if still present (keeping
+   `workflows.toml` unchanged).
+2. Declare `url` and `secret_file` in TOML:
+   - Single destination: add `[webhook]` in `sources.toml` with `url = "..."`
+     and `secret_file = "webhook-secret"`.
+   - Multiple destinations: declare each `[webhooks.<name>]` table in
+     `workflows.toml` with its own `url` and its own `secret_file` (one file
+     per destination).
+3. Enforce owner-only permissions on every secret file:
+   `chmod 600 ~/.config/agent-supervisor/<secret-file>`.
+4. Remove or archive loose `webhook-url` files (and any `sources.json` / `.bak`
+   files once verified).
+5. Replace any launchd or systemd shell wrapper and delete
+   `AGENT_SUPERVISOR_WEBHOOK_URL` / `AGENT_SUPERVISOR_WEBHOOK_SECRET` wiring
+   from the service unit so it executes `agent-supervisor run` directly, then
+   reload the unit (see
+   [Scheduled execution (launchd and systemd)](#scheduled-execution-launchd-and-systemd)).
+6. Verify the TOML configuration and `secret_file` permissions in a clean
+   environment, then preview a pass:
+
+```sh
+env -u AGENT_SUPERVISOR_WEBHOOK_URL -u AGENT_SUPERVISOR_WEBHOOK_SECRET \
+  agent-supervisor validate
+env -u AGENT_SUPERVISOR_WEBHOOK_URL -u AGENT_SUPERVISOR_WEBHOOK_SECRET \
+  agent-supervisor tick --dry-run
+```
+
+## Scheduled execution (launchd and systemd)
+
+Service units should start `agent-supervisor run` directly with no shell
+wrapper, no secret-reading shell code, and no webhook environment variables.
+Each pass reads `sources.toml`, `workflows.toml`, and every configured
+`secret_file` from `~/.config/agent-supervisor/`.
+
+### macOS (`launchd`)
+
+Copy [docs/examples/com.example.agent-supervisor.plist](examples/com.example.agent-supervisor.plist)
+to `~/Library/LaunchAgents/com.example.agent-supervisor.plist`, adjust the
+binary path (`/opt/homebrew/bin/agent-supervisor` for Homebrew or
+`$HOME/.cargo/bin/agent-supervisor` for `cargo install`) and log paths
+(`launchd` does not expand `~`), then load it:
+
+```sh
+plutil -lint ~/Library/LaunchAgents/com.example.agent-supervisor.plist
+launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/com.example.agent-supervisor.plist 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.example.agent-supervisor.plist
+```
+
+### Linux (`systemd` user units)
+
+Copy [docs/examples/agent-supervisor.service](examples/agent-supervisor.service)
+and [docs/examples/agent-supervisor.timer](examples/agent-supervisor.timer) to
+`~/.config/systemd/user/`, adjust `ExecStart` if installed outside
+`~/.cargo/bin`, then enable the timer:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now agent-supervisor.timer
+systemctl --user list-timers agent-supervisor.timer
+```
 
 ## Bitbucket polling and partial reads
 
