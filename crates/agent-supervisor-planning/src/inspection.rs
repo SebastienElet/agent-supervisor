@@ -189,6 +189,7 @@ fn base_explanation<P>(
                 || "EXCLUDED no resolved workflow step".to_owned(),
                 |event| format!("EXCLUDED no resolved workflow step for {event}"),
             ),
+        Reason::WorkflowWait | Reason::WorkflowHuman => non_launching_explanation(item, snapshot),
         Reason::DependencyOpen
         | Reason::DependencyConfirmation
         | Reason::RunningDependencyConflict => {
@@ -229,6 +230,7 @@ fn base_explanation<P>(
             },
         ),
         Reason::ProviderOutage => provider_outage_explanation(item, state, capacity),
+        Reason::Retry => retry_explanation(item, state),
         Reason::Blocked => "BLOCKED".to_owned(),
         Reason::NeedsTriage => "NEEDS_TRIAGE".to_owned(),
         Reason::WaitingForCi => "REVIEW · WAIT CI".to_owned(),
@@ -247,7 +249,6 @@ fn base_explanation<P>(
         | Reason::Ignored
         | Reason::Reserved
         | Reason::Cooldown
-        | Reason::Retry
         | Reason::QuotaUnknown
         | Reason::QuotaExceeded
         | Reason::OutsideWindow
@@ -262,6 +263,40 @@ fn base_explanation<P>(
             reason.as_str()
         ),
     }
+}
+
+fn non_launching_explanation<P>(item: &PlannedItem<P>, snapshot: &PlanSnapshot<P>) -> String {
+    let (prefix, label, fallback) = if item.reason == Reason::WorkflowHuman {
+        ("HUMAN", "human", "HUMAN WORKFLOW_HUMAN")
+    } else {
+        ("WAIT", "wait", "WAIT WORKFLOW_WAIT")
+    };
+    snapshot
+        .non_launching_steps
+        .get(&item.candidate.id)
+        .map_or_else(
+            || fallback.to_owned(),
+            |step| {
+                format!(
+                    "{prefix} workflow step {}.{} ({label})",
+                    step.workflow, step.step
+                )
+            },
+        )
+}
+
+fn retry_explanation<P>(item: &PlannedItem<P>, state: &PlanState) -> String {
+    if let Some(until) = state.retry_after.get(&item.candidate.id)
+        && item.next_retry_at.as_ref() == Some(until)
+    {
+        return format!(
+            "WAIT RETRY (previous delivery result is uncertain until {until}; inspect session or pull request before relaunch or wait for retry)"
+        );
+    }
+    item.next_retry_at.as_ref().map_or_else(
+        || "WAIT RETRY".to_owned(),
+        |until| format!("WAIT RETRY (next retry {until})"),
+    )
 }
 
 fn provider_outage_explanation<P>(

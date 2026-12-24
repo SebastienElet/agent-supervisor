@@ -237,6 +237,23 @@ pub trait WakeupDispatcher {
         Ok(())
     }
 
+    /// Records non-launching human workflow steps observed in the current plan without consuming
+    /// a launch slot or sending an agent prompt.
+    ///
+    /// # Errors
+    /// Returns workflow resolution or state persistence failures.
+    fn record_human_steps(
+        &self,
+        _lock: &RunLock,
+        _state: &mut MachineState,
+        _planned: &crate::plan::Plan,
+        _justified_pending: &[DecisionRecord],
+        _policy: &PlanPolicy,
+        _now: &Timestamp,
+    ) -> Result<(), RunError> {
+        Ok(())
+    }
+
     /// Dispatches a reserved step through the selected delivery boundary.
     ///
     /// # Errors

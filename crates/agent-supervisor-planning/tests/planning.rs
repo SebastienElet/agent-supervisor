@@ -50,6 +50,7 @@ fn blocked_priority_preserves_capacity_and_diagnostics() -> Result<(), Box<dyn s
         default_provider_pool: None,
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     };
     let policy = PlanPolicy {
         only_work: None,
@@ -166,6 +167,7 @@ fn manual_sessions_are_reported_separately_and_never_reduce_supervisor_capacity(
         default_provider_pool: None,
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     };
     let repositories = BTreeMap::from([(
         repo.clone(),
@@ -369,6 +371,7 @@ fn shared_provider_cap_blocks_same_pool_and_keeps_other_providers_eligible()
             ),
         ]),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     };
     let result = plan(&snapshot, &policy, &state, &now)?;
     let reasons: Vec<_> = result
@@ -468,6 +471,7 @@ fn running_session_and_reservation_for_same_work_are_counted_once()
             single_profile_route("oss", "local", None),
         )]),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     };
 
     let result = plan(&snapshot, &policy, &state, &now)?;
@@ -531,6 +535,7 @@ fn provider_circuit_blocks_during_cooldown_and_allows_single_probe()
             ("cand-b".into(), single_profile_route("oss", "local", None)),
         ]),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     };
     let during = plan(&snapshot, &policy, &state, &t_during)?;
     assert!(during.items.iter().all(|item| {
@@ -665,6 +670,7 @@ fn ordered_fallback_skips_tripped_pool_with_next_retry_and_selects_healthy_provi
             },
         )]),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     };
 
     let fallback = plan(&snapshot, &policy, &state, &t_during)?;
@@ -681,6 +687,176 @@ fn ordered_fallback_skips_tripped_pool_with_next_retry_and_selects_healthy_provi
             .first()
             .and_then(|s| s.next_retry_at.as_ref()),
         Some(&t_ready)
+    );
+    Ok(())
+}
+
+fn scored_issue(
+    id: &str,
+    work_id: &str,
+    repo: &RepositoryId,
+    score: i64,
+    now: &Timestamp,
+) -> Candidate {
+    Candidate {
+        id: id.to_owned(),
+        work_id: work_id.to_owned(),
+        repository: Some(repo.clone()),
+        human_request: None,
+        trigger: StepTrigger::Automatic,
+        readiness: Readiness::Ready,
+        step_score: Some(score),
+        kind: CandidateKind::Issue,
+        issue: true,
+        resume_authorized: false,
+        priority: Priority::P2,
+        queued_at: now.clone(),
+        author: Some("work-bot".to_owned()),
+        assignees: vec!["work-bot".to_owned()],
+        labels: vec![],
+        open: true,
+        linked_pr: false,
+        active_session: false,
+        metadata_complete: true,
+        dependencies: vec![],
+        available: true,
+    }
+}
+
+struct NonLaunchingFixture {
+    repositories: BTreeMap<RepositoryId, RepositoryRule>,
+    candidates: Vec<Candidate>,
+    steps: BTreeMap<String, agent_supervisor_planning::NonLaunchingStep>,
+}
+
+fn non_launching_fixtures(
+    now: &Timestamp,
+) -> Result<NonLaunchingFixture, Box<dyn std::error::Error>> {
+    let repo_alpha = RepositoryId::parse("acme-corp/alpha")?;
+    let repo_beta = RepositoryId::parse("acme-corp/beta")?;
+    let repo_service = RepositoryId::parse("acme-corp/service")?;
+    let trusted = || RepositoryRule {
+        policy: RepositoryPolicy::Trusted,
+        user: Some("work-bot".to_owned()),
+        active_cap: None,
+    };
+    let repositories = BTreeMap::from([
+        (repo_alpha.clone(), trusted()),
+        (repo_beta.clone(), trusted()),
+        (repo_service.clone(), trusted()),
+    ]);
+    let candidates = vec![
+        scored_issue("cand-agent", "acme-corp/service#1", &repo_service, 60, now),
+        scored_issue("cand-wait", "acme-corp/alpha#2", &repo_alpha, 999, now),
+        scored_issue("cand-human", "acme-corp/beta#3", &repo_beta, 998, now),
+    ];
+    let steps = BTreeMap::from([
+        (
+            "cand-wait".to_owned(),
+            agent_supervisor_planning::NonLaunchingStep {
+                action: agent_supervisor_planning::NonLaunchingAction::Wait,
+                workflow: "ticket".to_owned(),
+                step: "wait".to_owned(),
+            },
+        ),
+        (
+            "cand-human".to_owned(),
+            agent_supervisor_planning::NonLaunchingStep {
+                action: agent_supervisor_planning::NonLaunchingAction::Human,
+                workflow: "ticket".to_owned(),
+                step: "human".to_owned(),
+            },
+        ),
+    ]);
+    Ok(NonLaunchingFixture {
+        repositories,
+        candidates,
+        steps,
+    })
+}
+
+#[test]
+fn non_launching_workflow_steps_stay_visible_without_consuming_slots()
+-> Result<(), Box<dyn std::error::Error>> {
+    let now = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let fixture = non_launching_fixtures(&now)?;
+    let (provider_pools, workflow_priorities, linear_targets) =
+        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let wakeup = WakeupPolicy::default();
+    let policy = PlanPolicy {
+        only_work: None,
+        repositories: &fixture.repositories,
+        caps: CapacityCaps {
+            active_agents: 1,
+            open_tasks: 1,
+            active_per_repo: 1,
+            new_starts_per_pass: 1,
+        },
+        provider_pools: &provider_pools,
+        step_scores: StepScores::default(),
+        workflow_priorities: &workflow_priorities,
+        linear_targets: &linear_targets,
+        wakeup: &wakeup,
+    };
+    let (empty_ts, empty_circuits, empty_repos, empty_strings) = (
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    let state = PlanState {
+        cooldowns: &empty_ts,
+        retry_after: &empty_ts,
+        provider_circuits: &empty_circuits,
+        paused_repositories: &empty_repos,
+        handled_events: &empty_strings,
+        ignored_work: &empty_strings,
+        wakeups: &[],
+    };
+    let mut snapshot = PlanSnapshot::<String> {
+        candidates: fixture.candidates,
+        workload: vec![],
+        quota_used_percent: Some(20.0),
+        default_provider_pool: Some("codex".to_owned()),
+        profile_routes: BTreeMap::new(),
+        unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: fixture.steps,
+    };
+
+    let result = plan(&snapshot, &policy, &state, &now)?;
+    let first = result.items.first().ok_or("first item")?;
+    let second = result.items.get(1).ok_or("second item")?;
+    let third = result.items.get(2).ok_or("third item")?;
+    assert_eq!(first.candidate.id, "cand-wait");
+    assert_eq!(first.reason, Reason::WorkflowWait);
+    assert!(!first.excluded());
+    assert_eq!(first.provider_pool, None);
+    assert_eq!(first.explanation, "WAIT workflow step ticket.wait (wait)");
+    assert_eq!(second.candidate.id, "cand-human");
+    assert_eq!(second.reason, Reason::WorkflowHuman);
+    assert!(!second.excluded());
+    assert_eq!(second.provider_pool, None);
+    assert_eq!(
+        second.explanation,
+        "HUMAN workflow step ticket.human (human)"
+    );
+    assert_eq!(third.candidate.id, "cand-agent");
+    assert_eq!(third.reason, Reason::Selected);
+    assert_eq!(third.explanation, "READY");
+
+    snapshot.quota_used_percent = None;
+    let no_quota = plan(&snapshot, &policy, &state, &now)?;
+    assert_eq!(
+        no_quota.items.first().map(|item| item.reason),
+        Some(Reason::WorkflowWait)
+    );
+    assert_eq!(
+        no_quota.items.get(1).map(|item| item.reason),
+        Some(Reason::WorkflowHuman)
+    );
+    assert_eq!(
+        no_quota.items.get(2).map(|item| item.reason),
+        Some(Reason::QuotaUnknown)
     );
     Ok(())
 }

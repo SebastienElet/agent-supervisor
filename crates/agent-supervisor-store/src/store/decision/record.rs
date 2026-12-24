@@ -1,4 +1,6 @@
-use super::{DecisionId, DecisionKind, DecisionStatus, DecisionTransition, StoreError};
+use super::{
+    DecisionId, DecisionKind, DecisionStatus, DecisionTransition, DeliveryChannel, StoreError,
+};
 use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -15,6 +17,10 @@ pub struct DecisionRecordInput {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub last_claim_number: Option<NonZeroU64>,
+    #[serde(default)]
+    pub delivery_channel: Option<DeliveryChannel>,
+    #[serde(default)]
+    pub direct_submission_unverified: bool,
     pub transitions: Vec<DecisionTransition>,
 }
 
@@ -29,6 +35,10 @@ pub struct DecisionRecord {
     created_at: Timestamp,
     updated_at: Timestamp,
     last_claim_number: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_channel: Option<DeliveryChannel>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    direct_submission_unverified: bool,
     transitions: Vec<DecisionTransition>,
 }
 
@@ -53,6 +63,8 @@ impl DecisionRecord {
             created_at: created_at.clone(),
             updated_at: created_at,
             last_claim_number: None,
+            delivery_channel: None,
+            direct_submission_unverified: false,
             transitions: Vec::new(),
         })
     }
@@ -147,6 +159,7 @@ impl DecisionRecord {
                 reason: "decision last_claim_number does not match its transition history",
             });
         }
+        validate_delivery_metadata(&input, sent)?;
 
         Ok(Self {
             id: input.id,
@@ -157,6 +170,8 @@ impl DecisionRecord {
             created_at: input.created_at,
             updated_at: input.updated_at,
             last_claim_number: input.last_claim_number,
+            delivery_channel: input.delivery_channel,
+            direct_submission_unverified: input.direct_submission_unverified,
             transitions: input.transitions,
         })
     }
@@ -218,6 +233,9 @@ impl DecisionRecord {
         self.status = to;
         self.updated_at = at;
         self.last_claim_number = next_claim;
+        if to != DecisionStatus::Pending {
+            self.direct_submission_unverified = false;
+        }
         self.transitions.push(transition);
         Ok(())
     }
@@ -228,6 +246,89 @@ impl DecisionRecord {
     /// Returns [`StoreError`] if the decision is not `pending` or `at` precedes `updated_at`.
     pub fn mark_sent(&mut self, at: Timestamp) -> Result<(), StoreError> {
         self.apply_transition(DecisionStatus::Sent, at, None, None)
+    }
+
+    /// Transitions a `pending` decision to `sent` and persists its delivery channel.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is not `pending`, `at` precedes `updated_at`, or the
+    /// channel conflicts with a previously recorded delivery channel.
+    pub fn mark_sent_via(
+        &mut self,
+        at: Timestamp,
+        channel: DeliveryChannel,
+    ) -> Result<(), StoreError> {
+        if self
+            .delivery_channel
+            .is_some_and(|existing| existing != channel)
+        {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision delivery_channel cannot change after delivery",
+            });
+        }
+        self.apply_transition(DecisionStatus::Sent, at, None, None)?;
+        self.delivery_channel = Some(channel);
+        self.direct_submission_unverified = false;
+        Ok(())
+    }
+
+    /// Persists an unverified direct submission before sending a prompt to Herdr.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is not `pending` or already belongs to the webhook
+    /// delivery channel.
+    pub const fn record_direct_submission(&mut self) -> Result<(), StoreError> {
+        if !matches!(self.status, DecisionStatus::Pending) {
+            return Err(StoreError::InvalidCombination {
+                reason: "unverified direct submission is only valid while `pending`",
+            });
+        }
+        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook)) {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision delivery_channel cannot change after delivery",
+            });
+        }
+        self.delivery_channel = Some(DeliveryChannel::Direct);
+        self.direct_submission_unverified = true;
+        Ok(())
+    }
+
+    /// Clears the unverified flag once a direct submission start is observed.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision belongs to the webhook delivery channel.
+    pub const fn verify_direct_submission(&mut self) -> Result<(), StoreError> {
+        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook)) {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision delivery_channel cannot change after delivery",
+            });
+        }
+        self.delivery_channel = Some(DeliveryChannel::Direct);
+        self.direct_submission_unverified = false;
+        Ok(())
+    }
+
+    /// Marks a direct workflow decision as completed (`handled`) while persisting its channel.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision belongs to the webhook channel, is terminal, or `at`
+    /// precedes `updated_at`.
+    pub fn mark_direct_completed(
+        &mut self,
+        at: Timestamp,
+        note: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook)) {
+            return Err(StoreError::InvalidCombination {
+                reason: "webhook decision cannot complete as direct delivery",
+            });
+        }
+        if self.status == DecisionStatus::Pending {
+            self.mark_sent_via(at.clone(), DeliveryChannel::Direct)?;
+        }
+        self.delivery_channel = Some(DeliveryChannel::Direct);
+        self.direct_submission_unverified = false;
+        self.mark_handled(at, None, Some(note))
     }
 
     /// Claims a delivered decision, including one awaiting human input.
@@ -326,6 +427,16 @@ impl DecisionRecord {
     }
 
     #[must_use]
+    pub const fn delivery_channel(&self) -> Option<DeliveryChannel> {
+        self.delivery_channel
+    }
+
+    #[must_use]
+    pub const fn has_unverified_direct_submission(&self) -> bool {
+        self.direct_submission_unverified
+    }
+
+    #[must_use]
     pub fn transitions(&self) -> &[DecisionTransition] {
         &self.transitions
     }
@@ -337,6 +448,27 @@ impl TryFrom<DecisionRecordInput> for DecisionRecord {
     fn try_from(input: DecisionRecordInput) -> Result<Self, Self::Error> {
         Self::from_input(input)
     }
+}
+
+fn validate_delivery_metadata(input: &DecisionRecordInput, sent: bool) -> Result<(), StoreError> {
+    if input.direct_submission_unverified {
+        if input.delivery_channel != Some(DeliveryChannel::Direct) {
+            return Err(StoreError::InvalidCombination {
+                reason: "unverified direct submission requires `direct` delivery_channel",
+            });
+        }
+        if input.status != DecisionStatus::Pending {
+            return Err(StoreError::InvalidCombination {
+                reason: "unverified direct submission is only valid while `pending`",
+            });
+        }
+    }
+    if input.delivery_channel == Some(DeliveryChannel::Webhook) && !sent {
+        return Err(StoreError::InvalidCombination {
+            reason: "webhook delivery_channel requires a `sent` transition",
+        });
+    }
+    Ok(())
 }
 
 fn validate_handled_transition(

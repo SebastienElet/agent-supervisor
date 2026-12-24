@@ -644,3 +644,208 @@ fn undeclared_resume_excludes_review_comment_and_dispatches_next_candidate() -> 
     assert!(String::from_utf8(top.stdout)?.contains(&excluded.explanation));
     Ok(())
 }
+
+const NON_LAUNCH_WORK: &str = "acme-corp/alpha#2";
+
+struct NonLaunchingCliFixture {
+    h: Harness,
+    source: Source,
+    dispatcher: WorkflowDispatcher<Commands>,
+    policies: RunPolicies,
+}
+
+fn non_launching_cli_fixture(
+    action: &str,
+) -> Result<NonLaunchingCliFixture, Box<dyn std::error::Error>> {
+    let mut h = Harness::new(false)?;
+    let non_launch_repo = agent_supervisor_domain::RepositoryId::parse("acme-corp/alpha")?;
+    fs::write(
+        h.root.join("sources.toml"),
+        format!(
+            "[contexts.work.github]\nrepos = [\"{}\", \"{}\"]\nbots = [\"work-bot\"]\n",
+            non_launch_repo.as_str(),
+            dispatch_support::REPO
+        ),
+    )?;
+    fs::write(
+        h.root.join("workflows.toml"),
+        format!(
+            r#"version = 1
+skills = ["implement", "tdd"]
+[global.defaults]
+workflows = ["ticket"]
+[workflows.ticket.steps.start]
+on = ["ticket_ready", "ci_failed", "resume"]
+priority = 60
+action = "agent"
+prompt = "prompts/start.md"
+skills = ["implement", "tdd"]
+variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
+next = {{pr_opened = "non_launch"}}
+[workflows.ticket.steps.non_launch]
+on = ["ci_passed"]
+priority = 0
+action = "{action}"
+[[rules]]
+context = "work"
+forge = "github"
+repo = "acme-corp/alpha"
+[rules.config.steps.ticket.start]
+on = ["ci_failed"]
+[rules.config.steps.ticket.non_launch]
+on = ["ticket_ready"]
+priority = 999
+"#
+        ),
+    )?;
+    let mut config = h.config()?;
+    config.repositories.insert(
+        non_launch_repo.clone(),
+        std::path::PathBuf::from("/tmp/acme-corp/alpha"),
+    );
+    h.policy.repositories.insert(
+        non_launch_repo,
+        agent_supervisor_planning::RepositoryRule {
+            policy: agent_supervisor_planning::RepositoryPolicy::Trusted,
+            user: Some("work-bot".to_owned()),
+            active_cap: None,
+        },
+    );
+    config.configure_policy(&mut h.policy)?;
+    let mut adapter_value =
+        serde_json::to_value(h.state.adapter(AdapterId::Github).ok_or("adapter")?)?;
+    let mut second_ticket = adapter_value.pointer("/tickets/0").ok_or("ticket")?.clone();
+    *second_ticket.get_mut("id").ok_or("id")? = serde_json::json!("non-launch-item");
+    *second_ticket.get_mut("key").ok_or("key")? = serde_json::json!(NON_LAUNCH_WORK);
+    adapter_value
+        .pointer_mut("/tickets")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("tickets")?
+        .push(second_ticket);
+    let source = Source(serde_json::from_value(adapter_value)?);
+    let dispatcher = WorkflowDispatcher {
+        config,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    dispatcher.commands.exists.set(false);
+    dispatcher.commands.has_agent.set(false);
+    let policies = RunPolicies {
+        planning: h.policy.clone(),
+        ..RunPolicies::default()
+    };
+    Ok(NonLaunchingCliFixture {
+        h,
+        source,
+        dispatcher,
+        policies,
+    })
+}
+
+#[test]
+fn non_launching_wait_and_human_steps_display_in_explain_and_queue_and_dispatch_next_repo()
+-> TestResult {
+    for (action, expected_reason, expected_explanation) in [
+        (
+            "wait",
+            agent_supervisor_planning::Reason::WorkflowWait,
+            "WAIT workflow step ticket.non_launch (wait)",
+        ),
+        (
+            "human",
+            agent_supervisor_planning::Reason::WorkflowHuman,
+            "HUMAN workflow step ticket.non_launch (human)",
+        ),
+    ] {
+        let NonLaunchingCliFixture {
+            h,
+            source,
+            dispatcher,
+            policies,
+        } = non_launching_cli_fixture(action)?;
+        let baseline_at = now()?;
+        run_pass_with_planning(
+            &h.store,
+            baseline_at.clone(),
+            &dispatcher.commands,
+            &[&source],
+            &Quota,
+            &dispatcher,
+            &policies,
+        )?;
+        let baseline_explain = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args(["explain", "--at", baseline_at.as_str(), "--state-dir"])
+            .arg(h.root.join("state"))
+            .output()?;
+        assert!(
+            baseline_explain.status.success(),
+            "{}",
+            String::from_utf8_lossy(&baseline_explain.stderr)
+        );
+        let baseline_stdout = String::from_utf8(baseline_explain.stdout)?;
+        assert!(
+            baseline_stdout.contains(&format!("{NON_LAUNCH_WORK}: {expected_explanation}")),
+            "{baseline_stdout}"
+        );
+        assert!(
+            baseline_stdout.contains(&format!("{WORK}: READY")),
+            "{baseline_stdout}"
+        );
+
+        let at = Timestamp::parse("2026-12-15T14:02:00Z")?;
+        let report = run_pass_with_planning(
+            &h.store,
+            at.clone(),
+            &dispatcher.commands,
+            &[&source],
+            &Quota,
+            &dispatcher,
+            &policies,
+        )?;
+        let plan = report.plan.ok_or("plan")?;
+        let non_launch = plan
+            .items
+            .iter()
+            .find(|item| item.candidate.work_id == NON_LAUNCH_WORK)
+            .ok_or("non-launch item")?;
+        assert_eq!(non_launch.reason, expected_reason);
+        assert_eq!(non_launch.explanation, expected_explanation);
+        assert_eq!(report.sent_decisions.len(), 1);
+
+        let explain = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args(["explain", "--at", at.as_str(), "--state-dir"])
+            .arg(h.root.join("state"))
+            .output()?;
+        assert!(
+            explain.status.success(),
+            "{}",
+            String::from_utf8_lossy(&explain.stderr)
+        );
+        let explain_stdout = String::from_utf8(explain.stdout)?;
+        assert!(
+            explain_stdout.contains(&format!("{NON_LAUNCH_WORK}: {expected_explanation}")),
+            "{explain_stdout}"
+        );
+
+        let top = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args([
+                "top",
+                "--snapshot",
+                "--view",
+                "queue",
+                "--at",
+                at.as_str(),
+                "--state-dir",
+            ])
+            .arg(h.root.join("state"))
+            .output()?;
+        assert!(
+            top.status.success(),
+            "{}",
+            String::from_utf8_lossy(&top.stderr)
+        );
+        let top_stdout = String::from_utf8(top.stdout)?;
+        assert!(top_stdout.contains(expected_explanation), "{top_stdout}");
+    }
+    Ok(())
+}

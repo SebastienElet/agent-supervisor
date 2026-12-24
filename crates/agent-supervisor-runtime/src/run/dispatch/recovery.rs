@@ -1,8 +1,17 @@
+mod submissions;
+pub(super) use submissions::{has_unverified_submission, record_submission, verify_submission};
+
+use std::collections::BTreeSet;
+
 use agent_supervisor_domain::{AdapterResult, DegradedScopes, NonEmptyText, Timestamp};
 use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrControlPort, HerdrSnapshot};
 use agent_supervisor_store::{
     derive_decision_id,
-    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunLock},
+    planning::ReservationDelivery,
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState,
+        RunLock,
+    },
 };
 
 use super::{error, herdr};
@@ -64,7 +73,11 @@ pub(super) fn recover(
                 .is_some_and(|decision| decision.status() == DecisionStatus::Pending)
             {
                 state
-                    .mark_decision_sent(&id, now.clone())
+                    .mark_decision_sent_via(&id, now.clone(), DeliveryChannel::Direct)
+                    .map_err(RunError::Store)?;
+            } else if state.active_decision(&id).is_some() {
+                state
+                    .verify_direct_submission(&id)
                     .map_err(RunError::Store)?;
             }
             if let Some(execution) = state.planning_mut().executions.get_mut(&key) {
@@ -127,7 +140,7 @@ fn observe_finishes(
         let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
         if state.active_decision(&id).is_some() {
             state
-                .mark_decision_obsolete(
+                .mark_direct_decision_completed(
                     &id,
                     now.clone(),
                     NonEmptyText::parse("Workflow step completed").map_err(RunError::Validation)?,
@@ -190,33 +203,21 @@ pub(super) fn prune(
         .filter(|(_, execution)| !execution.submitted || !terminal_exists(&execution.terminal_id))
         .map(|(work, execution)| (work.clone(), execution.clone()))
         .collect();
+    let mut dead_works = BTreeSet::new();
     let mut retired = Vec::new();
     for (work, execution) in dead {
+        dead_works.insert(work.clone());
         state.planning_mut().executions.remove(&work);
         if let Some(origin) = state
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == execution.decision_id)
-            && origin.status() != DecisionStatus::Pending
+            && (origin.status() != DecisionStatus::Pending || execution.submitted)
         {
             retired.push(origin.id().clone());
         }
     }
-    let legacy = std::mem::take(&mut state.planning_mut().reservations);
-    for reservation in legacy.values().filter(|reservation| reservation.active) {
-        if !state
-            .planning()
-            .executions
-            .contains_key(&reservation.work_id)
-            && let Ok(id) = DecisionId::parse(&reservation.candidate_id)
-            && state
-                .active_decision(&id)
-                .is_some_and(|decision| decision.status() != DecisionStatus::Pending)
-            && !retired.contains(&id)
-        {
-            retired.push(id);
-        }
-    }
+    reconcile_legacy_reservations(state, now, &dead_works, &mut retired)?;
     for decision in state.decisions().iter().filter(|decision| {
         matches!(
             decision.kind().as_str(),
@@ -265,6 +266,58 @@ pub(super) fn prune(
     Ok(retired)
 }
 
+fn reconcile_legacy_reservations(
+    state: &mut MachineState,
+    now: &Timestamp,
+    dead_works: &BTreeSet<String>,
+    retired: &mut Vec<DecisionId>,
+) -> Result<(), RunError> {
+    let legacy = std::mem::take(&mut state.planning_mut().reservations);
+    for reservation in legacy.values() {
+        if state
+            .planning()
+            .executions
+            .contains_key(&reservation.work_id)
+            || dead_works.contains(&reservation.work_id)
+        {
+            continue;
+        }
+        let Ok(id) = DecisionId::parse(&reservation.candidate_id) else {
+            continue;
+        };
+        if reservation.delivery == ReservationDelivery::Starting {
+            if state.active_decision(&id).is_some_and(|decision| {
+                matches!(
+                    decision.status(),
+                    DecisionStatus::Pending | DecisionStatus::Sent
+                )
+            }) {
+                state
+                    .await_decision_human(
+                        &id,
+                        now.clone(),
+                        NonEmptyText::parse(
+                            "Unresolved starting reservation; previous delivery result is uncertain; inspect existing session or pull request before relaunch",
+                        )
+                        .map_err(RunError::Validation)?,
+                    )
+                    .map_err(RunError::Store)?;
+                state.planning_mut().retry_after.remove(id.as_str());
+            }
+            continue;
+        }
+        if reservation.active
+            && state
+                .active_decision(&id)
+                .is_some_and(|decision| decision.status() != DecisionStatus::Pending)
+            && !retired.contains(&id)
+        {
+            retired.push(id);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn verify_session_profile(
     state: &MachineState,
     candidate: &agent_supervisor_planning::Candidate,
@@ -284,6 +337,124 @@ pub(super) fn verify_session_profile(
         return Err(super::error(
             "existing session profile is incompatible or unverified; human review required",
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn record_human_steps(
+    config: &super::DispatchConfig,
+    lock: &RunLock,
+    state: &mut MachineState,
+    planned: &crate::plan::Plan,
+    justified_pending: &[DecisionRecord],
+    policy: &crate::plan::PlanPolicy,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    let human_items: Vec<_> = planned
+        .items
+        .iter()
+        .filter(|item| item.reason == agent_supervisor_planning::Reason::WorkflowHuman)
+        .collect();
+    if human_items.is_empty() {
+        return Ok(());
+    }
+    let loaded = agent_supervisor_config::WorkflowConfig::load(&config.config_dir)
+        .map_err(|failure| error(failure.to_string()))?;
+    let mut changed = false;
+    for item in human_items {
+        let Some(decision) = justified_pending
+            .iter()
+            .find(|decision| decision.id().as_str() == item.candidate.id)
+        else {
+            continue;
+        };
+        let Some(repo) = item.candidate.repository.as_ref() else {
+            continue;
+        };
+        if policy
+            .repositories
+            .get(repo)
+            .is_none_or(|rule| rule.policy == agent_supervisor_planning::RepositoryPolicy::Observe)
+        {
+            continue;
+        }
+        if !super::workflow::human_step_ready(&loaded, config, &item.candidate, decision, state)? {
+            continue;
+        }
+        let before = state.decisions().len();
+        alert(
+            state,
+            std::slice::from_ref(decision),
+            "workflow_human",
+            "Workflow requires human intervention",
+            now,
+        )?;
+        changed |= state.decisions().len() != before;
+    }
+    if changed {
+        lock.save_state(state).map_err(RunError::Store)?;
+    }
+    Ok(())
+}
+
+pub(super) fn silence_waits(
+    config: &super::DispatchConfig,
+    state: &mut MachineState,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    let pending: Vec<_> = state
+        .decisions()
+        .iter()
+        .filter(|decision| {
+            decision.status() == DecisionStatus::Pending && decision.kind().as_str() == "ci_passed"
+        })
+        .cloned()
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let loaded = agent_supervisor_config::WorkflowConfig::load(&config.config_dir)
+        .map_err(|failure| error(failure.to_string()))?;
+    for decision in pending {
+        let Some(pr) = decision.event_ids().iter().find_map(|event| {
+            if let agent_supervisor_domain::EventId::CiRun { pr, .. } = event {
+                Some(pr)
+            } else {
+                None
+            }
+        }) else {
+            continue;
+        };
+        let resolved = loaded
+            .resolve(
+                &config.context,
+                agent_supervisor_config::WorkflowForge::Github,
+                pr.repository().as_str(),
+                config.bot.as_deref(),
+            )
+            .map_err(|failure| error(failure.to_string()))?;
+        let work = super::super::planning::pr_work_id(&pr.to_string(), state);
+        let previous = state.planning().executions.get(&work);
+        let waits = super::workflow::matching_step(&resolved, previous, "ci_passed", true)
+            .is_some_and(|(_, _, step)| {
+                matches!(
+                    step.action,
+                    Some(
+                        agent_supervisor_config::Action::Wait
+                            | agent_supervisor_config::Action::Human
+                    )
+                )
+            });
+        if waits {
+            state
+                .mark_decision_obsolete(
+                    decision.id(),
+                    now.clone(),
+                    NonEmptyText::parse("Green CI awaits human review")
+                        .map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
+        }
     }
     Ok(())
 }

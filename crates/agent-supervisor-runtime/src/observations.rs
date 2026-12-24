@@ -326,6 +326,7 @@ fn observations_round_trip_unrestricted_and_weekday_wakeup_policies()
     let snapshot = PlanSnapshot {
         profile_routes: std::collections::BTreeMap::new(),
         unresolved_workflow_events: std::collections::BTreeMap::new(),
+        non_launching_steps: std::collections::BTreeMap::new(),
         candidates: Vec::new(),
         workload: Vec::new(),
         quota_used_percent: Some(20.0),
@@ -373,5 +374,8 @@ fn legacy_profile_route_payload_deserializes_without_fallback_fields()
     assert_eq!(route.selected_name, None);
     assert_eq!(route.quota_used_percent, Some(12.5));
     assert!(route.skipped.is_empty());
+    let legacy_snapshot: crate::plan::PlanSnapshot =
+        serde_json::from_str(r#"{"candidates":[],"workload":[],"quota_used_percent":10.0}"#)?;
+    assert!(legacy_snapshot.non_launching_steps.is_empty());
     Ok(())
 }

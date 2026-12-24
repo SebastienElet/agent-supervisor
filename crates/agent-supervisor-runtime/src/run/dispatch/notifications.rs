@@ -4,7 +4,7 @@ use agent_supervisor_domain::{EventId, NonEmptyText};
 use agent_supervisor_planning::wakeup::{WakeupGate, WakeupPolicy};
 use agent_supervisor_process::route::Agent;
 use agent_supervisor_store::store::{
-    DecisionId, DecisionRecord, DecisionStatus, MachineState, RunLock, RunMode,
+    DecisionId, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState, RunLock, RunMode,
 };
 use agent_supervisor_webhook::WebhookDelivery;
 
@@ -114,7 +114,7 @@ pub(in crate::run) fn notify(
         if sent {
             for decision in &batch.decisions {
                 state
-                    .mark_decision_sent(decision.id(), now.clone())
+                    .mark_decision_sent_via(decision.id(), now.clone(), DeliveryChannel::Webhook)
                     .map_err(RunError::Store)?;
                 summary.sent_decisions.push(decision.id().clone());
             }

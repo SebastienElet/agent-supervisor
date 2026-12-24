@@ -1,10 +1,15 @@
 use super::*;
 use agent_supervisor_domain::Permission;
+use agent_supervisor_store::store::DeliveryChannel;
 
 const FIXTURE_V0_3_0: &str = include_str!("../fixtures/state_v0_3_0.json");
 const FIXTURE_V0_4_1_PR_FIXES: &str = include_str!("../fixtures/state_v0_4_1_pr_fixes.json");
 const FIXTURE_V0_4_2_CURRENT: &str = include_str!("../fixtures/state_v0_4_2_current.json");
 const FIXTURE_V0_5_0_BUILD_ID: &str = include_str!("../fixtures/state_v0_5_0_build_id.json");
+const FIXTURE_V0_5_0_DELIVERY: &str =
+    include_str!("../fixtures/state_v0_5_0_delivery_channel.json");
+const FIXTURE_V0_5_0_INCIDENT_GAPS: &str =
+    include_str!("../fixtures/state_v0_5_0_incident_gaps.json");
 
 #[test]
 fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
@@ -80,6 +85,10 @@ fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
     assert_eq!(v050.planning().incidents.incidents.len(), 2);
     assert_eq!(v050.planning().incidents.tasks_by_build.len(), 2);
     let metrics = v050.planning().incidents.metrics();
+    assert_eq!(metrics.blocked_seconds, 540);
+    assert_eq!(metrics.unobserved_gap_seconds, 0);
+    assert_eq!(metrics.unobserved_gaps, 0);
+    assert_eq!(metrics.elapsed_seconds, 540);
     assert_eq!(metrics.by_version.len(), 1);
     assert_eq!(metrics.by_build.len(), 2);
     assert!(
@@ -97,6 +106,41 @@ fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
     let v050_round_tripped: MachineState =
         serde_json::from_str(&serde_json::to_string_pretty(&v050)?)?;
     assert_eq!(v050_round_tripped, v050);
+
+    let gap_state: MachineState = serde_json::from_str(FIXTURE_V0_5_0_INCIDENT_GAPS)?;
+    let gap_metrics = gap_state.planning().incidents.metrics();
+    assert_eq!(gap_metrics.blocked_seconds, 120);
+    assert_eq!(gap_metrics.unobserved_gap_seconds, 7_200);
+    assert_eq!(gap_metrics.unobserved_gaps, 1);
+    assert_eq!(gap_metrics.elapsed_seconds, 7_320);
+    let gap_round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&gap_state)?)?;
+    assert_eq!(gap_round_tripped, gap_state);
+
+    Ok(())
+}
+
+#[test]
+fn delivery_channel_fixture_loads_and_round_trips() -> Result<(), Box<dyn Error>> {
+    let delivery_state: MachineState = serde_json::from_str(FIXTURE_V0_5_0_DELIVERY)?;
+    let unverified = delivery_state
+        .active_decision(&DecisionId::parse("dec-direct-unverified")?)
+        .ok_or("unverified direct decision")?;
+    assert_eq!(unverified.delivery_channel(), Some(DeliveryChannel::Direct));
+    assert!(unverified.has_unverified_direct_submission());
+    let webhook = delivery_state
+        .active_decision(&DecisionId::parse("dec-webhook-sent")?)
+        .ok_or("webhook decision")?;
+    assert_eq!(webhook.delivery_channel(), Some(DeliveryChannel::Webhook));
+    assert!(!webhook.has_unverified_direct_submission());
+    let done = delivery_state
+        .historical_decision(&DecisionId::parse("dec-direct-done")?)
+        .ok_or("completed direct decision")?;
+    assert_eq!(done.status(), DecisionStatus::Handled);
+    assert_eq!(done.delivery_channel(), Some(DeliveryChannel::Direct));
+    let delivery_round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&delivery_state)?)?;
+    assert_eq!(delivery_round_tripped, delivery_state);
 
     Ok(())
 }

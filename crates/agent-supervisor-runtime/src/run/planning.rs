@@ -15,7 +15,10 @@ use agent_supervisor_process::{
     herdr::{AgentStatus, HerdrSnapshot},
     route::RouteDecision,
 };
-use agent_supervisor_store::store::{DecisionId, DecisionStatus, MachineState, StatePaths};
+use agent_supervisor_store::{
+    claims::ClaimStore,
+    store::{DecisionId, DecisionRecord, DecisionStatus, MachineState, StatePaths},
+};
 
 use crate::plan::{Plan, PlanPolicy, PlanSnapshot, plan};
 
@@ -37,16 +40,24 @@ pub(super) fn snapshot(
                 super::evaluate_pending_decision(decision, *adapter, degraded, state.adapters())
                     == super::ReevaluationOutcome::Justified
             });
-            if let Some(execution) = state.planning().executions.get(&candidate.work_id)
-                && !candidate.resume_authorized
-                && herdr.agents().iter().any(|agent| {
-                    agent.terminal_id().as_str() == execution.terminal_id
-                        && (!execution.verified
-                            || matches!(
-                                agent.status(),
-                                AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown
-                            ))
-                })
+            if decision.has_unverified_direct_submission()
+                || (!candidate.resume_authorized
+                    && state
+                        .planning()
+                        .executions
+                        .get(&candidate.work_id)
+                        .is_some_and(|execution| {
+                            herdr.agents().iter().any(|agent| {
+                                agent.terminal_id().as_str() == execution.terminal_id
+                                    && (!execution.verified
+                                        || matches!(
+                                            agent.status(),
+                                            AgentStatus::Working
+                                                | AgentStatus::Blocked
+                                                | AgentStatus::Unknown
+                                        ))
+                            })
+                        }))
             {
                 candidate.active_session = true;
             }
@@ -91,6 +102,7 @@ pub(super) fn snapshot(
         default_provider_pool: route.provider.map(|provider| provider.as_str().to_owned()),
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     }
 }
 
@@ -181,6 +193,14 @@ fn live_workload(
     workload
 }
 
+pub(super) fn decision_work_id(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+) -> Option<String> {
+    decision_candidate(decision, state, herdr).map(|candidate| candidate.work_id)
+}
+
 pub(super) fn evaluate(
     state: &MachineState,
     herdr: &HerdrSnapshot,
@@ -188,19 +208,32 @@ pub(super) fn evaluate(
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
     policy: &PlanPolicy,
     now: &Timestamp,
+    paths: &StatePaths,
 ) -> Result<Plan, RunError> {
     let mut planning = state.planning().clone();
     planning.wakeups = super::extract_wakeup_timestamps(state)?;
-    for decision in state.decisions().iter().filter(|decision| {
-        matches!(
-            decision.status(),
-            DecisionStatus::Sent | DecisionStatus::Claimed | DecisionStatus::AwaitingHuman
-        )
-    }) {
-        if let Some(candidate) = decision_candidate(decision, state, herdr) {
-            planning
-                .handled_events
-                .insert(format!("issue:{}", candidate.work_id));
+    let claims = ClaimStore::new(paths.clone());
+    for decision in state.decisions() {
+        let leased = claims
+            .read_lease(decision.id())
+            .map_err(|error| RunError::WakeupDispatch {
+                message: error.to_string(),
+            })?
+            .is_some();
+        if leased
+            || matches!(
+                decision.status(),
+                DecisionStatus::Sent | DecisionStatus::Claimed | DecisionStatus::AwaitingHuman
+            )
+        {
+            if leased {
+                planning.handled_events.insert(decision.id().to_string());
+            }
+            if let Some(candidate) = decision_candidate(decision, state, herdr) {
+                planning
+                    .handled_events
+                    .insert(format!("issue:{}", candidate.work_id));
+            }
         }
     }
     let mut snapshot = snapshot(state, herdr, route, refreshed);
@@ -218,16 +251,37 @@ pub(super) fn evaluate(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == candidate.id);
-        match super::dispatch::profile_selection_for_candidate(
-            resolution, candidate, decision, state,
-        ) {
-            Ok(Some(selection)) => {
-                snapshot.profile_routes.insert(
-                    candidate.id.clone(),
-                    resolve_profile_route(route, selection),
-                );
-            }
-            Ok(None) => {}
+        match super::dispatch::resolved_step_for_candidate(resolution, candidate, decision, state) {
+            Ok(resolved) => match resolved.action {
+                Some(agent_supervisor_config::Action::Wait) => {
+                    snapshot.non_launching_steps.insert(
+                        candidate.id.clone(),
+                        agent_supervisor_planning::NonLaunchingStep {
+                            action: agent_supervisor_planning::NonLaunchingAction::Wait,
+                            workflow: resolved.workflow,
+                            step: resolved.step,
+                        },
+                    );
+                }
+                Some(agent_supervisor_config::Action::Human) => {
+                    snapshot.non_launching_steps.insert(
+                        candidate.id.clone(),
+                        agent_supervisor_planning::NonLaunchingStep {
+                            action: agent_supervisor_planning::NonLaunchingAction::Human,
+                            workflow: resolved.workflow,
+                            step: resolved.step,
+                        },
+                    );
+                }
+                Some(agent_supervisor_config::Action::Agent) | None => {
+                    if let Some(selection) = resolved.profile_selection {
+                        snapshot.profile_routes.insert(
+                            candidate.id.clone(),
+                            resolve_profile_route(route, selection),
+                        );
+                    }
+                }
+            },
             Err(event) => {
                 snapshot
                     .unresolved_workflow_events
