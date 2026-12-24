@@ -19,9 +19,9 @@ use eligibility::{post_provider_reason, pre_provider_reason};
 pub use error::PlanningError;
 pub use inspection::{CapacityCounters, Counter, ProviderPoolStatus};
 pub use model::{
-    Candidate, CandidateKind, CapacityCaps, Plan, PlanPolicy, PlanSnapshot, PlanState, PlannedItem,
-    ProfileOption, ProfileRoute, Reason, RepositoryPolicy, RepositoryRule, SkippedProfile,
-    Workload,
+    Candidate, CandidateKind, CapacityCaps, NonLaunchingAction, NonLaunchingStep, Plan, PlanPolicy,
+    PlanSnapshot, PlanState, PlannedItem, ProfileOption, ProfileRoute, Reason, RepositoryPolicy,
+    RepositoryRule, SkippedProfile, Workload,
 };
 pub use queue::{ForgeRequest, Readiness, StepScores, StepTrigger};
 use std::collections::BTreeSet;
@@ -124,35 +124,38 @@ fn plan_candidate<P: Clone>(
     };
     let (reason, profile, skipped_profiles, selected_name, provider_pool, next_retry_at, probe) =
         if let Some(reason) = early {
-            let (profile, skipped, selected_name, pool) =
-                snapshot.profile_routes.get(&candidate.id).map_or_else(
-                    || {
-                        (
-                            None,
-                            Vec::new(),
-                            None,
-                            snapshot.default_provider_pool.clone(),
-                        )
-                    },
-                    |route| {
-                        let profile = route.profile.clone().or_else(|| {
-                            (!route.ordered_fallback)
-                                .then(|| route.options.first().map(|opt| opt.profile.clone()))
-                                .flatten()
-                        });
-                        let pool = route
-                            .provider_pool
-                            .clone()
-                            .or_else(|| route.options.first().map(|opt| opt.provider_pool.clone()));
-                        (
-                            profile,
-                            route.skipped.clone(),
-                            route.selected_name.clone(),
-                            pool,
-                        )
-                    },
-                );
-            (reason, profile, skipped, selected_name, pool, None, false)
+            if matches!(reason, Reason::WorkflowWait | Reason::WorkflowHuman) {
+                (reason, None, Vec::new(), None, None, None, false)
+            } else {
+                let (profile, skipped, selected_name, pool) =
+                    snapshot.profile_routes.get(&candidate.id).map_or_else(
+                        || {
+                            (
+                                None,
+                                Vec::new(),
+                                None,
+                                snapshot.default_provider_pool.clone(),
+                            )
+                        },
+                        |route| {
+                            let profile = route.profile.clone().or_else(|| {
+                                (!route.ordered_fallback)
+                                    .then(|| route.options.first().map(|opt| opt.profile.clone()))
+                                    .flatten()
+                            });
+                            let pool = route.provider_pool.clone().or_else(|| {
+                                route.options.first().map(|opt| opt.provider_pool.clone())
+                            });
+                            (
+                                profile,
+                                route.skipped.clone(),
+                                route.selected_name.clone(),
+                                pool,
+                            )
+                        },
+                    );
+                (reason, profile, skipped, selected_name, pool, None, false)
+            }
         } else {
             let eval = provider::evaluate_candidate_provider(
                 &candidate, snapshot, policy, state, now, capacity,

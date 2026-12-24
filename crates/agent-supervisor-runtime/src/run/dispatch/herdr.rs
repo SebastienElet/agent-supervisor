@@ -1,12 +1,16 @@
+use agent_supervisor_config::ResolvedProfile;
 use agent_supervisor_domain::sha256;
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
-    herdr::{DispatchSession, DispatchSnapshot, HerdrControlPort, PreparedWorktree},
+    herdr::{
+        AgentStartRequest, DispatchSession, DispatchSnapshot, HerdrControlPort, PreparedWorktree,
+    },
+    route::Agent,
 };
 
 use super::{Session, error};
-use crate::run::RunError;
+use crate::run::{RunError, WakeupBatch};
 
 pub(super) fn to_session(session: DispatchSession) -> Session {
     Session {
@@ -122,4 +126,50 @@ pub(super) fn find(
         ));
     }
     Ok(matches.pop())
+}
+
+pub(super) fn start_agent(
+    herdr_port: &dyn HerdrControlPort,
+    candidate: &Candidate,
+    batch: &WakeupBatch,
+    session: &Session,
+    profile: Option<&ResolvedProfile>,
+) -> Result<Session, RunError> {
+    let kind = if let Some(profile) = profile {
+        profile.definition.harness.as_str()
+    } else {
+        match batch.route.agent {
+            Agent::Codex => "codex",
+            Agent::Agy => "agy",
+            Agent::Grok => "cursor",
+            Agent::None => return Err(error("no eligible agent")),
+        }
+    };
+    if session.agent.as_deref().is_some_and(|agent| agent != kind) {
+        return Err(error(
+            "existing session uses a different agent; quota must be verified for that agent",
+        ));
+    }
+    if session.agent.is_none() {
+        let name = agent_name(&candidate.id);
+        herdr_port
+            .start_agent(&AgentStartRequest {
+                name: &name,
+                kind,
+                pane_id: &session.pane_id,
+                model: profile.map(|profile| profile.definition.model.as_str()),
+                settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
+            })
+            .map_err(error)?;
+    }
+    let snapshot = herdr_port.snapshot().map_err(error)?;
+    let session = self::session(&snapshot, &session.terminal_id)
+        .ok_or_else(|| error("agent start has no observable session"))?;
+    if profile.is_some() && session.agent.as_deref() != Some(kind) {
+        return Err(error("profile harness start could not be verified"));
+    }
+    if !matches!(session.status.as_str(), "idle" | "done") {
+        return Err(error("session is not ready for a controlled prompt"));
+    }
+    Ok(session)
 }

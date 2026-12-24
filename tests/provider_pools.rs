@@ -146,6 +146,7 @@ fn write_outage_fixture(root: &Path) -> Result<(), Box<dyn Error>> {
             ("c2".into(), route("oss", "gpt-oss-120b", "local")),
         ]),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     };
     let planned = plan(&snapshot, &policy, state.planning(), &t0)?;
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {

@@ -189,6 +189,7 @@ fn base_explanation<P>(
                 || "EXCLUDED no resolved workflow step".to_owned(),
                 |event| format!("EXCLUDED no resolved workflow step for {event}"),
             ),
+        Reason::WorkflowWait | Reason::WorkflowHuman => non_launching_explanation(item, snapshot),
         Reason::DependencyOpen
         | Reason::DependencyConfirmation
         | Reason::RunningDependencyConflict => {
@@ -262,6 +263,26 @@ fn base_explanation<P>(
             reason.as_str()
         ),
     }
+}
+
+fn non_launching_explanation<P>(item: &PlannedItem<P>, snapshot: &PlanSnapshot<P>) -> String {
+    let (prefix, label, fallback) = if item.reason == Reason::WorkflowHuman {
+        ("HUMAN", "human", "HUMAN WORKFLOW_HUMAN")
+    } else {
+        ("WAIT", "wait", "WAIT WORKFLOW_WAIT")
+    };
+    snapshot
+        .non_launching_steps
+        .get(&item.candidate.id)
+        .map_or_else(
+            || fallback.to_owned(),
+            |step| {
+                format!(
+                    "{prefix} workflow step {}.{} ({label})",
+                    step.workflow, step.step
+                )
+            },
+        )
 }
 
 fn provider_outage_explanation<P>(

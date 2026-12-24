@@ -58,6 +58,7 @@ const fn snapshot(candidates: Vec<Candidate>) -> PlanSnapshot {
     PlanSnapshot {
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
         candidates,
         workload: vec![],
         quota_used_percent: Some(20.0),
