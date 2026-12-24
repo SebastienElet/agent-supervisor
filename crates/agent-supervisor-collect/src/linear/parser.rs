@@ -240,12 +240,12 @@ fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
         .nodes
         .into_iter()
         .map(|comment| {
-            Comment::new(
-                comment.id,
-                comment.user.id,
-                comment.created_at,
-                comment.updated_at,
-            )
+            let updated_at = if comment.updated_at.instant() < comment.created_at.instant() {
+                comment.created_at.clone()
+            } else {
+                comment.updated_at
+            };
+            Comment::new(comment.id, comment.user.id, comment.created_at, updated_at)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(Ticket::new(TicketInput {

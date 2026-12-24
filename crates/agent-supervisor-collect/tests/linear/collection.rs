@@ -777,3 +777,74 @@ fn pagination_stops_at_documented_page_cap() -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+#[test]
+fn clamps_comment_updated_at_to_created_at_when_api_returns_earlier_timestamp()
+-> Result<(), Box<dyn Error>> {
+    let now = Timestamp::parse("2026-12-01T10:01:00Z")?;
+    let mut skewed = issue_node("id-skewed", "ENG-221", "started");
+    *skewed
+        .pointer_mut("/comments/nodes")
+        .ok_or("comments nodes")? = serde_json::json!([
+        {
+            "id": "comment-skewed",
+            "user": { "id": "user-1" },
+            "createdAt": "2026-12-01T09:00:00.000Z",
+            "updatedAt": "2026-12-01T08:59:59.999Z"
+        },
+        {
+            "id": "comment-same-instant",
+            "user": { "id": "user-1" },
+            "createdAt": "2026-12-01T09:00:00.000Z",
+            "updatedAt": "2026-12-01T09:00:00Z"
+        },
+        {
+            "id": "comment-later",
+            "user": { "id": "user-1" },
+            "createdAt": "2026-12-01T09:00:00.000Z",
+            "updatedAt": "2026-12-01T09:05:00.000Z"
+        }
+    ]);
+    let response = page_response(&[skewed], false, None, 2499, 850);
+    let parsed = parse_response(&response.body, now.clone())?;
+    assert!(
+        parsed.partial_errors().is_empty(),
+        "unexpected partial errors: {:?}",
+        parsed.partial_errors()
+    );
+    assert!(!parsed.is_partial());
+    assert_eq!(parsed.tickets().len(), 1);
+
+    let config = LinearConfig::new("ENG".to_owned())?;
+    let transport = SequenceTransport::new([Ok(response)]);
+    let pass = digest_linear(&config, None, now, &transport)?;
+    assert!(
+        pass.result.partial_errors().is_empty(),
+        "unexpected partial errors: {:?}",
+        pass.result.partial_errors()
+    );
+    assert!(!pass.result.is_partial());
+    assert_eq!(pass.result.tickets().len(), 1);
+
+    let comments = pass.result.tickets().first().ok_or("ticket")?.comments();
+    assert_eq!(comments.len(), 3);
+
+    let clamped = comments.first().ok_or("clamped comment")?;
+    assert_eq!(clamped.id().as_str(), "comment-skewed");
+    assert_eq!(clamped.created_at().as_str(), "2026-12-01T09:00:00.000Z");
+    assert_eq!(clamped.updated_at().as_str(), "2026-12-01T09:00:00.000Z");
+
+    let same_instant = comments.get(1).ok_or("same instant comment")?;
+    assert_eq!(same_instant.id().as_str(), "comment-same-instant");
+    assert_eq!(
+        same_instant.created_at().as_str(),
+        "2026-12-01T09:00:00.000Z"
+    );
+    assert_eq!(same_instant.updated_at().as_str(), "2026-12-01T09:00:00Z");
+
+    let later = comments.get(2).ok_or("later comment")?;
+    assert_eq!(later.id().as_str(), "comment-later");
+    assert_eq!(later.created_at().as_str(), "2026-12-01T09:00:00.000Z");
+    assert_eq!(later.updated_at().as_str(), "2026-12-01T09:05:00.000Z");
+    Ok(())
+}
