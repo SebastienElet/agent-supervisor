@@ -32,7 +32,7 @@ github_repos = ["acme-corp/api", "acme-corp/web"]
 [webhook]
 url = "https://hooks.example.com/work-bot"
 timeout_secs = 15
-secret_file = "webhook-secret"
+secret_file = "webhook-secret" # chmod 600; see per-context destinations below for multiple bots
 
 [contexts.work.github]
 repos = ["acme-corp/api", "acme-corp/web"]
@@ -373,7 +373,10 @@ cooldown_secs = 300
 ## Per-context webhook destinations
 
 Declare named webhook destinations in `workflows.toml` and bind each context to
-one destination so separate contexts notify separate bots:
+one destination so separate contexts notify separate bots. Each destination
+should declare `url` and its own `0600` `secret_file` (one secret file per
+destination, inside `~/.config/agent-supervisor/` or another trusted path
+outside Git and analyzed worktrees):
 
 ```toml
 [webhooks.personal_bot]
@@ -382,8 +385,9 @@ secret_file = "personal-webhook-secret"
 timeout_secs = 15
 
 [webhooks.work_bot]
-url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
-secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
+url = "https://hooks.example.com/work-bot"
+secret_file = "work-webhook-secret"
+timeout_secs = 15
 
 [contexts.personal]
 webhook = "personal_bot"
@@ -392,18 +396,20 @@ webhook = "personal_bot"
 webhook = "work_bot"
 ```
 
-Each destination specifies either `url` or `url_env` and either `secret_file`
-(owner-only regular file, `0600` or `0400`) or `secret_env`, plus an optional
-positive `timeout_secs`. Inline `secret` fields are rejected; secret values stay
-outside the repository, logs, pass reports, `validate`, `explain` and `top`.
-`agent-supervisor validate` rejects unknown contexts, unknown webhook
+Each destination specifies one URL source (`url`, or `url_env` for CI or ad-hoc
+runs) and one secret source (`secret_file` as an owner-only regular file with
+`0600` or `0400` permissions, or `secret_env` for CI or ad-hoc runs), plus an
+optional positive `timeout_secs`. Inline `secret` fields are rejected; secret
+values stay outside the repository, logs, pass reports, `validate`, `explain`
+and `top`. `agent-supervisor validate` rejects unknown contexts, unknown webhook
 destinations, invalid URLs or environment variable names, overly permissive or
 symlinked `secret_file` targets, and inline secret fields.
 
 When no per-context destination is configured, the default `[webhook]` table in
-`sources.toml` (with `AGENT_SUPERVISOR_WEBHOOK_URL` and
-`AGENT_SUPERVISOR_WEBHOOK_SECRET` environment variable overrides) remains the
-destination without imposing a new named destination. A bound context delivers
-only to its declared destination and fails closed if that destination is
-unconfigured or if a repository matches conflicting destinations. `explain`,
-`top` and the pass report show which destination received each delivery.
+`sources.toml` remains the destination without imposing a new named destination
+(`AGENT_SUPERVISOR_WEBHOOK_URL` and `AGENT_SUPERVISOR_WEBHOOK_SECRET` remain
+explicit overrides for that default table in CI or ad-hoc runs only). A bound
+context delivers only to its declared destination and fails closed if that
+destination is unconfigured or if a repository matches conflicting destinations.
+`explain`, `top` and the pass report show which destination received each
+delivery.

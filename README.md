@@ -12,7 +12,7 @@ incidents.
 
 ```mermaid
 flowchart TD
-    timer["launchd (every 120s) or CLI"] --> collect["Local reads: herdr · codexbar · gh / bkt / linear"]
+    timer["launchd / systemd (every 120s) or CLI"] --> collect["Local reads: herdr · codexbar · gh / bkt / linear"]
     state[("Local state: state.json")] --> plan
     collect --> plan["Pure planner: plan(snapshot, policy, state, now)"]
     plan --> preview["tick --dry-run: in-memory preview only"]
@@ -39,12 +39,21 @@ cargo install --path . --locked
 
 Requires authenticated local CLIs (`gh`, `bkt`, or `linear` — GitHub and Linear
 cannot be combined in one pass — plus `herdr` and `codexbar`). Keep
-`~/.config/agent-supervisor/` outside any Git repository or worktree (and any
-`[webhook]` `secret_file` at `0600`/`0400`).
+`~/.config/agent-supervisor/` outside any Git repository or worktree. Configure
+each webhook destination in TOML with `url` and its own `0600` `secret_file`
+(`0400` also accepted): `[webhook]` in `sources.toml` for a single default
+destination, or `[webhooks.<name>]` in `workflows.toml` when routing contexts to
+separate destinations (see [workflow-config.md](docs/workflow-config.md#per-context-webhook-destinations)).
+Scheduled jobs invoke `agent-supervisor run` directly with no shell wrapper or
+webhook environment variables (see [run-sources.md](docs/run-sources.md#scheduled-execution-launchd-and-systemd)).
 
 ```toml
 # ~/.config/agent-supervisor/sources.toml (repos default to `observe`: no dispatch or forge writes)
 github_repos = ["acme-corp/service"]
+
+[webhook]
+url = "https://hooks.example.com/work-bot"
+secret_file = "webhook-secret" # regular file in ~/.config/agent-supervisor/, chmod 600
 ```
 
 ```sh
@@ -78,6 +87,7 @@ Run `cargo run --locked -- --help` for all 14 subcommands (`tick --help`,
 `run --help` for pass flags).
 
 - **Workflows & sources**: [run-sources.md](docs/run-sources.md) · [workflow-config.md](docs/workflow-config.md) · [direct-dispatch.md](docs/direct-dispatch.md) · [common-queue.md](docs/common-queue.md) · [planning-inspection.md](docs/planning-inspection.md)
+- **Service units**: [com.example.agent-supervisor.plist](docs/examples/com.example.agent-supervisor.plist) · [agent-supervisor.service](docs/examples/agent-supervisor.service) · [agent-supervisor.timer](docs/examples/agent-supervisor.timer)
 - **Console, incidents & PRs**: [operator-console.md](docs/operator-console.md) · [incidents.md](docs/incidents.md) · [review.md](docs/review.md)
 - **More**: [session-events.md](docs/session-events.md) · [outcome-metrics.md](docs/outcome-metrics.md) · [state-schema.md](docs/state-schema.md) · [jcode-experiment.md](docs/jcode-experiment.md)
 
