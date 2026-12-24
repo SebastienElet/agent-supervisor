@@ -186,7 +186,13 @@ fn decision_row(
         (RunMode::DryRun, _, 1..) => "Dry-run · simulated",
         (_, "pending", _) => row.pending_blocker.unwrap_or("Awaiting eligibility"),
         (_, "sent", _) => "Grok Bot · sent",
-        (_, "awaiting_human", _) => "Retry limit reached · awaiting human input",
+        (_, "awaiting_human", _) => {
+            if row.reason.is_empty() {
+                "Awaiting human input"
+            } else {
+                row.reason.as_str()
+            }
+        }
         (_, "claimed", _) => "Bot · claim acquired",
         (_, "handled", _) => "Bot · handled",
         (_, "expired", _) => "Claim expired · inspect",

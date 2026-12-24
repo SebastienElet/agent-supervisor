@@ -6,7 +6,10 @@ use agent_supervisor_domain::{
 use agent_supervisor_store::{
     claims::ClaimStore,
     derive_decision_id,
-    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, StatePaths},
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, StatePaths,
+        StateStore,
+    },
 };
 
 use super::{DegradedScopes, RunError, evaluate::KIND_ISSUE_START};
@@ -21,6 +24,7 @@ pub(super) fn enqueue_open_issues(
     policy: &PlanPolicy,
 ) -> Result<Vec<DecisionId>, RunError> {
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
+    let store = StateStore::new(paths.root(), paths.mode());
     let claims = ClaimStore::new(paths.clone());
     let mut created = Vec::new();
     let tickets: Vec<_> = state
@@ -77,20 +81,7 @@ pub(super) fn enqueue_open_issues(
         }) {
             continue;
         }
-        let mut leased = false;
-        for decision in &related {
-            if claims
-                .read_lease(decision.id())
-                .map_err(|error| RunError::WakeupDispatch {
-                    message: error.to_string(),
-                })?
-                .is_some()
-            {
-                leased = true;
-                break;
-            }
-        }
-        if leased {
+        if is_completed_or_leased(&related, &event, &claims, &store)? {
             continue;
         }
         let kind = DecisionKind::parse(KIND_ISSUE_START).map_err(RunError::Store)?;
@@ -112,6 +103,36 @@ pub(super) fn enqueue_open_issues(
         created.push(id);
     }
     Ok(created)
+}
+
+fn is_completed_or_leased(
+    related: &[&DecisionRecord],
+    event: &EventId,
+    claims: &ClaimStore,
+    store: &StateStore,
+) -> Result<bool, RunError> {
+    for decision in related {
+        if claims
+            .read_lease(decision.id())
+            .map_err(|error| RunError::WakeupDispatch {
+                message: error.to_string(),
+            })?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        if decision.event_ids().contains(event)
+            && ((decision.status() == DecisionStatus::Handled
+                && decision.last_claim_number().is_some())
+                || store
+                    .read_handled_record(decision.id())
+                    .map_err(RunError::Store)?
+                    .is_some())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn is_personal(decision: &DecisionRecord, state: &MachineState) -> bool {

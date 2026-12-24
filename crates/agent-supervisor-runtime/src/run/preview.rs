@@ -66,7 +66,8 @@ pub fn preview_pass_with_session_events(
     policy.wakeup = policies.wakeup;
     let prepared =
         super::prepare_pass(&mut state, &inputs, store.paths(), &policy, session_events)?;
-    let (justified, deferred) = super::classify_pending_decisions(&state, &inputs.degraded);
+    let (justified, deferred) =
+        super::classify_pending_decisions(&state, store.paths(), &inputs.degraded)?;
     let gate = super::delivery_gate(
         &state,
         &inputs,

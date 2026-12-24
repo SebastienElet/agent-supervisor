@@ -48,7 +48,7 @@ use agent_supervisor_store::{
     loop_detection::LoopDetectionConfig,
     outcome_metrics::OutcomeMetricsConfig,
     session_events::SessionEventConfig,
-    store::{DecisionId, RunMode},
+    store::{DecisionId, HandledRecord, RunMode},
 };
 use agent_supervisor_webhook::WebhookDelivery;
 
@@ -99,6 +99,7 @@ struct PreparedPass {
     event_reasons: BTreeMap<EventId, String>,
     applied_controls: Vec<DecisionId>,
     consumed_session_events: Vec<std::path::PathBuf>,
+    recovered_handled: Vec<HandledRecord>,
     session_events_report: Option<SessionEventsPassReport>,
     planned: crate::plan::Plan,
 }

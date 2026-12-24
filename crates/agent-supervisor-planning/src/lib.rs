@@ -154,7 +154,27 @@ fn plan_candidate<P: Clone>(
                             )
                         },
                     );
-                (reason, profile, skipped, selected_name, pool, None, false)
+                let next_retry = if reason == Reason::Retry {
+                    state
+                        .retry_after
+                        .get(&candidate.work_id)
+                        .into_iter()
+                        .chain(state.retry_after.get(&candidate.id))
+                        .filter(|until| *until > now)
+                        .max()
+                        .cloned()
+                } else {
+                    None
+                };
+                (
+                    reason,
+                    profile,
+                    skipped,
+                    selected_name,
+                    pool,
+                    next_retry,
+                    false,
+                )
             }
         } else {
             let eval = provider::evaluate_candidate_provider(

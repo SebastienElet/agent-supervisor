@@ -3,8 +3,12 @@ use super::{
     blocked, evaluate, evaluate_pending_decision, personal, planning,
 };
 use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, NonEmptyText, Timestamp};
-use agent_supervisor_store::store::{
-    DecisionId, DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths,
+use agent_supervisor_store::{
+    claims::{ActionTrace, ClaimStore},
+    store::{
+        DecisionId, DecisionRecord, DecisionStatus, HandledRecord, MachineState, RunMode,
+        StatePaths,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,9 +43,11 @@ pub(super) fn prepare_pass(
         .into_iter()
         .filter(|work| !state.planning().executions.contains_key(work))
         .collect();
-    if inputs.mode == RunMode::Live {
-        reconcile_sent_decisions(state, paths, &inputs.now, policy.webhook_retry)?;
-    }
+    let (requeued_decisions, recovered_handled) = if inputs.mode == RunMode::Live {
+        reconcile_sent_decisions(state, inputs, paths, policy.webhook_retry)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let evaluate::DecisionDerivation {
         decisions: mut candidates,
         reasons: mut event_reasons,
@@ -67,6 +73,7 @@ pub(super) fn prepare_pass(
         policy,
         &pre_prune_pools,
     )?;
+    escalate_session_traced_requeued(state, inputs, &requeued_decisions)?;
     super::provider_circuits::reconcile_circuits(
         state,
         &inputs.herdr_snapshot,
@@ -88,9 +95,9 @@ pub(super) fn prepare_pass(
             .planning_mut()
             .paused_repositories
             .extend(policy.repositories.keys().cloned());
-        inputs.plan(&paused_state, policy)?
+        inputs.plan(&paused_state, policy, paths)?
     } else {
-        inputs.plan(state, policy)?
+        inputs.plan(state, policy, paths)?
     };
 
     Ok(PreparedPass {
@@ -101,6 +108,7 @@ pub(super) fn prepare_pass(
         event_reasons,
         applied_controls,
         consumed_session_events: prepared_session_events.consumed,
+        recovered_handled,
         session_events_report: prepared_session_events.report,
         planned,
     })
@@ -161,14 +169,150 @@ pub(super) fn queue_new_decisions(
 
 fn reconcile_sent_decisions(
     state: &mut MachineState,
+    inputs: &PassInputs,
     paths: &StatePaths,
-    now: &Timestamp,
     policy: crate::webhook::DecisionRetryPolicy,
+) -> Result<(Vec<DecisionId>, Vec<HandledRecord>), RunError> {
+    let summary =
+        crate::webhook::reconcile_decisions(state, paths, &inputs.now, policy).map_err(|err| {
+            RunError::WakeupDispatch {
+                message: err.to_string(),
+            }
+        })?;
+    let mut recovered_handled = Vec::new();
+    let mut still_requeued = Vec::new();
+    for id in summary.requeued_decisions {
+        if let Some(trace) = detect_marked_workspace_trace(inputs, &id) {
+            let claim = trace
+                .marker()
+                .map(|marker| marker.claim_number().as_non_zero());
+            let note = trace
+                .summary_note()
+                .map_err(|err| RunError::WakeupDispatch {
+                    message: err.to_string(),
+                })?;
+            state
+                .mark_decision_handled(&id, inputs.now.clone(), claim, Some(note.clone()))
+                .map_err(RunError::Store)?;
+            recovered_handled.push(HandledRecord::new(
+                id,
+                inputs.now.clone(),
+                claim,
+                Some(note),
+            ));
+            continue;
+        }
+        if escalate_if_unmarked_trace(state, inputs, &id)? {
+            continue;
+        }
+        still_requeued.push(id);
+    }
+    Ok((still_requeued, recovered_handled))
+}
+
+fn detect_marked_workspace_trace(inputs: &PassInputs, id: &DecisionId) -> Option<ActionTrace> {
+    for agent in inputs.herdr_snapshot.agents() {
+        let Ok(workspace_id) = NonEmptyText::parse(agent.workspace_id().as_str()) else {
+            continue;
+        };
+        if let Some(trace) =
+            ActionTrace::detect_workspace(workspace_id.clone(), agent.workspace_id().as_str(), id)
+                .or_else(|| {
+                    ActionTrace::detect_workspace(workspace_id, agent.terminal_id().as_str(), id)
+                })
+        {
+            return Some(trace);
+        }
+    }
+    for worktree in &inputs.active_worktrees {
+        let Ok(workspace_id) = NonEmptyText::parse(worktree.workspace_id.as_str()) else {
+            continue;
+        };
+        let path_text = worktree.checkout_path.to_string_lossy();
+        if let Some(trace) =
+            ActionTrace::detect_workspace(workspace_id.clone(), worktree.workspace_id.as_str(), id)
+                .or_else(|| ActionTrace::detect_workspace(workspace_id, &path_text, id))
+        {
+            return Some(trace);
+        }
+    }
+    None
+}
+
+fn escalate_if_unmarked_trace(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    id: &DecisionId,
+) -> Result<bool, RunError> {
+    let Some(decision) = state.active_decision(id).cloned() else {
+        return Ok(false);
+    };
+    if decision.status() != DecisionStatus::Pending
+        || decision.kind().as_str() != evaluate::KIND_ISSUE_START
+    {
+        return Ok(false);
+    }
+    let Some(work_id) = planning::decision_work_id(&decision, state, &inputs.herdr_snapshot) else {
+        return Ok(false);
+    };
+    if inputs
+        .herdr_snapshot
+        .active_issue_sessions()
+        .iter()
+        .any(|key| key.as_str() == work_id)
+    {
+        return Ok(false);
+    }
+    let has_agent_or_worktree = inputs
+        .herdr_snapshot
+        .agents()
+        .iter()
+        .any(|agent| agent.issue_key().is_some_and(|key| key.as_str() == work_id))
+        || inputs.active_worktrees.iter().any(|worktree| {
+            worktree
+                .issue_key
+                .as_ref()
+                .is_some_and(|key| key.as_str() == work_id)
+        });
+    if has_agent_or_worktree || has_session_event_trace(state, &decision, &work_id) {
+        let reason = NonEmptyText::parse(format!(
+            "Observed session or worktree trace for {work_id} after delivery timeout; previous result is uncertain; inspect existing session before relaunch"
+        ))
+        .map_err(RunError::Validation)?;
+        state
+            .await_decision_human(id, inputs.now.clone(), reason)
+            .map_err(RunError::Store)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn escalate_session_traced_requeued(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    requeued: &[DecisionId],
 ) -> Result<(), RunError> {
-    crate::webhook::reconcile_decisions(state, paths, now, policy)
-        .map(|_| ())
-        .map_err(|err| RunError::WakeupDispatch {
-            message: err.to_string(),
+    for id in requeued {
+        let _ = escalate_if_unmarked_trace(state, inputs, id)?;
+    }
+    Ok(())
+}
+
+fn has_session_event_trace(state: &MachineState, decision: &DecisionRecord, work_id: &str) -> bool {
+    let last_sent = decision
+        .transitions()
+        .iter()
+        .rev()
+        .find(|transition| transition.to() == DecisionStatus::Sent)
+        .map(agent_supervisor_store::store::DecisionTransition::at);
+    state
+        .planning()
+        .session_events
+        .sessions
+        .values()
+        .any(|obs| {
+            obs.work_id.as_deref() == Some(work_id)
+                && last_sent.is_none_or(|sent| &obs.last_ingested_at >= sent)
         })
 }
 
@@ -208,8 +352,10 @@ pub(super) fn obsolete_unjustified_decisions(
 
 pub(super) fn classify_pending_decisions(
     state: &MachineState,
+    paths: &StatePaths,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
-) -> (Vec<DecisionRecord>, usize) {
+) -> Result<(Vec<DecisionRecord>, usize), RunError> {
+    let claims = ClaimStore::new(paths.clone());
     let mut justified = Vec::new();
     let mut deferred: usize = 0;
 
@@ -218,6 +364,15 @@ pub(super) fn classify_pending_decisions(
         .iter()
         .filter(|d| d.status() == DecisionStatus::Pending)
     {
+        if claims
+            .read_lease(decision.id())
+            .map_err(|err| RunError::WakeupDispatch {
+                message: err.to_string(),
+            })?
+            .is_some()
+        {
+            continue;
+        }
         match refreshed
             .iter()
             .map(|(adapter, degraded)| {
@@ -236,7 +391,7 @@ pub(super) fn classify_pending_decisions(
         }
     }
 
-    (justified, deferred)
+    Ok((justified, deferred))
 }
 
 fn obsolete_closed_pr_decisions(

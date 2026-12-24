@@ -151,6 +151,7 @@ impl PassInputs {
         &self,
         state: &MachineState,
         policy: &PlanPolicy,
+        paths: &StatePaths,
     ) -> Result<crate::plan::Plan, RunError> {
         planning::evaluate(
             state,
@@ -159,6 +160,7 @@ impl PassInputs {
             &self.degraded,
             policy,
             &self.now,
+            paths,
         )
     }
 

@@ -167,6 +167,7 @@ pub(super) fn initialize_baseline_pass(
         &inputs.degraded,
         options.planning,
         &inputs.now,
+        lock.paths(),
     )?;
     crate::incidents::collect(&mut baseline, &inputs.herdr_snapshot, &inputs.now, &planned)
         .map_err(|message| RunError::SourceConfig { message })?;
@@ -270,15 +271,9 @@ pub(super) fn evaluate_diff_pass(
         prepared.session_events_report.as_ref(),
         !partial_errors.is_empty(),
     )?;
-    let (justified_pending, deferred_count) = classify_pending_decisions(&state, &inputs.degraded);
-    persist_diff_pass(
-        lock,
-        &mut state,
-        &prepared.applied_controls,
-        &prepared.consumed_session_events,
-        &prepared.blocked_state,
-        options,
-    )?;
+    let (justified_pending, deferred_count) =
+        classify_pending_decisions(&state, lock.paths(), &inputs.degraded)?;
+    persist_diff_pass(lock, &mut state, &prepared, options)?;
     let dispatch = dispatch_and_record_human_steps(
         lock,
         &mut state,
@@ -462,19 +457,21 @@ fn persist_baseline(
 fn persist_diff_pass(
     lock: &RunLock,
     state: &mut MachineState,
-    applied_controls: &[agent_supervisor_store::store::DecisionId],
-    consumed_session_events: &[std::path::PathBuf],
-    blocked_state: &blocked::BlockedTrackerState,
+    prepared: &super::PreparedPass,
     options: RunPassOptions<'_>,
 ) -> Result<(), RunError> {
+    for record in &prepared.recovered_handled {
+        lock.write_handled_record(record).map_err(RunError::Store)?;
+    }
     lock.save_state(state).map_err(RunError::Store)?;
-    crate::control::acknowledge(lock.paths(), applied_controls).map_err(RunError::Store)?;
+    crate::control::acknowledge(lock.paths(), &prepared.applied_controls)
+        .map_err(RunError::Store)?;
     super::session_events::acknowledge_after_commit(
         lock.paths(),
-        consumed_session_events,
+        &prepared.consumed_session_events,
         options.session_events,
     )?;
-    blocked::save_blocked_state(lock, blocked_state)?;
+    blocked::save_blocked_state(lock, &prepared.blocked_state)?;
     if let Some(cleanup) = options.cleanup {
         crate::cleanup::run(lock, state, cleanup)?;
     }
