@@ -10,6 +10,8 @@ use agent_supervisor_domain::{
 
 use super::{BitbucketEdition, BitbucketError};
 
+const CLOUD_API_PREFIX: &str = "https://api.bitbucket.org/2.0";
+
 fn invalid(field: &str) -> BitbucketError {
     BitbucketError::InvalidResponse(format!("missing or invalid {field}"))
 }
@@ -47,6 +49,82 @@ pub(super) fn encode(raw: &str) -> String {
         }
     }
     encoded
+}
+
+pub(super) fn cloud_next_path(
+    expected_endpoint: &str,
+    raw_next: &str,
+) -> Result<String, BitbucketError> {
+    let relative = raw_next
+        .strip_prefix(CLOUD_API_PREFIX)
+        .filter(|path| path.starts_with('/') && !path.starts_with("//"))
+        .ok_or_else(|| {
+            BitbucketError::InvalidResponse("untrusted Cloud pagination link".to_owned())
+        })?;
+    let (next_endpoint, next_query) = relative
+        .split_once('?')
+        .filter(|(_, query)| {
+            !query.is_empty()
+                && !query.bytes().any(|byte| {
+                    byte.is_ascii_control()
+                        || byte.is_ascii_whitespace()
+                        || matches!(byte, b'#' | b'\\')
+                })
+        })
+        .ok_or_else(|| {
+            BitbucketError::InvalidResponse("invalid Cloud pagination query".to_owned())
+        })?;
+    if !same_cloud_endpoint(expected_endpoint, next_endpoint) {
+        return Err(BitbucketError::InvalidResponse(
+            "mismatched Cloud pagination endpoint".to_owned(),
+        ));
+    }
+    Ok(format!("{expected_endpoint}?{next_query}"))
+}
+
+fn same_cloud_endpoint(expected: &str, actual: &str) -> bool {
+    let mut expected_segments = expected.split('/');
+    let mut actual_segments = actual.split('/');
+    loop {
+        match (expected_segments.next(), actual_segments.next()) {
+            (None, None) => return true,
+            (Some(exp), Some(act)) => {
+                let (Some(exp_bytes), Some(act_bytes)) =
+                    (percent_decode_segment(exp), percent_decode_segment(act))
+                else {
+                    return false;
+                };
+                if !exp_bytes.eq_ignore_ascii_case(&act_bytes) {
+                    return false;
+                }
+            }
+            (Some(_), None) | (None, Some(_)) => return false,
+        }
+    }
+}
+
+fn percent_decode_segment(segment: &str) -> Option<Vec<u8>> {
+    let mut decoded = Vec::with_capacity(segment.len());
+    let mut bytes = segment.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = hex_nibble(bytes.next()?)?;
+            let low = hex_nibble(bytes.next()?)?;
+            decoded.push((high << 4) | low);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    Some(decoded)
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn timestamp(

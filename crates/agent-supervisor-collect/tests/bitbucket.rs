@@ -16,7 +16,7 @@ use agent_supervisor_domain::{
     RepositoryId, TaskState, Timestamp,
 };
 
-const PRS: &str = "/repositories/acme/service/pullrequests?state=OPEN&pagelen=100";
+const PRS: &str = "/repositories/acme/service/pullrequests?state=OPEN&pagelen=50";
 const STATUSES: &str = "/repositories/acme/service/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/statuses?pagelen=100";
 const COMMENTS: &str = "/repositories/acme/service/pullrequests/42/comments?pagelen=100";
 const TASKS: &str = "/repositories/acme/service/pullrequests/42/tasks?pagelen=100";
@@ -91,6 +91,9 @@ fn events(result: &AdapterResult) -> Vec<String> {
 
 #[path = "bitbucket/collection.rs"]
 mod collection;
+
+#[path = "bitbucket/pagination.rs"]
+mod pagination;
 
 #[test]
 fn data_center_uses_native_endpoints_without_cloud_pipelines() -> Result<(), Box<dyn Error>> {

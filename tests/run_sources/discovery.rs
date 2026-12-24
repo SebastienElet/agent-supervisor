@@ -60,7 +60,7 @@ fn incomplete_discovery_preserves_previous_facts_and_ignores_non_authored_or_clo
     let harness = Harness::new()?;
     let _ = harness.report(&["--bitbucket-discover"])?;
     let original = harness.response_values()?;
-    let discovery = "/workspaces/acme-corp/pullrequests/%7Buser-id%7D?state=OPEN&pagelen=100";
+    let discovery = "/workspaces/acme-corp/pullrequests/%7Buser-id%7D?state=OPEN&pagelen=50";
     for (path, response) in [
         ("/user", json!({"uuid":null})),
         (

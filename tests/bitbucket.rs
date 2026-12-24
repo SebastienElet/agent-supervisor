@@ -10,7 +10,7 @@ use agent_supervisor_domain::AdapterResult;
 
 mod support;
 
-const PRS: &str = "/repositories/acme/service/pullrequests?state=OPEN&pagelen=100";
+const PRS: &str = "/repositories/acme/service/pullrequests?state=OPEN&pagelen=50";
 const STATUSES: &str = "/repositories/acme/service/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/statuses?pagelen=100";
 const COMMENTS: &str = "/repositories/acme/service/pullrequests/42/comments?pagelen=100";
 const TASKS: &str = "/repositories/acme/service/pullrequests/42/tasks?pagelen=100";

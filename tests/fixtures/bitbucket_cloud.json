@@ -1,5 +1,5 @@
 {
-  "/repositories/acme/service/pullrequests?state=OPEN&pagelen=100": {
+  "/repositories/acme/service/pullrequests?state=OPEN&pagelen=50": {
     "values": [
       {
         "id": 42,
