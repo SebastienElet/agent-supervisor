@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     error::Error,
     fs,
     path::PathBuf,
@@ -169,6 +169,12 @@ pub struct Commands {
     pub disconnect: Cell<bool>,
     pub check_head: RefCell<String>,
     pub pr_head: RefCell<String>,
+    pub pr_head_responses: RefCell<VecDeque<String>>,
+    pub local_head: RefCell<Result<String, String>>,
+    pub checkout_path: RefCell<Option<String>>,
+    pub snapshot_responses: RefCell<VecDeque<Result<Value, String>>>,
+    pub branch_responses: RefCell<VecDeque<String>>,
+    pub origin_responses: RefCell<VecDeque<String>>,
     pub evidence: RefCell<String>,
 }
 impl Default for Commands {
@@ -192,6 +198,12 @@ impl Default for Commands {
             disconnect: Cell::new(false),
             check_head: RefCell::new(SHA.to_owned()),
             pr_head: RefCell::new(SHA.to_owned()),
+            pr_head_responses: RefCell::new(VecDeque::new()),
+            local_head: RefCell::new(Ok(SHA.to_owned())),
+            checkout_path: RefCell::new(Some("/tmp/acme-corp/service".to_owned())),
+            snapshot_responses: RefCell::new(VecDeque::new()),
+            branch_responses: RefCell::new(VecDeque::new()),
+            origin_responses: RefCell::new(VecDeque::new()),
             evidence: RefCell::new("test failed: assertion mismatch".to_owned()),
         }
     }
@@ -225,9 +237,16 @@ impl DispatchCommand for Commands {
         let words = args.iter().map(String::as_str).collect::<Vec<_>>();
         match (program, words.as_slice()) {
             ("herdr", ["api", "snapshot"]) => {
+                if let Some(next) = self.snapshot_responses.borrow_mut().pop_front() {
+                    return next.map_err(|message| RunError::WakeupDispatch { message });
+                }
                 let session = json!({"terminal_id":"term-1","pane_id":"pane-1","agent":if self.has_agent.get() {json!(*self.agent.borrow())} else {Value::Null},"agent_status":*self.status.borrow(),"state_change_seq":self.seq.get(),"completion_seq":self.completion.get()});
+                let workspace = self.checkout_path.borrow().as_deref().map_or_else(
+                    || json!({"workspace_id":"w1"}),
+                    |path| json!({"workspace_id":"w1","worktree":{"checkout_path":path}}),
+                );
                 Ok(
-                    json!({"result":{"snapshot":{"workspaces":if self.exists.get() {json!([{"workspace_id":"w1","worktree":{"checkout_path":"/tmp/acme-corp/service"}}])} else {json!([])},"panes":if self.exists.get() {json!([{"workspace_id":"w1","terminal_id":"term-1","pane_id":"pane-1"}])} else {json!([])},"agents":if self.exists.get() {json!([session])} else {json!([])}}}}),
+                    json!({"result":{"snapshot":{"workspaces":if self.exists.get() {json!([workspace])} else {json!([])},"panes":if self.exists.get() {json!([{"workspace_id":"w1","terminal_id":"term-1","pane_id":"pane-1"}])} else {json!([])},"agents":if self.exists.get() {json!([session])} else {json!([])}}}}),
                 )
             }
             ("herdr", ["worktree", "create" | "open", ..]) => {
@@ -279,9 +298,16 @@ impl DispatchCommand for Commands {
             ("gh", ["api", _]) => Ok(
                 json!({"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","output":{"summary":*self.evidence.borrow()}}),
             ),
-            ("gh", ["pr", "view", ..]) => Ok(
-                json!({"headRefOid":*self.pr_head.borrow(),"headRefName":"issue-1-workflow","number":7,"title":"Implement result","body":"Neutral PR body","url":"https://github.com/acme-corp/service/pull/7","baseRefName":"main","author":{"login":"work-bot"}}),
-            ),
+            ("gh", ["pr", "view", ..]) => {
+                let head = self
+                    .pr_head_responses
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or_else(|| self.pr_head.borrow().clone());
+                Ok(
+                    json!({"headRefOid":head,"headRefName":"issue-1-workflow","number":7,"title":"Implement result","body":"Neutral PR body","url":"https://github.com/acme-corp/service/pull/7","baseRefName":"main","author":{"login":"work-bot"}}),
+                )
+            }
             ("gh", ["issue", "view", ..]) => Ok(
                 json!({"number":1,"title":"Implement result","body":"Neutral task body","url":"https://github.com/acme-corp/service/issues/1"}),
             ),
@@ -297,13 +323,24 @@ impl DispatchCommand for Commands {
             .push((program.to_owned(), args.to_vec()));
         let words = args.iter().map(String::as_str).collect::<Vec<_>>();
         match (program, words.as_slice()) {
-            ("git", ["-C", _, "branch", "--show-current"]) => Ok("issue-1-workflow".to_owned()),
-            ("git", ["-C", _, "config", "--local", "--get", "remote.origin.url"]) => {
-                Ok("git@github.com:acme-corp/service.git".to_owned())
-            }
+            ("git", ["-C", _, "branch", "--show-current"]) => Ok(self
+                .branch_responses
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| "issue-1-workflow".to_owned())),
+            ("git", ["-C", _, "config", "--local", "--get", "remote.origin.url"]) => Ok(self
+                .origin_responses
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| "git@github.com:acme-corp/service.git".to_owned())),
             ("git", ["-C", _, "worktree", "list", "--porcelain", "-z"]) => {
                 Ok(self.worktrees.clone())
             }
+            ("git", ["-C", _, "rev-parse", "--verify", "HEAD^{commit}"]) => self
+                .local_head
+                .borrow()
+                .clone()
+                .map_err(|message| RunError::WakeupDispatch { message }),
             _ => Err(RunError::WakeupDispatch {
                 message: format!("unexpected fixture text command {program} {words:?}"),
             }),

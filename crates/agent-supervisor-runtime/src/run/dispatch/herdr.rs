@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use agent_supervisor_config::ResolvedProfile;
 use agent_supervisor_domain::sha256;
 use agent_supervisor_planning::Candidate;
@@ -21,6 +23,53 @@ pub(super) fn to_session(session: DispatchSession) -> Session {
         state_change_seq: session.state_change_seq,
         completion_seq: session.completion_seq,
     }
+}
+
+pub(super) struct VerifiedTerminal {
+    pub session: Session,
+    pub checkout_path: String,
+}
+
+pub(super) fn terminal_checkout(
+    snapshot: &DispatchSnapshot,
+    expected: &Session,
+) -> Option<VerifiedTerminal> {
+    let mut agents = snapshot
+        .agents
+        .iter()
+        .filter(|agent| agent.terminal_id == expected.terminal_id);
+    let observed = agents.next()?;
+    if agents.next().is_some()
+        || observed.pane_id != expected.pane_id
+        || !matches!(observed.status.as_str(), "idle" | "done")
+    {
+        return None;
+    }
+    let mut panes = snapshot
+        .panes
+        .iter()
+        .filter(|pane| pane.terminal_id.as_deref() == Some(expected.terminal_id.as_str()));
+    let pane = panes.next()?;
+    if panes.next().is_some() || pane.pane_id.as_deref() != Some(expected.pane_id.as_str()) {
+        return None;
+    }
+    let workspace_id = pane.workspace_id.as_deref().filter(|id| !id.is_empty())?;
+    let mut workspaces = snapshot
+        .workspaces
+        .iter()
+        .filter(|workspace| workspace.workspace_id.as_deref() == Some(workspace_id));
+    let workspace = workspaces.next()?;
+    if workspaces.next().is_some() {
+        return None;
+    }
+    let checkout_path = workspace
+        .checkout_path
+        .as_deref()
+        .filter(|path| !path.is_empty() && Path::new(path).is_absolute())?;
+    Some(VerifiedTerminal {
+        session: to_session(observed.clone()),
+        checkout_path: checkout_path.to_owned(),
+    })
 }
 
 pub(super) fn session(snapshot: &DispatchSnapshot, terminal: &str) -> Option<Session> {

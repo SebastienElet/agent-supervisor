@@ -69,8 +69,12 @@ step results and attempt counters survive. Legacy reservations are read for
 migration and omitted from subsequent state writes.
 
 For red CI, both the check's `head_sha` and the live PR head must match the
-normalized PR head. The head is checked again before prompt submission. The
-executor classifies check output, and GitHub Actions job logs when available,
+normalized PR head, which is the revision the CI fix workflow expects. Immediately
+before prompt submission, the executor rechecks the live remote PR head and
+verifies the target terminal's checkout origin, branch and local `HEAD` commit
+against that expected revision. When the local revision differs or cannot be
+verified, the executor defers without sending a prompt, consuming a fix attempt
+or modifying local changes. The executor classifies check output, and GitHub Actions job logs when available,
 as code failure, infrastructure failure or unknown. Infrastructure and unknown
 failures request human diagnosis without consuming a code fix attempt. Code fixes
 are deduplicated by PR, head and check identity; at most two attempts are allowed

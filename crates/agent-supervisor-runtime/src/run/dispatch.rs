@@ -140,11 +140,17 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let session =
             Self::prepare_session(ports, candidate, batch, &launch, existing, cwd, state)?;
         ci::verify_head(ports.forge, batch, state)?;
-        if recovery::has_unverified_submission(state, candidate, &session.terminal_id)
-            && !candidate.resume_authorized
-        {
+        let Some(session) = Self::verify_ready_for_submit(
+            ports,
+            state,
+            candidate,
+            session,
+            repo.as_str(),
+            &launch,
+            ci.as_ref(),
+        ) else {
             return Ok(WakeupOutcome::Skipped);
-        }
+        };
         let execution = Execution {
             profile: launch.profile,
             decision_id: candidate.id.clone(),
@@ -172,6 +178,33 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             &batch.evaluated_at,
             ci,
         )
+    }
+
+    fn verify_ready_for_submit(
+        ports: DispatchPorts<'_>,
+        state: &MachineState,
+        candidate: &Candidate,
+        session: Session,
+        repo: &str,
+        launch: &workflow::Launch,
+        ci: Option<&ci::CiFixContext>,
+    ) -> Option<Session> {
+        if recovery::has_unverified_submission(state, candidate, &session.terminal_id)
+            && !candidate.resume_authorized
+        {
+            return None;
+        }
+        match ci {
+            Some(ci_fix) => ci::verify_local_checkout(
+                ports.herdr,
+                ports.git,
+                &session,
+                repo,
+                &launch.branch,
+                &ci_fix.expected_head,
+            ),
+            None => Some(session),
+        }
     }
 
     fn prepare_session(
@@ -252,7 +285,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         session: &Session,
         prompt: &str,
         now: &Timestamp,
-        ci: Option<(String, String)>,
+        ci: Option<ci::CiFixContext>,
     ) -> Result<WakeupOutcome, RunError> {
         let execution = state
             .planning_mut()
@@ -273,9 +306,13 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         if let Some(pool) = probe_pool.as_deref() {
             super::provider_circuits::activate_probe_if_due(state, pool, &candidate.work_id, now)?;
         }
-        if let Some((pr, fingerprint)) = ci {
-            state.planning_mut().ci_failures.insert(fingerprint);
-            let attempts = state.planning_mut().ci_attempts.entry(pr).or_default();
+        if let Some(ci_fix) = ci {
+            state.planning_mut().ci_failures.insert(ci_fix.fingerprint);
+            let attempts = state
+                .planning_mut()
+                .ci_attempts
+                .entry(ci_fix.pr_key)
+                .or_default();
             *attempts = attempts.saturating_add(1);
         }
         let execution = state

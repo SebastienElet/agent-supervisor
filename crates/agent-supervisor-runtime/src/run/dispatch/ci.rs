@@ -1,7 +1,12 @@
-use agent_supervisor_domain::{AdapterResult, EventId, ExternalId, NonEmptyText, PullRequest};
+use agent_supervisor_domain::{
+    AdapterResult, CommitSha, EventId, ExternalId, NonEmptyText, PullRequest,
+};
 use agent_supervisor_forge::dispatch::{CheckRunEvidence, DispatchForgePort};
 use agent_supervisor_planning::{Candidate, CandidateKind};
-use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
+use agent_supervisor_process::{
+    git::GitDispatchPort,
+    herdr::{AgentStatus, HerdrControlPort, HerdrSnapshot},
+};
 use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState};
 
 use super::{DispatchConfig, error, recovery};
@@ -147,7 +152,7 @@ pub(super) fn inspect(
     forge: &dyn DispatchForgePort,
     batch: &WakeupBatch,
     state: &MachineState,
-) -> Result<(String, String, FailureClass), RunError> {
+) -> Result<(String, String, CommitSha, FailureClass), RunError> {
     let pr = pull_request(batch, state).ok_or_else(|| error("CI failure has no current PR"))?;
     let decision = batch
         .decisions
@@ -161,9 +166,10 @@ pub(super) fn inspect(
     let current_head = forge
         .view_pull_request_head(pr.repository(), pr.number().get())
         .map_err(error)?;
-    if recorded_head.is_some_and(|head| head != pr.head_sha().as_str())
-        || check.head_sha.as_deref() != Some(pr.head_sha().as_str())
-        || current_head.as_deref() != Some(pr.head_sha().as_str())
+    let expected_head = pr.head_sha();
+    if recorded_head.is_some_and(|head| head != expected_head.as_str())
+        || check.head_sha.as_deref() != Some(expected_head.as_str())
+        || current_head.as_deref() != Some(expected_head.as_str())
         || !is_failing_check(&check)
     {
         return Err(error(
@@ -171,8 +177,13 @@ pub(super) fn inspect(
         ));
     }
     let class = classify_check_run(forge, pr, &check)?;
-    let fingerprint = format!("{}:{}:{}", pr.key(), pr.head_sha(), event);
-    Ok((pr.key().to_string(), fingerprint, class))
+    let fingerprint = format!("{}:{expected_head}:{event}", pr.key());
+    Ok((
+        pr.key().to_string(),
+        fingerprint,
+        expected_head.clone(),
+        class,
+    ))
 }
 
 pub(super) fn evaluate_intervention(
@@ -258,9 +269,15 @@ pub(super) fn evaluate_intervention(
     }
 }
 
+pub(super) struct CiFixContext {
+    pub pr_key: String,
+    pub fingerprint: String,
+    pub expected_head: CommitSha,
+}
+
 pub(super) enum CiGate {
     Skip,
-    Launch(Option<(String, String)>),
+    Launch(Option<CiFixContext>),
 }
 
 pub(super) fn gate(
@@ -272,11 +289,16 @@ pub(super) fn gate(
     if candidate.kind != CandidateKind::CiFix {
         return Ok(CiGate::Launch(None));
     }
-    let (pr, fingerprint, class) = inspect(forge_port, batch, state)?;
+    let (pr_key, fingerprint, expected_head, class) = inspect(forge_port, batch, state)?;
     if state.planning().ci_failures.contains(&fingerprint) {
         return Ok(CiGate::Skip);
     }
-    let attempts = state.planning().ci_attempts.get(&pr).copied().unwrap_or(0);
+    let attempts = state
+        .planning()
+        .ci_attempts
+        .get(&pr_key)
+        .copied()
+        .unwrap_or(0);
     let message = match class {
         FailureClass::Infrastructure => {
             Some("External outage or transient infrastructure failure; no code fix launched")
@@ -312,7 +334,11 @@ pub(super) fn gate(
         }
         return Ok(CiGate::Skip);
     }
-    Ok(CiGate::Launch(Some((pr, fingerprint))))
+    Ok(CiGate::Launch(Some(CiFixContext {
+        pr_key,
+        fingerprint,
+        expected_head,
+    })))
 }
 
 pub(super) fn verify_head(
@@ -329,4 +355,27 @@ pub(super) fn verify_head(
         }
     }
     Ok(())
+}
+
+pub(super) fn verify_local_checkout(
+    herdr: &dyn HerdrControlPort,
+    git: &dyn GitDispatchPort,
+    session: &super::Session,
+    repository: &str,
+    branch: &str,
+    expected_head: &CommitSha,
+) -> Option<super::Session> {
+    let snapshot = herdr.snapshot().ok()?;
+    let verified = super::herdr::terminal_checkout(&snapshot, session)?;
+    if !git
+        .repository_matches(&verified.checkout_path, repository)
+        .ok()?
+    {
+        return None;
+    }
+    if git.current_branch(&verified.checkout_path).ok().as_deref() != Some(branch) {
+        return None;
+    }
+    let local_head = git.head_commit(&verified.checkout_path).ok()?;
+    (local_head == *expected_head).then_some(verified.session)
 }
