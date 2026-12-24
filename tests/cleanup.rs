@@ -183,7 +183,29 @@ elif sys.argv[1:3] == ['pr', 'view']:
     if (r/'delay').exists():
         import time
         time.sleep(5)
-    print((r/'pr.json').read_text())
+    specific = r / f'pr_{sys.argv[3]}.json'
+    print((specific if specific.exists() else r/'pr.json').read_text())
+elif sys.argv[1:3] == ['pr', 'list']:
+    with (r/'pr_list_calls').open('a') as log:
+        log.write(' '.join(sys.argv[1:]) + '\n')
+    if (r/'fail_list').exists():
+        sys.exit(1)
+    if (r/'delay').exists():
+        import time
+        time.sleep(5)
+    if (r/'pr_list.json').exists():
+        print((r/'pr_list.json').read_text())
+    else:
+        head = sys.argv[sys.argv.index('--head') + 1] if '--head' in sys.argv else None
+        raw = (r/'pr.json').read_text()
+        pr = json.loads(raw)
+        if not isinstance(pr, dict) or 'headRefName' not in pr:
+            print(raw)
+        elif head is not None and pr.get('headRefName') != head:
+            print('[]')
+        else:
+            pr.setdefault('number', 41)
+            print(json.dumps([pr]))
 else:
     sys.exit(2)
 ",
@@ -253,6 +275,12 @@ else:
     fn observe_merge(&self) -> Result<(), Box<dyn Error>> {
         self.run()?;
         self.hide_pr()?;
+        self.run()
+    }
+
+    fn observe_missed_merge(&self) -> Result<(), Box<dyn Error>> {
+        self.hide_pr()?;
+        self.run()?;
         self.run()
     }
 
@@ -326,6 +354,9 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
+
+#[path = "cleanup/discovery.rs"]
+mod discovery;
 
 #[path = "cleanup/removal.rs"]
 mod removal;
