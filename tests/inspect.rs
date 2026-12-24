@@ -364,3 +364,191 @@ fn top_and_status_recover_cleanly_from_legacy_pr_fixes_state_without_mutating_fi
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+fn test_issue_candidate(
+    repo: &agent_supervisor_domain::RepositoryId,
+    queued_at: &agent_supervisor_domain::Timestamp,
+    num: u64,
+    assignees: &[&str],
+    open: bool,
+    labels: &[&str],
+) -> agent_supervisor_planning::Candidate {
+    agent_supervisor_planning::Candidate {
+        id: format!("issue:acme/service#{num}"),
+        work_id: format!("acme/service#{num}"),
+        repository: Some(repo.clone()),
+        human_request: None,
+        trigger: agent_supervisor_planning::StepTrigger::Automatic,
+        readiness: agent_supervisor_planning::Readiness::Ready,
+        step_score: None,
+        kind: agent_supervisor_planning::CandidateKind::Issue,
+        issue: true,
+        resume_authorized: false,
+        priority: agent_supervisor_planning::Priority::P2,
+        queued_at: queued_at.clone(),
+        author: Some("teammate".into()),
+        assignees: assignees.iter().copied().map(str::to_owned).collect(),
+        labels: labels.iter().copied().map(str::to_owned).collect(),
+        open,
+        linked_pr: false,
+        active_session: false,
+        metadata_complete: true,
+        dependencies: Vec::new(),
+        available: true,
+    }
+}
+
+fn seed_degraded_excluded_and_sent_state(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId, Timestamp};
+    use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule};
+    use agent_supervisor_runtime::{
+        observations::Observations,
+        plan::{PlanPolicy, PlanSnapshot, plan},
+    };
+    use agent_supervisor_store::{
+        planning::PlanState,
+        store::{
+            DecisionId, DecisionKind, DecisionRecord, MachineState, RunLockAcquisition, RunMode,
+            StateStore,
+        },
+    };
+
+    let store = StateStore::new(root, RunMode::Live);
+    let now = Timestamp::parse("2026-12-23T15:40:00Z")?;
+    let repo = RepositoryId::parse("acme/service")?;
+
+    let mut state = MachineState::empty(RunMode::Live, now.clone());
+    let ticket_event: EventId =
+        "github_issues:I_kwDO_42:state=open:updated=2026-12-23T15:30:00Z".parse()?;
+    let decision_id = DecisionId::parse("dec-sent-42")?;
+    let decision = DecisionRecord::new_pending(
+        decision_id.clone(),
+        DecisionKind::parse("issue_start")?,
+        vec![ticket_event],
+        NonEmptyText::parse("Eligible issue acme/service#42")?,
+        Timestamp::parse("2026-12-23T15:30:00Z")?,
+    )?;
+    state.insert_pending_decision(decision)?;
+    state.mark_decision_sent(&decision_id, Timestamp::parse("2026-12-23T15:31:00Z")?)?;
+
+    let mut policy = PlanPolicy::default();
+    policy.repositories.insert(
+        repo.clone(),
+        RepositoryRule {
+            policy: RepositoryPolicy::Assigned,
+            user: Some("alice".into()),
+            active_cap: None,
+        },
+    );
+
+    let queued_at = Timestamp::parse("2026-12-23T15:00:00Z")?;
+    let snapshot = PlanSnapshot {
+        candidates: vec![
+            test_issue_candidate(&repo, &queued_at, 10, &[], true, &[]),
+            test_issue_candidate(&repo, &queued_at, 11, &["bob"], true, &[]),
+            test_issue_candidate(&repo, &queued_at, 12, &["alice"], false, &[]),
+            test_issue_candidate(&repo, &queued_at, 13, &["alice"], true, &["no-agent"]),
+            test_issue_candidate(&repo, &queued_at, 14, &["alice"], true, &["needs-design"]),
+            test_issue_candidate(&repo, &queued_at, 42, &["alice"], true, &[]),
+        ],
+        workload: Vec::new(),
+        quota_used_percent: Some(15.0),
+        default_provider_pool: None,
+        profile_routes: std::collections::BTreeMap::new(),
+        unresolved_workflow_events: std::collections::BTreeMap::new(),
+        non_launching_steps: std::collections::BTreeMap::new(),
+    };
+    let planned = plan(&snapshot, &policy, &PlanState::default(), &now)?;
+
+    let mut observations: Observations = serde_json::from_str(
+        r#"{
+            "passes": [
+                {"at":"2026-12-23T15:39:00Z","outcome":"evaluated","errors":[],"failed_wakeup":false,"counters":null,"deferred_by":null}
+            ],
+            "state_updated_at": "2026-12-23T15:35:00Z",
+            "queue": [],
+            "sources": {
+                "dec-sent-42": [
+                    {"reference":"github_issues:acme/service#42","repository":"acme/service","url":"https://github.com/acme/service/issues/42"}
+                ]
+            }
+        }"#,
+    )?;
+    observations.plan = Some(planned);
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("lock busy".into());
+    };
+    lock.save_state(&state)?;
+    lock.save_observations(&observations)?;
+    lock.release()?;
+    Ok(())
+}
+
+#[test]
+fn degraded_excluded_issues_and_active_sent_tickets_do_not_flood_top_or_trigger_degraded_banner()
+-> Result<(), Box<dyn Error>> {
+    let root = temporary_root("degraded-excluded-and-sent")?;
+    seed_degraded_excluded_and_sent_state(&root)?;
+
+    let top_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "top",
+            "--snapshot",
+            "--state-dir",
+            root.to_str().ok_or("root path")?,
+            "--at",
+            "2026-12-23T15:40:00Z",
+        ])
+        .env_clear()
+        .output()?;
+    assert!(
+        top_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&top_out.stderr)
+    );
+    let frame = String::from_utf8(top_out.stdout)?;
+    assert!(!frame.contains("DEGRADED"), "unexpected DEGRADED:\n{frame}");
+    assert!(
+        frame.contains("AGENTS & QUEUE (1)"),
+        "expected only the active ticket in AGENTS & QUEUE:\n{frame}"
+    );
+    assert!(
+        frame.contains("#42 · Ticket"),
+        "missing SENT ticket:\n{frame}"
+    );
+    assert!(
+        !frame.contains("#42 · Issue"),
+        "duplicate Issue row surfaced:\n{frame}"
+    );
+    for excluded in ["#10", "#11", "#12", "#13"] {
+        assert!(
+            !frame.contains(excluded),
+            "excluded issue {excluded} leaked into Attention:\n{frame}"
+        );
+    }
+
+    let status_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "status",
+            "--state-dir",
+            root.to_str().ok_or("root path")?,
+            "--at",
+            "2026-12-23T15:40:00Z",
+        ])
+        .env_clear()
+        .output()?;
+    assert!(status_out.status.success());
+    let digest = String::from_utf8(status_out.stdout)?;
+    assert!(
+        !digest.contains("DEGRADED"),
+        "unexpected DEGRADED:\n{digest}"
+    );
+    assert!(
+        digest.contains("acme/service#42"),
+        "missing active sent ticket in status:\n{digest}"
+    );
+
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

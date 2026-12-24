@@ -860,3 +860,117 @@ fn non_launching_workflow_steps_stay_visible_without_consuming_slots()
     );
     Ok(())
 }
+
+#[test]
+fn static_exclusions_and_handled_state_take_precedence_over_degraded_availability()
+-> Result<(), Box<dyn std::error::Error>> {
+    let now = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let repo = RepositoryId::parse("acme/service")?;
+    let repositories = BTreeMap::from([(
+        repo.clone(),
+        RepositoryRule {
+            policy: RepositoryPolicy::Assigned,
+            user: Some("alice".into()),
+            active_cap: None,
+        },
+    )]);
+    let (provider_pools, workflow_priorities, linear_targets) =
+        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let wakeup = WakeupPolicy::default();
+    let policy = wide_policy(
+        &repositories,
+        &provider_pools,
+        &workflow_priorities,
+        &linear_targets,
+        &wakeup,
+    );
+
+    let make = |id: &str, work_id: &str| {
+        let mut candidate = test_candidate(id, work_id, &repo, &now);
+        candidate.available = false;
+        candidate.author = Some("teammate".into());
+        candidate.assignees = vec!["alice".into()];
+        candidate
+    };
+
+    let mut unassigned = make("issue:acme/service#1", "acme/service#1");
+    unassigned.assignees.clear();
+
+    let mut assigned_elsewhere = make("issue:acme/service#2", "acme/service#2");
+    assigned_elsewhere.assignees = vec!["bob".into()];
+
+    let mut closed = make("issue:acme/service#3", "acme/service#3");
+    closed.open = false;
+
+    let mut no_agent = make("issue:acme/service#4", "acme/service#4");
+    no_agent.labels.push("no-agent".into());
+
+    let mut needs_design = make("issue:acme/service#5", "acme/service#5");
+    needs_design.labels.push("needs-design".into());
+
+    let mut linked_pr = make("issue:acme/service#6", "acme/service#6");
+    linked_pr.linked_pr = true;
+
+    let handled = make("issue:acme/service#7", "acme/service#7");
+    let ignored = make("issue:acme/service#8", "acme/service#8");
+    let eligible_degraded = make("issue:acme/service#9", "acme/service#9");
+
+    let snapshot = PlanSnapshot::<()> {
+        candidates: vec![
+            unassigned,
+            assigned_elsewhere,
+            closed,
+            no_agent,
+            needs_design,
+            linked_pr,
+            handled,
+            ignored,
+            eligible_degraded,
+        ],
+        workload: Vec::new(),
+        quota_used_percent: Some(20.0),
+        default_provider_pool: None,
+        profile_routes: BTreeMap::new(),
+        unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
+    };
+    let (empty_ts, empty_circuits, empty_repos) =
+        (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+    let handled_events = BTreeSet::from(["issue:acme/service#7".to_owned()]);
+    let ignored_work = BTreeSet::from(["acme/service#8".to_owned()]);
+    let state = PlanState {
+        cooldowns: &empty_ts,
+        retry_after: &empty_ts,
+        provider_circuits: &empty_circuits,
+        paused_repositories: &empty_repos,
+        handled_events: &handled_events,
+        ignored_work: &ignored_work,
+        wakeups: &[],
+    };
+
+    let result = plan(&snapshot, &policy, &state, &now)?;
+    let by_id: BTreeMap<_, _> = result
+        .items
+        .iter()
+        .map(|item| (item.candidate.id.as_str(), item.reason))
+        .collect();
+    assert_eq!(
+        by_id.get("issue:acme/service#1"),
+        Some(&Reason::NotAssigned)
+    );
+    assert_eq!(
+        by_id.get("issue:acme/service#2"),
+        Some(&Reason::AssignedElsewhere)
+    );
+    assert_eq!(by_id.get("issue:acme/service#3"), Some(&Reason::Closed));
+    assert_eq!(by_id.get("issue:acme/service#4"), Some(&Reason::NoAgent));
+    assert_eq!(
+        by_id.get("issue:acme/service#5"),
+        Some(&Reason::NeedsDesign)
+    );
+    assert_eq!(by_id.get("issue:acme/service#6"), Some(&Reason::LinkedPr));
+    assert_eq!(by_id.get("issue:acme/service#7"), Some(&Reason::Handled));
+    assert_eq!(by_id.get("issue:acme/service#8"), Some(&Reason::Ignored));
+    assert_eq!(by_id.get("issue:acme/service#9"), Some(&Reason::Degraded));
+    Ok(())
+}

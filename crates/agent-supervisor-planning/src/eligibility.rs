@@ -18,9 +18,6 @@ pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason>
     if rule.policy == RepositoryPolicy::Observe {
         return Some(Reason::Observe);
     }
-    if !candidate.available {
-        return Some(Reason::Degraded);
-    }
     if candidate
         .labels
         .iter()
@@ -67,6 +64,9 @@ pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason>
             return Some(Reason::LinkedPr);
         }
     }
+    if !candidate.available {
+        return Some(Reason::Degraded);
+    }
     None
 }
 
@@ -85,6 +85,14 @@ pub fn pre_provider_reason<P>(
         return Some(Reason::RunningDependencyConflict);
     }
     if let Some(reason) = eligibility(candidate, policy) {
+        if reason == Reason::Degraded {
+            if state.ignored_work.contains(&candidate.work_id) {
+                return Some(Reason::Ignored);
+            }
+            if state.handled_events.contains(&candidate.id) {
+                return Some(Reason::Handled);
+            }
+        }
         return Some(reason);
     }
     if candidate

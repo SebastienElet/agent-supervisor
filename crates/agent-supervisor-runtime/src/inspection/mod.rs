@@ -10,7 +10,7 @@ use agent_supervisor_store::{
     incidents::IncidentMetrics,
     outcome_metrics::OutcomeMetricsState,
     planning::PlanState,
-    store::{DecisionStatus, MachineState, StateStore},
+    store::{MachineState, StateStore},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -76,7 +76,7 @@ pub fn read_snapshot_at(
         .map(|state| decision_rows(state, store, &now, &observations))
         .transpose()?
         .unwrap_or_default();
-    let planned = evaluate_plan(state.as_ref(), &observations, store, &now)?;
+    let planned = evaluate_plan(state.as_ref(), &observations, &decisions, store, &now)?;
     let counts = decision_counts(&decisions);
     let errors: Vec<_> = observations
         .passes
@@ -146,6 +146,7 @@ pub fn read_snapshot_at(
 fn evaluate_plan(
     state: Option<&MachineState>,
     observations: &Observations,
+    decisions: &[DecisionRow],
     store: &StateStore,
     now: &Timestamp,
 ) -> Result<Plan, String> {
@@ -172,20 +173,31 @@ fn evaluate_plan(
             .handled_events
             .extend(input.state.handled_events.iter().cloned());
     }
-    if let Some(state) = state {
-        for candidate in &snapshot.candidates {
-            if state.decisions().iter().any(|decision| {
-                decision.id().as_str() == candidate.id
-                    && matches!(
-                        decision.status(),
-                        DecisionStatus::Sent
-                            | DecisionStatus::Claimed
-                            | DecisionStatus::AwaitingHuman
-                    )
-            }) {
-                planning.handled_events.insert(candidate.id.clone());
+    for decision in decisions.iter().filter(|decision| {
+        matches!(
+            decision.status.as_str(),
+            "sent" | "claimed" | "awaiting_human"
+        )
+    }) {
+        if snapshot
+            .candidates
+            .iter()
+            .any(|candidate| candidate.id == decision.id)
+        {
+            planning.handled_events.insert(decision.id.clone());
+        }
+        for source in &decision.sources {
+            if let Some(key) = source
+                .reference
+                .strip_prefix("github_issues:")
+                .or_else(|| source.reference.strip_prefix("gitlab_issues:"))
+                .or_else(|| source.reference.strip_prefix("linear:"))
+            {
+                planning.handled_events.insert(format!("issue:{key}"));
             }
         }
+    }
+    if let Some(state) = state {
         planning.wakeups = extract_wakeup_timestamps(state).map_err(|error| error.to_string())?;
     }
     let paused = control::is_paused(store.paths()).map_err(|error| error.to_string())?;
