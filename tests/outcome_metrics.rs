@@ -118,7 +118,7 @@ fn profile(name: &str, harness: Harness, model: &str, pool: &str) -> ResolvedPro
         origin: "global.workflow".to_owned(),
         definition: Profile {
             harness,
-            model: model.to_owned(),
+            model: Some(model.to_owned()),
             provider_pool: pool.to_owned(),
             settings: None,
         },

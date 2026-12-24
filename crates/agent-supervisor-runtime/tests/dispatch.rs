@@ -529,7 +529,7 @@ fn named_models_use_the_same_measured_pool_and_preserve_launch_arguments() -> Te
             .get(WORK)
             .and_then(|execution| execution.profile.as_ref())
             .ok_or("persisted profile")?;
-        assert_eq!(profile.definition.model, model);
+        assert_eq!(profile.definition.model.as_deref(), Some(model));
         assert_eq!(profile.definition.provider_pool, "codex");
         assert!(!serde_json::to_string(&persisted)?.contains("fixture-secret"));
         let mut malformed = serde_json::to_value(&persisted)?;
@@ -651,7 +651,7 @@ fn incompatible_profile_changes_require_review_before_reusing_a_session() -> Tes
         .get(WORK)
         .and_then(|execution| execution.profile.as_ref())
         .ok_or("original profile")?;
-    assert_eq!(profile.definition.model, "qwen3-coder");
+    assert_eq!(profile.definition.model.as_deref(), Some("qwen3-coder"));
     Ok(())
 }
 

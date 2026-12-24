@@ -183,3 +183,51 @@ fn renamed_and_unknown_planning_fields_reject_conflicting_or_corrupt_state()
 
     Ok(())
 }
+
+#[test]
+fn profile_model_persistence_keeps_existing_models_and_supports_omitted_model()
+-> Result<(), Box<dyn Error>> {
+    let existing: MachineState = serde_json::from_str(FIXTURE_V0_4_2_CURRENT)?;
+    assert_eq!(
+        existing
+            .planning()
+            .executions
+            .get("acme-corp/service#42")
+            .and_then(|exec| exec.profile.as_ref())
+            .and_then(|profile| profile.definition.model.as_deref()),
+        Some("gpt-5")
+    );
+
+    let mut omitted_model: Value = serde_json::from_str(FIXTURE_V0_4_2_CURRENT)?;
+    omitted_model
+        .pointer_mut("/planning/executions/acme-corp~1service#42/profile/definition")
+        .and_then(Value::as_object_mut)
+        .ok_or("profile definition object")?
+        .remove("model");
+    let omitted_state: MachineState = serde_json::from_value(omitted_model)?;
+    assert_eq!(
+        omitted_state
+            .planning()
+            .executions
+            .get("acme-corp/service#42")
+            .and_then(|exec| exec.profile.as_ref())
+            .and_then(|profile| profile.definition.model.as_deref()),
+        None
+    );
+    let omitted_json: Value = serde_json::to_value(&omitted_state)?;
+    assert!(
+        omitted_json
+            .pointer("/planning/executions/acme-corp~1service#42/profile/definition/model")
+            .is_none()
+    );
+    let omitted_round_tripped: MachineState = serde_json::from_value(omitted_json)?;
+    assert_eq!(omitted_round_tripped, omitted_state);
+
+    let mut empty_model: Value = serde_json::from_str(FIXTURE_V0_4_2_CURRENT)?;
+    *empty_model
+        .pointer_mut("/planning/executions/acme-corp~1service#42/profile/definition/model")
+        .ok_or("profile definition model")? = json!("");
+    assert!(serde_json::from_value::<MachineState>(empty_model).is_err());
+
+    Ok(())
+}

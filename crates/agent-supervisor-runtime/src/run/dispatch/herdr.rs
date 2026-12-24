@@ -206,7 +206,7 @@ pub(super) fn start_agent(
                 name: &name,
                 kind,
                 pane_id: &session.pane_id,
-                model: profile.map(|profile| profile.definition.model.as_str()),
+                model: profile.and_then(|profile| profile.definition.model.as_deref()),
                 settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
             })
             .map_err(error)?;

@@ -311,7 +311,7 @@ profile = "oss"
         let profile = resolved.profile("ticket", "start").ok_or("profile")?;
         assert_eq!(profile.name, name);
         assert_eq!(profile.origin, origin);
-        assert_eq!(profile.definition.model, model);
+        assert_eq!(profile.definition.model.as_deref(), Some(model));
         assert_eq!(profile.definition.provider_pool, "local");
         assert_eq!(profile.definition.harness, AgentHarness::Claude);
         assert!(resolved.resolved.permissions.is_empty());

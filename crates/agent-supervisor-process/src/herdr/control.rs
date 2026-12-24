@@ -346,8 +346,11 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
             "--timeout".to_owned(),
             "10000".to_owned(),
         ];
-        if let Some(model) = request.model {
-            arguments.extend(["--".to_owned(), "--model".to_owned(), model.to_owned()]);
+        if request.model.is_some() || request.settings.is_some() {
+            arguments.push("--".to_owned());
+            if let Some(model) = request.model {
+                arguments.extend(["--model".to_owned(), model.to_owned()]);
+            }
             if let Some(settings) = request.settings {
                 arguments.extend([
                     "--settings".to_owned(),
