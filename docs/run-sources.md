@@ -128,8 +128,9 @@ poller per context and retain its state. Source/context changes take effect at t
 next eligible poll; use separate state roots for unrelated contexts.
 
 Bitbucket Cloud `/pullrequests` listings request `pagelen=50` and follow validated
-same-endpoint `next` links up to 10 pages within the pass request budget; other
-lists retain the adapter's 100-entry single-page bound. Continuation beyond those
+same-endpoint `next` links up to 10 pages within the pass request budget; abbreviated
+PR head commit hashes are resolved via `/commit/{short_hash}` within the same budget;
+other lists retain the adapter's 100-entry single-page bound. Continuation beyond those
 bounds, malformed data, request failures and budget exhaustion produce partial
 errors. Incomplete discovery
 preserves all previous Bitbucket facts and emits no Bitbucket events. An incomplete

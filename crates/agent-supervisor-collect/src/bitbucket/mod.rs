@@ -8,9 +8,9 @@ use serde_json::Value;
 
 use crate::polling::POLL_INTERVAL_CODE;
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, ErrorCode,
-    Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest, PullRequestNumber,
-    RepositoryId, SCHEMA_VERSION, Timestamp, ValidationError, add_duration,
+    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CommitSha, ConsumptionUnit,
+    ErrorCode, Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest,
+    PullRequestNumber, RepositoryId, SCHEMA_VERSION, Timestamp, ValidationError, add_duration,
 };
 
 pub use config::{BitbucketConfig, BitbucketEdition};
@@ -245,13 +245,25 @@ impl<T: BktTransport> Pass<'_, T> {
         Ok(())
     }
 
+    fn resolve_cloud_commit_sha(
+        &mut self,
+        root: &str,
+        short_hash: &str,
+    ) -> Result<CommitSha, BitbucketError> {
+        let commit = self.get(&format!("{root}/commit/{short_hash}"))?;
+        parser::cloud_commit_sha(&commit, short_hash)
+    }
+
     fn collect_pr(
         &mut self,
         repository: &RepositoryId,
         raw: &Value,
     ) -> Result<PullRequest, BitbucketError> {
-        let mut input = parser::pull_request(repository, raw, self.edition)?;
         let root = self.edition.repo_path(repository);
+        let edition = self.edition;
+        let mut input = parser::pull_request(repository, raw, edition, |short_hash| {
+            self.resolve_cloud_commit_sha(&root, short_hash)
+        })?;
         let number = input.number;
         let sha = &input.head_sha;
         let (status_path, comments_path, tasks_path) = match self.edition {
