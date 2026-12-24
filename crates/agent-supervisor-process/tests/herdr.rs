@@ -457,6 +457,9 @@ fn rejects_inconsistent_topology_counts_and_cross_references() -> Result<(), Box
     Ok(())
 }
 
+#[path = "herdr/control.rs"]
+mod control;
+
 #[path = "herdr/reader.rs"]
 mod reader;
 

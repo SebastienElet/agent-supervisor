@@ -316,3 +316,103 @@ fn preview_pass_and_legacy_step_without_profile_list_preserve_existing_routing()
     assert_eq!(item.explanation, "READY");
     Ok(())
 }
+
+fn configure_optional_model_profiles(
+    harness: &mut Harness,
+    profiles: &[&str],
+    agy_model: Option<&str>,
+    codex_model: Option<&str>,
+) -> TestResult {
+    let path = harness.root.join("workflows.toml");
+    let original = fs::read_to_string(&path)?;
+    let list = profiles
+        .iter()
+        .map(|name| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = original.replace(
+        "[workflows.ticket.steps.start]",
+        &format!("[workflows.ticket.steps.start]\nprofiles = [{list}]"),
+    );
+    let agy_model_line = agy_model.map_or_else(String::new, |model| format!("model = {model:?}\n"));
+    let codex_model_line =
+        codex_model.map_or_else(String::new, |model| format!("model = {model:?}\n"));
+    fs::write(
+        path,
+        format!(
+            "{body}\n[profiles.agy]\nharness = \"agy\"\n{agy_model_line}provider_pool = \"antigravity\"\n\n[profiles.codex]\nharness = \"codex\"\n{codex_model_line}provider_pool = \"codex\"\n"
+        ),
+    )?;
+    harness.config()?.configure_policy(&mut harness.policy)?;
+    Ok(())
+}
+
+#[test]
+fn ordered_profiles_with_omitted_model_launch_codex_and_agy_without_model_flag() -> TestResult {
+    for (agy_model, codex_model, agy_quota, expected_kind, expected_model) in [
+        (None, None, PoolQuota::Ok, "agy", None),
+        (None, None, PoolQuota::ExceededUsage, "codex", None),
+        (
+            Some("gemini-4-neon-high"),
+            None,
+            PoolQuota::Ok,
+            "agy",
+            Some("gemini-4-neon-high"),
+        ),
+        (
+            Some("gemini-4-neon-high"),
+            None,
+            PoolQuota::ExceededUsage,
+            "codex",
+            None,
+        ),
+        (
+            None,
+            Some("gpt-5"),
+            PoolQuota::ExceededUsage,
+            "codex",
+            Some("gpt-5"),
+        ),
+    ] {
+        let mut h = Harness::new(false)?;
+        configure_optional_model_profiles(&mut h, &["agy", "codex"], agy_model, codex_model)?;
+        let dispatcher = WorkflowDispatcher {
+            config: h.config()?,
+            commands: Commands::default(),
+            notifications: Box::new(DisabledWakeupDispatcher),
+        };
+        dispatcher.commands.exists.set(false);
+        dispatcher.commands.has_agent.set(false);
+        let quota = ConfigurableQuota {
+            codex: PoolQuota::Ok,
+            antigravity: agy_quota,
+            cursor: PoolQuota::Ok,
+        };
+        let (report, _) = run_two_passes(&h, &quota, &dispatcher)?;
+        assert_eq!(report.sent_decisions.len(), 1);
+        let calls = dispatcher.commands.calls.borrow();
+        let start = calls
+            .iter()
+            .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
+            .ok_or("agent start")?;
+        assert!(
+            start
+                .1
+                .windows(2)
+                .any(|pair| pair == ["--kind", expected_kind])
+        );
+        match expected_model {
+            Some(model) => {
+                assert!(start.1.windows(2).any(|pair| pair == ["--model", model]));
+            }
+            None => {
+                assert!(
+                    !start.1.iter().any(|arg| arg == "--" || arg == "--model"),
+                    "unexpected model passthrough in {:?}",
+                    start.1
+                );
+            }
+        }
+    }
+    Ok(())
+}

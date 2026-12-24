@@ -59,7 +59,7 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
                     origin: "global.workflow".to_owned(),
                     definition: Profile {
                         harness: Harness::Codex,
-                        model: "gpt-5".to_owned(),
+                        model: Some("gpt-5".to_owned()),
                         provider_pool: "codex".to_owned(),
                         settings: None,
                     },
@@ -120,6 +120,21 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
     assert!(summary.contains("profile codex (codex / gpt-5 / codex)"));
     assert!(summary.contains("skipped agy (antigravity): QUOTA_EXCEEDED"));
     assert!(summary.contains("no agent available · QUOTA_EXCEEDED"));
+
+    let native_model_profile = ResolvedProfile {
+        name: "codex".to_owned(),
+        origin: "global.workflow".to_owned(),
+        definition: Profile {
+            harness: Harness::Codex,
+            model: None,
+            provider_pool: "codex".to_owned(),
+            settings: None,
+        },
+    };
+    assert_eq!(
+        native_model_profile.to_string(),
+        "profile codex (codex / codex) <- global.workflow"
+    );
     Ok(())
 }
 

@@ -265,10 +265,15 @@ prohibitions. Markdown display fences do not replace that authorization check.
 
 Declare named profiles in the trusted TOML catalog and select one on an agent
 step or in a step override. The following two Claude Code profiles share a
-provider pool. `settings` is an optional absolute path to an existing local
-Claude settings file outside analyzed worktrees. Claude receives the model and
-settings path through its native CLI arguments. Configure the provider endpoint
-and credentials in Claude's local configuration.
+provider pool. `model` is optional: when set, the supervisor passes `--model` to
+the harness; when omitted, the supervisor omits `--model` so the harness uses
+its own native configuration (for example `~/.codex/config.toml` for Codex or
+each harness's default model in an ordered `profiles` list). A present but empty
+or invalid `model` is still rejected. `settings` is an optional absolute path to
+an existing local Claude settings file outside analyzed worktrees. Claude
+receives the configured model and settings path through its native CLI
+arguments. Configure the provider endpoint and credentials in the harness's
+local configuration.
 
 ```toml
 [profiles.qwen]
@@ -282,6 +287,10 @@ harness = "claude"
 model = "gpt-oss-120b"
 provider_pool = "local"
 settings = "/opt/work-bot/claude-settings.json"
+
+[profiles.codex]
+harness = "codex"
+provider_pool = "codex"
 
 [global.defaults.steps.ticket.start]
 profile = "qwen"

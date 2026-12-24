@@ -247,7 +247,7 @@ fn collect_executions_and_agents(
             step: execution.step.clone(),
             profile_name: profile.map(|p| p.name.clone()),
             harness: profile.map(|p| p.definition.harness.as_str().to_owned()),
-            model: profile.map(|p| p.definition.model.clone()),
+            model: profile.and_then(|p| p.definition.model.clone()),
             provider_pool: profile.map(|p| p.definition.provider_pool.clone()),
             version: Some(version.clone()),
             is_retry: visits > 1 || is_ci_fix,

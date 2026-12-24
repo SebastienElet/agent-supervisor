@@ -71,7 +71,7 @@ fn route(name: &str, model: &str, pool: &str) -> ProfileRoute {
         origin: "global.workflow".into(),
         definition: Profile {
             harness: Harness::Claude,
-            model: model.into(),
+            model: Some(model.into()),
             provider_pool: pool.into(),
             settings: None,
         },

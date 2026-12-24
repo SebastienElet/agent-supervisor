@@ -26,7 +26,8 @@ impl Harness {
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub harness: Harness,
-    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub provider_pool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<PathBuf>,
@@ -42,15 +43,25 @@ pub struct ResolvedProfile {
 
 impl std::fmt::Display for ResolvedProfile {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "profile {} ({} / {} / {}) <- {}",
-            self.name,
-            self.definition.harness.as_str(),
-            self.definition.model,
-            self.definition.provider_pool,
-            self.origin
-        )
+        match self.definition.model.as_deref() {
+            Some(model) => write!(
+                formatter,
+                "profile {} ({} / {} / {}) <- {}",
+                self.name,
+                self.definition.harness.as_str(),
+                model,
+                self.definition.provider_pool,
+                self.origin
+            ),
+            None => write!(
+                formatter,
+                "profile {} ({} / {}) <- {}",
+                self.name,
+                self.definition.harness.as_str(),
+                self.definition.provider_pool,
+                self.origin
+            ),
+        }
     }
 }
 
@@ -73,12 +84,12 @@ pub fn validate_definition(name: &str, profile: &Profile) -> Result<(), String> 
             "profile {name:?}: invalid profile or provider pool identity"
         ));
     }
-    if profile.model.is_empty()
-        || profile.model.starts_with('-')
-        || !profile
-            .model
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte))
+    if let Some(model) = &profile.model
+        && (model.is_empty()
+            || model.starts_with('-')
+            || !model
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte)))
     {
         return Err(format!("profile {name:?}: invalid model identity"));
     }
