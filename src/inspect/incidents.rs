@@ -64,7 +64,7 @@ fn row(incident: &Incident) -> PipelineRow {
         .into(),
         delivery: "Supervisor incident loop · human review required".into(),
         detail: format!(
-            "Incident      {}\nTask          {}\nStep          {}\nHarness       {}\nBuild         {}\nAttempts      {}\nObservable    {}\nBlocked       {}s\nPublication   {:?}\nArbitration: inspect the agent and qualify the observable fact with `agent-supervisor incidents qualify {} <evidence>`. Allowed evidence: start-unverified, missing-pull-request, infrastructure-unavailable, regression-failed. Unknown evidence suspends publication. Fixes require a regression test and human review; automatic approval and merge are disabled.",
+            "Incident      {}\nTask          {}\nStep          {}\nHarness       {}\nBuild         {}\nAttempts      {}\nObservable    {}\nObserved      {}s blocked (confirmed polls <= {}s)\nGap           {}s unobserved ({} gap(s))\nElapsed       {}s\nPublication   {:?}\nArbitration: inspect the agent and qualify the observable fact with `agent-supervisor incidents qualify {} <evidence>`. Allowed evidence: start-unverified, missing-pull-request, infrastructure-unavailable, regression-failed. Unknown evidence suspends publication. Fixes require a regression test and human review; automatic approval and merge are disabled.",
             incident.id,
             incident.task,
             incident.step,
@@ -73,6 +73,10 @@ fn row(incident: &Incident) -> PipelineRow {
             incident.attempts,
             incident.evidence.fact(),
             incident.blocked_seconds,
+            agent_supervisor_store::incidents::DEFAULT_MAX_OBSERVATION_GAP_SECS,
+            incident.unobserved_gap_seconds,
+            incident.unobserved_gaps,
+            incident.elapsed_seconds(),
             incident.publication,
             incident.id
         ) + &history,

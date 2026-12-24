@@ -1,5 +1,7 @@
 use agent_supervisor_domain::{RepositoryId, Timestamp};
-use agent_supervisor_store::incidents::{Evidence, IncidentState, Observation, Wait, fingerprint};
+use agent_supervisor_store::incidents::{
+    DEFAULT_MAX_OBSERVATION_GAP_SECS, Evidence, IncidentState, Observation, Wait, fingerprint,
+};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn observation() -> Result<Observation, Box<dyn std::error::Error>> {
     Ok(Observation {
@@ -216,5 +218,147 @@ fn distinguishes_local_builds_sharing_one_version_while_preserving_release_aggre
             .flatten()
             .all(|task| !task.contains("acme-corp"))
     );
+    Ok(())
+}
+
+#[test]
+fn normal_poll_and_recovery_count_only_confirmed_blocked_intervals_without_double_counting()
+-> TestResult {
+    let blocked = observation()?;
+    let mut recovered = blocked.clone();
+    recovered.blocked = false;
+
+    let t0 = Timestamp::parse("2026-01-01T10:00:00Z")?;
+    let t1 = Timestamp::parse("2026-01-01T10:02:00Z")?;
+    let t2_normal = Timestamp::parse("2026-01-01T10:04:00Z")?;
+
+    let mut normal = IncidentState::default();
+    normal.observe(std::slice::from_ref(&blocked), &t0)?;
+    normal.observe(&[blocked.clone(), blocked.clone()], &t1)?;
+    normal.observe(&[blocked], &t1)?;
+    let normal_metrics = normal.metrics();
+    assert_eq!(normal_metrics.blocked_seconds, 120);
+    assert_eq!(normal_metrics.unobserved_gap_seconds, 0);
+    assert_eq!(normal_metrics.unobserved_gaps, 0);
+    assert_eq!(normal_metrics.elapsed_seconds, 120);
+    assert_eq!(
+        normal_metrics.time_definition.basis,
+        "observed_blocked_time"
+    );
+    assert_eq!(
+        normal_metrics.time_definition.max_observation_gap_seconds,
+        DEFAULT_MAX_OBSERVATION_GAP_SECS
+    );
+    assert_eq!(normal.active.len(), 1);
+
+    normal.observe(&[recovered], &t2_normal)?;
+    let resolved_normal = normal.metrics();
+    assert_eq!(resolved_normal.blocked_seconds, 120);
+    assert_eq!(resolved_normal.unobserved_gap_seconds, 0);
+    assert_eq!(resolved_normal.unobserved_gaps, 0);
+    assert_eq!(resolved_normal.elapsed_seconds, 240);
+    assert_eq!(normal.active.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn polling_gap_distinguishes_observed_blocked_time_from_unobserved_gaps_across_reload() -> TestResult
+{
+    let blocked = observation()?;
+    let mut recovered = blocked.clone();
+    recovered.blocked = false;
+
+    let t0 = Timestamp::parse("2026-01-01T10:00:00Z")?;
+    let t1 = Timestamp::parse("2026-01-01T10:02:00Z")?;
+    let t_gap = Timestamp::parse("2026-01-01T12:02:00Z")?;
+    let t_resumed = Timestamp::parse("2026-01-01T12:04:00Z")?;
+
+    let mut continued = IncidentState::default();
+    continued.observe(std::slice::from_ref(&blocked), &t0)?;
+    continued.observe(std::slice::from_ref(&blocked), &t1)?;
+    continued = serde_json::from_str(&serde_json::to_string(&continued)?)?;
+    continued.observe(std::slice::from_ref(&blocked), &t1)?;
+    assert_eq!(continued.metrics().blocked_seconds, 120);
+    continued.observe(std::slice::from_ref(&blocked), &t_gap)?;
+    continued = serde_json::from_str(&serde_json::to_string(&continued)?)?;
+    continued.observe(std::slice::from_ref(&blocked), &t_gap)?;
+    let after_gap = continued.metrics();
+    assert_eq!(after_gap.blocked_seconds, 120);
+    assert_eq!(after_gap.unobserved_gap_seconds, 7_200);
+    assert_eq!(after_gap.unobserved_gaps, 1);
+    assert_eq!(after_gap.elapsed_seconds, 7_320);
+    assert_eq!(continued.active.len(), 1);
+
+    continued.observe(std::slice::from_ref(&blocked), &t_resumed)?;
+    let after_resume = continued.metrics();
+    assert_eq!(after_resume.blocked_seconds, 240);
+    assert_eq!(after_resume.unobserved_gap_seconds, 7_200);
+    assert_eq!(after_resume.unobserved_gaps, 1);
+    assert_eq!(after_resume.elapsed_seconds, 7_440);
+    assert_eq!(continued.active.len(), 1);
+
+    let mut resolved = IncidentState::default();
+    resolved.observe(std::slice::from_ref(&blocked), &t0)?;
+    resolved.observe(&[blocked], &t1)?;
+    resolved = serde_json::from_str(&serde_json::to_string(&resolved)?)?;
+    resolved.observe(std::slice::from_ref(&recovered), &t_gap)?;
+    resolved.observe(std::slice::from_ref(&recovered), &t_gap)?;
+    resolved.observe(&[recovered], &t_resumed)?;
+    let resolved_gap = resolved.metrics();
+    assert_eq!(resolved_gap.blocked_seconds, 120);
+    assert_eq!(resolved_gap.unobserved_gap_seconds, 7_200);
+    assert_eq!(resolved_gap.unobserved_gaps, 1);
+    assert_eq!(resolved_gap.elapsed_seconds, 7_320);
+    assert_eq!(resolved.active.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn gap_threshold_boundary_disappearance_and_upgrade_across_gap_keep_missing_coverage_separate()
+-> TestResult {
+    let blocked = observation()?;
+    let t0 = Timestamp::parse("2026-01-01T10:00:00Z")?;
+    let t1 = Timestamp::parse("2026-01-01T10:02:00Z")?;
+    let t_gap = Timestamp::parse("2026-01-01T12:02:00Z")?;
+    let t_resumed = Timestamp::parse("2026-01-01T12:04:00Z")?;
+
+    let mut boundary = IncidentState::default();
+    boundary.observe(std::slice::from_ref(&blocked), &t0)?;
+    boundary.observe(
+        std::slice::from_ref(&blocked),
+        &Timestamp::parse("2026-01-01T10:10:00Z")?,
+    )?;
+    assert_eq!(boundary.metrics().blocked_seconds, 600);
+    assert_eq!(boundary.metrics().unobserved_gap_seconds, 0);
+    boundary.observe(
+        std::slice::from_ref(&blocked),
+        &Timestamp::parse("2026-01-01T10:20:01Z")?,
+    )?;
+    assert_eq!(boundary.metrics().blocked_seconds, 600);
+    assert_eq!(boundary.metrics().unobserved_gap_seconds, 601);
+    assert_eq!(boundary.metrics().unobserved_gaps, 1);
+    assert_eq!(boundary.metrics().elapsed_seconds, 1_201);
+
+    let mut disappeared = IncidentState::default();
+    disappeared.observe(std::slice::from_ref(&blocked), &t0)?;
+    disappeared.observe(std::slice::from_ref(&blocked), &t1)?;
+    disappeared.resolve(&blocked.task, &t_gap);
+    disappeared.resolve(&blocked.task, &t_resumed);
+    assert_eq!(disappeared.metrics().blocked_seconds, 120);
+    assert_eq!(disappeared.metrics().unobserved_gap_seconds, 7_200);
+    assert_eq!(disappeared.metrics().unobserved_gaps, 1);
+    assert_eq!(disappeared.metrics().elapsed_seconds, 7_320);
+
+    let mut upgraded = IncidentState::default();
+    upgraded.observe(std::slice::from_ref(&blocked), &t0)?;
+    upgraded.observe(std::slice::from_ref(&blocked), &t1)?;
+    let mut next_ver = blocked;
+    next_ver.harness_version = "0.4.0".into();
+    upgraded.observe(&[next_ver], &t_gap)?;
+    assert_eq!(upgraded.incidents.len(), 2);
+    assert_eq!(upgraded.metrics().blocked_seconds, 120);
+    assert_eq!(upgraded.metrics().unobserved_gap_seconds, 7_200);
+    assert_eq!(upgraded.metrics().unobserved_gaps, 1);
+    assert_eq!(upgraded.metrics().elapsed_seconds, 7_320);
     Ok(())
 }

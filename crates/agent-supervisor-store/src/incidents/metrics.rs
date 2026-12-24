@@ -5,11 +5,38 @@ use serde::Serialize;
 
 use super::IncidentState;
 
+pub const DEFAULT_MAX_OBSERVATION_GAP_SECS: u64 = 10 * 60;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IncidentTimeDefinition {
+    pub basis: &'static str,
+    pub max_observation_gap_seconds: u64,
+    pub blocked_seconds: &'static str,
+    pub unobserved_gap_seconds: &'static str,
+    pub elapsed_seconds: &'static str,
+}
+
+impl Default for IncidentTimeDefinition {
+    fn default() -> Self {
+        Self {
+            basis: "observed_blocked_time",
+            max_observation_gap_seconds: DEFAULT_MAX_OBSERVATION_GAP_SECS,
+            blocked_seconds: "sum of confirmed blocked intervals between consecutive blocked polls within max_observation_gap_seconds; stops at the last confirmed blocked observation and never extrapolates across unobserved gaps or recovery",
+            unobserved_gap_seconds: "sum of polling gaps exceeding max_observation_gap_seconds before a continued blocked observation or observed recovery (missing coverage, not confirmed blockage)",
+            elapsed_seconds: "wall-clock span from first_seen to last_seen across incidents, including unobserved gaps and the final recovery poll interval",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct IncidentMetrics {
     pub distinct_incidents: usize,
     pub occurrences: usize,
     pub blocked_seconds: u64,
+    pub unobserved_gap_seconds: u64,
+    pub unobserved_gaps: usize,
+    pub elapsed_seconds: u64,
+    pub time_definition: IncidentTimeDefinition,
     pub post_deployment_recurrences: usize,
     pub by_version: BTreeMap<String, VersionMetrics>,
     pub by_build: Vec<BuildMetrics>,
@@ -84,6 +111,16 @@ impl IncidentState {
             blocked_seconds: self.incidents.values().fold(0_u64, |sum, incident| {
                 sum.saturating_add(incident.blocked_seconds)
             }),
+            unobserved_gap_seconds: self.incidents.values().fold(0_u64, |sum, incident| {
+                sum.saturating_add(incident.unobserved_gap_seconds)
+            }),
+            unobserved_gaps: self.incidents.values().fold(0_usize, |sum, incident| {
+                sum.saturating_add(incident.unobserved_gaps)
+            }),
+            elapsed_seconds: self.incidents.values().fold(0_u64, |sum, incident| {
+                sum.saturating_add(incident.elapsed_seconds())
+            }),
+            time_definition: IncidentTimeDefinition::default(),
             post_deployment_recurrences: self
                 .incidents
                 .values()

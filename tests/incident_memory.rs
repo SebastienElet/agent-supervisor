@@ -157,6 +157,26 @@ fn top_reports_distinct_incidents_time_recurrences_and_version_rates() -> TestRe
     );
     assert_eq!(
         metrics
+            .pointer("/unobserved_gap_seconds")
+            .ok_or("missing field")?,
+        &json!(0)
+    );
+    assert_eq!(
+        metrics.pointer("/unobserved_gaps").ok_or("missing field")?,
+        &json!(0)
+    );
+    assert_eq!(
+        metrics.pointer("/elapsed_seconds").ok_or("missing field")?,
+        &json!(120)
+    );
+    assert_eq!(
+        metrics
+            .pointer("/time_definition/basis")
+            .ok_or("missing field")?,
+        &json!("observed_blocked_time")
+    );
+    assert_eq!(
+        metrics
             .pointer("/post_deployment_recurrences")
             .ok_or("missing field")?,
         &json!(0)
@@ -179,9 +199,104 @@ fn top_reports_distinct_incidents_time_recurrences_and_version_rates() -> TestRe
         .output()?;
     assert!(output.status.success());
     let frame = String::from_utf8(output.stdout)?;
-    assert!(frame.contains("INC 1 (2m)"), "{frame}");
+    assert!(frame.contains("INC 1 (2m obs)"), "{frame}");
     assert!(!frame.contains("Blocked 120s"), "{frame}");
     assert!(!frame.contains("Recurrences 0"), "{frame}");
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn top_status_and_json_distinguish_observed_blocked_time_from_unobserved_gaps() -> TestResult {
+    let root =
+        std::env::temp_dir().join(format!("supervisor-incident-gap-ui-{}", std::process::id()));
+    let store = StateStore::new(&root, RunMode::Live);
+    let mut incidents = agent_supervisor_store::incidents::IncidentState::default();
+    let obs = observation("1")?;
+    let t0 = agent_supervisor_domain::Timestamp::parse("2026-01-01T10:00:00Z")?;
+    let t1 = agent_supervisor_domain::Timestamp::parse("2026-01-01T10:02:00Z")?;
+    let t_gap = agent_supervisor_domain::Timestamp::parse("2026-01-01T12:02:00Z")?;
+    incidents.observe(std::slice::from_ref(&obs), &t0)?;
+    incidents.observe(std::slice::from_ref(&obs), &t1)?;
+    incidents.observe(&[obs], &t_gap)?;
+    let mut state = MachineState::empty(RunMode::Live, t_gap);
+    state.planning_mut().incidents = incidents;
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("busy".into());
+    };
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let status_json = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["status", "--json", "--state-dir"])
+        .arg(&root)
+        .output()?;
+    assert!(status_json.status.success());
+    let status: Value = serde_json::from_slice(&status_json.stdout)?;
+    let metrics = status
+        .pointer("/metrics/incidents")
+        .ok_or("missing incident metrics")?;
+    assert_eq!(metrics.pointer("/blocked_seconds"), Some(&json!(120)));
+    assert_eq!(
+        metrics.pointer("/unobserved_gap_seconds"),
+        Some(&json!(7200))
+    );
+    assert_eq!(metrics.pointer("/unobserved_gaps"), Some(&json!(1)));
+    assert_eq!(metrics.pointer("/elapsed_seconds"), Some(&json!(7320)));
+    assert_eq!(
+        metrics.pointer("/time_definition/basis"),
+        Some(&json!("observed_blocked_time"))
+    );
+    assert_eq!(
+        metrics.pointer("/time_definition/max_observation_gap_seconds"),
+        Some(&json!(600))
+    );
+
+    let status_text = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["status", "--state-dir"])
+        .arg(&root)
+        .output()?;
+    assert!(status_text.status.success());
+    let digest = String::from_utf8(status_text.stdout)?;
+    assert!(
+        digest.contains("1 incident(s) (2m obs blocked, 2h unobserved gap)"),
+        "{digest}"
+    );
+
+    let top_attention = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["top", "--snapshot", "--view", "attention", "--state-dir"])
+        .arg(&root)
+        .output()?;
+    assert!(top_attention.status.success());
+    let attention = String::from_utf8(top_attention.stdout)?;
+    assert!(attention.contains("INC 1 (2m obs + 2h gap)"), "{attention}");
+    assert!(
+        attention.contains("Observed  120s blocked (confirmed polls <= 600s)"),
+        "{attention}"
+    );
+    assert!(
+        attention.contains("Gap       7200s unobserved (1 gap(s))"),
+        "{attention}"
+    );
+    assert!(attention.contains("Elapsed   7320s"), "{attention}");
+
+    let top_metrics = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["top", "--snapshot", "--view", "metrics", "--state-dir"])
+        .arg(&root)
+        .output()?;
+    assert!(top_metrics.status.success());
+    let metrics_frame = String::from_utf8(top_metrics.stdout)?;
+    assert!(metrics_frame.contains("obs_blocked=2m"), "{metrics_frame}");
+    assert!(
+        metrics_frame.contains("unobserved_gap=2h (1g)"),
+        "{metrics_frame}"
+    );
+    assert!(metrics_frame.contains("elapsed=2h02m"), "{metrics_frame}");
+    assert!(
+        metrics_frame.contains("observed_blocked_time"),
+        "{metrics_frame}"
+    );
+
     fs::remove_dir_all(root)?;
     Ok(())
 }

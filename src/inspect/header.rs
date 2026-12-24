@@ -96,6 +96,7 @@ struct BarMetrics {
     wakeups_limit: usize,
     incidents: u64,
     incident_blocked_secs: u64,
+    incident_unobserved_gap_secs: u64,
     errors: usize,
     warnings: usize,
     review_wait_secs: u64,
@@ -167,6 +168,11 @@ impl BarMetrics {
             incident_blocked_secs: snapshot
                 .status
                 .pointer("/metrics/incidents/blocked_seconds")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or_default(),
+            incident_unobserved_gap_secs: snapshot
+                .status
+                .pointer("/metrics/incidents/unobserved_gap_seconds")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or_default(),
             errors,
@@ -311,14 +317,15 @@ fn wide_line(snapshot: &Snapshot, width: usize) -> Line<'static> {
         );
     }
     if m.incidents > 0 {
-        let value = if m.incident_blocked_secs > 0 {
-            format!(
-                "{} ({})",
+        let value = match (m.incident_blocked_secs, m.incident_unobserved_gap_secs) {
+            (0, 0) => m.incidents.to_string(),
+            (obs, 0) => format!("{} ({} obs)", m.incidents, human_duration(obs)),
+            (obs, gap) => format!(
+                "{} ({} obs + {} gap)",
                 m.incidents,
-                human_duration(m.incident_blocked_secs)
-            )
-        } else {
-            m.incidents.to_string()
+                human_duration(obs),
+                human_duration(gap)
+            ),
         };
         metric_pair(&mut left, "INC", value, Color::Magenta);
     }

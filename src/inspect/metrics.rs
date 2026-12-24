@@ -136,6 +136,12 @@ pub(super) fn render(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot, scr
         m.denominators.token_usage
     ))));
     lines.push(Line::raw(terminal_text(&format!(
+        "  incident_blocked_time = {} (consecutive blocked polls <= {}; gaps > {} tracked as unobserved_gap, separate from elapsed)",
+        incidents.time_definition.basis,
+        human_duration(incidents.time_definition.max_observation_gap_seconds),
+        human_duration(incidents.time_definition.max_observation_gap_seconds),
+    ))));
+    lines.push(Line::raw(terminal_text(&format!(
         "  {}",
         m.comparison_guidance
     ))));
@@ -204,10 +210,13 @@ fn render_pending_and_coverage(lines: &mut Vec<Line<'static>>, m: &AutonomousOut
 
 fn render_incidents_summary(lines: &mut Vec<Line<'static>>, incidents: &IncidentMetrics) {
     let mut line = format!(
-        "Incidents (#93): distinct={} occurrences={} blocked={} recurrences={}",
+        "Incidents (#93): distinct={} occurrences={} obs_blocked={} unobserved_gap={} ({}g) elapsed={} recurrences={}",
         incidents.distinct_incidents,
         incidents.occurrences,
         human_duration(incidents.blocked_seconds),
+        human_duration(incidents.unobserved_gap_seconds),
+        incidents.unobserved_gaps,
+        human_duration(incidents.elapsed_seconds),
         incidents.post_deployment_recurrences
     );
     if !incidents.by_version.is_empty() {

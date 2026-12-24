@@ -153,11 +153,34 @@ this reference with the occurrence, so recovery uses the same sanitized body.
 
 ## Incident metrics
 
-`top` shows distinct fingerprint groups, occurrences, cumulative observed blocked
-seconds and possible post-deployment recurrences. A recurrence counts once per
-occurrence, even if several prior fixes match. Blocked time is summed across tasks
-and stops at the last observation or observed recovery; it does not extrapolate
-through downtime. Repeated passes do not add occurrences or tasks.
+Incident duration reports **observed blocked time** (`observed_blocked_time`),
+keeping missing polling coverage and wall-clock elapsed span distinct across
+this guide, `top`, `status` and `status --json`:
+
+- **Observed blocked time (`blocked_seconds`)**: cumulative confirmed blocked
+  seconds summed across tasks over consecutive blocked polls separated by at
+  most the observation gap threshold (`600` seconds / 10 minutes). Repeated
+  observations at the same timestamp add `0`. Observing recovery (unblocked, a
+  scheduling wait, or a disappeared session) closes the incident without adding
+  the interval since the previous blocked poll to `blocked_seconds`.
+- **Unobserved gaps (`unobserved_gap_seconds`, `unobserved_gaps`)**: intervals
+  exceeding `600` seconds between consecutive observations of an active
+  incident—whether the resumed observation shows continued blockage or
+  recovery—are recorded as missing coverage rather than confirmed blockage.
+- **Elapsed span (`elapsed_seconds`)**: total wall-clock seconds from
+  `first_seen` to `last_seen` across incidents, including any unobserved gaps
+  and the final recovery poll interval.
+
+`top` shows distinct fingerprint groups, cumulative observed blocked time and
+any unobserved gap in the status bar (`INC ...`) and incident detail pane, and
+exposes observed blocked time, unobserved gaps, elapsed span, post-deployment
+recurrences and the `observed_blocked_time` rule in the `Metrics` view (`7` /
+`m`). `status --json` exposes the same fields (`blocked_seconds`,
+`unobserved_gap_seconds`, `unobserved_gaps`, `elapsed_seconds` and
+`time_definition`) under `metrics.incidents`, and per-incident
+`blocked_seconds`, `unobserved_gap_seconds` and `unobserved_gaps` under
+`incidents.incidents`. A recurrence counts once per occurrence, even if several
+prior fixes match. Repeated passes do not add occurrences or tasks.
 
 The header also shows up to three identified versions; `status --json` exposes all
 versions under `metrics.incidents.by_version`, per-build aggregates under

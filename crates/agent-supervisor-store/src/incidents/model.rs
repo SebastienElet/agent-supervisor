@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{RepositoryId, Timestamp};
 
+use crate::claims::elapsed_seconds;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Evidence {
@@ -114,6 +116,10 @@ pub struct Incident {
     pub first_seen: Timestamp,
     pub last_seen: Timestamp,
     pub blocked_seconds: u64,
+    #[serde(default)]
+    pub unobserved_gap_seconds: u64,
+    #[serde(default)]
+    pub unobserved_gaps: usize,
     pub resolved: bool,
     pub parent: Option<String>,
     pub publication: Publication,
@@ -121,6 +127,13 @@ pub struct Incident {
     pub target: Option<RepositoryId>,
     #[serde(default)]
     pub history: Vec<super::FixLead>,
+}
+
+impl Incident {
+    #[must_use]
+    pub fn elapsed_seconds(&self) -> u64 {
+        elapsed_seconds(&self.first_seen, &self.last_seen).unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
