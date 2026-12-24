@@ -9,7 +9,10 @@ use pull_request::{
     evaluate_pr_approved, evaluate_pr_comment, evaluate_pr_task, evaluate_review_changes_requested,
 };
 mod ticket;
-use ticket::{evaluate_ticket_comment, evaluate_ticket_update, is_terminal_ticket_state};
+use ticket::{
+    evaluate_finished_without_pr, evaluate_ticket_comment, evaluate_ticket_update,
+    is_terminal_ticket_state,
+};
 
 use std::collections::BTreeMap;
 
@@ -32,6 +35,7 @@ pub const KIND_PR_TASK: &str = "pr_task";
 pub const KIND_TICKET_COMMENT: &str = "ticket_comment";
 pub const KIND_TICKET_UPDATE: &str = "ticket_update";
 pub const KIND_ISSUE_START: &str = "issue_start";
+pub const KIND_FINISHED_WITHOUT_PR: &str = "finished_without_pr";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReevaluationOutcome {
@@ -73,6 +77,9 @@ pub fn evaluate_pending_decision(
         KIND_TICKET_COMMENT => evaluate_ticket_comment(decision.event_ids(), adapters),
         KIND_TICKET_UPDATE | KIND_ISSUE_START => {
             evaluate_ticket_update(decision.event_ids(), adapters)
+        }
+        KIND_FINISHED_WITHOUT_PR => {
+            evaluate_finished_without_pr(decision.event_ids(), degraded, adapters)
         }
         _ => ReevaluationOutcome::Justified,
     }

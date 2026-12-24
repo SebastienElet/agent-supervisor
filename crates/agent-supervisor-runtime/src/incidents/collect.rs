@@ -1,5 +1,5 @@
 use agent_supervisor_domain::{
-    AdapterResult, EventId, PACKAGE_VERSION, RepositoryId, Timestamp, current_build_id,
+    EventId, PACKAGE_VERSION, RepositoryId, Timestamp, current_build_id,
 };
 use agent_supervisor_planning::Reason;
 use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
@@ -132,15 +132,7 @@ fn observe_dispatch_alerts(
                 binding.verified
                     && matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
                     && agent.completion_seq() > binding.before_completion
-                    && state
-                        .adapters()
-                        .values()
-                        .flat_map(AdapterResult::tickets)
-                        .any(|ticket| {
-                            ticket.key().as_str() == task
-                                && !ticket.has_open_pull_request()
-                                && ticket.scheduling().linked_pull_requests.is_empty()
-                        })
+                    && crate::run::dispatch::has_confirmed_missing_pr(state, task)
             }
             Evidence::Unknown
             | Evidence::FixBlocked

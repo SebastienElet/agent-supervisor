@@ -6,6 +6,7 @@ mod notifications;
 mod policy;
 pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
+pub(crate) use recovery::has_confirmed_missing_pr;
 pub(in crate::run) use recovery::prune_bindings;
 use recovery::verify_session_profile;
 mod workflow;

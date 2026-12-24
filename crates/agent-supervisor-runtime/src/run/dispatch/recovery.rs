@@ -1,4 +1,4 @@
-use agent_supervisor_domain::{AdapterResult, NonEmptyText, Timestamp};
+use agent_supervisor_domain::{AdapterResult, DegradedScopes, NonEmptyText, Timestamp};
 use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrControlPort, HerdrSnapshot};
 use agent_supervisor_store::{
     derive_decision_id,
@@ -134,24 +134,7 @@ fn observe_finishes(
                 )
                 .map_err(RunError::Store)?;
         }
-        if execution.expects_pr
-            && state
-                .adapters()
-                .values()
-                .all(|adapter| adapter.partial_errors().is_empty())
-        {
-            let ticket = state
-                .adapters()
-                .values()
-                .flat_map(AdapterResult::tickets)
-                .find(|ticket| ticket.key().as_str() == work);
-            let Some(ticket) = ticket else { continue };
-            if !matches!(ticket.state().as_str(), "open" | "todo" | "in_progress")
-                || ticket.has_open_pull_request()
-                || !ticket.scheduling().linked_pull_requests.is_empty()
-            {
-                continue;
-            }
+        if execution.expects_pr && has_confirmed_missing_pr(state, &work) {
             let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
             let decision = state
                 .find_decision(&id)
@@ -167,6 +150,19 @@ fn observe_finishes(
         }
     }
     Ok(())
+}
+
+pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
+    state.adapters().values().any(|adapter| {
+        let degraded = DegradedScopes::from_adapter_result(adapter);
+        adapter.tickets().iter().any(|ticket| {
+            ticket.key().as_str() == work
+                && !degraded.covers_ticket_pull_requests(ticket)
+                && matches!(ticket.state().as_str(), "open" | "todo" | "in_progress")
+                && !ticket.has_open_pull_request()
+                && ticket.scheduling().linked_pull_requests.is_empty()
+        })
+    })
 }
 
 pub(in crate::run) fn prune_bindings(
