@@ -70,6 +70,7 @@ fn obsolete_pr_alerts_release_repository_and_pass_capacity_immediately()
                     submitted: true,
                     verified: false,
                     expects_pr: false,
+                    completion: None,
                 },
             );
             let RunLockAcquisition::Acquired(lock) = h.store.try_acquire_run_lock()? else {

@@ -1,8 +1,10 @@
 use super::{
-    BlockedTrackerState, DegradedScopes, PassInputs, PreparedPass, ReevaluationOutcome, RunError,
-    blocked, evaluate, evaluate_pending_decision, personal, planning,
+    BlockedTrackerState, DegradedScopes, KIND_FINISHED_WITHOUT_PR, PassInputs, PreparedPass,
+    ReevaluationOutcome, RunError, blocked, evaluate, evaluate_pending_decision_with_herdr,
+    personal, planning,
 };
 use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, NonEmptyText, Timestamp};
+use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
     claims::{ActionTrace, ClaimStore},
     store::{
@@ -324,15 +326,24 @@ pub(super) fn obsolete_unjustified_decisions(
     state: &mut MachineState,
     refreshed_adapter: AdapterId,
     degraded: &DegradedScopes,
+    herdr: &HerdrSnapshot,
     now: &Timestamp,
 ) -> Result<Vec<DecisionId>, RunError> {
     let to_obsolete: Vec<(DecisionId, String)> = state
         .decisions()
         .iter()
-        .filter(|d| should_reevaluate_decision(d.status(), state.mode()))
+        .filter(|d| {
+            should_reevaluate_decision(d.status(), state.mode())
+                || (d.kind().as_str() == KIND_FINISHED_WITHOUT_PR && d.status().is_active())
+        })
         .filter_map(|decision| {
-            match evaluate_pending_decision(decision, refreshed_adapter, degraded, state.adapters())
-            {
+            match evaluate_pending_decision_with_herdr(
+                decision,
+                refreshed_adapter,
+                degraded,
+                state,
+                herdr,
+            ) {
                 ReevaluationOutcome::Obsolete { reason } => Some((decision.id().clone(), reason)),
                 ReevaluationOutcome::Justified | ReevaluationOutcome::DeferredDegraded => None,
             }
@@ -354,6 +365,7 @@ pub(super) fn classify_pending_decisions(
     state: &MachineState,
     paths: &StatePaths,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
+    herdr: &HerdrSnapshot,
 ) -> Result<(Vec<DecisionRecord>, usize), RunError> {
     let claims = ClaimStore::new(paths.clone());
     let mut justified = Vec::new();
@@ -376,7 +388,7 @@ pub(super) fn classify_pending_decisions(
         match refreshed
             .iter()
             .map(|(adapter, degraded)| {
-                evaluate_pending_decision(decision, *adapter, degraded, state.adapters())
+                evaluate_pending_decision_with_herdr(decision, *adapter, degraded, state, herdr)
             })
             .find(|outcome| *outcome != ReevaluationOutcome::DeferredDegraded)
             .unwrap_or(ReevaluationOutcome::DeferredDegraded)

@@ -624,6 +624,7 @@ fn empty_scope_root_worktree_and_fallback_identities_behave_fail_closed()
             submitted: true,
             verified: true,
             expects_pr: true,
+            completion: None,
         },
     );
     assert!(scope.matches_herdr_agent(&agent_unlinked, &[], &execs));
@@ -642,6 +643,7 @@ fn empty_scope_root_worktree_and_fallback_identities_behave_fail_closed()
             submitted: true,
             verified: true,
             expects_pr: true,
+            completion: None,
         },
     );
     assert!(!scope.matches_herdr_agent(&agent_unlinked, &[], &other_execs));

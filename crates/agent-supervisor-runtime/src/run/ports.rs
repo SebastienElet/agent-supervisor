@@ -215,6 +215,19 @@ pub enum CiInterventionAction {
     Obsolete { reason: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinishedWithoutPrAction {
+    Deliver,
+    Suppress {
+        work_id: Option<String>,
+        reset_confirmation: bool,
+    },
+    Obsolete {
+        reason: String,
+        work_id: Option<String>,
+    },
+}
+
 pub trait WakeupDispatcher {
     fn uses_webhook_for_planned_dispatch(&self) -> bool {
         true
@@ -328,6 +341,23 @@ pub trait WakeupDispatcher {
         _eligible: &[DecisionRecord],
     ) -> Result<CiInterventionAction, RunError> {
         Ok(CiInterventionAction::Deliver)
+    }
+
+    /// Rechecks the bound Herdr session immediately before delivering a `finished_without_pr`
+    /// webhook so resumed or blocked sessions are never notified.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] if live Herdr observation fails.
+    fn recheck_finished_without_pr(
+        &self,
+        decision: &DecisionRecord,
+        state: &MachineState,
+        herdr: &dyn HerdrSource,
+    ) -> Result<FinishedWithoutPrAction, RunError> {
+        let snapshot = herdr.read_snapshot().map_err(RunError::Herdr)?;
+        Ok(super::dispatch::recheck_finished_without_pr_snapshot(
+            decision, state, &snapshot,
+        ))
     }
 }
 

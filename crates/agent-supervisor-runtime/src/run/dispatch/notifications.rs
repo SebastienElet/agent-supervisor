@@ -11,9 +11,9 @@ use agent_supervisor_webhook::WebhookDelivery;
 use crate::{
     plan::PlanPolicy,
     run::{
-        CiInterventionAction, KIND_CI_INTERVENTION, ReevaluationOutcome, RunError, WakeupBatch,
-        WakeupDispatcher, WakeupOutcome, evaluate::evaluate_ci_failure_events,
-        evaluate_state_wakeup_gate,
+        CiInterventionAction, FinishedWithoutPrAction, HerdrSource, KIND_CI_INTERVENTION,
+        KIND_FINISHED_WITHOUT_PR, ReevaluationOutcome, RunError, WakeupBatch, WakeupDispatcher,
+        WakeupOutcome, evaluate::evaluate_ci_failure_events, evaluate_state_wakeup_gate,
     },
 };
 
@@ -23,6 +23,7 @@ pub(in crate::run) struct NotificationDispatch {
     pub obsoleted_decisions: Vec<DecisionId>,
     pub webhook_deliveries: Vec<WebhookDelivery>,
     pub wakeups: usize,
+    pub state_changed: bool,
 }
 
 pub(in crate::run) fn is_notification(decision: &DecisionRecord) -> bool {
@@ -40,10 +41,15 @@ pub(in crate::run) fn is_notification(decision: &DecisionRecord) -> bool {
         )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "notification dispatch joins state, live Herdr recheck source, wakeup policy and dispatcher"
+)]
 pub(in crate::run) fn notify(
     lock: &RunLock,
     state: &mut MachineState,
     inputs: &crate::run::PassInputs,
+    herdr_source: &dyn HerdrSource,
     dispatcher: &dyn WakeupDispatcher,
     policy: &WakeupPolicy,
     plan_policy: &PlanPolicy,
@@ -77,13 +83,14 @@ pub(in crate::run) fn notify(
     let decisions = filter_deliverable(
         state,
         inputs,
+        herdr_source,
         dispatcher,
         plan_policy,
         eligible,
         candidates,
         &mut summary,
     )?;
-    if !summary.obsoleted_decisions.is_empty() {
+    if summary.state_changed || !summary.obsoleted_decisions.is_empty() {
         lock.save_state(state).map_err(RunError::Store)?;
     }
     if decisions.is_empty() {
@@ -128,9 +135,14 @@ pub(in crate::run) fn notify(
     Ok(summary)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pre-delivery recheck filters pending notifications against live Herdr and CI state"
+)]
 fn filter_deliverable(
     state: &mut MachineState,
     inputs: &crate::run::PassInputs,
+    herdr_source: &dyn HerdrSource,
     dispatcher: &dyn WakeupDispatcher,
     plan_policy: &PlanPolicy,
     eligible: &[DecisionRecord],
@@ -139,6 +151,59 @@ fn filter_deliverable(
 ) -> Result<Vec<DecisionRecord>, RunError> {
     let mut decisions = Vec::with_capacity(candidates.len());
     for decision in candidates {
+        if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR {
+            let action = if state.mode() == RunMode::Live {
+                dispatcher.recheck_finished_without_pr(&decision, state, herdr_source)?
+            } else {
+                super::recheck_finished_without_pr_snapshot(
+                    &decision,
+                    state,
+                    &inputs.herdr_snapshot,
+                )
+            };
+            match action {
+                FinishedWithoutPrAction::Deliver => {}
+                FinishedWithoutPrAction::Suppress {
+                    work_id,
+                    reset_confirmation,
+                } => {
+                    if reset_confirmation && let Some(work) = work_id {
+                        if let Some(exec) = state.planning_mut().executions.get_mut(&work) {
+                            exec.clear_completion_observation();
+                        }
+                        super::finish_alerts::resolve_missing_pr_incident(
+                            state,
+                            &work,
+                            &inputs.now,
+                        );
+                        summary.state_changed = true;
+                    }
+                    continue;
+                }
+                FinishedWithoutPrAction::Obsolete { reason, work_id } => {
+                    state
+                        .mark_decision_obsolete(
+                            decision.id(),
+                            inputs.now.clone(),
+                            NonEmptyText::parse(reason).map_err(RunError::Validation)?,
+                        )
+                        .map_err(RunError::Store)?;
+                    if let Some(work) = work_id {
+                        if let Some(exec) = state.planning_mut().executions.get_mut(&work) {
+                            exec.clear_completion_observation();
+                        }
+                        super::finish_alerts::resolve_missing_pr_incident(
+                            state,
+                            &work,
+                            &inputs.now,
+                        );
+                    }
+                    summary.obsoleted_decisions.push(decision.id().clone());
+                    summary.state_changed = true;
+                    continue;
+                }
+            }
+        }
         if decision.kind().as_str() == KIND_CI_INTERVENTION {
             let action = if let ReevaluationOutcome::Obsolete { reason } =
                 evaluate_ci_failure_events(decision.event_ids(), state.adapters())

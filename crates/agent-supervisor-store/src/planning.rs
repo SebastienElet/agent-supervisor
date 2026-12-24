@@ -90,6 +90,15 @@ impl PlanState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CompletionConfirmation {
+    pub observed_at: Timestamp,
+    pub completion_seq: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Execution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ResolvedProfile>,
@@ -102,16 +111,40 @@ pub struct Execution {
     pub submitted: bool,
     pub verified: bool,
     pub expects_pr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<CompletionConfirmation>,
 }
 
 impl Execution {
-    pub(crate) fn valid_binding(&self, work: &str, profile_recorded: bool) -> bool {
+    pub fn clear_completion_observation(&mut self) {
+        self.completion = None;
+    }
+
+    #[must_use]
+    pub fn is_completion_confirmed(&self) -> bool {
+        self.completion
+            .as_ref()
+            .is_some_and(|completion| completion.confirmed)
+    }
+
+    pub(crate) fn valid_binding(
+        &self,
+        work: &str,
+        profile_recorded: bool,
+        updated_at: &Timestamp,
+    ) -> bool {
+        let valid_completion = self.completion.as_ref().is_none_or(|completion| {
+            self.verified
+                && &completion.observed_at <= updated_at
+                && Some(completion.completion_seq) > self.before_completion
+        });
         !work.trim().is_empty()
             && crate::store::DecisionId::parse(&self.decision_id).is_ok()
             && !self.workflow.trim().is_empty()
             && !self.step.trim().is_empty()
             && (!self.submitted || !self.terminal_id.trim().is_empty())
             && (!self.verified || self.submitted)
+            && valid_completion
             && self.profile.as_ref().is_none_or(|profile| {
                 profile_recorded
                     && !profile.origin.trim().is_empty()

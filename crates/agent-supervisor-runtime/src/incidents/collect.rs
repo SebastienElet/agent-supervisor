@@ -6,7 +6,7 @@ use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
 use agent_supervisor_store::{
     incidents::{Evidence, IncidentState, Observation, PublicationConfig, Wait},
     planning::Execution,
-    store::{DecisionId, MachineState, RunLock},
+    store::{MachineState, RunLock},
 };
 
 use crate::plan::{Plan, PlanPolicy};
@@ -120,10 +120,9 @@ fn observe_dispatch_alerts(
                         state, work, execution, decision,
                     )
                 } else {
-                    DecisionId::parse(&execution.decision_id)
-                        .ok()
-                        .and_then(|id| state.find_decision(&id))
-                        .is_some_and(|origin| origin.event_ids() == decision.event_ids())
+                    crate::run::dispatch::matches_finished_without_pr_alert(
+                        state, work, execution, decision,
+                    )
                 }
             });
         let Some((task, binding)) = execution else {
@@ -140,8 +139,12 @@ fn observe_dispatch_alerts(
             Evidence::StartUnverified => binding.submitted && !binding.verified,
             Evidence::MissingPullRequest => {
                 binding.verified
+                    && binding.is_completion_confirmed()
                     && matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
                     && agent.completion_seq() > binding.before_completion
+                    && binding.completion.as_ref().is_none_or(|completion| {
+                        agent.completion_seq() == Some(completion.completion_seq)
+                    })
                     && crate::run::dispatch::has_confirmed_missing_pr(state, task)
             }
             Evidence::Unknown

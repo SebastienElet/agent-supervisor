@@ -64,15 +64,16 @@ pub use debounce::{
     evaluate_wakeup_gate, extract_wakeup_timestamps, is_within_weekday_window,
 };
 pub use evaluate::{
-    DegradedScopes, KIND_CI_FAILURE, KIND_CI_INTERVENTION, KIND_CI_PASSED, KIND_PR_APPROVED,
-    KIND_PR_COMMENT, KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT,
-    KIND_TICKET_UPDATE, ReevaluationOutcome, evaluate_pending_decision,
+    DegradedScopes, KIND_CI_FAILURE, KIND_CI_INTERVENTION, KIND_CI_PASSED,
+    KIND_FINISHED_WITHOUT_PR, KIND_PR_APPROVED, KIND_PR_COMMENT, KIND_PR_TASK,
+    KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, ReevaluationOutcome,
+    evaluate_pending_decision, evaluate_pending_decision_with_herdr,
 };
 pub(crate) use personal::{has_active_session, is_personal, may_dispatch};
 pub use ports::{
     AdapterSource, BitbucketAdapterSource, CiInterventionAction, DisabledWakeupDispatcher,
-    GithubAdapterSource, HerdrSource, LinearAdapterSource, WakeupBatch, WakeupDispatcher,
-    WakeupOutcome,
+    FinishedWithoutPrAction, GithubAdapterSource, HerdrSource, LinearAdapterSource, WakeupBatch,
+    WakeupDispatcher, WakeupOutcome,
 };
 
 #[derive(Clone, Copy)]

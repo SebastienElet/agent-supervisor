@@ -7,6 +7,7 @@ Add a `[dispatch]` table to the trusted `sources.toml` used by `run`:
 config_dir = "/opt/work-bot/supervisor-config"
 context = "work"
 bot = "work-bot"
+completion_confirm_secs = 300
 
 [dispatch.repositories]
 "acme-corp/service" = "/opt/work-bot/checkouts/service"
@@ -60,13 +61,25 @@ the workspace releases the binding and its active decisions on the next
 successful Herdr observation. An interrupted launch before prompt submission
 can safely search for a session again.
 
-Finished work releases compute capacity. A completed ticket step without its
-expected PR (declared by a `pr_opened` transition) creates a `finished_without_pr`
-decision when the live forge observation confirms the absence. An unchanged
-issue with a live completed binding keeps its step context. A new ticket update
-can trigger another step. Closing the workspace removes the binding; completed
-step results and attempt counters survive. Legacy reservations are read for
-migration and omitted from subsequent state writes.
+Finished work releases compute capacity. A single `done` or `idle` observation
+with an advanced `completion_seq` does not complete a workflow step: completion
+is confirmed only after the bound Herdr session stays `done` or `idle` with the
+same `completion_seq` across consecutive passes for `completion_confirm_secs`
+(positive integer seconds in `[dispatch]`, defaulting to `300`). Returning to
+`working`, `blocked`, `unknown`, or advancing `completion_seq` on another turn
+resets confirmation. A confirmed completed ticket step without its expected PR
+(declared by a `pr_opened` transition) creates a `finished_without_pr` decision
+and `missing_pull_request` incident when the live forge observation confirms the
+absence. Immediately before delivering a `finished_without_pr` webhook, the
+supervisor rechecks the bound Herdr session and withholds delivery if the
+session is `working`, `blocked`, `unknown`, unconfirmed, or has started another
+turn. Pending or sent `finished_without_pr` decisions become `obsolete` and the
+matching `missing_pull_request` incident resolves when the bound Herdr session
+returns to `working`, even if no PR exists yet. An unchanged issue with a live
+completed binding keeps its step context. A new ticket update can trigger
+another step. Closing the workspace removes the binding; completed step results
+and attempt counters survive. Legacy reservations are read for migration and
+omitted from subsequent state writes.
 
 For red CI, both the check's `head_sha` and the live PR head must match the
 normalized PR head, which is the revision the CI fix workflow expects. Immediately

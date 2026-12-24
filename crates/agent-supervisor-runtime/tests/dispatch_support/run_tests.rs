@@ -280,6 +280,7 @@ fn a_ci_failure_follows_the_documented_pr_opened_wait_transition() -> TestResult
             submitted: true,
             verified: true,
             expects_pr: true,
+            completion: None,
         },
     );
     let dispatcher = WorkflowDispatcher {
@@ -636,7 +637,7 @@ fn unrelated_repository_error_does_not_suppress_confirmed_missing_pr_alert() -> 
             NonEmptyText::parse("Unrelated repository failed")?,
         )],
     )?;
-    let report = run_minute(&h, &source, &dispatcher, 4)?;
+    let report = run_minute(&h, &source, &dispatcher, 8)?;
     assert_eq!(report.partial_errors.len(), 1);
     let alerted = h.store.load_state()?.ok_or("state")?;
     assert_eq!(
@@ -650,7 +651,7 @@ fn unrelated_repository_error_does_not_suppress_confirmed_missing_pr_alert() -> 
     assert_eq!(alerted.planning().incidents.active.len(), 1);
 
     *source.0.borrow_mut() = mutate_github_read(&initial, false, true, Vec::new())?;
-    run_minute(&h, &source, &dispatcher, 6)?;
+    run_minute(&h, &source, &dispatcher, 10)?;
     let after_pr = h.store.load_state()?.ok_or("state")?;
     assert!(
         !after_pr

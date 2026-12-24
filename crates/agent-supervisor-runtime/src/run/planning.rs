@@ -37,8 +37,9 @@ pub(super) fn snapshot(
         .filter_map(|decision| {
             let mut candidate = decision_candidate(decision, state, herdr)?;
             candidate.available = refreshed.iter().any(|(adapter, degraded)| {
-                super::evaluate_pending_decision(decision, *adapter, degraded, state.adapters())
-                    == super::ReevaluationOutcome::Justified
+                super::evaluate_pending_decision_with_herdr(
+                    decision, *adapter, degraded, state, herdr,
+                ) == super::ReevaluationOutcome::Justified
             });
             if decision.has_unverified_direct_submission()
                 || (!candidate.resume_authorized

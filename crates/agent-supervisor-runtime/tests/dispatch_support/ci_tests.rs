@@ -1193,6 +1193,7 @@ fn apply_intervention_state(
                 submitted: true,
                 verified: true,
                 expects_pr: false,
+                completion: None,
             },
         );
     }

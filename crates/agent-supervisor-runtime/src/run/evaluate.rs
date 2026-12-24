@@ -17,12 +17,14 @@ use ticket::{
 use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, CiConclusion, EventId, ExternalId, NonEmptyText, PullRequest,
-    PullRequestKey, ReviewDecision, TaskState, ThreadStatus, TicketState, Timestamp, Tracker,
+    AdapterId, AdapterResult, AgentStatus, CiConclusion, EventId, ExternalId, NonEmptyText,
+    PullRequest, PullRequestKey, ReviewDecision, TaskState, ThreadStatus, TicketState, Timestamp,
+    Tracker,
 };
+use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
     derive_decision_id,
-    store::{DecisionKind, DecisionRecord, StoreError},
+    store::{DecisionKind, DecisionRecord, MachineState, StoreError},
 };
 
 pub const KIND_CI_FAILURE: &str = "ci_failure";
@@ -51,6 +53,42 @@ pub fn evaluate_pending_decision(
     degraded: &DegradedScopes,
     adapters: &BTreeMap<AdapterId, AdapterResult>,
 ) -> ReevaluationOutcome {
+    evaluate_decision_with_session(decision, refreshed_adapter, degraded, adapters, None)
+}
+
+#[must_use]
+pub fn evaluate_pending_decision_with_herdr(
+    decision: &DecisionRecord,
+    refreshed_adapter: AdapterId,
+    degraded: &DegradedScopes,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+) -> ReevaluationOutcome {
+    let session_status = super::dispatch::bound_finished_without_pr_status(state, herdr, decision);
+    evaluate_decision_with_session(
+        decision,
+        refreshed_adapter,
+        degraded,
+        state.adapters(),
+        session_status,
+    )
+}
+
+fn evaluate_decision_with_session(
+    decision: &DecisionRecord,
+    refreshed_adapter: AdapterId,
+    degraded: &DegradedScopes,
+    adapters: &BTreeMap<AdapterId, AdapterResult>,
+    session_status: Option<AgentStatus>,
+) -> ReevaluationOutcome {
+    if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR
+        && session_status == Some(AgentStatus::Working)
+    {
+        return ReevaluationOutcome::Obsolete {
+            reason: "Bound Herdr session resumed working".to_owned(),
+        };
+    }
+
     if decision
         .event_ids()
         .iter()
@@ -79,7 +117,7 @@ pub fn evaluate_pending_decision(
             evaluate_ticket_update(decision.event_ids(), adapters)
         }
         KIND_FINISHED_WITHOUT_PR => {
-            evaluate_finished_without_pr(decision.event_ids(), degraded, adapters)
+            evaluate_finished_without_pr(decision.event_ids(), degraded, adapters, session_status)
         }
         _ => ReevaluationOutcome::Justified,
     }

@@ -1,13 +1,19 @@
+mod steps;
 mod submissions;
+pub(super) use steps::{record_human_steps, silence_waits};
 pub(super) use submissions::{has_unverified_submission, record_submission, verify_submission};
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
-use agent_supervisor_domain::{AdapterResult, DegradedScopes, NonEmptyText, Timestamp};
-use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrControlPort, HerdrSnapshot};
+use agent_supervisor_domain::{
+    AdapterResult, AgentStatus, DegradedScopes, NonEmptyText, Timestamp, elapsed_seconds,
+};
+use agent_supervisor_process::herdr::{
+    AgentSnapshot, DispatchSnapshot, HerdrControlPort, HerdrSnapshot,
+};
 use agent_supervisor_store::{
     derive_decision_id,
-    planning::ReservationDelivery,
+    planning::{CompletionConfirmation, ReservationDelivery},
     store::{
         DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState,
         RunLock,
@@ -15,7 +21,13 @@ use agent_supervisor_store::{
 };
 
 use super::{
-    error, herdr,
+    error,
+    finish_alerts::{
+        FINISHED_WITHOUT_PR_KIND, NEWER_TURN_REASON, RESUMED_WORKING_REASON,
+        SESSION_INACTIVE_REASON, alert_finished_without_pr, matches_finished_without_pr_alert,
+        retire_finished_without_pr_alerts,
+    },
+    herdr,
     start_alerts::{
         START_UNVERIFIED_KIND, alert_unverified_start, matches_start_unverified_alert,
         retire_unverified_start_alerts,
@@ -57,13 +69,14 @@ pub(super) fn recover(
     lock: &RunLock,
     state: &mut MachineState,
     now: &Timestamp,
+    confirm_secs: NonZeroU32,
 ) -> Result<(), RunError> {
     if state.planning().executions.is_empty() && state.planning().reservations.is_empty() {
         return Ok(());
     }
     let snapshot = herdr.snapshot().map_err(error)?;
     prune(state, now, |terminal| {
-        herdr::session(&snapshot, terminal).is_some()
+        herdr::session_status(&snapshot, terminal)
     })?;
     let incomplete = state.planning().executions.clone();
     for (key, execution) in incomplete {
@@ -94,9 +107,9 @@ pub(super) fn recover(
             alert_unverified_start(state, &key, &execution, &decision, now)?;
         }
     }
-    observe_finishes(&snapshot, state, now)?;
+    observe_finishes(&snapshot, state, now, confirm_secs)?;
     prune(state, now, |terminal| {
-        herdr::session(&snapshot, terminal).is_some()
+        herdr::session_status(&snapshot, terminal)
     })?;
     lock.save_state(state).map_err(RunError::Store)
 }
@@ -105,6 +118,7 @@ fn observe_finishes(
     snapshot: &DispatchSnapshot,
     state: &mut MachineState,
     now: &Timestamp,
+    confirm_secs: NonZeroU32,
 ) -> Result<(), RunError> {
     let executions = state.planning().executions.clone();
     for (work, execution) in executions {
@@ -114,54 +128,123 @@ fn observe_finishes(
         let Some(session) = herdr::session(snapshot, &execution.terminal_id) else {
             continue;
         };
+        if session.status == "working" {
+            retire_finished_without_pr_alerts(
+                state,
+                &work,
+                &execution,
+                now,
+                RESUMED_WORKING_REASON,
+            )?;
+            if let Some(current) = state.planning_mut().executions.get_mut(&work) {
+                current.clear_completion_observation();
+            }
+            continue;
+        }
         if !matches!(session.status.as_str(), "done" | "idle")
             || session.completion_seq <= execution.before_completion
         {
+            if let Some(current) = state.planning_mut().executions.get_mut(&work) {
+                current.clear_completion_observation();
+            }
             continue;
         }
-        state
-            .planning_mut()
-            .step_results
-            .entry(work.clone())
-            .or_default()
-            .insert(
-                format!("steps.{}.{}.result", execution.workflow, execution.step),
-                "completed".to_owned(),
-            );
-        if let Some(pool) = execution
-            .profile
+        let Some(observed_seq) = session.completion_seq else {
+            if let Some(current) = state.planning_mut().executions.get_mut(&work) {
+                current.clear_completion_observation();
+            }
+            continue;
+        };
+        let same_episode = execution
+            .completion
             .as_ref()
-            .map(|profile| profile.definition.provider_pool.clone())
-            .or_else(|| {
-                crate::run::provider_circuits::infer_pool_from_agent_kind(session.agent.as_deref())
-            })
-        {
-            crate::run::provider_circuits::record_completed_execution(state, &pool, &work);
+            .is_some_and(|completion| completion.completion_seq == observed_seq);
+        if !same_episode {
+            if execution.completion.is_some() {
+                retire_finished_without_pr_alerts(
+                    state,
+                    &work,
+                    &execution,
+                    now,
+                    NEWER_TURN_REASON,
+                )?;
+            }
+            if let Some(current) = state.planning_mut().executions.get_mut(&work) {
+                current.completion = Some(CompletionConfirmation {
+                    observed_at: now.clone(),
+                    completion_seq: observed_seq,
+                    confirmed: false,
+                });
+            }
+            continue;
         }
-        let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
-        if state.active_decision(&id).is_some() {
-            state
-                .mark_direct_decision_completed(
-                    &id,
-                    now.clone(),
-                    NonEmptyText::parse("Workflow step completed").map_err(RunError::Validation)?,
-                )
-                .map_err(RunError::Store)?;
+        let confirmed = execution.completion.as_ref().is_some_and(|completion| {
+            completion.confirmed
+                || elapsed_seconds(&completion.observed_at, now)
+                    .is_some_and(|secs| secs >= u64::from(confirm_secs.get()))
+        });
+        if !confirmed {
+            continue;
         }
-        if execution.expects_pr && has_confirmed_missing_pr(state, &work) {
-            let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
-            let decision = state
-                .find_decision(&id)
-                .cloned()
-                .ok_or_else(|| error("execution has no decision"))?;
-            alert(
-                state,
-                &[decision],
-                "finished_without_pr",
-                "Agent finished without the expected pull request; human intervention required",
-                now,
-            )?;
-        }
+        complete_confirmed_execution(state, &work, &execution, session.agent.as_deref(), now)?;
+    }
+    Ok(())
+}
+
+fn complete_confirmed_execution(
+    state: &mut MachineState,
+    work: &str,
+    execution: &agent_supervisor_store::planning::Execution,
+    agent_kind: Option<&str>,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    if let Some(completion) = state
+        .planning_mut()
+        .executions
+        .get_mut(work)
+        .and_then(|current| current.completion.as_mut())
+    {
+        completion.confirmed = true;
+    }
+    state
+        .planning_mut()
+        .step_results
+        .entry(work.to_owned())
+        .or_default()
+        .insert(
+            format!("steps.{}.{}.result", execution.workflow, execution.step),
+            "completed".to_owned(),
+        );
+    if let Some(pool) = execution
+        .profile
+        .as_ref()
+        .map(|profile| profile.definition.provider_pool.clone())
+        .or_else(|| crate::run::provider_circuits::infer_pool_from_agent_kind(agent_kind))
+    {
+        crate::run::provider_circuits::record_completed_execution(state, &pool, work);
+    }
+    let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
+    if state.active_decision(&id).is_some() {
+        state
+            .mark_direct_decision_completed(
+                &id,
+                now.clone(),
+                NonEmptyText::parse("Workflow step completed").map_err(RunError::Validation)?,
+            )
+            .map_err(RunError::Store)?;
+    }
+    if execution.expects_pr && has_confirmed_missing_pr(state, work) {
+        let decision = state
+            .find_decision(&id)
+            .cloned()
+            .ok_or_else(|| error("execution has no decision"))?;
+        let current = state
+            .planning()
+            .executions
+            .get(work)
+            .cloned()
+            .unwrap_or_else(|| execution.clone());
+        alert_finished_without_pr(state, work, &current, &decision, now)?;
     }
     Ok(())
 }
@@ -179,6 +262,16 @@ pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
     })
 }
 
+pub(super) fn prune_dispatch_snapshot(
+    state: &mut MachineState,
+    snapshot: &DispatchSnapshot,
+    now: &Timestamp,
+) -> Result<Vec<DecisionId>, RunError> {
+    prune(state, now, |terminal| {
+        herdr::session_status(snapshot, terminal)
+    })
+}
+
 pub(in crate::run) fn prune_bindings(
     state: &mut MachineState,
     snapshot: &HerdrSnapshot,
@@ -188,20 +281,23 @@ pub(in crate::run) fn prune_bindings(
         snapshot
             .agents()
             .iter()
-            .any(|agent| agent.terminal_id().as_str() == terminal)
+            .find(|agent| agent.terminal_id().as_str() == terminal)
+            .map(AgentSnapshot::status)
     })
 }
 
 pub(super) fn prune(
     state: &mut MachineState,
     now: &Timestamp,
-    terminal_exists: impl Fn(&str) -> bool,
+    session_status: impl Fn(&str) -> Option<AgentStatus>,
 ) -> Result<Vec<DecisionId>, RunError> {
     let dead: Vec<_> = state
         .planning()
         .executions
         .iter()
-        .filter(|(_, execution)| !execution.submitted || !terminal_exists(&execution.terminal_id))
+        .filter(|(_, execution)| {
+            !execution.submitted || session_status(&execution.terminal_id).is_none()
+        })
         .map(|(work, execution)| (work.clone(), execution.clone()))
         .collect();
     let mut dead_works = BTreeSet::new();
@@ -215,14 +311,41 @@ pub(super) fn prune(
             .find(|decision| decision.id().as_str() == execution.decision_id)
             && (origin.status() != DecisionStatus::Pending || execution.submitted)
         {
-            retired.push(origin.id().clone());
+            retired.push((origin.id().clone(), SESSION_INACTIVE_REASON));
         }
     }
-    reconcile_legacy_reservations(state, now, &dead_works, &mut retired)?;
+    let mut legacy_retired = Vec::new();
+    reconcile_legacy_reservations(state, now, &dead_works, &mut legacy_retired)?;
+    for id in legacy_retired {
+        retired.push((id, SESSION_INACTIVE_REASON));
+    }
+    let resumed: Vec<_> = state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| {
+            execution.verified
+                && session_status(&execution.terminal_id) == Some(AgentStatus::Working)
+        })
+        .map(|(work, execution)| (work.clone(), execution.clone()))
+        .collect();
+    let mut retired_ids = Vec::new();
+    for (work, execution) in resumed {
+        retired_ids.extend(retire_finished_without_pr_alerts(
+            state,
+            &work,
+            &execution,
+            now,
+            RESUMED_WORKING_REASON,
+        )?);
+        if let Some(current) = state.planning_mut().executions.get_mut(&work) {
+            current.clear_completion_observation();
+        }
+    }
     for decision in state.decisions().iter().filter(|decision| {
         matches!(
             decision.kind().as_str(),
-            START_UNVERIFIED_KIND | "finished_without_pr"
+            START_UNVERIFIED_KIND | FINISHED_WITHOUT_PR_KIND
         )
     }) {
         let live = state.planning().executions.iter().any(|(work, execution)| {
@@ -231,12 +354,10 @@ pub(super) fn prune(
                     !execution.verified
                         && matches_start_unverified_alert(state, work, execution, decision)
                 }
-                "finished_without_pr" => {
-                    DecisionId::parse(&execution.decision_id)
-                        .ok()
-                        .and_then(|id| state.find_decision(&id))
-                        .is_some_and(|origin| origin.event_ids() == decision.event_ids())
+                FINISHED_WITHOUT_PR_KIND => {
+                    matches_finished_without_pr_alert(state, work, execution, decision)
                         && execution.verified
+                        && session_status(&execution.terminal_id) != Some(AgentStatus::Working)
                         && state
                             .adapters()
                             .values()
@@ -254,20 +375,22 @@ pub(super) fn prune(
             }
         });
         if !live {
-            retired.push(decision.id().clone());
+            retired.push((decision.id().clone(), SESSION_INACTIVE_REASON));
         }
     }
-    for id in &retired {
-        state
-            .mark_decision_obsolete(
-                id,
-                now.clone(),
-                NonEmptyText::parse("Workflow session is no longer active")
-                    .map_err(RunError::Validation)?,
-            )
-            .map_err(RunError::Store)?;
+    for (id, reason) in retired {
+        if state.active_decision(&id).is_some() {
+            state
+                .mark_decision_obsolete(
+                    &id,
+                    now.clone(),
+                    NonEmptyText::parse(reason).map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
+            retired_ids.push(id);
+        }
     }
-    Ok(retired)
+    Ok(retired_ids)
 }
 
 fn reconcile_legacy_reservations(
@@ -341,124 +464,6 @@ pub(super) fn verify_session_profile(
         return Err(super::error(
             "existing session profile is incompatible or unverified; human review required",
         ));
-    }
-    Ok(())
-}
-
-pub(super) fn record_human_steps(
-    config: &super::DispatchConfig,
-    lock: &RunLock,
-    state: &mut MachineState,
-    planned: &crate::plan::Plan,
-    justified_pending: &[DecisionRecord],
-    policy: &crate::plan::PlanPolicy,
-    now: &Timestamp,
-) -> Result<(), RunError> {
-    let human_items: Vec<_> = planned
-        .items
-        .iter()
-        .filter(|item| item.reason == agent_supervisor_planning::Reason::WorkflowHuman)
-        .collect();
-    if human_items.is_empty() {
-        return Ok(());
-    }
-    let loaded = agent_supervisor_config::WorkflowConfig::load(&config.config_dir)
-        .map_err(|failure| error(failure.to_string()))?;
-    let mut changed = false;
-    for item in human_items {
-        let Some(decision) = justified_pending
-            .iter()
-            .find(|decision| decision.id().as_str() == item.candidate.id)
-        else {
-            continue;
-        };
-        let Some(repo) = item.candidate.repository.as_ref() else {
-            continue;
-        };
-        if policy
-            .repositories
-            .get(repo)
-            .is_none_or(|rule| rule.policy == agent_supervisor_planning::RepositoryPolicy::Observe)
-        {
-            continue;
-        }
-        if !super::workflow::human_step_ready(&loaded, config, &item.candidate, decision, state)? {
-            continue;
-        }
-        let before = state.decisions().len();
-        alert(
-            state,
-            std::slice::from_ref(decision),
-            "workflow_human",
-            "Workflow requires human intervention",
-            now,
-        )?;
-        changed |= state.decisions().len() != before;
-    }
-    if changed {
-        lock.save_state(state).map_err(RunError::Store)?;
-    }
-    Ok(())
-}
-
-pub(super) fn silence_waits(
-    config: &super::DispatchConfig,
-    state: &mut MachineState,
-    now: &Timestamp,
-) -> Result<(), RunError> {
-    let pending: Vec<_> = state
-        .decisions()
-        .iter()
-        .filter(|decision| {
-            decision.status() == DecisionStatus::Pending && decision.kind().as_str() == "ci_passed"
-        })
-        .cloned()
-        .collect();
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let loaded = agent_supervisor_config::WorkflowConfig::load(&config.config_dir)
-        .map_err(|failure| error(failure.to_string()))?;
-    for decision in pending {
-        let Some(pr) = decision.event_ids().iter().find_map(|event| {
-            if let agent_supervisor_domain::EventId::CiRun { pr, .. } = event {
-                Some(pr)
-            } else {
-                None
-            }
-        }) else {
-            continue;
-        };
-        let resolved = loaded
-            .resolve(
-                &config.context,
-                agent_supervisor_config::WorkflowForge::Github,
-                pr.repository().as_str(),
-                config.bot.as_deref(),
-            )
-            .map_err(|failure| error(failure.to_string()))?;
-        let work = super::super::planning::pr_work_id(&pr.to_string(), state);
-        let previous = state.planning().executions.get(&work);
-        let waits = super::workflow::matching_step(&resolved, previous, "ci_passed", true)
-            .is_some_and(|(_, _, step)| {
-                matches!(
-                    step.action,
-                    Some(
-                        agent_supervisor_config::Action::Wait
-                            | agent_supervisor_config::Action::Human
-                    )
-                )
-            });
-        if waits {
-            state
-                .mark_decision_obsolete(
-                    decision.id(),
-                    now.clone(),
-                    NonEmptyText::parse("Green CI awaits human review")
-                        .map_err(RunError::Validation)?,
-                )
-                .map_err(RunError::Store)?;
-        }
     }
     Ok(())
 }
