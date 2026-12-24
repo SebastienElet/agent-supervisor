@@ -81,5 +81,13 @@ Run `cargo run --locked -- --help` for all 14 subcommands (`tick --help`,
 - **Console, incidents & PRs**: [operator-console.md](docs/operator-console.md) · [incidents.md](docs/incidents.md) · [review.md](docs/review.md)
 - **More**: [session-events.md](docs/session-events.md) · [outcome-metrics.md](docs/outcome-metrics.md) · [state-schema.md](docs/state-schema.md) · [jcode-experiment.md](docs/jcode-experiment.md)
 
-Development: `cargo test --workspace --locked` (toolchain pinned in
+## Development
+
+Platforms: runtime and releases target **macOS arm64**; development and tests
+support **macOS**, **Linux** (CI on Ubuntu 24.04), and **Linux under WSL** (LF
+checkout). **Native Windows** is unsupported — do not use it with state
+directories (directory `sync_all`, Unix permissions, and CI tests/Clippy are
+Unix-only).
+
+Run `cargo test --workspace --locked` (toolchain pinned in
 `rust-toolchain.toml`). Historical v4 rollout issues (`#1`–`#28`) are closed.
