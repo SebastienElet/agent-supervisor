@@ -26,7 +26,16 @@ flowchart TD
     state --> tui["Read-only inspection: top · status · explain"]
 ```
 
-## Quick start
+## Install and quick start
+
+Install via Homebrew (macOS arm64) or from source (`rust-toolchain.toml` pins
+the Rust toolchain):
+
+```sh
+brew install SebastienElet/tap/agent-supervisor@0.5.0
+# or from a local checkout:
+cargo install --path . --locked
+```
 
 Requires authenticated local CLIs (`gh`, `bkt`, or `linear` — GitHub and Linear
 cannot be combined in one pass — plus `herdr` and `codexbar`). Keep
@@ -43,6 +52,7 @@ agent-supervisor validate               # read-only: checks TOML, paths and secr
 agent-supervisor tick --dry-run --json  # read-only preview against live state; no lock or writes
 agent-supervisor run --dry-run          # persists simulated state under <state-dir>/dry-run/
 agent-supervisor run --observation-only # persists live state; suppresses dispatch and wake-ups
+agent-supervisor run                    # live pass: eligible dispatch, webhooks, cleanup, incidents
 agent-supervisor top                    # interactive console over saved state
 ```
 
