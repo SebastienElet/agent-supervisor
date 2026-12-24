@@ -147,11 +147,6 @@ impl RunSources {
                 reason: "select --repo, --bitbucket-repo, --bitbucket-discover or --linear-team, or configure sources",
             });
         }
-        if !sources.github_repos.is_empty() && sources.linear_team.is_some() {
-            return Err(RunError::InvalidConfig {
-                reason: "GitHub repositories and a Linear team cannot be combined",
-            });
-        }
         if sources.linear_team.is_none()
             && (sources.linear_workspace.is_some() || sources.linear_assignee_id.is_some())
         {
@@ -190,11 +185,6 @@ impl RunSources {
             return Err(RunError::SourceConfig {
                 message: "planning caps must be positive and dispatch policies require a user"
                     .to_owned(),
-            });
-        }
-        if !self.github_repos.is_empty() && self.linear_team.is_some() {
-            return Err(RunError::InvalidConfig {
-                reason: "GitHub repositories and a Linear team cannot be combined",
             });
         }
         if self.linear_team.is_none()

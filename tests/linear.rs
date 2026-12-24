@@ -83,16 +83,76 @@ fn standalone_command_and_run_flags_are_usable() -> Result<(), Box<dyn Error>> {
         report.status,
         agent_supervisor_runtime::run::RunStatus::BaselineInitialized
     );
+    Ok(())
+}
+
+#[test]
+fn combined_repo_and_linear_team_flags_are_usable() -> Result<(), Box<dyn Error>> {
+    let dir = TempDir::new()?;
+    let _ = dir.script(
+        "linear",
+        &format!("cat <<'LINEAR_RESPONSE'\n{COMPLETE}\nLINEAR_RESPONSE"),
+    )?;
+    let _ = dir.script(
+        "herdr",
+        &format!(
+            "cat <<'HERDR_RESPONSE'\n{}\nHERDR_RESPONSE",
+            include_str!("fixtures/herdr/snapshot_no_agents.json")
+        ),
+    )?;
+    let _ = dir.script("codexbar", "exit 1")?;
+    let _ = dir.script(
+        "gh",
+        &format!(
+            "printf 'HTTP/2.0 200 OK\\n\\n'\ncat <<'GITHUB_RESPONSE'\n{}\nGITHUB_RESPONSE",
+            include_str!("fixtures/github_graphql_complete.json")
+        ),
+    )?;
+    let combined_state = dir.0.join("combined-state");
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args([
             "run",
             "--repo",
-            "owner/repo",
+            "acme/service",
             "--linear-team",
             "ENG",
+            "--no-issues",
+            "--min-remaining-percent",
+            "10",
             "--dry-run",
+            "--json",
+            "--state-dir",
         ])
+        .arg(&combined_state)
+        .env("HOME", &dir.0)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.0.display()))
         .output()?;
-    assert!(!output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let combined: agent_supervisor_runtime::run::RunReport =
+        serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        combined.status,
+        agent_supervisor_runtime::run::RunStatus::BaselineInitialized
+    );
+    let state = agent_supervisor_store::store::StateStore::new(
+        combined_state,
+        agent_supervisor_store::store::RunMode::DryRun,
+    )
+    .load_state()?
+    .ok_or("combined state")?;
+    assert!(
+        state
+            .adapter_memory(agent_supervisor_domain::AdapterId::Github)
+            .is_some()
+    );
+    assert!(
+        state
+            .adapter_memory(agent_supervisor_domain::AdapterId::Linear)
+            .is_some()
+    );
     Ok(())
 }

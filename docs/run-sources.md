@@ -1,7 +1,7 @@
 # Run sources
 
-`run` reads a single GitHub selection (`--repo`, repeatable) or a Linear team
-(`--linear-team`), and can combine either with Bitbucket Cloud sources:
+`run` reads GitHub repositories (`--repo`, repeatable), a Linear team
+(`--linear-team`), and Bitbucket Cloud sources, alone or combined in the same pass:
 
 ```sh
 agent-supervisor run --bitbucket-repo acme-corp/service \
@@ -38,10 +38,10 @@ linear_workspace = "work"
 linear_assignee_id = "user-id"
 ```
 
-For GitHub, use `github_repos = ["acme-corp/service"]`. The existing exclusion
-between GitHub repositories and a Linear team remains in force. Bitbucket can be
-used alone, with GitHub, or with Linear. Linear workspace and assignee require a
-team, supplied either in the file or on the CLI.
+For GitHub, use `github_repos = ["acme-corp/service"]`. GitHub repositories, a
+Linear team, and Bitbucket sources can each be used alone or combined in the same
+pass. Linear workspace and assignee require a team, supplied either in the file or
+on the CLI.
 
 Repository lists from the file and CLI are additive. Discovery is enabled if either
 requests it. CLI Linear values override the corresponding configured values.

@@ -37,11 +37,7 @@ use agent_supervisor_store::store::{RunMode, StateStore};
 
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
-    #[arg(
-        long = "repo",
-        conflicts_with = "linear_team",
-        value_name = "OWNER/NAME"
-    )]
+    #[arg(long = "repo", value_name = "OWNER/NAME")]
     pub repos: Vec<String>,
 
     #[arg(
@@ -85,10 +81,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH", help = "Override the state root directory")]
     pub state_dir: Option<PathBuf>,
 
-    #[arg(long, conflicts_with = "linear_team", default_value_t = DEFAULT_MIN_REMAINING_PERCENT, value_name = "PERCENT")]
+    #[arg(long, default_value_t = DEFAULT_MIN_REMAINING_PERCENT, value_name = "PERCENT")]
     pub min_remaining_percent: u8,
 
-    #[arg(long, conflicts_with = "linear_team")]
+    #[arg(long)]
     pub no_issues: bool,
 
     #[arg(long, default_value_t = DEFAULT_GH_TIMEOUT_SECS, value_name = "SECONDS")]
