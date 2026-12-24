@@ -295,7 +295,9 @@ profile references, invalid model identifiers, unsupported harness/pool
 combinations and profiles on wait or human steps fail validation.
 
 Profiles are opt-in. The existing route and launch arguments apply to steps
-without `profile` or `profiles`. `explain --config-dir … --context … --repo …`
+without `profile` or `profiles`. Claude Code remains the default harness; see
+[opt-in Jcode experiment](jcode-experiment.md) for the isolated Jcode
+comparison runner and the v0.5 deferral evidence. `explain --config-dir … --context … --repo …`
 shows the named profile definition, ordered fallback list and winning step rule.
 Run and tick dry runs show the selected profile, skipped profiles, origin and
 planning decision. Profile definitions store identifiers and settings paths only.
