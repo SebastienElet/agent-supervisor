@@ -46,6 +46,7 @@ pub(super) fn dispatch_deliveries(
             lock,
             state,
             inputs,
+            sources.herdr,
             dispatcher,
             options.policy,
             options.planning,

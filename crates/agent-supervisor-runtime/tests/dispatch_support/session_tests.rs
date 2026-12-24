@@ -235,6 +235,7 @@ fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestRes
             submitted: false,
             verified: false,
             expects_pr: true,
+            completion: None,
         },
     );
     let lock = h.lock()?;

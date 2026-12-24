@@ -323,7 +323,7 @@ fn validate_planning(
         });
     }
     for (work, execution) in &planning.executions {
-        if !execution.valid_binding(work, planning.profiled_work.contains(work)) {
+        if !execution.valid_binding(work, planning.profiled_work.contains(work), updated_at) {
             return Err(StoreError::InvalidCombination {
                 reason: "invalid persisted workflow execution",
             });

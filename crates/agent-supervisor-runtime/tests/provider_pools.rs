@@ -285,6 +285,7 @@ fn attach_qwen_execution(
             submitted: true,
             verified: true,
             expects_pr: false,
+            completion: None,
         },
     );
     lock.save_state(&state)?;

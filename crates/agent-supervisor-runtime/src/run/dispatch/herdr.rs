@@ -76,6 +76,18 @@ pub(super) fn session(snapshot: &DispatchSnapshot, terminal: &str) -> Option<Ses
     snapshot.session(terminal).map(to_session)
 }
 
+pub(super) fn session_status(
+    snapshot: &DispatchSnapshot,
+    terminal: &str,
+) -> Option<agent_supervisor_domain::AgentStatus> {
+    snapshot.session(terminal).map(|session| {
+        session
+            .status
+            .parse::<agent_supervisor_domain::AgentStatus>()
+            .unwrap_or(agent_supervisor_domain::AgentStatus::Unknown)
+    })
+}
+
 pub(super) fn prepared_session(
     herdr: &dyn HerdrControlPort,
     git: &dyn GitDispatchPort,
@@ -221,4 +233,104 @@ pub(super) fn start_agent(
         return Err(error("session is not ready for a controlled prompt"));
     }
     Ok(session)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "session preparation joins Herdr/Git ports, launch target, checkout and state"
+)]
+pub(super) fn prepare_session(
+    herdr_port: &dyn HerdrControlPort,
+    git_port: &dyn GitDispatchPort,
+    candidate: &Candidate,
+    batch: &WakeupBatch,
+    launch: &super::workflow::Launch,
+    existing: Option<Session>,
+    cwd: &Path,
+    state: &agent_supervisor_store::store::MachineState,
+) -> Result<Session, RunError> {
+    if let Some(session) = existing {
+        return start_agent(
+            herdr_port,
+            candidate,
+            batch,
+            &session,
+            launch.profile.as_ref(),
+        );
+    }
+    let open = git_port
+        .worktree_exists(cwd, &launch.branch)
+        .map_err(error)?;
+    let base = super::ci::pull_request(batch, state)
+        .map(|pr| pr.head_sha().as_str())
+        .filter(|_| !open);
+    let prepared = herdr_port
+        .prepare_worktree(
+            open,
+            cwd,
+            &launch.branch,
+            workspace_label(&candidate.work_id),
+            base,
+        )
+        .map_err(error)?;
+    let session = prepared_session(herdr_port, git_port, &prepared, candidate, &launch.branch)
+        .and_then(|session| {
+            super::recovery::verify_session_profile(
+                state,
+                candidate,
+                Some(&session),
+                launch.profile.as_ref(),
+            )?;
+            start_agent(
+                herdr_port,
+                candidate,
+                batch,
+                &session,
+                launch.profile.as_ref(),
+            )
+        });
+    if open {
+        return session;
+    }
+    session.map_err(
+        |failure| match herdr_port.remove_worktree(&prepared.workspace_id) {
+            Ok(()) => failure,
+            Err(cleanup) => error(format!(
+                "{failure}. Cleanup of {} failed: {cleanup}",
+                prepared.workspace_id
+            )),
+        },
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "submit readiness checks unverified submissions and optional CI checkout revision"
+)]
+pub(super) fn verify_ready_for_submit(
+    herdr_port: &dyn HerdrControlPort,
+    git_port: &dyn GitDispatchPort,
+    state: &agent_supervisor_store::store::MachineState,
+    candidate: &Candidate,
+    session: Session,
+    repo: &str,
+    branch: &str,
+    ci: Option<&super::ci::CiFixContext>,
+) -> Option<Session> {
+    if super::recovery::has_unverified_submission(state, candidate, &session.terminal_id)
+        && !candidate.resume_authorized
+    {
+        return None;
+    }
+    match ci {
+        Some(ci_fix) => super::ci::verify_local_checkout(
+            herdr_port,
+            git_port,
+            &session,
+            repo,
+            branch,
+            &ci_fix.expected_head,
+        ),
+        None => Some(session),
+    }
 }

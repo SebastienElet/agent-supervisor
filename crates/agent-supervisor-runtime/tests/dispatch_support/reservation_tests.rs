@@ -49,6 +49,7 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
     assert_eq!(pass(&h, &source, &dispatcher, 2)?.sent_decisions.len(), 1);
     dispatcher.commands.completion.set(Some(1));
     "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    assert!(pass(&h, &source, &dispatcher, 8)?.sent_decisions.is_empty());
     let report = pass(&h, &source, &dispatcher, 14)?;
     let finished = h.store.load_state()?.ok_or("state")?;
     assert!(finished.planning().executions.contains_key(WORK));

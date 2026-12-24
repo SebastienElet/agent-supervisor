@@ -128,7 +128,11 @@ impl PassInputs {
         let mut reasons = BTreeMap::new();
         for (adapter, degraded) in &self.degraded {
             obsoleted_decisions.extend(obsolete_unjustified_decisions(
-                state, *adapter, degraded, &self.now,
+                state,
+                *adapter,
+                degraded,
+                &self.herdr_snapshot,
+                &self.now,
             )?);
             let derivation = evaluate::derive_new_decisions(
                 new_events,

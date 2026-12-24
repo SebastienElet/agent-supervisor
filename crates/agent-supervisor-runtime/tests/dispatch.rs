@@ -391,7 +391,18 @@ fn finish_without_expected_pr_is_reported_once_and_green_wait_is_silent() -> Tes
     dispatcher.commands.completion.set(Some(1));
     *dispatcher.commands.status.borrow_mut() = "done".to_owned();
     dispatcher.recover(&lock, &mut h.state, &now()?)?;
-    dispatcher.recover(&lock, &mut h.state, &now()?)?;
+    assert_eq!(
+        h.state
+            .decisions()
+            .iter()
+            .filter(|decision| decision.kind().as_str() == "finished_without_pr")
+            .count(),
+        0
+    );
+    let confirmed_at = agent_supervisor_domain::Timestamp::parse("2026-12-15T14:05:00Z")?;
+    let repeated_at = agent_supervisor_domain::Timestamp::parse("2026-12-15T14:07:00Z")?;
+    dispatcher.recover(&lock, &mut h.state, &confirmed_at)?;
+    dispatcher.recover(&lock, &mut h.state, &repeated_at)?;
     assert_eq!(
         h.state
             .decisions()
@@ -448,6 +459,8 @@ mod budget_tests;
 #[path = "dispatch_support/fallback_tests.rs"]
 mod fallback_tests;
 
+#[path = "dispatch_support/completion_tests.rs"]
+mod completion_tests;
 #[path = "dispatch_support/replay_tests.rs"]
 mod replay_tests;
 

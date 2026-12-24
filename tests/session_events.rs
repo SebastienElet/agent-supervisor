@@ -302,6 +302,7 @@ fn seed_active_pr_execution(
             submitted: true,
             verified: true,
             expects_pr: true,
+            completion: None,
         },
     );
     seeded

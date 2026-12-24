@@ -316,6 +316,7 @@ fn seed_execution(
             submitted: true,
             verified: true,
             expects_pr: true,
+            completion: None,
         },
     );
     lock.save_state(&state)?;

@@ -1,9 +1,15 @@
 mod ci;
 mod command;
+mod finish_alerts;
 mod herdr;
 mod model;
 mod notifications;
 mod policy;
+pub(crate) use finish_alerts::matches_finished_without_pr_alert;
+pub(in crate::run) use finish_alerts::{
+    bound_session_status as bound_finished_without_pr_status,
+    recheck_from_herdr_snapshot as recheck_finished_without_pr_snapshot,
+};
 pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
 pub(crate) use recovery::has_confirmed_missing_pr;
@@ -16,7 +22,7 @@ pub(super) use workflow::resolved_step_for_candidate;
 
 pub use ci::{FailureClass, classify_failure};
 pub use command::{CommandRunnerBridge, DispatchCommand, SystemDispatchCommand};
-pub use model::{DispatchConfig, Execution, Session};
+pub use model::{DEFAULT_COMPLETION_CONFIRM_SECS, DispatchConfig, Execution, Session};
 
 use agent_supervisor_config::{Action, ResolvedProfile};
 use agent_supervisor_domain::Timestamp;
@@ -31,7 +37,10 @@ use agent_supervisor_webhook::WebhookDelivery;
 
 use crate::{
     plan::PlanPolicy,
-    run::{CiInterventionAction, RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome},
+    run::{
+        CiInterventionAction, FinishedWithoutPrAction, HerdrSource, RunError, WakeupBatch,
+        WakeupDispatcher, WakeupOutcome,
+    },
     webhook::WebhookRouteTarget,
 };
 
@@ -87,9 +96,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let (repo, cwd) = workflow::resolve_checkout(&self.config, candidate)?;
         let prior_snapshot = if state.planning().executions.contains_key(&candidate.work_id) {
             let snapshot = ports.herdr.snapshot().map_err(error)?;
-            recovery::prune(state, &batch.evaluated_at, |terminal| {
-                herdr::session(&snapshot, terminal).is_some()
-            })?;
+            recovery::prune_dispatch_snapshot(state, &snapshot, &batch.evaluated_at)?;
             Some(snapshot)
         } else {
             None
@@ -137,32 +144,31 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         {
             lock.save_state(state).map_err(RunError::Store)?;
         }
-        let session =
-            Self::prepare_session(ports, candidate, batch, &launch, existing, cwd, state)?;
+        let session = herdr::prepare_session(
+            ports.herdr,
+            ports.git,
+            candidate,
+            batch,
+            &launch,
+            existing,
+            cwd,
+            state,
+        )?;
         ci::verify_head(ports.forge, batch, state)?;
-        let Some(session) = Self::verify_ready_for_submit(
-            ports,
+        let Some(session) = herdr::verify_ready_for_submit(
+            ports.herdr,
+            ports.git,
             state,
             candidate,
             session,
             repo.as_str(),
-            &launch,
+            &launch.branch,
             ci.as_ref(),
         ) else {
             return Ok(WakeupOutcome::Skipped);
         };
-        let execution = Execution {
-            profile: launch.profile,
-            decision_id: candidate.id.clone(),
-            workflow: launch.workflow,
-            step: launch.step,
-            terminal_id: session.terminal_id.clone(),
-            before_seq: 0,
-            before_completion: None,
-            submitted: false,
-            verified: false,
-            expects_pr: launch.definition.next.contains_key("pr_opened"),
-        };
+        let (execution, prompt) =
+            launch.into_execution(candidate.id.clone(), session.terminal_id.clone());
         state
             .planning_mut()
             .executions
@@ -174,102 +180,9 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             state,
             candidate,
             &session,
-            &launch.prompt,
+            &prompt,
             &batch.evaluated_at,
             ci,
-        )
-    }
-
-    fn verify_ready_for_submit(
-        ports: DispatchPorts<'_>,
-        state: &MachineState,
-        candidate: &Candidate,
-        session: Session,
-        repo: &str,
-        launch: &workflow::Launch,
-        ci: Option<&ci::CiFixContext>,
-    ) -> Option<Session> {
-        if recovery::has_unverified_submission(state, candidate, &session.terminal_id)
-            && !candidate.resume_authorized
-        {
-            return None;
-        }
-        match ci {
-            Some(ci_fix) => ci::verify_local_checkout(
-                ports.herdr,
-                ports.git,
-                &session,
-                repo,
-                &launch.branch,
-                &ci_fix.expected_head,
-            ),
-            None => Some(session),
-        }
-    }
-
-    fn prepare_session(
-        ports: DispatchPorts<'_>,
-        candidate: &Candidate,
-        batch: &WakeupBatch,
-        launch: &workflow::Launch,
-        existing: Option<Session>,
-        cwd: &std::path::Path,
-        state: &MachineState,
-    ) -> Result<Session, RunError> {
-        if let Some(session) = existing {
-            return herdr::start_agent(
-                ports.herdr,
-                candidate,
-                batch,
-                &session,
-                launch.profile.as_ref(),
-            );
-        }
-        let open = ports
-            .git
-            .worktree_exists(cwd, &launch.branch)
-            .map_err(error)?;
-        let base = ci::pull_request(batch, state)
-            .map(|pr| pr.head_sha().as_str())
-            .filter(|_| !open);
-        let prepared = ports
-            .herdr
-            .prepare_worktree(
-                open,
-                cwd,
-                &launch.branch,
-                herdr::workspace_label(&candidate.work_id),
-                base,
-            )
-            .map_err(error)?;
-        let session =
-            herdr::prepared_session(ports.herdr, ports.git, &prepared, candidate, &launch.branch)
-                .and_then(|session| {
-                    verify_session_profile(
-                        state,
-                        candidate,
-                        Some(&session),
-                        launch.profile.as_ref(),
-                    )?;
-                    herdr::start_agent(
-                        ports.herdr,
-                        candidate,
-                        batch,
-                        &session,
-                        launch.profile.as_ref(),
-                    )
-                });
-        if open {
-            return session;
-        }
-        session.map_err(
-            |failure| match ports.herdr.remove_worktree(&prepared.workspace_id) {
-                Ok(()) => failure,
-                Err(cleanup) => error(format!(
-                    "{failure}. Cleanup of {} failed: {cleanup}",
-                    prepared.workspace_id
-                )),
-            },
         )
     }
 
@@ -406,6 +319,20 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         )
     }
 
+    fn recheck_finished_without_pr(
+        &self,
+        decision: &DecisionRecord,
+        state: &MachineState,
+        _herdr: &dyn HerdrSource,
+    ) -> Result<FinishedWithoutPrAction, RunError> {
+        let bridge = CommandRunnerBridge(&self.commands);
+        let herdr_port = HerdrCliAdapter { commands: &bridge };
+        let snapshot = herdr_port.snapshot().map_err(error)?;
+        Ok(finish_alerts::recheck_from_dispatch_snapshot(
+            decision, state, &snapshot,
+        ))
+    }
+
     fn recover(
         &self,
         lock: &RunLock,
@@ -414,7 +341,13 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
     ) -> Result<(), RunError> {
         let bridge = CommandRunnerBridge(&self.commands);
         let herdr_port = HerdrCliAdapter { commands: &bridge };
-        recovery::recover(&herdr_port, lock, state, now)?;
+        recovery::recover(
+            &herdr_port,
+            lock,
+            state,
+            now,
+            self.config.completion_confirm_secs,
+        )?;
         recovery::silence_waits(&self.config, state, now)
     }
 

@@ -248,6 +248,7 @@ fn seed_unverified_execution(
             submitted: true,
             verified: false,
             expects_pr: true,
+            completion: None,
         },
     );
     Ok(())

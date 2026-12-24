@@ -1,12 +1,18 @@
 use super::{DegradedScopes, ReevaluationOutcome, find_ticket};
-use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, TicketState};
+use agent_supervisor_domain::{AdapterId, AdapterResult, AgentStatus, EventId, TicketState};
 use std::collections::BTreeMap;
 
 pub(super) fn evaluate_finished_without_pr(
     event_ids: &[EventId],
     degraded: &DegradedScopes,
     adapters: &BTreeMap<AdapterId, AdapterResult>,
+    session_status: Option<AgentStatus>,
 ) -> ReevaluationOutcome {
+    if session_status == Some(AgentStatus::Working) {
+        return ReevaluationOutcome::Obsolete {
+            reason: "Bound Herdr session resumed working".to_owned(),
+        };
+    }
     for event in event_ids {
         let EventId::Ticket {
             tracker, ticket_id, ..

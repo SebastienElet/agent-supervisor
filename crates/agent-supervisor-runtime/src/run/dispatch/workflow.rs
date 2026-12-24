@@ -24,6 +24,32 @@ pub(super) struct Launch {
     pub branch: String,
 }
 
+impl Launch {
+    pub(super) fn into_execution(
+        self,
+        decision_id: String,
+        terminal_id: String,
+    ) -> (super::Execution, String) {
+        let expects_pr = self.definition.next.contains_key("pr_opened");
+        (
+            super::Execution {
+                profile: self.profile,
+                decision_id,
+                workflow: self.workflow,
+                step: self.step,
+                terminal_id,
+                before_seq: 0,
+                before_completion: None,
+                submitted: false,
+                verified: false,
+                expects_pr,
+                completion: None,
+            },
+            self.prompt,
+        )
+    }
+}
+
 pub(super) fn resolve(
     config: &DispatchConfig,
     forge: &dyn DispatchForgePort,

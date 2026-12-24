@@ -137,6 +137,10 @@ impl Harness {
                 RepositoryId::parse(REPO)?,
                 PathBuf::from("/tmp/acme-corp/service"),
             )]),
+            completion_confirm_secs: std::num::NonZeroU32::new(
+                agent_supervisor_runtime::run::dispatch::DEFAULT_COMPLETION_CONFIRM_SECS,
+            )
+            .ok_or("default completion confirm secs")?,
         })
     }
     pub fn lock(&self) -> Result<RunLock, Box<dyn Error>> {

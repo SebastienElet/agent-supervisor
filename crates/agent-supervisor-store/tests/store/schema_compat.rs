@@ -10,6 +10,8 @@ const FIXTURE_V0_5_0_DELIVERY: &str =
     include_str!("../fixtures/state_v0_5_0_delivery_channel.json");
 const FIXTURE_V0_5_0_INCIDENT_GAPS: &str =
     include_str!("../fixtures/state_v0_5_0_incident_gaps.json");
+const FIXTURE_V0_5_0_COMPLETION_CONFIRM: &str =
+    include_str!("../fixtures/state_v0_5_0_completion_confirm.json");
 
 #[test]
 fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
@@ -228,6 +230,97 @@ fn profile_model_persistence_keeps_existing_models_and_supports_omitted_model()
         .pointer_mut("/planning/executions/acme-corp~1service#42/profile/definition/model")
         .ok_or("profile definition model")? = json!("");
     assert!(serde_json::from_value::<MachineState>(empty_model).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn completion_confirmation_fixture_loads_round_trips_and_rejects_inconsistent_fields()
+-> Result<(), Box<dyn Error>> {
+    type Mutator = fn(&mut Value);
+
+    let loaded: MachineState = serde_json::from_str(FIXTURE_V0_5_0_COMPLETION_CONFIRM)?;
+    let confirmed = loaded
+        .planning()
+        .executions
+        .get("acme-corp/service#42")
+        .ok_or("confirmed execution")?;
+    let confirmed_state = confirmed.completion.as_ref().ok_or("completion state")?;
+    assert_eq!(confirmed_state.observed_at.as_str(), "2026-12-15T13:54:00Z");
+    assert_eq!(confirmed_state.completion_seq, 2);
+    assert!(confirmed_state.confirmed);
+    assert!(confirmed.is_completion_confirmed());
+
+    let pending = loaded
+        .planning()
+        .executions
+        .get("acme-corp/service#43")
+        .ok_or("pending execution")?;
+    let pending_state = pending.completion.as_ref().ok_or("pending completion")?;
+    assert_eq!(pending_state.observed_at.as_str(), "2026-12-15T13:59:00Z");
+    assert_eq!(pending_state.completion_seq, 1);
+    assert!(!pending_state.confirmed);
+    assert!(!pending.is_completion_confirmed());
+
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+
+    let cases: [(&str, Mutator); 6] = [
+        ("future completion.observed_at", |v| {
+            if let Some(slot) =
+                v.pointer_mut("/planning/executions/acme-corp~1service#42/completion/observed_at")
+            {
+                *slot = json!("2026-12-15T14:01:00Z");
+            }
+        }),
+        ("missing completion_seq", |v| {
+            if let Some(obj) = v
+                .pointer_mut("/planning/executions/acme-corp~1service#43/completion")
+                .and_then(Value::as_object_mut)
+            {
+                obj.remove("completion_seq");
+            }
+        }),
+        ("missing observed_at", |v| {
+            if let Some(obj) = v
+                .pointer_mut("/planning/executions/acme-corp~1service#43/completion")
+                .and_then(Value::as_object_mut)
+            {
+                obj.remove("observed_at");
+            }
+        }),
+        ("completion_seq not exceeding before_completion", |v| {
+            if let Some(slot) = v
+                .pointer_mut("/planning/executions/acme-corp~1service#42/completion/completion_seq")
+            {
+                *slot = json!(1);
+            }
+        }),
+        ("completion on unverified execution", |v| {
+            if let Some(slot) = v.pointer_mut("/planning/executions/acme-corp~1service#43/verified")
+            {
+                *slot = json!(false);
+            }
+        }),
+        ("unknown field in completion", |v| {
+            if let Some(obj) = v
+                .pointer_mut("/planning/executions/acme-corp~1service#43/completion")
+                .and_then(Value::as_object_mut)
+            {
+                obj.insert("unexpected".to_owned(), json!(true));
+            }
+        }),
+    ];
+
+    for (label, mutate) in cases {
+        let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_COMPLETION_CONFIRM)?;
+        mutate(&mut raw);
+        assert!(
+            serde_json::from_value::<MachineState>(raw).is_err(),
+            "expected invalid persisted execution to be rejected: {label}"
+        );
+    }
 
     Ok(())
 }

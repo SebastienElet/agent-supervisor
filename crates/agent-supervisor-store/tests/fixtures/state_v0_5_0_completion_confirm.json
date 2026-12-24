@@ -1,0 +1,63 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {},
+      "active": {},
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {}
+    },
+    "reviews": {},
+    "executions": {
+      "acme-corp/service#42": {
+        "decision_id": "v050-cc-1",
+        "workflow": "ticket",
+        "step": "start",
+        "terminal_id": "term_cc_1",
+        "before_seq": 3,
+        "before_completion": 1,
+        "submitted": true,
+        "verified": true,
+        "expects_pr": true,
+        "completion": {
+          "observed_at": "2026-12-15T13:54:00Z",
+          "completion_seq": 2,
+          "confirmed": true
+        }
+      },
+      "acme-corp/service#43": {
+        "decision_id": "v050-cc-2",
+        "workflow": "ticket",
+        "step": "start",
+        "terminal_id": "term_cc_2",
+        "before_seq": 5,
+        "before_completion": null,
+        "submitted": true,
+        "verified": true,
+        "expects_pr": true,
+        "completion": {
+          "observed_at": "2026-12-15T13:59:00Z",
+          "completion_seq": 1
+        }
+      }
+    },
+    "ci_attempts": {},
+    "ci_failures": [],
+    "step_visits": {},
+    "step_results": {},
+    "cooldowns": {},
+    "retry_after": {},
+    "paused_repositories": [],
+    "handled_events": [],
+    "ignored_work": [],
+    "wakeups": []
+  },
+  "cleanups": [],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:00:00Z",
+  "adapter_memory": {},
+  "decisions": [],
+  "history": []
+}

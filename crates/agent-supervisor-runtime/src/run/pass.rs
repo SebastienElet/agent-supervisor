@@ -271,8 +271,12 @@ pub(super) fn evaluate_diff_pass(
         prepared.session_events_report.as_ref(),
         !partial_errors.is_empty(),
     )?;
-    let (justified_pending, deferred_count) =
-        classify_pending_decisions(&state, lock.paths(), &inputs.degraded)?;
+    let (justified_pending, deferred_count) = classify_pending_decisions(
+        &state,
+        lock.paths(),
+        &inputs.degraded,
+        &inputs.herdr_snapshot,
+    )?;
     persist_diff_pass(lock, &mut state, &prepared, options)?;
     let dispatch = dispatch_and_record_human_steps(
         lock,
