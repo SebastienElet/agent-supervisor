@@ -4,13 +4,18 @@ use agent_supervisor_config::{
     Action, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step, StepProfileSelection,
     WorkflowConfig, WorkflowForge, WorkflowResolution,
 };
-use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp};
+use agent_supervisor_domain::{
+    AdapterResult, EventId, NonEmptyText, PullRequest, PullRequestState, RepositoryId, Timestamp,
+};
 use agent_supervisor_forge::dispatch::DispatchForgePort;
-use agent_supervisor_planning::{Candidate, CandidateKind};
+use agent_supervisor_planning::{Candidate, CandidateKind, RepositoryPolicy};
 use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState};
 
 use super::{DispatchConfig, error};
-use crate::run::{RunError, WakeupBatch};
+use crate::{
+    plan::PlanPolicy,
+    run::{RunError, WakeupBatch},
+};
 
 pub(super) struct Launch {
     pub profile: Option<ResolvedProfile>,
@@ -316,6 +321,101 @@ pub(super) fn silence_waits(
         }
     }
     Ok(())
+}
+
+pub(super) fn resolve_checkout<'a, 'b>(
+    config: &'a DispatchConfig,
+    candidate: &'b Candidate,
+) -> Result<(&'b RepositoryId, &'a std::path::Path), RunError> {
+    let repo = candidate
+        .repository
+        .as_ref()
+        .ok_or_else(|| error("missing repository"))?;
+    let cwd = config
+        .repositories
+        .get(repo)
+        .ok_or_else(|| error("repository has no trusted checkout"))?;
+    if !cwd.is_absolute() {
+        return Err(error("trusted checkout path must be absolute"));
+    }
+    Ok((repo, cwd.as_path()))
+}
+
+pub(super) fn can_locally_handle_ci_failed(
+    config: &DispatchConfig,
+    policy: &PlanPolicy,
+    pr: &PullRequest,
+    state: &MachineState,
+) -> Result<bool, RunError> {
+    let repo = pr.repository();
+    if !policy
+        .repositories
+        .get(repo)
+        .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)
+    {
+        return Ok(false);
+    }
+    if !config.repositories.contains_key(repo) {
+        return Ok(false);
+    }
+    let loaded =
+        WorkflowConfig::load(&config.config_dir).map_err(|failure| error(failure.to_string()))?;
+    let resolved = loaded
+        .resolve(
+            &config.context,
+            WorkflowForge::Github,
+            repo.as_str(),
+            config.bot.as_deref(),
+        )
+        .map_err(|failure| error(failure.to_string()))?;
+    let work_id = super::super::planning::pr_work_id(&pr.key().to_string(), state);
+    let Some((name, id, step)) = matching_step(
+        &resolved,
+        state.planning().executions.get(&work_id),
+        "ci_failed",
+        true,
+    ) else {
+        return Ok(false);
+    };
+    if step.action != Some(Action::Agent)
+        || resolved
+            .review
+            .as_ref()
+            .is_some_and(|settings| settings.workflow == *name)
+    {
+        return Ok(false);
+    }
+    if step.max_visits.is_some_and(|maximum| {
+        state
+            .planning()
+            .step_visits
+            .get(&format!("{work_id}:{name}:{id}"))
+            .copied()
+            .unwrap_or(0)
+            >= maximum
+    }) {
+        return Ok(false);
+    }
+    let linked_ticket = state
+        .adapters()
+        .values()
+        .flat_map(AdapterResult::tickets)
+        .find(|ticket| ticket.key().as_str() == work_id);
+    let open = pr.state() == PullRequestState::Open;
+    for condition in step.when.iter().flatten() {
+        let allowed = match condition.as_str() {
+            "assigned" => config.bot.as_ref().is_some_and(|bot| {
+                linked_ticket.is_some_and(|ticket| ticket.scheduling().assignees.contains(bot))
+            }),
+            "structured" => true,
+            "open" => open,
+            _ => false,
+        };
+        if !allowed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn matching_step<'a>(

@@ -64,14 +64,15 @@ pub use debounce::{
     evaluate_wakeup_gate, extract_wakeup_timestamps, is_within_weekday_window,
 };
 pub use evaluate::{
-    DegradedScopes, KIND_CI_FAILURE, KIND_CI_PASSED, KIND_PR_APPROVED, KIND_PR_COMMENT,
-    KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE,
-    ReevaluationOutcome, evaluate_pending_decision,
+    DegradedScopes, KIND_CI_FAILURE, KIND_CI_INTERVENTION, KIND_CI_PASSED, KIND_PR_APPROVED,
+    KIND_PR_COMMENT, KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT,
+    KIND_TICKET_UPDATE, ReevaluationOutcome, evaluate_pending_decision,
 };
 pub(crate) use personal::{has_active_session, is_personal, may_dispatch};
 pub use ports::{
-    AdapterSource, BitbucketAdapterSource, DisabledWakeupDispatcher, GithubAdapterSource,
-    HerdrSource, LinearAdapterSource, WakeupBatch, WakeupDispatcher, WakeupOutcome,
+    AdapterSource, BitbucketAdapterSource, CiInterventionAction, DisabledWakeupDispatcher,
+    GithubAdapterSource, HerdrSource, LinearAdapterSource, WakeupBatch, WakeupDispatcher,
+    WakeupOutcome,
 };
 
 #[derive(Clone, Copy)]
@@ -117,6 +118,7 @@ struct DispatchResult {
     skipped: bool,
     webhook_deliveries: Vec<WebhookDelivery>,
     sent_decisions: Vec<DecisionId>,
+    obsoleted_decisions: Vec<DecisionId>,
     wakeups: usize,
     wakeup_deferral: Option<WakeupDeferral>,
     budget_deferral: Option<BudgetDeferral>,

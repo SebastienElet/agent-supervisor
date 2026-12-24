@@ -288,18 +288,17 @@ pub(super) fn evaluate_diff_pass(
         dispatcher,
         options,
     )?;
-    let counters = RunCounters {
-        events_detected: prepared.new_events.len(),
-        decisions_needed: justified_pending.len(),
-        decisions_created: prepared.created_decisions.len(),
-        decisions_obsoleted: prepared.obsoleted_decisions.len(),
-        decisions_deferred: deferred_count,
-        wakeups: dispatch.wakeups,
-    };
+    prepared
+        .obsoleted_decisions
+        .extend(dispatch.obsoleted_decisions);
+    let counters = diff_counters(
+        &prepared,
+        &justified_pending,
+        deferred_count,
+        dispatch.wakeups,
+    );
     let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
-    let pending_decisions = pending_decision_ids(&state);
     let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
-    let eligible_decisions = justified_pending.iter().map(|r| r.id().clone()).collect();
     Ok(RunReport {
         preview: false,
         plan: Some(dispatch.plan.unwrap_or(prepared.planned)),
@@ -315,14 +314,14 @@ pub(super) fn evaluate_diff_pass(
         new_events: prepared.new_events,
         created_decisions: prepared.created_decisions,
         obsoleted_decisions: prepared.obsoleted_decisions,
-        pending_decisions,
+        pending_decisions: pending_decision_ids(&state),
         sent_decisions: dispatch.sent_decisions,
         active_issue_sessions: observed_herdr.active_issue_sessions().to_vec(),
         observed_agents: observed_herdr.agents().to_vec(),
         observed_adapters: dispatch.adapters.unwrap_or(inputs.adapter_results),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
         webhook_deliveries: dispatch.webhook_deliveries,
-        eligible_decisions,
+        eligible_decisions: justified_pending.iter().map(|r| r.id().clone()).collect(),
         delivery_skipped: dispatch.skipped,
         event_reasons: prepared.event_reasons,
         wakeup_deferral: dispatch.wakeup_deferral,
@@ -333,6 +332,22 @@ pub(super) fn evaluate_diff_pass(
         loop_warnings,
         outcome_metrics,
     })
+}
+
+const fn diff_counters(
+    prepared: &super::PreparedPass,
+    justified_pending: &[agent_supervisor_store::store::DecisionRecord],
+    deferred_count: usize,
+    wakeups: usize,
+) -> RunCounters {
+    RunCounters {
+        events_detected: prepared.new_events.len(),
+        decisions_needed: justified_pending.len(),
+        decisions_created: prepared.created_decisions.len(),
+        decisions_obsoleted: prepared.obsoleted_decisions.len(),
+        decisions_deferred: deferred_count,
+        wakeups,
+    }
 }
 
 pub(super) fn publish_incidents(

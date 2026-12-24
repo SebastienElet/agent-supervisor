@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use agent_supervisor_domain::EventId;
+use agent_supervisor_domain::{EventId, NonEmptyText};
 use agent_supervisor_planning::wakeup::{WakeupGate, WakeupPolicy};
 use agent_supervisor_process::route::Agent;
 use agent_supervisor_store::store::{
@@ -8,13 +8,19 @@ use agent_supervisor_store::store::{
 };
 use agent_supervisor_webhook::WebhookDelivery;
 
-use crate::run::{
-    RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome, evaluate_state_wakeup_gate,
+use crate::{
+    plan::PlanPolicy,
+    run::{
+        CiInterventionAction, KIND_CI_INTERVENTION, ReevaluationOutcome, RunError, WakeupBatch,
+        WakeupDispatcher, WakeupOutcome, evaluate::evaluate_ci_failure_events,
+        evaluate_state_wakeup_gate,
+    },
 };
 
 #[derive(Default)]
 pub(in crate::run) struct NotificationDispatch {
     pub sent_decisions: Vec<DecisionId>,
+    pub obsoleted_decisions: Vec<DecisionId>,
     pub webhook_deliveries: Vec<WebhookDelivery>,
     pub wakeups: usize,
 }
@@ -40,6 +46,7 @@ pub(in crate::run) fn notify(
     inputs: &crate::run::PassInputs,
     dispatcher: &dyn WakeupDispatcher,
     policy: &WakeupPolicy,
+    plan_policy: &PlanPolicy,
     eligible: &[DecisionRecord],
 ) -> Result<NotificationDispatch, RunError> {
     let herdr = &inputs.herdr_snapshot;
@@ -54,7 +61,7 @@ pub(in crate::run) fn notify(
     if state.mode() == RunMode::DryRun && route.agent == Agent::None {
         return Ok(NotificationDispatch::default());
     }
-    let decisions: Vec<_> = eligible
+    let candidates: Vec<_> = eligible
         .iter()
         .filter(|decision| {
             decision.status() == DecisionStatus::Pending
@@ -62,8 +69,25 @@ pub(in crate::run) fn notify(
         })
         .cloned()
         .collect();
-    if decisions.is_empty() {
+    if candidates.is_empty() {
         return Ok(NotificationDispatch::default());
+    }
+
+    let mut summary = NotificationDispatch::default();
+    let decisions = filter_deliverable(
+        state,
+        inputs,
+        dispatcher,
+        plan_policy,
+        eligible,
+        candidates,
+        &mut summary,
+    )?;
+    if !summary.obsoleted_decisions.is_empty() {
+        lock.save_state(state).map_err(RunError::Store)?;
+    }
+    if decisions.is_empty() {
+        return Ok(summary);
     }
 
     let mut grouped = BTreeMap::new();
@@ -75,7 +99,6 @@ pub(in crate::run) fn notify(
             .push(decision);
     }
 
-    let mut summary = NotificationDispatch::default();
     for (target, group_decisions) in grouped {
         let batch = WakeupBatch {
             evaluated_at: now.clone(),
@@ -103,6 +126,54 @@ pub(in crate::run) fn notify(
         }
     }
     Ok(summary)
+}
+
+fn filter_deliverable(
+    state: &mut MachineState,
+    inputs: &crate::run::PassInputs,
+    dispatcher: &dyn WakeupDispatcher,
+    plan_policy: &PlanPolicy,
+    eligible: &[DecisionRecord],
+    candidates: Vec<DecisionRecord>,
+    summary: &mut NotificationDispatch,
+) -> Result<Vec<DecisionRecord>, RunError> {
+    let mut decisions = Vec::with_capacity(candidates.len());
+    for decision in candidates {
+        if decision.kind().as_str() == KIND_CI_INTERVENTION {
+            let action = if let ReevaluationOutcome::Obsolete { reason } =
+                evaluate_ci_failure_events(decision.event_ids(), state.adapters())
+            {
+                CiInterventionAction::Obsolete { reason }
+            } else if state.mode() == RunMode::Live {
+                dispatcher.evaluate_ci_intervention(
+                    &decision,
+                    state,
+                    &inputs.herdr_snapshot,
+                    plan_policy,
+                    eligible,
+                )?
+            } else {
+                CiInterventionAction::Deliver
+            };
+            match action {
+                CiInterventionAction::Deliver => {}
+                CiInterventionAction::SuppressLocallyHandled => continue,
+                CiInterventionAction::Obsolete { reason } => {
+                    state
+                        .mark_decision_obsolete(
+                            decision.id(),
+                            inputs.now.clone(),
+                            NonEmptyText::parse(reason).map_err(RunError::Validation)?,
+                        )
+                        .map_err(RunError::Store)?;
+                    summary.obsoleted_decisions.push(decision.id().clone());
+                    continue;
+                }
+            }
+        }
+        decisions.push(decision);
+    }
+    Ok(decisions)
 }
 
 fn lone_stall(decision: &DecisionRecord, eligible: &[DecisionRecord]) -> bool {

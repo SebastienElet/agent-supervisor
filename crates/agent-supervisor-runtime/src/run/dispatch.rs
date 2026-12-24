@@ -29,7 +29,7 @@ use agent_supervisor_webhook::WebhookDelivery;
 
 use crate::{
     plan::PlanPolicy,
-    run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome},
+    run::{CiInterventionAction, RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome},
     webhook::WebhookRouteTarget,
 };
 
@@ -82,7 +82,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         candidate: &Candidate,
         planned: Option<&ResolvedProfile>,
     ) -> Result<WakeupOutcome, RunError> {
-        let (repo, cwd) = self.resolve_checkout(candidate)?;
+        let (repo, cwd) = workflow::resolve_checkout(&self.config, candidate)?;
         let prior_snapshot = if state.planning().executions.contains_key(&candidate.work_id) {
             let snapshot = ports.herdr.snapshot().map_err(error)?;
             recovery::prune(state, &batch.evaluated_at, |terminal| {
@@ -178,31 +178,6 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             &batch.evaluated_at,
             ci,
         )
-    }
-
-    fn resolve_checkout<'a, 'b>(
-        &'a self,
-        candidate: &'b Candidate,
-    ) -> Result<
-        (
-            &'b agent_supervisor_domain::RepositoryId,
-            &'a std::path::Path,
-        ),
-        RunError,
-    > {
-        let repo = candidate
-            .repository
-            .as_ref()
-            .ok_or_else(|| error("missing repository"))?;
-        let cwd = self
-            .config
-            .repositories
-            .get(repo)
-            .ok_or_else(|| error("repository has no trusted checkout"))?;
-        if !cwd.is_absolute() {
-            return Err(error("trusted checkout path must be absolute"));
-        }
-        Ok((repo, cwd.as_path()))
     }
 
     fn prepare_session(
@@ -421,6 +396,27 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         batch: &WakeupBatch,
     ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
         self.notifications.dispatch_to_target(target, batch)
+    }
+
+    fn evaluate_ci_intervention(
+        &self,
+        decision: &DecisionRecord,
+        state: &MachineState,
+        herdr: &HerdrSnapshot,
+        policy: &PlanPolicy,
+        eligible: &[DecisionRecord],
+    ) -> Result<CiInterventionAction, RunError> {
+        let bridge = CommandRunnerBridge(&self.commands);
+        let forge_port = GithubDispatchAdapter { commands: &bridge };
+        ci::evaluate_intervention(
+            &self.config,
+            &forge_port,
+            decision,
+            state,
+            herdr,
+            policy,
+            eligible,
+        )
     }
 
     fn recover(

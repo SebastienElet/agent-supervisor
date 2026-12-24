@@ -23,6 +23,7 @@ use agent_supervisor_store::{
 };
 
 pub const KIND_CI_FAILURE: &str = "ci_failure";
+pub const KIND_CI_INTERVENTION: &str = "ci_intervention";
 pub const KIND_CI_PASSED: &str = "ci_passed";
 pub const KIND_REVIEW_CHANGES_REQUESTED: &str = "review_changes_requested";
 pub const KIND_PR_APPROVED: &str = "pr_approved";
@@ -59,7 +60,9 @@ pub fn evaluate_pending_decision(
     }
 
     match decision.kind().as_str() {
-        KIND_CI_FAILURE => evaluate_ci_failure(decision.event_ids(), adapters),
+        KIND_CI_FAILURE | KIND_CI_INTERVENTION => {
+            evaluate_ci_failure(decision.event_ids(), adapters)
+        }
         KIND_CI_PASSED => evaluate_ci_passed(decision.event_ids(), adapters),
         KIND_REVIEW_CHANGES_REQUESTED => {
             evaluate_review_changes_requested(decision.event_ids(), adapters)
@@ -363,6 +366,13 @@ fn collect_comment_decision(
         vec![event.clone()],
         format!("Comment `{comment_id}` on {pr}"),
     )
+}
+
+pub(in crate::run) fn evaluate_ci_failure_events(
+    event_ids: &[EventId],
+    adapters: &BTreeMap<AdapterId, AdapterResult>,
+) -> ReevaluationOutcome {
+    evaluate_ci_failure(event_ids, adapters)
 }
 
 fn find_pr<'a>(
