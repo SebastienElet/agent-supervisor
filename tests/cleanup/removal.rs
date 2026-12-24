@@ -18,15 +18,16 @@ fn merged_pr_removes_only_its_checkout_and_branches_once() -> Result<(), Box<dyn
 }
 
 #[test]
-fn squash_merge_compares_changed_files_and_allows_unrelated_main_changes()
--> Result<(), Box<dyn Error>> {
+fn squash_merge_cleans_up_when_unrelated_commits_land_on_main() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::new(true)?;
     fs::write(fixture.repo.join("shared.txt"), "later main change\n")?;
     git(&fixture.repo, &["commit", "-am", "unrelated main change"])?;
     git(&fixture.repo, &["push", "origin", "main"])?;
     fixture.observe_merge()?;
+    assert!(fixture.root.join("removed").exists());
     assert!(!fixture.checkout.exists());
     assert!(!fixture.local_branch_exists()?);
+    assert!(git(&fixture.remote, &["branch", "--list", "issue-41-feature"])?.is_empty());
     Ok(())
 }
 
@@ -135,13 +136,24 @@ fn metadata_timeout_keeps_checkout_and_workspace() -> Result<(), Box<dyn Error>>
 }
 
 #[test]
-fn squash_merge_keeps_branch_if_any_changed_file_differs_on_main() -> Result<(), Box<dyn Error>> {
+fn squash_merge_cleans_up_when_main_moves_ahead_on_same_file() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::new(true)?;
     fs::write(fixture.repo.join("feature.txt"), "changed since squash\n")?;
     git(&fixture.repo, &["commit", "-am", "change merged file"])?;
     git(&fixture.repo, &["push", "origin", "main"])?;
     fixture.observe_merge()?;
-    fixture.assert_preserved("branch_differs_from_main")?;
+    assert!(fixture.root.join("removed").exists());
+    assert!(!fixture.checkout.exists());
+    assert!(!fixture.local_branch_exists()?);
+    assert!(git(&fixture.remote, &["branch", "--list", "issue-41-feature"])?.is_empty());
+    let events = fixture.events()?;
+    assert!(events.as_array().is_some_and(|events| {
+        events
+            .iter()
+            .any(|event| event.get("outcome") == Some(&json!("remote_branch_deleted")))
+    }));
+    fixture.run()?;
+    assert_eq!(fixture.events()?, events);
     Ok(())
 }
 
@@ -189,34 +201,36 @@ fn failed_remote_delete_recovers_after_local_branch_is_gone() -> Result<(), Box<
 
 #[test]
 fn reused_local_or_remote_branch_is_preserved() -> Result<(), Box<dyn Error>> {
-    for remote in [false, true] {
-        let fixture = Fixture::new(false)?;
-        if remote {
-            git(
-                &fixture.remote,
-                &[
-                    "update-ref",
-                    "refs/heads/issue-41-feature",
-                    &git(&fixture.repo, &["rev-parse", "main"])?,
-                ],
-            )?;
-        } else {
-            fs::write(fixture.checkout.join("new.txt"), "unmerged\n")?;
-            git(&fixture.checkout, &["add", "."])?;
-            git(&fixture.checkout, &["commit", "-m", "new work"])?;
-        }
-        fixture.observe_merge()?;
-        if remote {
-            assert!(!git(&fixture.remote, &["branch", "--list", "issue-41-feature"])?.is_empty());
-            assert!(
-                fixture
-                    .events()?
-                    .as_array()
-                    .is_some_and(|events| events.iter().any(|event| event.get("outcome")
-                        == Some(&json!("skipped:remote_branch_changed"))))
-            );
-        } else {
-            fixture.assert_preserved("branch_changed")?;
+    for squash in [false, true] {
+        for remote in [false, true] {
+            let fixture = Fixture::new(squash)?;
+            if remote {
+                git(
+                    &fixture.remote,
+                    &[
+                        "update-ref",
+                        "refs/heads/issue-41-feature",
+                        &git(&fixture.repo, &["rev-parse", "main"])?,
+                    ],
+                )?;
+            } else {
+                fs::write(fixture.checkout.join("new.txt"), "unmerged\n")?;
+                git(&fixture.checkout, &["add", "."])?;
+                git(&fixture.checkout, &["commit", "-m", "new work"])?;
+            }
+            fixture.observe_merge()?;
+            if remote {
+                assert!(
+                    !git(&fixture.remote, &["branch", "--list", "issue-41-feature"])?.is_empty()
+                );
+                assert!(fixture.events()?.as_array().is_some_and(|events| {
+                    events.iter().any(|event| {
+                        event.get("outcome") == Some(&json!("skipped:remote_branch_changed"))
+                    })
+                }));
+            } else {
+                fixture.assert_preserved("branch_changed")?;
+            }
         }
     }
     Ok(())
