@@ -166,14 +166,23 @@ fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
         .pointer("/metrics/incidents/blocked_seconds")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or_default();
+    let incident_gap = snapshot
+        .status
+        .pointer("/metrics/incidents/unobserved_gap_seconds")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_default();
     if incidents > 0 {
-        if incident_blocked > 0 {
-            alerts.push(format!(
-                "{incidents} incident(s) ({} blocked)",
-                human_duration(incident_blocked)
-            ));
-        } else {
-            alerts.push(format!("{incidents} incident(s)"));
+        match (incident_blocked, incident_gap) {
+            (0, 0) => alerts.push(format!("{incidents} incident(s)")),
+            (obs, 0) => alerts.push(format!(
+                "{incidents} incident(s) ({} obs blocked)",
+                human_duration(obs)
+            )),
+            (obs, gap) => alerts.push(format!(
+                "{incidents} incident(s) ({} obs blocked, {} unobserved gap)",
+                human_duration(obs),
+                human_duration(gap)
+            )),
         }
     }
     let blocked_agents = snapshot

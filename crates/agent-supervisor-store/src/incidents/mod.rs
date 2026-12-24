@@ -5,7 +5,10 @@ use agent_supervisor_domain::{RepositoryId, Timestamp};
 
 use crate::claims::elapsed_seconds;
 pub use memory::{FixAssessment, FixLead, FixScope, ValidatedFix, version};
-pub use metrics::{BuildMetrics, IncidentMetrics, VersionMetrics};
+pub use metrics::{
+    BuildMetrics, DEFAULT_MAX_OBSERVATION_GAP_SECS, IncidentMetrics, IncidentTimeDefinition,
+    VersionMetrics,
+};
 pub use model::*;
 
 #[must_use]
@@ -90,11 +93,12 @@ impl IncidentState {
                             .and_then(agent_supervisor_domain::normalize_build_id)
                             != build_id
                 });
-            if !observation.blocked || observation.wait.is_some() || build_changed {
+            if !observation.blocked || observation.wait.is_some() {
                 self.resolve(&observation.task, now);
-                if !observation.blocked || observation.wait.is_some() {
-                    continue;
-                }
+                continue;
+            }
+            if build_changed {
+                self.close_for_build_change(&observation.task, now);
             }
             if self.update_active_incident(observation, now)? {
                 continue;
@@ -115,8 +119,7 @@ impl IncidentState {
         let Some(incident) = self.incidents.get_mut(&id) else {
             return Ok(false);
         };
-        incident.last_seen = now.clone();
-        incident.blocked_seconds = elapsed_seconds(&incident.first_seen, now).unwrap_or(0);
+        record_blocked_step(incident, now, DEFAULT_MAX_OBSERVATION_GAP_SECS);
         incident.attempts = incident.attempts.max(observation.attempts);
         if incident.evidence == Evidence::Unknown
             && observation.evidence != Evidence::Unknown
@@ -189,6 +192,8 @@ impl IncidentState {
                 first_seen: now.clone(),
                 last_seen: now.clone(),
                 blocked_seconds: 0,
+                unobserved_gap_seconds: 0,
+                unobserved_gaps: 0,
                 resolved: false,
                 parent: parent.clone(),
                 publication: if parent.is_some() || evidence == Evidence::Unknown {
@@ -206,8 +211,15 @@ impl IncidentState {
         if let Some(id) = self.active.remove(task)
             && let Some(incident) = self.incidents.get_mut(&id)
         {
-            incident.last_seen = now.clone();
-            incident.blocked_seconds = elapsed_seconds(&incident.first_seen, now).unwrap_or(0);
+            record_recovery_step(incident, now, DEFAULT_MAX_OBSERVATION_GAP_SECS);
+        }
+    }
+
+    fn close_for_build_change(&mut self, task: &str, now: &Timestamp) {
+        if let Some(id) = self.active.remove(task)
+            && let Some(incident) = self.incidents.get_mut(&id)
+        {
+            record_blocked_step(incident, now, DEFAULT_MAX_OBSERVATION_GAP_SECS);
             incident.resolved = true;
         }
     }
@@ -259,6 +271,33 @@ impl IncidentState {
         self.refresh_history(id);
         Ok(())
     }
+}
+
+fn record_blocked_step(incident: &mut Incident, now: &Timestamp, max_gap_secs: u64) {
+    if let Some(delta) = elapsed_seconds(&incident.last_seen, now)
+        && delta > 0
+    {
+        if delta <= max_gap_secs {
+            incident.blocked_seconds = incident.blocked_seconds.saturating_add(delta);
+        } else {
+            incident.unobserved_gap_seconds = incident.unobserved_gap_seconds.saturating_add(delta);
+            incident.unobserved_gaps = incident.unobserved_gaps.saturating_add(1);
+        }
+        incident.last_seen = now.clone();
+    }
+}
+
+fn record_recovery_step(incident: &mut Incident, now: &Timestamp, max_gap_secs: u64) {
+    if let Some(delta) = elapsed_seconds(&incident.last_seen, now)
+        && delta > 0
+    {
+        if delta > max_gap_secs {
+            incident.unobserved_gap_seconds = incident.unobserved_gap_seconds.saturating_add(delta);
+            incident.unobserved_gaps = incident.unobserved_gaps.saturating_add(1);
+        }
+        incident.last_seen = now.clone();
+    }
+    incident.resolved = true;
 }
 
 fn validate_repository(repository: &RepositoryId) -> Result<(), String> {
