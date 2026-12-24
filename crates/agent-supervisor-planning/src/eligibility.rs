@@ -150,6 +150,12 @@ pub fn pre_provider_reason<P>(
     {
         return Some(Reason::UnresolvedWorkflowStep);
     }
+    if let Some(step) = snapshot.non_launching_steps.get(&candidate.id) {
+        return Some(match step.action {
+            super::NonLaunchingAction::Wait => Reason::WorkflowWait,
+            super::NonLaunchingAction::Human => Reason::WorkflowHuman,
+        });
+    }
     None
 }
 

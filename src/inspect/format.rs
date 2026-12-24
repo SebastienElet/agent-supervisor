@@ -165,7 +165,8 @@ pub(super) fn capacity_bar(used: usize, limit: usize, width: usize) -> String {
 
 pub(super) fn status_color(status: &str) -> Color {
     match status {
-        "EXPIRED" | "ERROR" | "BLOCKED" | "AWAITING_HUMAN" | "PROVIDER_OUTAGE" => Color::Red,
+        "EXPIRED" | "ERROR" | "BLOCKED" | "AWAITING_HUMAN" | "WORKFLOW_HUMAN"
+        | "PROVIDER_OUTAGE" => Color::Red,
         "ARBITRATION" | "SUSPENDED" => Color::Magenta,
         "WATCHING" | "PENDING" | "DEFERRED" | "OVERLAP" | "ADVISORY" | "WARNING"
         | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" | "PROVIDER_CAPACITY" => Color::Yellow,
@@ -177,7 +178,8 @@ pub(super) fn status_color(status: &str) -> Color {
 
 pub(super) fn status_glyph(status: &str) -> &'static str {
     match status {
-        "EXPIRED" | "ERROR" | "BLOCKED" | "AWAITING_HUMAN" | "PROVIDER_OUTAGE" | "WATCHING" => "▲",
+        "EXPIRED" | "ERROR" | "BLOCKED" | "AWAITING_HUMAN" | "WORKFLOW_HUMAN"
+        | "PROVIDER_OUTAGE" | "WATCHING" => "▲",
         "ARBITRATION" | "SUSPENDED" => "◆",
         "PENDING" | "DEFERRED" | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" | "PROVIDER_CAPACITY" => {
             "◌"
@@ -192,7 +194,7 @@ pub(super) fn status_glyph(status: &str) -> &'static str {
 pub(super) fn compact_status(status: &str) -> &str {
     match status {
         "ARBITRATION" => "ARBIT",
-        "AWAITING_HUMAN" => "HUMAN",
+        "AWAITING_HUMAN" | "WORKFLOW_HUMAN" => "HUMAN",
         "DEFERRED" => "DEFER",
         "WATCHING" => "WATCH",
         "OBSERVED" => "OBSRV",
@@ -207,6 +209,7 @@ pub(super) fn compact_status(status: &str) -> &str {
         "EXCLUDED" => "EXCL",
         "ACTIVE_SESSION" => "ACTIVE",
         "WAITING_FOR_CI" => "WAIT_CI",
+        "WORKFLOW_WAIT" => "WAIT",
         "DEPENDENCY_OPEN" => "DEP",
         "DEPENDENCY_CONFIRMATION" => "DEP?",
         "RUNNING_DEPENDENCY_CONFLICT" => "CONFL",

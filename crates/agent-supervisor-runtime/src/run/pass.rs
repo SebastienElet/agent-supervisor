@@ -279,10 +279,11 @@ pub(super) fn evaluate_diff_pass(
         &prepared.blocked_state,
         options,
     )?;
-    let dispatch = dispatch_deliveries(
+    let dispatch = dispatch_and_record_human_steps(
         lock,
         &mut state,
         &inputs,
+        &prepared.planned,
         &justified_pending,
         sources,
         dispatcher,
@@ -332,6 +333,44 @@ pub(super) fn evaluate_diff_pass(
         loop_warnings,
         outcome_metrics,
     })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "delegates pass delivery and records non-launching human steps from the effective plan"
+)]
+fn dispatch_and_record_human_steps(
+    lock: &RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    prepared_plan: &crate::plan::Plan,
+    justified_pending: &[agent_supervisor_store::store::DecisionRecord],
+    sources: DispatchSources<'_>,
+    dispatcher: &dyn WakeupDispatcher,
+    options: RunPassOptions<'_>,
+) -> Result<super::DispatchResult, RunError> {
+    let dispatch = dispatch_deliveries(
+        lock,
+        state,
+        inputs,
+        justified_pending,
+        sources,
+        dispatcher,
+        options,
+    )?;
+    if inputs.mode == RunMode::Live
+        && !crate::control::is_paused(lock.paths()).map_err(RunError::Store)?
+    {
+        dispatcher.record_human_steps(
+            lock,
+            state,
+            dispatch.plan.as_ref().unwrap_or(prepared_plan),
+            justified_pending,
+            options.planning,
+            &inputs.now,
+        )?;
+    }
+    Ok(dispatch)
 }
 
 const fn diff_counters(

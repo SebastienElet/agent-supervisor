@@ -91,6 +91,7 @@ pub(super) fn snapshot(
         default_provider_pool: route.provider.map(|provider| provider.as_str().to_owned()),
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
     }
 }
 
@@ -218,16 +219,37 @@ pub(super) fn evaluate(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == candidate.id);
-        match super::dispatch::profile_selection_for_candidate(
-            resolution, candidate, decision, state,
-        ) {
-            Ok(Some(selection)) => {
-                snapshot.profile_routes.insert(
-                    candidate.id.clone(),
-                    resolve_profile_route(route, selection),
-                );
-            }
-            Ok(None) => {}
+        match super::dispatch::resolved_step_for_candidate(resolution, candidate, decision, state) {
+            Ok(resolved) => match resolved.action {
+                Some(agent_supervisor_config::Action::Wait) => {
+                    snapshot.non_launching_steps.insert(
+                        candidate.id.clone(),
+                        agent_supervisor_planning::NonLaunchingStep {
+                            action: agent_supervisor_planning::NonLaunchingAction::Wait,
+                            workflow: resolved.workflow,
+                            step: resolved.step,
+                        },
+                    );
+                }
+                Some(agent_supervisor_config::Action::Human) => {
+                    snapshot.non_launching_steps.insert(
+                        candidate.id.clone(),
+                        agent_supervisor_planning::NonLaunchingStep {
+                            action: agent_supervisor_planning::NonLaunchingAction::Human,
+                            workflow: resolved.workflow,
+                            step: resolved.step,
+                        },
+                    );
+                }
+                Some(agent_supervisor_config::Action::Agent) | None => {
+                    if let Some(selection) = resolved.profile_selection {
+                        snapshot.profile_routes.insert(
+                            candidate.id.clone(),
+                            resolve_profile_route(route, selection),
+                        );
+                    }
+                }
+            },
             Err(event) => {
                 snapshot
                     .unresolved_workflow_events

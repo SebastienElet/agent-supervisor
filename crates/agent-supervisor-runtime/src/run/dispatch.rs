@@ -10,7 +10,7 @@ pub(crate) use recovery::has_confirmed_missing_pr;
 pub(in crate::run) use recovery::prune_bindings;
 use recovery::verify_session_profile;
 mod workflow;
-pub(super) use workflow::profile_selection_for_candidate;
+pub(super) use workflow::resolved_step_for_candidate;
 
 pub use ci::{FailureClass, classify_failure};
 pub use command::{CommandRunnerBridge, DispatchCommand, SystemDispatchCommand};
@@ -22,8 +22,7 @@ use agent_supervisor_forge::dispatch::{DispatchForgePort, GithubDispatchAdapter}
 use agent_supervisor_planning::{Candidate, RepositoryPolicy};
 use agent_supervisor_process::{
     git::{GitDispatchPort, JsonGitAdapter},
-    herdr::{AgentStartRequest, HerdrCliAdapter, HerdrControlPort, HerdrSnapshot},
-    route::Agent,
+    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrSnapshot},
 };
 use agent_supervisor_store::store::{DecisionRecord, MachineState, RunLock};
 use agent_supervisor_webhook::WebhookDelivery;
@@ -191,7 +190,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         state: &MachineState,
     ) -> Result<Session, RunError> {
         if let Some(session) = existing {
-            return Self::start_agent(
+            return herdr::start_agent(
                 ports.herdr,
                 candidate,
                 batch,
@@ -225,7 +224,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                         Some(&session),
                         launch.profile.as_ref(),
                     )?;
-                    Self::start_agent(
+                    herdr::start_agent(
                         ports.herdr,
                         candidate,
                         batch,
@@ -245,52 +244,6 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 )),
             },
         )
-    }
-
-    fn start_agent(
-        herdr_port: &dyn HerdrControlPort,
-        candidate: &Candidate,
-        batch: &WakeupBatch,
-        session: &Session,
-        profile: Option<&ResolvedProfile>,
-    ) -> Result<Session, RunError> {
-        let kind = if let Some(profile) = profile {
-            profile.definition.harness.as_str()
-        } else {
-            match batch.route.agent {
-                Agent::Codex => "codex",
-                Agent::Agy => "agy",
-                Agent::Grok => "cursor",
-                Agent::None => return Err(error("no eligible agent")),
-            }
-        };
-        if session.agent.as_deref().is_some_and(|agent| agent != kind) {
-            return Err(error(
-                "existing session uses a different agent; quota must be verified for that agent",
-            ));
-        }
-        if session.agent.is_none() {
-            let name = herdr::agent_name(&candidate.id);
-            herdr_port
-                .start_agent(&AgentStartRequest {
-                    name: &name,
-                    kind,
-                    pane_id: &session.pane_id,
-                    model: profile.map(|profile| profile.definition.model.as_str()),
-                    settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
-                })
-                .map_err(error)?;
-        }
-        let snapshot = herdr_port.snapshot().map_err(error)?;
-        let session = herdr::session(&snapshot, &session.terminal_id)
-            .ok_or_else(|| error("agent start has no observable session"))?;
-        if profile.is_some() && session.agent.as_deref() != Some(kind) {
-            return Err(error("profile harness start could not be verified"));
-        }
-        if !matches!(session.status.as_str(), "idle" | "done") {
-            return Err(error("session is not ready for a controlled prompt"));
-        }
-        Ok(session)
     }
 
     #[expect(
@@ -429,7 +382,27 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         let bridge = CommandRunnerBridge(&self.commands);
         let herdr_port = HerdrCliAdapter { commands: &bridge };
         recovery::recover(&herdr_port, lock, state, now)?;
-        workflow::silence_waits(&self.config, state, now)
+        recovery::silence_waits(&self.config, state, now)
+    }
+
+    fn record_human_steps(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        planned: &crate::plan::Plan,
+        justified_pending: &[DecisionRecord],
+        policy: &PlanPolicy,
+        now: &Timestamp,
+    ) -> Result<(), RunError> {
+        recovery::record_human_steps(
+            &self.config,
+            lock,
+            state,
+            planned,
+            justified_pending,
+            policy,
+            now,
+        )
     }
 
     fn dispatch_planned(
@@ -456,12 +429,8 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
             .as_ref()
             .and_then(|repo| policy.workflow_resolutions.get(repo))
             .map(|resolution| {
-                profile_selection_for_candidate(
-                    resolution,
-                    candidate,
-                    batch.decisions.first(),
-                    state,
-                )
+                resolved_step_for_candidate(resolution, candidate, batch.decisions.first(), state)
+                    .map(|resolved| resolved.profile_selection)
             })
             .transpose()
             .map_err(|event| error(format!("no resolved workflow step for {event}")))?
