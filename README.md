@@ -100,6 +100,39 @@ describes the views and keyboard controls.
 
 ## Development
 
+### Supported platforms
+
+| Platform | Runtime and releases | Development and tests |
+| --- | --- | --- |
+| macOS arm64 (`aarch64-apple-darwin`) | Supported (release binary and Homebrew tap) | Supported |
+| Linux | Not packaged for release | Supported (CI runs on Ubuntu 24.04) |
+| Linux under WSL | Not packaged for release | Supported (build, lint, and test) |
+| Native Windows (e.g. `x86_64-pc-windows-msvc`) | Not supported | Not supported |
+
+Release binaries are built on `macos-15` for `aarch64-apple-darwin` and
+published to the Homebrew tap with `depends_on :macos` and
+`depends_on arch: :arm64`. Live runtime integrations expect a Unix/macOS host
+(`launchd`, `herdr`, `codexbar`, POSIX `$HOME` / `$XDG_STATE_HOME` paths, and
+Unix file permissions).
+
+On Windows hosts, develop and run Cargo checks inside **Linux under WSL** from
+a checkout with LF line endings. Do not use **native Windows** toolchains or
+point native Windows builds at state directories:
+
+- **State persistence:** atomic writes sync the parent directory via
+  `File::open(dir)?.sync_all()` after `fs::rename`. Native Windows rejects
+  opening a directory handle this way with access denied (error 5) after the
+  target file has already been replaced.
+- **Unix-only permissions and tests:** `[webhook]` `secret_file` permission
+  checks (`0600` / `0400`), `migrate` secret tightening, and parts of the test
+  suite depend on Unix filesystem APIs (`std::os::unix::fs`, `#![cfg(unix)]`).
+- **Unverified lints and targets:** CI checks `rustfmt`, strict Clippy
+  (`-D warnings`), and workspace tests only on Ubuntu 24.04; native Windows
+  targets are not checked and can fail platform-specific lints (such as
+  `large_enum_variant`).
+
+### Toolchain and checks
+
 Rust **1.98.1**, edition **2024**, with rustfmt and Clippy is pinned in
 `rust-toolchain.toml`. Rustup selects the toolchain when a Cargo command runs in
 this checkout. Direct dependencies use exact versions, and `Cargo.lock` is
