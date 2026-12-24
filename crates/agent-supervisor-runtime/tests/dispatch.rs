@@ -295,6 +295,26 @@ fn a_sent_prompt_does_not_confirm_a_start_and_restart_never_replays_it() -> Test
             .any(|decision| decision.id().as_str() == "launch-1"
                 && decision.status() == DecisionStatus::Sent)
     );
+    assert!(
+        !recovered
+            .decisions()
+            .iter()
+            .any(|decision| decision.kind().as_str() == "dispatch_start_unverified")
+    );
+    let retired_alert = recovered
+        .history()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "dispatch_start_unverified")
+        .ok_or("retired start alert")?;
+    assert_eq!(retired_alert.status(), DecisionStatus::Obsolete);
+    assert_eq!(
+        retired_alert
+            .transitions()
+            .last()
+            .and_then(|transition| transition.reason())
+            .map(agent_supervisor_domain::NonEmptyText::as_str),
+        Some("Agent start verified")
+    );
     assert_eq!(
         dispatcher
             .commands

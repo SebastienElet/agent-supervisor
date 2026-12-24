@@ -202,3 +202,132 @@ fn collect_records_optional_build_id_separately_for_same_package_version() -> Te
     );
     Ok(())
 }
+
+fn seed_unverified_execution(
+    state: &mut MachineState,
+    num: &str,
+    work: &str,
+    terminal: &str,
+    origin_id: &str,
+    alert_id: &str,
+    at: &Timestamp,
+) -> TestResult {
+    use agent_supervisor_domain::{ExternalId, TicketState, Tracker};
+    use agent_supervisor_store::planning::Execution;
+
+    let event = EventId::Ticket {
+        tracker: Tracker::GithubIssues,
+        ticket_id: ExternalId::parse(format!("item-{num}"))?,
+        state: TicketState::parse("open")?,
+        updated_at: at.clone(),
+    };
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        DecisionId::parse(origin_id)?,
+        DecisionKind::parse("issue_start")?,
+        vec![event.clone()],
+        NonEmptyText::parse("Start work")?,
+        at.clone(),
+    )?)?;
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        DecisionId::parse(alert_id)?,
+        DecisionKind::parse("dispatch_start_unverified")?,
+        vec![event],
+        NonEmptyText::parse("Unverified start")?,
+        at.clone(),
+    )?)?;
+    state.planning_mut().executions.insert(
+        work.to_owned(),
+        Execution {
+            profile: None,
+            decision_id: origin_id.to_owned(),
+            workflow: "ticket".to_owned(),
+            step: "start".to_owned(),
+            terminal_id: terminal.to_owned(),
+            before_seq: 1,
+            before_completion: None,
+            submitted: true,
+            verified: false,
+            expects_pr: true,
+        },
+    );
+    Ok(())
+}
+
+#[test]
+fn late_start_on_one_execution_resolves_only_that_tasks_unverified_start_incident() -> TestResult {
+    let t0 = Timestamp::parse("2026-01-01T00:00:00Z")?;
+    let t1 = Timestamp::parse("2026-01-01T00:02:00Z")?;
+    let mut state = MachineState::empty(RunMode::Live, t0.clone());
+    seed_unverified_execution(
+        &mut state,
+        "1",
+        "acme-corp/service#1",
+        "term-1",
+        "launch-1",
+        "alert-1",
+        &t0,
+    )?;
+    seed_unverified_execution(
+        &mut state,
+        "2",
+        "acme-corp/service#2",
+        "term-2",
+        "launch-2",
+        "alert-2",
+        &t0,
+    )?;
+
+    let idle_snapshot: HerdrSnapshot = serde_json::from_value(json!({
+        "schema_version":1,"herdr_version":"0.9.5","protocol":22,
+        "counters":{"workspaces":2,"tabs":2,"panes":2,"agents":2,"idle":2,"working":0,"blocked":0,"done":0,"unknown":0},
+        "agents":[
+            {"terminal_id":"term-1","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","agent":"codex","status":"idle","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null,"issue_key":"acme-corp/service#1"},
+            {"terminal_id":"term-2","workspace_id":"w2","tab_id":"w2:t1","pane_id":"w2:p1","agent":"codex","status":"idle","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null,"issue_key":"acme-corp/service#2"}
+        ]
+    }))?;
+    let empty_plan = Plan {
+        items: vec![],
+        capacity: CapacityCounters::default(),
+        input: None,
+    };
+    collect(&mut state, &idle_snapshot, &t0, &empty_plan)?;
+    assert_eq!(state.planning().incidents.active.len(), 2);
+
+    state
+        .planning_mut()
+        .executions
+        .get_mut("acme-corp/service#1")
+        .ok_or("exec 1")?
+        .verified = true;
+    state.mark_decision_obsolete(
+        &DecisionId::parse("alert-1")?,
+        t1.clone(),
+        NonEmptyText::parse("Agent start verified")?,
+    )?;
+    let partial_start_snapshot: HerdrSnapshot = serde_json::from_value(json!({
+        "schema_version":1,"herdr_version":"0.9.5","protocol":22,
+        "counters":{"workspaces":2,"tabs":2,"panes":2,"agents":2,"idle":1,"working":1,"blocked":0,"done":0,"unknown":0},
+        "agents":[
+            {"terminal_id":"term-1","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","agent":"codex","status":"working","focused":false,"revision":1,"state_change_seq":2,"completion_seq":null,"issue_key":"acme-corp/service#1"},
+            {"terminal_id":"term-2","workspace_id":"w2","tab_id":"w2:t1","pane_id":"w2:p1","agent":"codex","status":"idle","focused":false,"revision":1,"state_change_seq":1,"completion_seq":null,"issue_key":"acme-corp/service#2"}
+        ]
+    }))?;
+    collect(&mut state, &partial_start_snapshot, &t1, &empty_plan)?;
+
+    let incidents = &state.planning().incidents;
+    assert_eq!(incidents.active.len(), 1);
+    assert!(!incidents.active.contains_key("acme-corp/service#1"));
+    assert!(incidents.active.contains_key("acme-corp/service#2"));
+    assert_eq!(incidents.incidents.len(), 2);
+    assert!(incidents.incidents.values().any(|incident| {
+        incident.task == "acme-corp/service#1"
+            && incident.resolved
+            && incident.evidence == Evidence::StartUnverified
+    }));
+    assert!(incidents.incidents.values().any(|incident| {
+        incident.task == "acme-corp/service#2"
+            && !incident.resolved
+            && incident.evidence == Evidence::StartUnverified
+    }));
+    Ok(())
+}

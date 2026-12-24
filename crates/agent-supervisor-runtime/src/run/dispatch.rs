@@ -9,6 +9,8 @@ mod recovery;
 pub(crate) use recovery::has_confirmed_missing_pr;
 pub(in crate::run) use recovery::prune_bindings;
 use recovery::verify_session_profile;
+mod start_alerts;
+pub(crate) use start_alerts::matches_start_unverified_alert;
 mod workflow;
 pub(super) use workflow::resolved_step_for_candidate;
 
