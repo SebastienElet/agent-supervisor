@@ -22,8 +22,7 @@ use agent_supervisor_forge::dispatch::{DispatchForgePort, GithubDispatchAdapter}
 use agent_supervisor_planning::{Candidate, RepositoryPolicy};
 use agent_supervisor_process::{
     git::{GitDispatchPort, JsonGitAdapter},
-    herdr::{AgentStartRequest, HerdrCliAdapter, HerdrControlPort, HerdrSnapshot},
-    route::Agent,
+    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrSnapshot},
 };
 use agent_supervisor_store::store::{DecisionRecord, MachineState, RunLock};
 use agent_supervisor_webhook::WebhookDelivery;
@@ -139,19 +138,17 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let session =
             Self::prepare_session(ports, candidate, batch, &launch, existing, cwd, state)?;
         ci::verify_head(ports.forge, batch, state)?;
-        if state
-            .planning()
-            .executions
-            .get(&candidate.work_id)
-            .is_some_and(|execution| {
-                execution.terminal_id == session.terminal_id
-                    && execution.submitted
-                    && !execution.verified
-            })
-            && !candidate.resume_authorized
-        {
+        let Some(session) = Self::verify_ready_for_submit(
+            ports,
+            state,
+            candidate,
+            session,
+            repo.as_str(),
+            &launch,
+            ci.as_ref(),
+        ) else {
             return Ok(WakeupOutcome::Skipped);
-        }
+        };
         let execution = Execution {
             profile: launch.profile,
             decision_id: candidate.id.clone(),
@@ -181,6 +178,41 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         )
     }
 
+    fn verify_ready_for_submit(
+        ports: DispatchPorts<'_>,
+        state: &MachineState,
+        candidate: &Candidate,
+        session: Session,
+        repo: &str,
+        launch: &workflow::Launch,
+        ci: Option<&ci::CiFixContext>,
+    ) -> Option<Session> {
+        if state
+            .planning()
+            .executions
+            .get(&candidate.work_id)
+            .is_some_and(|execution| {
+                execution.terminal_id == session.terminal_id
+                    && execution.submitted
+                    && !execution.verified
+            })
+            && !candidate.resume_authorized
+        {
+            return None;
+        }
+        match ci {
+            Some(ci_fix) => ci::verify_local_checkout(
+                ports.herdr,
+                ports.git,
+                &session,
+                repo,
+                &launch.branch,
+                &ci_fix.expected_head,
+            ),
+            None => Some(session),
+        }
+    }
+
     fn prepare_session(
         ports: DispatchPorts<'_>,
         candidate: &Candidate,
@@ -191,7 +223,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         state: &MachineState,
     ) -> Result<Session, RunError> {
         if let Some(session) = existing {
-            return Self::start_agent(
+            return herdr::start_agent(
                 ports.herdr,
                 candidate,
                 batch,
@@ -225,7 +257,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                         Some(&session),
                         launch.profile.as_ref(),
                     )?;
-                    Self::start_agent(
+                    herdr::start_agent(
                         ports.herdr,
                         candidate,
                         batch,
@@ -247,52 +279,6 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         )
     }
 
-    fn start_agent(
-        herdr_port: &dyn HerdrControlPort,
-        candidate: &Candidate,
-        batch: &WakeupBatch,
-        session: &Session,
-        profile: Option<&ResolvedProfile>,
-    ) -> Result<Session, RunError> {
-        let kind = if let Some(profile) = profile {
-            profile.definition.harness.as_str()
-        } else {
-            match batch.route.agent {
-                Agent::Codex => "codex",
-                Agent::Agy => "agy",
-                Agent::Grok => "cursor",
-                Agent::None => return Err(error("no eligible agent")),
-            }
-        };
-        if session.agent.as_deref().is_some_and(|agent| agent != kind) {
-            return Err(error(
-                "existing session uses a different agent; quota must be verified for that agent",
-            ));
-        }
-        if session.agent.is_none() {
-            let name = herdr::agent_name(&candidate.id);
-            herdr_port
-                .start_agent(&AgentStartRequest {
-                    name: &name,
-                    kind,
-                    pane_id: &session.pane_id,
-                    model: profile.map(|profile| profile.definition.model.as_str()),
-                    settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
-                })
-                .map_err(error)?;
-        }
-        let snapshot = herdr_port.snapshot().map_err(error)?;
-        let session = herdr::session(&snapshot, &session.terminal_id)
-            .ok_or_else(|| error("agent start has no observable session"))?;
-        if profile.is_some() && session.agent.as_deref() != Some(kind) {
-            return Err(error("profile harness start could not be verified"));
-        }
-        if !matches!(session.status.as_str(), "idle" | "done") {
-            return Err(error("session is not ready for a controlled prompt"));
-        }
-        Ok(session)
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "submission atomically commits launch intent, circuit probe state and CI counters"
@@ -305,7 +291,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         session: &Session,
         prompt: &str,
         now: &Timestamp,
-        ci: Option<(String, String)>,
+        ci: Option<ci::CiFixContext>,
     ) -> Result<WakeupOutcome, RunError> {
         let execution = state
             .planning_mut()
@@ -326,9 +312,13 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         if let Some(pool) = probe_pool.as_deref() {
             super::provider_circuits::activate_probe_if_due(state, pool, &candidate.work_id, now)?;
         }
-        if let Some((pr, fingerprint)) = ci {
-            state.planning_mut().ci_failures.insert(fingerprint);
-            let attempts = state.planning_mut().ci_attempts.entry(pr).or_default();
+        if let Some(ci_fix) = ci {
+            state.planning_mut().ci_failures.insert(ci_fix.fingerprint);
+            let attempts = state
+                .planning_mut()
+                .ci_attempts
+                .entry(ci_fix.pr_key)
+                .or_default();
             *attempts = attempts.saturating_add(1);
         }
         let execution = state

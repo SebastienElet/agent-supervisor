@@ -4,6 +4,8 @@ use std::{
     time::Duration,
 };
 
+use agent_supervisor_domain::CommitSha;
+
 use crate::command::{CommandOutput, RunnerError, TextCommandRunner, execute_command};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +369,10 @@ pub trait GitDispatchPort {
     /// # Errors
     /// Returns an error if reading `remote.origin.url` fails.
     fn repository_matches(&self, path: &str, repository: &str) -> Result<bool, String>;
+
+    /// # Errors
+    /// Returns an error if reading or validating the local `HEAD` commit fails.
+    fn head_commit(&self, path: &str) -> Result<CommitSha, String>;
 }
 
 pub struct JsonGitAdapter<'a> {
@@ -419,6 +425,20 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
         )?;
         Ok(github_repository(&remote) == Some(repository))
     }
+
+    fn head_commit(&self, path: &str) -> Result<CommitSha, String> {
+        let output = self.commands.run_text(
+            "git",
+            &[
+                "-C".to_owned(),
+                path.to_owned(),
+                "rev-parse".to_owned(),
+                "--verify".to_owned(),
+                "HEAD^{commit}".to_owned(),
+            ],
+        )?;
+        CommitSha::parse(output.trim()).map_err(|err| format!("invalid local HEAD commit: {err}"))
+    }
 }
 
 #[cfg(test)]
@@ -450,6 +470,26 @@ mod tests {
             assert!(
                 JsonGitAdapter { commands: &listing }
                     .worktree_exists(cwd, "task")
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn head_commit_accepts_full_lowercase_sha_and_rejects_invalid_output() -> Result<(), String> {
+        let sha1 = "a".repeat(40);
+        let sha256 = "f".repeat(64);
+        for valid in [sha1.clone(), format!("{sha1}\n"), sha256] {
+            let output = Listing(valid.clone());
+            let parsed = JsonGitAdapter { commands: &output }.head_commit("/tmp/checkout")?;
+            assert_eq!(parsed.as_str(), valid.trim());
+        }
+        for invalid in ["", "abc1234", &"A".repeat(40), &format!("{sha1}\n{sha1}")] {
+            let output = Listing(invalid.to_owned());
+            assert!(
+                JsonGitAdapter { commands: &output }
+                    .head_commit("/tmp/checkout")
                     .is_err()
             );
         }

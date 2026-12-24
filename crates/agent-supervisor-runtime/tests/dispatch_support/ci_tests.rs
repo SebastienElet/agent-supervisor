@@ -72,6 +72,503 @@ fn stale_failure_never_launches_and_outages_do_not_consume_fix_attempts() -> Tes
     Ok(())
 }
 
+fn assert_no_checkout_mutation(calls: &[(String, Vec<String>)], label: &str) {
+    assert!(
+        !calls.iter().any(|(program, args)| {
+            (program == "git"
+                && args.get(2).is_some_and(|cmd| {
+                    matches!(
+                        cmd.as_str(),
+                        "checkout" | "reset" | "pull" | "clean" | "stash"
+                    )
+                }))
+                || (program == "herdr" && args.get(1).is_some_and(|cmd| cmd == "remove"))
+        }),
+        "{label}: deferral must preserve local changes"
+    );
+}
+
+#[test]
+fn reused_session_defers_ci_fix_when_local_head_differs_from_expected_pr_head() -> TestResult {
+    let head_a = dispatch_support::SHA;
+    let head_b = "b".repeat(40);
+    let cases = [
+        (
+            "remote_pr_head_changed",
+            head_a,
+            head_b.as_str(),
+            head_a,
+            None,
+            0,
+            0,
+        ),
+        (
+            "matching_reused_checkout",
+            head_a,
+            head_a,
+            head_a,
+            Some(WakeupOutcome::Sent),
+            1,
+            1,
+        ),
+        (
+            "stale_reused_checkout",
+            head_a,
+            head_a,
+            head_b.as_str(),
+            Some(WakeupOutcome::Skipped),
+            0,
+            0,
+        ),
+    ];
+    for (
+        label,
+        check,
+        live_pr,
+        local_head,
+        expected_outcome,
+        expected_prompts,
+        expected_attempts,
+    ) in cases
+    {
+        let mut h = Harness::new(true)?;
+        let dispatcher = WorkflowDispatcher {
+            config: h.config()?,
+            commands: Commands::default(),
+            notifications: Box::new(DisabledWakeupDispatcher),
+        };
+        check.clone_into(&mut dispatcher.commands.check_head.borrow_mut());
+        live_pr.clone_into(&mut dispatcher.commands.pr_head.borrow_mut());
+        *dispatcher.commands.local_head.borrow_mut() = Ok(local_head.to_owned());
+        *dispatcher.commands.checkout_path.borrow_mut() =
+            Some("/tmp/worktrees/service/issue-1-workflow".to_owned());
+        let lock = h.lock()?;
+        let result = dispatcher.dispatch_planned(
+            &lock,
+            &mut h.state,
+            &h.batch,
+            &[h.candidate.clone()],
+            &h.policy,
+        );
+        if let Some(outcome) = expected_outcome {
+            assert_eq!(result?.0, outcome, "{label}");
+        } else {
+            assert!(result.is_err(), "{label}");
+        }
+        let calls = dispatcher.commands.calls.borrow();
+        let prompts = calls
+            .iter()
+            .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
+            .count();
+        assert_eq!(prompts, expected_prompts, "{label}");
+        assert_eq!(
+            h.state.planning().ci_attempts.values().copied().sum::<u8>(),
+            expected_attempts,
+            "{label}"
+        );
+        if expected_outcome.is_some() {
+            assert!(
+                calls.iter().any(|(program, args)| {
+                    program == "git"
+                        && args
+                            == &[
+                                "-C",
+                                "/tmp/worktrees/service/issue-1-workflow",
+                                "rev-parse",
+                                "--verify",
+                                "HEAD^{commit}",
+                            ]
+                }),
+                "{label}: expected exact terminal checkout HEAD query"
+            );
+        }
+        if expected_outcome == Some(WakeupOutcome::Skipped) {
+            assert!(h.state.planning().ci_failures.is_empty(), "{label}");
+            assert!(h.state.planning().step_visits.is_empty(), "{label}");
+            assert_no_checkout_mutation(&calls, label);
+        }
+    }
+    Ok(())
+}
+
+fn assert_new_ci_session_case(
+    label: &str,
+    open_existing: bool,
+    local_head: Result<String, String>,
+    late_remote_head: Option<String>,
+    expected_outcome: Option<WakeupOutcome>,
+) -> TestResult {
+    let mut h = Harness::new(true)?;
+    let commands = if open_existing {
+        Commands {
+            worktrees:
+                "worktree /tmp/worktrees/service/issue-1-workflow\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
+                    .to_owned(),
+            creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
+            ..Commands::default()
+        }
+    } else {
+        Commands::default()
+    };
+    commands.exists.set(false);
+    commands.has_agent.set(false);
+    *commands.local_head.borrow_mut() = local_head;
+    *commands.checkout_path.borrow_mut() =
+        Some("/tmp/worktrees/service/issue-1-workflow".to_owned());
+    if let Some(remote_head) = late_remote_head {
+        commands.pr_head_responses.borrow_mut().extend([
+            dispatch_support::SHA.to_owned(),
+            dispatch_support::SHA.to_owned(),
+            remote_head,
+        ]);
+    }
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands,
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let lock = h.lock()?;
+    let result = dispatcher.dispatch_planned(
+        &lock,
+        &mut h.state,
+        &h.batch,
+        &[h.candidate.clone()],
+        &h.policy,
+    );
+    if let Some(outcome) = expected_outcome {
+        assert_eq!(result?.0, outcome, "{label}");
+    } else {
+        let err = result.err().ok_or("expected remote head error")?;
+        assert!(
+            err.to_string()
+                .contains("PR head changed before prompt submission"),
+            "{label}: {err}"
+        );
+    }
+    let calls = dispatcher.commands.calls.borrow();
+    let prompts = calls
+        .iter()
+        .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
+        .count();
+    let expected_count = usize::from(expected_outcome == Some(WakeupOutcome::Sent));
+    assert_eq!(prompts, expected_count, "{label}");
+    assert_eq!(
+        usize::from(h.state.planning().ci_attempts.values().copied().sum::<u8>()),
+        expected_count,
+        "{label}"
+    );
+    assert_no_checkout_mutation(&calls, label);
+    Ok(())
+}
+
+#[test]
+fn new_ci_sessions_verify_local_head_and_preserve_remote_head_control() -> TestResult {
+    let head_a = dispatch_support::SHA;
+    let head_b = "b".repeat(40);
+    for (label, open_existing, local_head, late_remote_head, expected_outcome) in [
+        (
+            "created_matching",
+            false,
+            Ok(head_a.to_owned()),
+            None,
+            Some(WakeupOutcome::Sent),
+        ),
+        (
+            "created_stale",
+            false,
+            Ok(head_b.clone()),
+            None,
+            Some(WakeupOutcome::Skipped),
+        ),
+        (
+            "created_unverifiable",
+            false,
+            Err("git rev-parse failed".to_owned()),
+            None,
+            Some(WakeupOutcome::Skipped),
+        ),
+        (
+            "created_remote_changed",
+            false,
+            Ok(head_a.to_owned()),
+            Some(head_b.clone()),
+            None,
+        ),
+        (
+            "opened_stale",
+            true,
+            Ok(head_b),
+            None,
+            Some(WakeupOutcome::Skipped),
+        ),
+        (
+            "opened_matching",
+            true,
+            Ok(head_a.to_owned()),
+            None,
+            Some(WakeupOutcome::Sent),
+        ),
+    ] {
+        assert_new_ci_session_case(
+            label,
+            open_existing,
+            local_head,
+            late_remote_head,
+            expected_outcome,
+        )?;
+    }
+    Ok(())
+}
+
+fn snapshot_json(
+    workspaces: &serde_json::Value,
+    panes: &serde_json::Value,
+    agents: &serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "result": {
+            "snapshot": {
+                "workspaces": workspaces,
+                "panes": panes,
+                "agents": agents,
+            }
+        }
+    })
+}
+
+fn configure_unverifiable_mode(commands: &Commands, mode: &str) {
+    let head_a = dispatch_support::SHA;
+    let head_b = "b".repeat(40);
+    let checkout = "/tmp/worktrees/service/issue-1-workflow";
+    let ok_ws =
+        serde_json::json!([{"workspace_id": "w1", "worktree": {"checkout_path": checkout}}]);
+    let ok_panes =
+        serde_json::json!([{"workspace_id": "w1", "terminal_id": "term-1", "pane_id": "pane-1"}]);
+    let ok_agents = serde_json::json!([{"terminal_id": "term-1", "pane_id": "pane-1", "agent": "codex", "agent_status": "idle", "state_change_seq": 1, "completion_seq": null}]);
+    let ok_snapshot = snapshot_json(&ok_ws, &ok_panes, &ok_agents);
+    let queue_final_snapshot = |final_response: Result<serde_json::Value, String>| {
+        commands.snapshot_responses.borrow_mut().extend([
+            Ok(ok_snapshot.clone()),
+            Ok(ok_snapshot.clone()),
+            final_response,
+        ]);
+    };
+    match mode {
+        "git_error" => {
+            *commands.local_head.borrow_mut() = Err("fatal: not a git repository".to_owned());
+        }
+        "invalid_sha" => *commands.local_head.borrow_mut() = Ok("abc1234".to_owned()),
+        "empty_sha" => *commands.local_head.borrow_mut() = Ok(String::new()),
+        "snapshot_error" => queue_final_snapshot(Err("herdr snapshot timed out".to_owned())),
+        "missing_checkout_path" => queue_final_snapshot(Ok(snapshot_json(
+            &serde_json::json!([{"workspace_id": "w1"}]),
+            &ok_panes,
+            &ok_agents,
+        ))),
+        "relative_checkout_path" => queue_final_snapshot(Ok(snapshot_json(
+            &serde_json::json!([{"workspace_id": "w1", "worktree": {"checkout_path": "relative/checkout"}}]),
+            &ok_panes,
+            &ok_agents,
+        ))),
+        "ambiguous_pane" => queue_final_snapshot(Ok(snapshot_json(
+            &ok_ws,
+            &serde_json::json!([
+                {"workspace_id": "w1", "terminal_id": "term-1", "pane_id": "pane-1"},
+                {"workspace_id": "w1", "terminal_id": "term-1", "pane_id": "pane-1"}
+            ]),
+            &ok_agents,
+        ))),
+        "mismatched_pane_id" => queue_final_snapshot(Ok(snapshot_json(
+            &ok_ws,
+            &serde_json::json!([{"workspace_id": "w1", "terminal_id": "term-1", "pane_id": "pane-2"}]),
+            &serde_json::json!([{"terminal_id": "term-1", "pane_id": "pane-2", "agent": "codex", "agent_status": "idle", "state_change_seq": 1, "completion_seq": null}]),
+        ))),
+        "terminal_became_working" => queue_final_snapshot(Ok(snapshot_json(
+            &ok_ws,
+            &ok_panes,
+            &serde_json::json!([{"terminal_id": "term-1", "pane_id": "pane-1", "agent": "codex", "agent_status": "working", "state_change_seq": 2, "completion_seq": null}]),
+        ))),
+        "detached_head" => {
+            commands
+                .branch_responses
+                .borrow_mut()
+                .extend(["issue-1-workflow".to_owned(), String::new()]);
+        }
+        "wrong_branch" => {
+            commands
+                .branch_responses
+                .borrow_mut()
+                .extend(["issue-1-workflow".to_owned(), "main".to_owned()]);
+        }
+        "wrong_origin" => {
+            commands.origin_responses.borrow_mut().extend([
+                "git@github.com:acme-corp/service.git".to_owned(),
+                "git@github.com:acme-corp/service.git".to_owned(),
+                "git@github.com:acme-corp/other.git".to_owned(),
+            ]);
+        }
+        _ => {
+            commands.pr_head_responses.borrow_mut().extend([
+                head_a.to_owned(),
+                head_a.to_owned(),
+                head_b,
+            ]);
+        }
+    }
+}
+
+#[test]
+fn unverifiable_terminal_checkout_or_late_remote_change_defers_or_rejects_reused_ci_fix()
+-> TestResult {
+    for mode in [
+        "git_error",
+        "invalid_sha",
+        "empty_sha",
+        "snapshot_error",
+        "missing_checkout_path",
+        "relative_checkout_path",
+        "ambiguous_pane",
+        "mismatched_pane_id",
+        "terminal_became_working",
+        "detached_head",
+        "wrong_branch",
+        "wrong_origin",
+        "late_remote_head_changed",
+    ] {
+        let mut h = Harness::new(true)?;
+        let dispatcher = WorkflowDispatcher {
+            config: h.config()?,
+            commands: Commands::default(),
+            notifications: Box::new(DisabledWakeupDispatcher),
+        };
+        *dispatcher.commands.checkout_path.borrow_mut() =
+            Some("/tmp/worktrees/service/issue-1-workflow".to_owned());
+        configure_unverifiable_mode(&dispatcher.commands, mode);
+        let lock = h.lock()?;
+        let result = dispatcher.dispatch_planned(
+            &lock,
+            &mut h.state,
+            &h.batch,
+            &[h.candidate.clone()],
+            &h.policy,
+        );
+        if mode == "late_remote_head_changed" {
+            let err = result.err().ok_or("expected remote head error")?;
+            assert!(
+                err.to_string()
+                    .contains("PR head changed before prompt submission"),
+                "{mode}: {err}"
+            );
+        } else {
+            assert_eq!(result?.0, WakeupOutcome::Skipped, "{mode}");
+        }
+        assert!(h.state.planning().ci_attempts.is_empty(), "{mode}");
+        assert!(h.state.planning().ci_failures.is_empty(), "{mode}");
+        assert!(
+            !dispatcher
+                .commands
+                .calls
+                .borrow()
+                .iter()
+                .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt")),
+            "{mode}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn deferred_stale_local_head_retries_and_dispatches_once_checkout_matches() -> TestResult {
+    let mut h = Harness::new(true)?;
+    configure_fix_ci_workflow(&h.root)?;
+    h.config()?.configure_policy(&mut h.policy)?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    *dispatcher.commands.checkout_path.borrow_mut() =
+        Some("/tmp/worktrees/service/issue-1-workflow".to_owned());
+    *dispatcher.commands.local_head.borrow_mut() = Ok("b".repeat(40));
+    let initial_adapter = h
+        .state
+        .adapter(agent_supervisor_domain::AdapterId::Github)
+        .ok_or("adapter")?
+        .clone();
+    let policies = agent_supervisor_runtime::run::RunPolicies {
+        planning: h.policy.clone(),
+        ..agent_supervisor_runtime::run::RunPolicies::default()
+    };
+    let baseline = run_tests::Source(pr_adapter_with_head(
+        &initial_adapter,
+        dispatch_support::SHA,
+        "10",
+        "in_progress",
+        None,
+    )?);
+    agent_supervisor_runtime::run::run_pass_with_planning(
+        &h.store,
+        now()?,
+        &dispatcher.commands,
+        &[&baseline],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    let failing = run_tests::Source(pr_adapter_with_head(
+        &initial_adapter,
+        dispatch_support::SHA,
+        "10",
+        "completed",
+        Some("failure"),
+    )?);
+    let deferred = agent_supervisor_runtime::run::run_pass_with_planning(
+        &h.store,
+        agent_supervisor_domain::Timestamp::parse("2026-12-15T14:02:00Z")?,
+        &dispatcher.commands,
+        &[&failing],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(deferred.counters.wakeups, 0);
+    assert!(deferred.sent_decisions.is_empty());
+    assert_eq!(deferred.pending_decisions.len(), 1);
+    assert!(
+        !dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
+    );
+    let state_after_defer = h.store.load_state()?.ok_or("state")?;
+    assert!(state_after_defer.planning().ci_attempts.is_empty());
+
+    *dispatcher.commands.local_head.borrow_mut() = Ok(dispatch_support::SHA.to_owned());
+    let retried = agent_supervisor_runtime::run::run_pass_with_planning(
+        &h.store,
+        agent_supervisor_domain::Timestamp::parse("2026-12-15T14:04:00Z")?,
+        &dispatcher.commands,
+        &[&failing],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(retried.sent_decisions.len(), 1);
+    let state_after_send = h.store.load_state()?.ok_or("state")?;
+    assert_eq!(
+        state_after_send
+            .planning()
+            .ci_attempts
+            .values()
+            .copied()
+            .sum::<u8>(),
+        1
+    );
+    Ok(())
+}
+
 #[test]
 fn deduplicates_failure_per_pr_and_commit_and_caps_fixes_at_two_across_restart() -> TestResult {
     let mut h = Harness::new(true)?;
@@ -217,6 +714,7 @@ fn a_new_head_is_a_distinct_failure_but_does_not_reset_the_pr_attempt_limit() ->
             .borrow_mut()
             .clone_from(&head);
         dispatcher.commands.pr_head.borrow_mut().clone_from(&head);
+        *dispatcher.commands.local_head.borrow_mut() = Ok(head.clone());
         "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
         let result = dispatcher
             .dispatch_planned(
@@ -569,6 +1067,7 @@ fn local_fix_ci_handles_code_failures_without_webhook_and_escalates_at_retry_lim
             .borrow_mut()
             .clone_from(&head);
         dispatcher.commands.pr_head.borrow_mut().clone_from(&head);
+        *dispatcher.commands.local_head.borrow_mut() = Ok(head.clone());
         "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
         let source = run_tests::Source(pr_adapter_with_head(
             &initial_adapter,
