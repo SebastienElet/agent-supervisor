@@ -162,3 +162,134 @@ fn replay_observe_only_sources_and_blocked_fixes_without_leaks_or_cascading_issu
     }
     Ok(())
 }
+
+fn trusted_rule() -> RepositoryRule {
+    RepositoryRule {
+        policy: RepositoryPolicy::Trusted,
+        user: Some("work-bot".into()),
+        active_cap: None,
+    }
+}
+
+fn observe_rule() -> RepositoryRule {
+    RepositoryRule {
+        policy: RepositoryPolicy::Observe,
+        ..RepositoryRule::default()
+    }
+}
+
+#[test]
+fn explicit_observe_target_vetoes_writes_while_keeping_source_restrictions_and_trusted_writes()
+-> TestResult {
+    let (mut state, config, mut policy) = setup()?;
+    let source = config
+        .allowed_sources
+        .first()
+        .ok_or("missing source")?
+        .clone();
+    policy.repositories.insert(source.clone(), observe_rule());
+    policy
+        .repositories
+        .insert(config.target.clone(), trusted_rule());
+    let forge = MemoryForge::default();
+    publish(&mut state, &config, &policy, &forge, &mut |_| Ok(()))?;
+    assert!(forge.writes.borrow().is_empty());
+    assert!(forge.reads.borrow().is_empty());
+    assert!(state.intents.is_empty());
+
+    let (mut state, config, mut policy) = setup()?;
+    policy.repositories.insert(source.clone(), trusted_rule());
+    policy
+        .repositories
+        .insert(config.target.clone(), trusted_rule());
+    let forge = MemoryForge::default();
+    publish(&mut state, &config, &policy, &forge, &mut |_| Ok(()))?;
+    assert_eq!(forge.writes.borrow().len(), 1);
+
+    for target_key in ["acme-corp/harness", "Acme-Corp/Harness"] {
+        let (mut state, config, mut policy) = setup()?;
+        policy.repositories.insert(source.clone(), trusted_rule());
+        policy.repositories.insert(
+            agent_supervisor_domain::RepositoryId::parse(target_key)?,
+            observe_rule(),
+        );
+        let forge = MemoryForge::default();
+        let error = match publish(&mut state, &config, &policy, &forge, &mut |_| Ok(())) {
+            Ok(()) => {
+                return Err(format!("expected observe target {target_key} to block writes").into());
+            }
+            Err(error) => error,
+        };
+        assert!(
+            error.to_ascii_lowercase().contains("observe"),
+            "missing clear observe reason: {error}"
+        );
+        assert!(forge.writes.borrow().is_empty());
+        assert!(forge.reads.borrow().is_empty());
+        assert!(state.intents.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_intent_recovery_blocks_when_target_changes_to_observe_and_resumes_when_trusted()
+-> TestResult {
+    let (mut state, config, mut policy) = setup()?;
+    let source = config
+        .allowed_sources
+        .first()
+        .ok_or("missing source")?
+        .clone();
+    policy.repositories.insert(source, trusted_rule());
+    policy
+        .repositories
+        .insert(config.target.clone(), trusted_rule());
+    let forge = MemoryForge::default();
+    let mut durable = state.clone();
+    assert!(
+        publish(&mut state, &config, &policy, &forge, &mut |saved| {
+            durable = saved.clone();
+            Err("Cut before write".into())
+        })
+        .is_err()
+    );
+    assert!(
+        durable
+            .intents
+            .values()
+            .any(|intent| intent.result.is_none())
+    );
+
+    policy
+        .repositories
+        .insert(config.target.clone(), observe_rule());
+    let error = match publish(&mut durable, &config, &policy, &forge, &mut |_| Ok(())) {
+        Ok(()) => return Err("expected observe target to block pending recovery".into()),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_ascii_lowercase().contains("observe"),
+        "missing clear observe reason on recovery: {error}"
+    );
+    assert!(forge.writes.borrow().is_empty());
+    assert!(forge.reads.borrow().is_empty());
+    assert!(
+        durable
+            .intents
+            .values()
+            .any(|intent| intent.result.is_none())
+    );
+
+    policy
+        .repositories
+        .insert(config.target.clone(), trusted_rule());
+    publish(&mut durable, &config, &policy, &forge, &mut |_| Ok(()))?;
+    assert_eq!(forge.writes.borrow().len(), 1);
+    assert!(
+        durable
+            .intents
+            .values()
+            .all(|intent| intent.result.is_some())
+    );
+    Ok(())
+}

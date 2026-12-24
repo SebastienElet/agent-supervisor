@@ -11,6 +11,31 @@ use agent_supervisor_store::incidents::{
 
 use crate::plan::PlanPolicy;
 
+fn target_observed(target: &RepositoryId, policy: &PlanPolicy) -> bool {
+    policy.repositories.iter().any(|(repo, rule)| {
+        repo.as_str().eq_ignore_ascii_case(target.as_str())
+            && rule.policy == RepositoryPolicy::Observe
+    })
+}
+
+fn authorize_target(
+    target: &RepositoryId,
+    policy: &PlanPolicy,
+    has_pending: bool,
+) -> Result<(), String> {
+    GithubRepo::from_repository_id(target)
+        .map_err(|_| "Incident target must be a GitHub OWNER/REPO")?;
+    if target_observed(target, policy) {
+        return Err(if has_pending {
+            "Pending publication target policy is observe; writes are disabled; arbitration required"
+        } else {
+            "Incident target policy is observe; publication writes are disabled"
+        }
+        .into());
+    }
+    Ok(())
+}
+
 fn permitted(incident: &Incident, config: &PublicationConfig, policy: &PlanPolicy) -> bool {
     incident.source.as_ref().is_some_and(|source| {
         config.allowed_sources.contains(source)
@@ -99,14 +124,13 @@ pub fn publish(
     forge: &dyn IssueForge,
     checkpoint: &mut dyn FnMut(&IncidentState) -> Result<(), String>,
 ) -> Result<(), String> {
-    GithubRepo::from_repository_id(&config.target)
-        .map_err(|_| "Incident target must be a GitHub OWNER/REPO")?;
     let pending: Vec<_> = state
         .intents
         .iter()
         .filter(|(_, i)| i.result.is_none())
         .map(|(key, _)| key.clone())
         .collect();
+    authorize_target(&config.target, policy, !pending.is_empty())?;
     for key in pending {
         execute(state, &key, config, policy, forge, checkpoint)?;
         if state.intents.get(&key).is_some_and(|i| i.result.is_none()) {
@@ -210,7 +234,10 @@ fn execute(
         .incidents
         .get(&intent.incident_id)
         .ok_or("Missing incident")?;
-    if intent.target != config.target || !permitted(incident, config, policy) {
+    if intent.target != config.target
+        || target_observed(&intent.target, policy)
+        || !permitted(incident, config, policy)
+    {
         return Err("Pending publication no longer authorized; arbitration required".into());
     }
     let marker = format!("<!-- supervisor-incident:{}:publish -->", incident.id);

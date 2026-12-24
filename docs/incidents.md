@@ -58,7 +58,12 @@ Publication is opt-in in `sources.json`:
 is also available with `agent-supervisor incidents --config PATH publish`.
 `--state-dir` selects the same runtime state for every incident command.
 `--dry-run`, `tick --dry-run`, `--observation-only`, `observe` repositories,
-unresolved sources and sources outside the allowlist cannot publish.
+unresolved sources and sources outside the allowlist cannot publish. An explicit
+`observe` policy on `incidents.target` takes precedence over `incidents.target`
+and vetoes automatic publication, explicit publication and pending intent
+recovery with a clear error (without forge reads or writes); omitting
+`incidents.target` from `planning.repositories` or configuring `assigned` or
+`trusted` allows writes to that target.
 
 The supervisor builds issue bodies from fixed neutral templates and typed facts.
 Task identities, repository names, custom step names, prompts, arbitrary errors,
