@@ -14,7 +14,13 @@ use agent_supervisor_store::{
     },
 };
 
-use super::{error, herdr};
+use super::{
+    error, herdr,
+    start_alerts::{
+        START_UNVERIFIED_KIND, alert_unverified_start, matches_start_unverified_alert,
+        retire_unverified_start_alerts,
+    },
+};
 use crate::run::RunError;
 
 pub(super) fn alert(
@@ -83,14 +89,9 @@ pub(super) fn recover(
             if let Some(execution) = state.planning_mut().executions.get_mut(&key) {
                 execution.verified = true;
             }
+            retire_unverified_start_alerts(state, &key, &execution, now)?;
         } else if let Some(decision) = state.find_decision(&id).cloned() {
-            alert(
-                state,
-                &[decision],
-                "dispatch_start_unverified",
-                "Agent start is unverified; inspect the existing session before retrying",
-                now,
-            )?;
+            alert_unverified_start(state, &key, &execution, &decision, now)?;
         }
     }
     observe_finishes(&snapshot, state, now)?;
@@ -221,33 +222,36 @@ pub(super) fn prune(
     for decision in state.decisions().iter().filter(|decision| {
         matches!(
             decision.kind().as_str(),
-            "dispatch_start_unverified" | "finished_without_pr"
+            START_UNVERIFIED_KIND | "finished_without_pr"
         )
     }) {
         let live = state.planning().executions.iter().any(|(work, execution)| {
-            DecisionId::parse(&execution.decision_id)
-                .ok()
-                .and_then(|id| state.find_decision(&id))
-                .is_some_and(|origin| origin.event_ids() == decision.event_ids())
-                && match decision.kind().as_str() {
-                    "dispatch_start_unverified" => !execution.verified,
-                    "finished_without_pr" => {
-                        execution.verified
-                            && state
-                                .adapters()
-                                .values()
-                                .flat_map(AdapterResult::tickets)
-                                .all(|ticket| {
-                                    ticket.key().as_str() != work
-                                        || matches!(
-                                            ticket.state().as_str(),
-                                            "open" | "todo" | "in_progress"
-                                        ) && !ticket.has_open_pull_request()
-                                            && ticket.scheduling().linked_pull_requests.is_empty()
-                                })
-                    }
-                    _ => false,
+            match decision.kind().as_str() {
+                START_UNVERIFIED_KIND => {
+                    !execution.verified
+                        && matches_start_unverified_alert(state, work, execution, decision)
                 }
+                "finished_without_pr" => {
+                    DecisionId::parse(&execution.decision_id)
+                        .ok()
+                        .and_then(|id| state.find_decision(&id))
+                        .is_some_and(|origin| origin.event_ids() == decision.event_ids())
+                        && execution.verified
+                        && state
+                            .adapters()
+                            .values()
+                            .flat_map(AdapterResult::tickets)
+                            .all(|ticket| {
+                                ticket.key().as_str() != work
+                                    || matches!(
+                                        ticket.state().as_str(),
+                                        "open" | "todo" | "in_progress"
+                                    ) && !ticket.has_open_pull_request()
+                                        && ticket.scheduling().linked_pull_requests.is_empty()
+                            })
+                }
+                _ => false,
+            }
         });
         if !live {
             retired.push(decision.id().clone());

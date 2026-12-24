@@ -110,12 +110,22 @@ fn observe_dispatch_alerts(
             "finished_without_pr" => Evidence::MissingPullRequest,
             _ => continue,
         };
-        let execution = state.planning().executions.iter().find(|(_, execution)| {
-            DecisionId::parse(&execution.decision_id)
-                .ok()
-                .and_then(|id| state.find_decision(&id))
-                .is_some_and(|origin| origin.event_ids() == decision.event_ids())
-        });
+        let execution = state
+            .planning()
+            .executions
+            .iter()
+            .find(|(work, execution)| {
+                if evidence == Evidence::StartUnverified {
+                    crate::run::dispatch::matches_start_unverified_alert(
+                        state, work, execution, decision,
+                    )
+                } else {
+                    DecisionId::parse(&execution.decision_id)
+                        .ok()
+                        .and_then(|id| state.find_decision(&id))
+                        .is_some_and(|origin| origin.event_ids() == decision.event_ids())
+                }
+            });
         let Some((task, binding)) = execution else {
             continue;
         };
