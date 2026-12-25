@@ -391,5 +391,5 @@ When no per-context destination is configured, the default `[webhook]` table in
 explicit overrides for that default table in CI or ad-hoc runs only). A bound
 context delivers only to its declared destination and fails closed if that
 destination is unconfigured or if a repository matches conflicting destinations.
-`explain`, `top` and the pass report show which destination received each
+`explain`, `top`, `status` and the pass report show which destination received each
 delivery.

@@ -93,9 +93,11 @@ pub fn read_snapshot_at(
         .collect();
     let (events, cleanup_events) = collect_events(state.as_ref(), &observations, store)?;
 
+    let deliveries = recorded_deliveries(&observations);
     let status = json!({
         "build": current_build(),
         "decisions": decisions,
+        "deliveries": deliveries,
         "incidents": state.as_ref().map(|state| &state.planning().incidents),
         "session_events": state.as_ref().map(|state| &state.planning().session_events),
         "plan": planned,
@@ -125,7 +127,6 @@ pub fn read_snapshot_at(
         },
         "coverage": "Recent attempts are bounded to 20; older installations have no pass-failure telemetry."
     });
-    let deliveries = recorded_deliveries(&observations);
     let operator_policy = planned
         .input
         .as_ref()

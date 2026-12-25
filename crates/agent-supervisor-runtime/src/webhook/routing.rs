@@ -76,17 +76,19 @@ impl WebhookRoutingConfig {
         if self.context_destinations.is_empty() {
             return Ok(WebhookRouteTarget::Legacy);
         }
-        if let Some(context) = &self.active_context {
-            return Ok(self.target_for_context(context));
-        }
 
         let mut targets = BTreeSet::new();
-        for (forge, repository) in decision_repositories(decision, state, herdr) {
+        for lookup in decision_repositories(decision, state, herdr) {
             for (context, forges) in &self.contexts {
-                if forges
-                    .get(&forge)
-                    .is_some_and(|scope| scope.repos.iter().any(|repo| repo == &repository))
-                {
+                let matched = match &lookup {
+                    RepoLookup::Forge(forge, repository) => forges
+                        .get(forge)
+                        .is_some_and(|scope| scope.repos.iter().any(|repo| repo == repository)),
+                    RepoLookup::AnyForge(repository) => forges
+                        .values()
+                        .any(|scope| scope.repos.iter().any(|repo| repo == repository)),
+                };
+                if matched {
                     targets.insert(self.target_for_context(context));
                 }
             }
@@ -94,7 +96,12 @@ impl WebhookRoutingConfig {
 
         let mut iter = targets.into_iter();
         match (iter.next(), iter.next()) {
-            (None, _) => Ok(WebhookRouteTarget::Legacy),
+            (None, _) => Ok(self
+                .active_context
+                .as_deref()
+                .map_or(WebhookRouteTarget::Legacy, |context| {
+                    self.target_for_context(context)
+                })),
             (Some(only), None) => Ok(only),
             (Some(first), Some(second)) => Err(RunError::WakeupDispatch {
                 message: format!(
@@ -129,11 +136,17 @@ fn describe_target(target: &WebhookRouteTarget) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum RepoLookup {
+    Forge(WorkflowForge, String),
+    AnyForge(String),
+}
+
 fn decision_repositories(
     decision: &DecisionRecord,
     state: &MachineState,
     herdr: &HerdrSnapshot,
-) -> BTreeSet<(WorkflowForge, String)> {
+) -> BTreeSet<RepoLookup> {
     let mut repositories = BTreeSet::new();
     for event in decision.event_ids() {
         match event {
@@ -143,7 +156,7 @@ fn decision_repositories(
             | EventId::Comment { pr, .. }
             | EventId::Task { pr, .. } => {
                 if let Ok(forge) = WorkflowForge::try_from(pr.forge()) {
-                    repositories.insert((forge, pr.repository().to_string()));
+                    repositories.insert(RepoLookup::Forge(forge, pr.repository().to_string()));
                 }
             }
             EventId::Ticket {
@@ -160,30 +173,46 @@ fn decision_repositories(
                         .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
                         .and_then(|ticket| parse_issue_repository(ticket.key().as_str()))
                 {
-                    repositories.insert((WorkflowForge::Github, repo));
+                    repositories.insert(RepoLookup::Forge(WorkflowForge::Github, repo));
                 }
             }
             EventId::Herdr { terminal_id, .. } => {
-                if let Some(repo) = herdr
+                if let Some(agent) = herdr
                     .agents()
                     .iter()
                     .find(|agent| agent.terminal_id() == terminal_id)
-                    .and_then(|agent| {
-                        agent
-                            .issue_key()
-                            .and_then(|key| parse_issue_repository(key.as_str()))
-                    })
                 {
-                    repositories.insert((WorkflowForge::Github, repo));
-                } else if let Some(repo) = state
+                    if let Some(repo) = agent
+                        .issue_key()
+                        .and_then(|key| parse_issue_repository(key.as_str()))
+                    {
+                        repositories.insert(RepoLookup::Forge(WorkflowForge::Github, repo));
+                    } else if let Some(repo) = agent.repository() {
+                        repositories.insert(RepoLookup::AnyForge(repo.to_string()));
+                    }
+                } else if let Some((forge, repo)) = state
                     .planning()
                     .executions
                     .iter()
                     .find(|(_, execution)| execution.terminal_id == terminal_id.as_str())
                     .and_then(|(work_id, _)| parse_work_repository(work_id))
                 {
-                    repositories.insert(repo);
+                    repositories.insert(RepoLookup::Forge(forge, repo));
                 }
+            }
+        }
+    }
+    if repositories.is_empty() {
+        for (work_id, execution) in &state.planning().executions {
+            let matches_execution = execution.decision_id == decision.id().as_str()
+                || crate::run::dispatch::matches_finished_without_pr_alert(
+                    state, work_id, execution, decision,
+                )
+                || crate::run::dispatch::matches_start_unverified_alert(
+                    state, work_id, execution, decision,
+                );
+            if matches_execution && let Some((forge, repo)) = parse_work_repository(work_id) {
+                repositories.insert(RepoLookup::Forge(forge, repo));
             }
         }
     }
@@ -278,7 +307,8 @@ impl RoutedWebhookDispatcher<CurlWebhookTransport> {
         if mode == RunMode::DryRun {
             return Ok(Self::new(routing, None, BTreeMap::new()));
         }
-        let legacy = resolve_default_webhook(&routing, timeout, lookup)?
+        let worktrees = configured_worktrees(&routing);
+        let legacy = resolve_default_webhook(&routing, &worktrees, timeout, lookup)?
             .map(WebhookWakeupDispatcher::with_curl)
             .transpose()?;
         let workflow_dir = routing
@@ -288,13 +318,24 @@ impl RoutedWebhookDispatcher<CurlWebhookTransport> {
         let mut destinations = BTreeMap::new();
         for (name, spec) in &routing.destinations {
             if let Some(config) =
-                resolve_named_destination(name, spec, workflow_dir, timeout, lookup)?
+                resolve_named_destination(name, spec, workflow_dir, &worktrees, timeout, lookup)?
             {
                 destinations.insert(name.clone(), WebhookWakeupDispatcher::with_curl(config)?);
             }
         }
         Ok(Self::new(routing, legacy, destinations))
     }
+}
+
+fn configured_worktrees(routing: &WebhookRoutingConfig) -> Vec<PathBuf> {
+    routing
+        .contexts
+        .values()
+        .flat_map(|forges| forges.values())
+        .flat_map(|scope| scope.worktrees.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 impl<T: WebhookTransport> WakeupDispatcher for RoutedWebhookDispatcher<T> {
