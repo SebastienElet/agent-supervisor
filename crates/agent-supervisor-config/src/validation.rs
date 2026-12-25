@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, path::Component};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Component,
+};
 
 use agent_supervisor_planning::{CapacityCaps, RepositoryPolicy, budget::BudgetPolicy};
 
@@ -67,7 +70,7 @@ pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
 
 fn validate_contexts(config: &WorkflowConfig) -> Result<(), ConfigError> {
     let document = &config.document;
-    let mut seen_repos = BTreeSet::new();
+    let mut seen_repos: BTreeMap<String, &str> = BTreeMap::new();
 
     for (context_name, context) in &document.contexts {
         if !identifier(context_name) {
@@ -87,9 +90,30 @@ fn validate_contexts(config: &WorkflowConfig) -> Result<(), ConfigError> {
         validate_settings(config, &context.as_settings(), false)?;
 
         for (repo_name, repo) in &context.repositories {
-            if !exact_repo(repo_name) || !seen_repos.insert(repo_name.to_ascii_lowercase()) {
+            if !exact_repo(repo_name) {
+                return fail(format!("invalid repository identity {repo_name:?}"));
+            }
+            if let Some(previous_context) =
+                seen_repos.insert(repo_name.to_ascii_lowercase(), context_name.as_str())
+            {
+                if previous_context == context_name {
+                    return fail(format!(
+                        "duplicate repository identity {repo_name:?} in context {context_name:?}"
+                    ));
+                }
                 return fail(format!(
-                    "invalid or duplicate repository identity {repo_name:?}"
+                    "duplicate repository identity {repo_name:?} declared in multiple contexts ({previous_context:?} and {context_name:?}); each repository must resolve to exactly one context"
+                ));
+            }
+            if let Some(checkout) = &repo.checkout
+                && (checkout.as_os_str().is_empty()
+                    || !checkout.is_absolute()
+                    || checkout
+                        .components()
+                        .any(|component| matches!(component, Component::ParentDir)))
+            {
+                return fail(format!(
+                    "repository {repo_name:?}: checkout must be an absolute path without parent traversal"
                 ));
             }
             if repo.policy != RepositoryPolicy::Observe

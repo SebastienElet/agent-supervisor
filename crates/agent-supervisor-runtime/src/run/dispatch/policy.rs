@@ -55,7 +55,7 @@ impl DispatchConfig {
             .self_update()
             .filter(|config| config.enabled)
             .cloned();
-        let active_context = single_context(&self.repositories);
+        let active_context = single_context(loaded);
         Ok((
             WebhookRoutingConfig::from_workflow_config(loaded, active_context)
                 .with_workflow_config_dir(self.config_dir.clone()),
@@ -145,10 +145,9 @@ impl DispatchConfig {
     }
 }
 
-fn single_context(
-    repositories: &BTreeMap<agent_supervisor_domain::RepositoryId, super::DispatchRepository>,
-) -> Option<String> {
-    let mut contexts = repositories.values().map(|entry| entry.context.as_str());
-    let first = contexts.next()?;
-    contexts.all(|ctx| ctx == first).then(|| first.to_owned())
+fn single_context(loaded: &WorkflowConfig) -> Option<String> {
+    let contexts = &loaded.document().contexts;
+    (contexts.len() == 1)
+        .then(|| contexts.keys().next().cloned())
+        .flatten()
 }

@@ -293,3 +293,106 @@ forge = "github"
     );
     Ok(())
 }
+
+#[test]
+fn validate_checks_multi_context_dispatch_uniqueness_and_checkout_paths() -> TestResult {
+    let tmp = TempDir::new("validate-multi-context-dispatch")?;
+    let cfg = tmp.0.join("config");
+    fs::create_dir_all(cfg.join("prompts"))?;
+    fs::write(cfg.join("prompts/start.md"), "Work on {{repo}}.\n")?;
+    let cfg_str = cfg.to_str().ok_or("path")?;
+
+    fs::write(
+        cfg.join("config.toml"),
+        r#"version = 1
+
+[defaults]
+workflows = ["ticket"]
+
+[workflows.ticket.steps.start]
+on = ["ticket_ready"]
+priority = 10
+action = "agent"
+prompt = "prompts/start.md"
+variables = ["repo"]
+
+[contexts.work]
+bot = "work-bot"
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+checkout = "/tmp/work/service"
+policy = "trusted"
+user = "work-bot"
+
+[contexts.personal]
+bot = "personal-bot"
+
+[contexts.personal.repositories."me/app"]
+forge = "github"
+checkout = "/tmp/personal/app"
+policy = "trusted"
+user = "personal-bot"
+"#,
+    )?;
+    let ok = run_bin(&["validate", "--config-dir", cfg_str], &tmp.0)?;
+    assert!(
+        ok.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    fs::write(
+        cfg.join("config.toml"),
+        r#"version = 1
+
+[contexts.work]
+bot = "work-bot"
+
+[contexts.work.repositories."acme-corp/shared"]
+forge = "github"
+checkout = "/tmp/work/shared"
+policy = "trusted"
+user = "work-bot"
+
+[contexts.personal]
+bot = "personal-bot"
+
+[contexts.personal.repositories."acme-corp/shared"]
+forge = "github"
+checkout = "/tmp/personal/shared"
+policy = "trusted"
+user = "personal-bot"
+"#,
+    )?;
+    let dup = run_bin(&["validate", "--config-dir", cfg_str], &tmp.0)?;
+    assert!(!dup.status.success());
+    let dup_err = String::from_utf8(dup.stderr)?;
+    assert!(
+        dup_err.contains("duplicate repository identity")
+            && dup_err.contains("multiple contexts")
+            && dup_err.contains("personal")
+            && dup_err.contains("work"),
+        "{dup_err}"
+    );
+
+    fs::write(
+        cfg.join("config.toml"),
+        r#"version = 1
+
+[contexts.work]
+bot = "work-bot"
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+checkout = "relative/service"
+policy = "trusted"
+user = "work-bot"
+"#,
+    )?;
+    let rel = run_bin(&["validate", "--config-dir", cfg_str], &tmp.0)?;
+    assert!(!rel.status.success());
+    let rel_err = String::from_utf8(rel.stderr)?;
+    assert!(rel_err.contains("checkout"), "{rel_err}");
+    Ok(())
+}
