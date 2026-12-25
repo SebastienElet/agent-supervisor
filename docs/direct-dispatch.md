@@ -9,6 +9,17 @@ version = 1
 [dispatch]
 completion_confirm_secs = 300
 
+[bitbucket]
+bkt_context = "work"
+
+[linear]
+team = "ENG"
+workspace = "work"
+assignee_id = "linear-user-id"
+
+[linear.targets]
+"ENG-42" = ["acme-corp/web"]
+
 [contexts.work]
 bot = "work-bot"
 
@@ -18,20 +29,47 @@ checkout = "/opt/work-bot/checkouts/service"
 policy = "assigned"
 user = "work-bot"
 workflows = ["ticket"]
+
+[contexts.work.repositories."acme-corp/web"]
+forge = "bitbucket"
+checkout = "/opt/work-bot/checkouts/web"
+policy = "assigned"
+user = "linear-user-id"
+bot = "{work-bot-uuid}"
+workflows = ["ticket"]
 ```
 
 The directory containing `config.toml` is the trusted configuration directory holding
 Markdown prompts as described in [workflow configuration](workflow-config.md). It must be
-outside analyzed worktrees. Checkout paths identify existing repositories;
+outside analyzed worktrees. Checkout paths identify existing repositories for both
+`github` and `bitbucket` forges;
 `herdr worktree create` creates the task checkout without changing user focus.
 A repository also needs an eligible `policy` (`assigned` or `trusted`). Missing policies
-and `observe` policies never authorize an agent launch. Existing GitHub source,
+and `observe` policies never authorize an agent launch. Existing source,
 assignment, capacity, debounce and hourly guards still apply, along with any
-configured weekday window. The selected
+configured weekday window. Authentication stays inside the local CLIs (`gh`, `bkt` and
+`linear`); the supervisor does not read or pass tokens. The selected
 provider's usage and guard windows must all remain below 85%; unavailable quota
 suspends launches. No new dependency or shell command interpolation is used.
 
-The direct executor consumes managed GitHub ticket and PR decisions. Its triggers
+## Supported forges and trackers
+
+Direct dispatch resolves workflow rules using each repository's configured `forge`
+(`github` or `bitbucket`):
+
+- **GitHub repositories (`forge = "github"`)**: GitHub Issues (`ticket_ready`, `resume`)
+  and pull requests (`pr_opened`, `ci_failed`, `ci_passed`, `review_requested`, `resume`)
+  through `gh`.
+- **Bitbucket Cloud repositories (`forge = "bitbucket"`)**: pull requests (`pr_opened`,
+  `ci_failed`, `ci_passed`, `review_requested`, `resume`) through `bkt` (honoring
+  `bitbucket.bkt_context` and `--bkt-context`).
+- **Linear tickets (`[linear]`)**: ready and resumed tickets (`ticket_ready`, `resume`)
+  through `linear` (honoring `linear.workspace` and `--linear-workspace`), dispatched into
+  the unique managed GitHub or Bitbucket repository declared in `[linear.targets]`.
+  Work branches use `<ISSUE-ID>-workflow` (for example `ENG-42-workflow`).
+
+The direct executor consumes managed ticket and PR decisions for those forges and
+trackers. Its triggers
 are `ticket_ready`, `ci_failed`, `resume`, `review_requested`, `ci_passed` and
 `blocked`. A previous step's `next` transition takes precedence over matching
 `on` entries. Otherwise the highest resolved priority wins, with workflow/step
@@ -46,7 +84,8 @@ record a `workflow_human` decision for eligible `human` steps without sending an
 agent prompt. Conditions currently supported at the
 execution boundary are `assigned` and `open`; unsupported or unmet conditions
 refuse execution. The obsolete `structured` condition is accepted as a no-op.
-For GitHub tickets, `ticket.acceptance` receives the complete issue body. Step visit
+For GitHub and Linear tickets, `ticket.acceptance` receives the complete issue body or
+description. Step visit
 limits are durable. Repository overrides are reloaded for every dispatch, and
 prompt content and skills come from the same
 configuration snapshot. Required values that are unavailable refuse execution.
@@ -56,7 +95,7 @@ scoped to the work item. Prompt data does not grant tool permissions.
 Codex, `agy` and `cursor-agent` run through Herdr's native `agent start` command
 (`--kind codex`, `agy` and `cursor`, respectively). Before creating or resuming,
 the executor searches Herdr workspaces by task branch and verifies the checkout's
-GitHub origin. Multiple matching panes require human selection. A busy, blocked
+forge origin (`github.com` or `bitbucket.org`). Multiple matching panes require human selection. A busy, blocked
 or unknown session is retained without sending another prompt. Blocked input
 must be resolved by a human before a controlled resume.
 
@@ -94,7 +133,8 @@ before prompt submission, the executor rechecks the live remote PR head and
 verifies the target terminal's checkout origin, branch and local `HEAD` commit
 against that expected revision. When the local revision differs or cannot be
 verified, the executor defers without sending a prompt, consuming a fix attempt
-or modifying local changes. The executor classifies check output, and GitHub Actions job logs when available,
+or modifying local changes. The executor classifies check output, and GitHub Actions job logs or Bitbucket Pipelines
+step logs when available,
 as code failure, infrastructure failure or unknown. Infrastructure and unknown
 failures request human diagnosis without consuming a code fix attempt. Code fixes
 are deduplicated by PR, head and check identity; at most two attempts are allowed

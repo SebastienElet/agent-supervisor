@@ -114,19 +114,28 @@ fn read_workspace_git(
     let Some((repository, is_github)) = parse_remote_repository(&remote) else {
         return Ok((None, None));
     };
-    if !is_github {
-        return Ok((Some(repository), None));
-    }
     let branch = git_read(
         path,
         &["symbolic-ref", "--quiet", "--short", "HEAD"],
         deadline,
     )?;
-    let issue = branch
-        .as_deref()
-        .and_then(issue_number)
-        .map(|number| TicketKey::parse(format!("{repository}#{number}")))
-        .transpose()?;
+    let issue = if is_github {
+        branch
+            .as_deref()
+            .and_then(|branch| {
+                issue_number(branch)
+                    .map(|number| format!("{repository}#{number}"))
+                    .or_else(|| linear_issue_key(branch).map(str::to_owned))
+            })
+            .map(TicketKey::parse)
+            .transpose()?
+    } else {
+        branch
+            .as_deref()
+            .and_then(linear_issue_key)
+            .map(TicketKey::parse)
+            .transpose()?
+    };
     Ok((Some(repository), issue))
 }
 
@@ -178,6 +187,24 @@ fn issue_number(branch: &str) -> Option<u64> {
         return None;
     }
     number.parse().ok().filter(|number| *number > 0)
+}
+
+fn linear_issue_key(branch: &str) -> Option<&str> {
+    let (prefix, rest) = branch.split_once('-')?;
+    if prefix.is_empty()
+        || !prefix.as_bytes().first()?.is_ascii_uppercase()
+        || !prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return None;
+    }
+    let number = rest.split(['-', '/']).next()?;
+    if number.is_empty() || number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let key_len = prefix.len() + 1 + number.len();
+    branch.get(..key_len)
 }
 
 fn git_read(

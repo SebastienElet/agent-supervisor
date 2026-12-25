@@ -26,9 +26,12 @@ pub use model::{
     DEFAULT_COMPLETION_CONFIRM_SECS, DispatchConfig, DispatchRepository, Execution, Session,
 };
 
-use agent_supervisor_config::{Action, ResolvedProfile};
-use agent_supervisor_domain::Timestamp;
-use agent_supervisor_forge::dispatch::{DispatchForgePort, GithubDispatchAdapter};
+use agent_supervisor_config::{Action, ResolvedProfile, WorkflowForge};
+use agent_supervisor_domain::{Forge, Timestamp};
+use agent_supervisor_forge::dispatch::{
+    BitbucketDispatchAdapter, DispatchForgePort, DispatchLinearPort, GithubDispatchAdapter,
+    LinearDispatchAdapter,
+};
 use agent_supervisor_planning::{Candidate, RepositoryPolicy};
 use agent_supervisor_process::{
     git::{GitDispatchPort, JsonGitAdapter},
@@ -63,6 +66,7 @@ struct DispatchPorts<'a> {
     herdr: &'a dyn HerdrControlPort,
     git: &'a dyn GitDispatchPort,
     forge: &'a dyn DispatchForgePort,
+    linear: &'a dyn DispatchLinearPort,
 }
 
 impl<C: DispatchCommand> WorkflowDispatcher<C> {
@@ -74,28 +78,49 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         candidate: &Candidate,
         planned: Option<&ResolvedProfile>,
     ) -> Result<WakeupOutcome, RunError> {
+        let (repo, entry) = workflow::resolve_checkout(&self.config, candidate)?;
         let bridge = CommandRunnerBridge(&self.commands);
         let herdr_port = HerdrCliAdapter { commands: &bridge };
         let git_port = JsonGitAdapter { commands: &bridge };
-        let forge_port = GithubDispatchAdapter { commands: &bridge };
+        let github_port = GithubDispatchAdapter { commands: &bridge };
+        let bitbucket_port = BitbucketDispatchAdapter {
+            commands: &bridge,
+            context: self.config.bkt_context.as_deref(),
+        };
+        let linear_port = LinearDispatchAdapter {
+            commands: &bridge,
+            workspace: self.config.linear_workspace.as_deref(),
+        };
+        let forge_port: &dyn DispatchForgePort = match entry.forge {
+            WorkflowForge::Github => &github_port,
+            WorkflowForge::Bitbucket => &bitbucket_port,
+        };
         let ports = DispatchPorts {
             herdr: &herdr_port,
             git: &git_port,
-            forge: &forge_port,
+            forge: forge_port,
+            linear: &linear_port,
         };
-        self.launch_with_ports(ports, lock, state, batch, candidate, planned)
+        self.launch_with_ports(ports, repo, entry, lock, state, batch, candidate, planned)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "launch executes resolved checkout, forge/tracker ports, state and lock together"
+    )]
     fn launch_with_ports(
         &self,
         ports: DispatchPorts<'_>,
+        repo: &agent_supervisor_domain::RepositoryId,
+        entry: &DispatchRepository,
         lock: &RunLock,
         state: &mut MachineState,
         batch: &WakeupBatch,
         candidate: &Candidate,
         planned: Option<&ResolvedProfile>,
     ) -> Result<WakeupOutcome, RunError> {
-        let (repo, cwd) = workflow::resolve_checkout(&self.config, candidate)?;
+        let cwd = entry.checkout.as_path();
+        let forge_kind = Forge::from(entry.forge);
         let prior_snapshot = if state.planning().executions.contains_key(&candidate.work_id) {
             let snapshot = ports.herdr.snapshot().map_err(error)?;
             recovery::prune_dispatch_snapshot(state, &snapshot, &batch.evaluated_at)?;
@@ -103,8 +128,15 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         } else {
             None
         };
-        let launch =
-            workflow::resolve(&self.config, ports.forge, batch, candidate, state, planned)?;
+        let launch = workflow::resolve(
+            &self.config,
+            ports.forge,
+            ports.linear,
+            batch,
+            candidate,
+            state,
+            planned,
+        )?;
         if launch.definition.action != Some(Action::Agent) {
             if launch.definition.action == Some(Action::Human) {
                 recovery::alert(
@@ -123,7 +155,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         };
         if !ports
             .git
-            .repository_matches(&cwd.to_string_lossy(), repo.as_str())
+            .repository_matches(&cwd.to_string_lossy(), forge_kind, repo.as_str())
             .map_err(error)?
         {
             return Err(error(
@@ -131,7 +163,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             ));
         }
         let snapshot = prior_snapshot.map_or_else(|| ports.herdr.snapshot().map_err(error), Ok)?;
-        let existing = herdr::find(ports.git, &snapshot, candidate, &launch.branch)?;
+        let existing = herdr::find(ports.git, &snapshot, candidate, forge_kind, &launch.branch)?;
         if existing.as_ref().is_some_and(|session| {
             matches!(session.status.as_str(), "working" | "blocked" | "unknown")
         }) {
@@ -153,6 +185,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             batch,
             &launch,
             existing,
+            forge_kind,
             cwd,
             state,
         )?;
@@ -163,6 +196,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             state,
             candidate,
             session,
+            forge_kind,
             repo.as_str(),
             &launch.branch,
             ci.as_ref(),
@@ -305,10 +339,21 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         eligible: &[DecisionRecord],
     ) -> Result<CiInterventionAction, RunError> {
         let bridge = CommandRunnerBridge(&self.commands);
-        let forge_port = GithubDispatchAdapter { commands: &bridge };
+        let github_port = GithubDispatchAdapter { commands: &bridge };
+        let bitbucket_port = BitbucketDispatchAdapter {
+            commands: &bridge,
+            context: self.config.bkt_context.as_deref(),
+        };
+        let forge_port: &dyn DispatchForgePort = if ci::decision_pull_request(decision, state)
+            .is_some_and(|pr| pr.forge() == Forge::Bitbucket)
+        {
+            &bitbucket_port
+        } else {
+            &github_port
+        };
         ci::evaluate_intervention(
             &self.config,
-            &forge_port,
+            forge_port,
             decision,
             state,
             herdr,
@@ -380,6 +425,10 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         let [candidate] = selected else {
             return Err(error("direct dispatch requires one selected step"));
         };
+        let mut candidate = candidate.clone();
+        if candidate.repository.is_none() {
+            candidate.repository = policy.candidate_repository(&candidate).cloned();
+        }
         if candidate
             .repository
             .as_ref()
@@ -393,7 +442,7 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
             .as_ref()
             .and_then(|repo| policy.workflow_resolutions.get(repo))
             .map(|resolution| {
-                resolved_step_for_candidate(resolution, candidate, batch.decisions.first(), state)
+                resolved_step_for_candidate(resolution, &candidate, batch.decisions.first(), state)
                     .map(|resolved| resolved.profile_selection)
             })
             .transpose()
@@ -405,7 +454,7 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
                 selection,
                 policy,
                 state,
-                candidate,
+                &candidate,
                 &batch.evaluated_at,
             )
         else {
@@ -420,7 +469,7 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         {
             return Err(error("reserved profile changed; human review required"));
         }
-        self.launch(lock, state, batch, candidate, planned.as_ref())
+        self.launch(lock, state, batch, &candidate, planned.as_ref())
             .map(|outcome| (outcome, None))
     }
 }

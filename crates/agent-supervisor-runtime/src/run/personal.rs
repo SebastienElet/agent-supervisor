@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, EventId, Forge, NonEmptyText, TicketKey, Timestamp, Tracker,
 };
+use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_store::{
     claims::ClaimStore,
     derive_decision_id,
@@ -32,19 +33,30 @@ pub(super) fn enqueue_open_issues(
         .values()
         .flat_map(AdapterResult::tickets)
         .filter(|ticket| {
-            ticket.tracker() == Tracker::GithubIssues
-                && ticket.state().as_str() == "open"
-                && !ticket.has_open_pull_request()
+            !ticket.has_open_pull_request()
+                && ((ticket.tracker() == Tracker::GithubIssues
+                    && ticket.state().as_str() == "open")
+                    || (ticket.tracker() == Tracker::Linear
+                        && matches!(ticket.state().as_str(), "todo" | "in_progress")))
         })
         .cloned()
         .collect();
     for ticket in tickets {
-        let candidate = super::planning::issue_candidate(
+        let mut candidate = super::planning::issue_candidate(
             &ticket,
             format!("issue:{}", ticket.key()),
             sessions,
             now,
         );
+        if ticket.tracker() == Tracker::Linear {
+            let Some(repo) = policy.candidate_repository(&candidate) else {
+                continue;
+            };
+            if !policy.workflow_resolutions.contains_key(repo) {
+                continue;
+            }
+            candidate.repository = Some(repo.clone());
+        }
         if crate::plan::eligibility(&candidate, policy).is_some() {
             continue;
         }
@@ -56,10 +68,15 @@ pub(super) fn enqueue_open_issues(
         {
             continue;
         }
+        let adapter_id = match ticket.tracker() {
+            Tracker::GithubIssues => AdapterId::Github,
+            Tracker::Linear => AdapterId::Linear,
+            Tracker::GitlabIssues => continue,
+        };
         let event = ticket.event_id();
         let key = crate::control::work_key(&event);
         if ignored.contains(&key)
-            || degraded.get(&AdapterId::Github).is_none_or(|scopes| {
+            || degraded.get(&adapter_id).is_none_or(|scopes| {
                 scopes.covers_ticket(ticket.tracker(), ticket.id(), Some(&ticket))
             })
         {
@@ -150,21 +167,96 @@ pub fn is_personal(decision: &DecisionRecord, state: &MachineState) -> bool {
 }
 
 pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> bool {
-    is_personal(decision, state)
-        && (decision.kind().as_str() != KIND_ISSUE_START
-            || !state.decisions().iter().any(|other| {
-                other.id() != decision.id()
-                    && !super::dispatch::is_notification(other)
-                    && (matches!(
-                        other.status(),
-                        DecisionStatus::Sent | DecisionStatus::Claimed
-                    ) || other.has_unverified_direct_submission())
-                    && other.event_ids().iter().any(|event| {
-                        decision.event_ids().iter().any(|own| {
-                            crate::control::work_key(own) == crate::control::work_key(event)
-                        })
-                    })
-            }))
+    is_personal(decision, state) && no_conflicting_active_issue_start(decision, state)
+}
+
+pub(super) fn may_dispatch_for_policy(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    policy: &PlanPolicy,
+) -> bool {
+    (is_personal(decision, state) || is_workflow_managed(decision, state, policy))
+        && no_conflicting_active_issue_start(decision, state)
+}
+
+fn is_workflow_managed(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    policy: &PlanPolicy,
+) -> bool {
+    if policy.workflow_resolutions.is_empty() {
+        return false;
+    }
+    !decision.event_ids().is_empty()
+        && decision.event_ids().iter().all(|event| match event {
+            EventId::PullRequestHead { pr, .. }
+            | EventId::CiRun { pr, .. }
+            | EventId::Review { pr, .. }
+            | EventId::Comment { pr, .. }
+            | EventId::Task { pr, .. } => {
+                matches!(pr.forge(), Forge::Github | Forge::Bitbucket)
+                    && repo_is_workflow_managed(pr.repository(), policy)
+            }
+            EventId::Ticket {
+                tracker, ticket_id, ..
+            }
+            | EventId::TicketComment {
+                tracker, ticket_id, ..
+            } => match tracker {
+                Tracker::GithubIssues => true,
+                Tracker::Linear => state
+                    .adapters()
+                    .values()
+                    .flat_map(AdapterResult::tickets)
+                    .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
+                    .and_then(|ticket| unique_linear_target(ticket.key().as_str(), policy))
+                    .is_some_and(|repo| repo_is_workflow_managed(repo, policy)),
+                Tracker::GitlabIssues => false,
+            },
+            EventId::Herdr { .. } => {
+                state.adapter_memory(AdapterId::Github).is_some()
+                    || state.adapter_memory(AdapterId::Bitbucket).is_some()
+                    || state.adapter_memory(AdapterId::Linear).is_some()
+            }
+        })
+}
+
+fn repo_is_workflow_managed(
+    repo: &agent_supervisor_domain::RepositoryId,
+    policy: &PlanPolicy,
+) -> bool {
+    policy.workflow_resolutions.contains_key(repo)
+        && policy
+            .repositories
+            .get(repo)
+            .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)
+}
+
+fn unique_linear_target<'a>(
+    work_id: &str,
+    policy: &'a PlanPolicy,
+) -> Option<&'a agent_supervisor_domain::RepositoryId> {
+    let mut targets = policy.linear_targets.get(work_id)?.iter();
+    let first = targets.next()?;
+    targets.all(|target| target == first).then_some(first)
+}
+
+fn no_conflicting_active_issue_start(decision: &DecisionRecord, state: &MachineState) -> bool {
+    decision.kind().as_str() != KIND_ISSUE_START
+        || !state.decisions().iter().any(|other| {
+            other.id() != decision.id()
+                && !super::dispatch::is_notification(other)
+                && (matches!(
+                    other.status(),
+                    DecisionStatus::Sent | DecisionStatus::Claimed
+                ) || other.has_unverified_direct_submission())
+                && other.event_ids().iter().any(|event| {
+                    decision
+                        .event_ids()
+                        .iter()
+                        .any(|own| crate::control::work_key(own) == crate::control::work_key(event))
+                })
+        })
 }
 
 pub fn has_active_session(

@@ -6,7 +6,6 @@ use super::{
     action_context::{self, Target},
     tui::TopArgs,
 };
-use agent_supervisor_config::WorkflowForge;
 use agent_supervisor_domain::now_utc_timestamp;
 use agent_supervisor_forge::priority::{CliPriorityAdapter, github_target};
 use agent_supervisor_planning::{CandidateKind, Priority, Reason, RepositoryPolicy};
@@ -216,7 +215,7 @@ fn explain(store: &StateStore, args: &TopArgs, target: &Target) -> Result<String
             .map_err(|error| error.to_string())?
             .resolve_with_origins(
                 &entry.context,
-                WorkflowForge::Github,
+                entry.forge,
                 repo.as_str(),
                 entry.bot.as_deref(),
             )

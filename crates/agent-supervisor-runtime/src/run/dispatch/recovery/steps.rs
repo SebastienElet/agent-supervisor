@@ -98,10 +98,13 @@ pub(in crate::run::dispatch) fn silence_waits(
         let Some(entry) = config.entry(pr.repository()) else {
             continue;
         };
+        if agent_supervisor_config::WorkflowForge::try_from(pr.forge()).ok() != Some(entry.forge) {
+            continue;
+        }
         let resolved = loaded
             .resolve(
                 &entry.context,
-                agent_supervisor_config::WorkflowForge::Github,
+                entry.forge,
                 pr.repository().as_str(),
                 entry.bot.as_deref(),
             )

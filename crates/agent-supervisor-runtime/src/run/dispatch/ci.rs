@@ -1,5 +1,5 @@
 use agent_supervisor_domain::{
-    AdapterResult, CommitSha, EventId, ExternalId, NonEmptyText, PullRequest,
+    AdapterResult, CommitSha, EventId, ExternalId, Forge, NonEmptyText, PullRequest,
 };
 use agent_supervisor_forge::dispatch::{CheckRunEvidence, DispatchForgePort};
 use agent_supervisor_planning::{Candidate, CandidateKind};
@@ -126,24 +126,16 @@ fn is_failing_check(check: &CheckRunEvidence) -> bool {
 fn classify_check_run(
     forge: &dyn DispatchForgePort,
     pr: &PullRequest,
+    check_id: &str,
     check: &CheckRunEvidence,
 ) -> Result<FailureClass, RunError> {
     let mut class = classify_failure(&check.evidence);
-    if class == FailureClass::Unknown {
-        let prefix = format!("https://github.com/{}/actions/runs/", pr.repository());
-        if let Some(job) = check
-            .details_url
-            .as_deref()
-            .and_then(|url| url.strip_prefix(&prefix))
-            .and_then(|suffix| suffix.split_once("/job/"))
-            .and_then(|(_, job)| job.split(['?', '#', '/']).next())
-            .and_then(|job| job.parse::<u64>().ok())
-        {
-            let logs = forge
-                .view_failed_job_logs(pr.repository(), job)
-                .map_err(error)?;
-            class = classify_failure(&logs);
-        }
+    if class == FailureClass::Unknown
+        && let Some(logs) = forge
+            .view_failed_check_logs(pr.repository(), check_id, check.details_url.as_deref())
+            .map_err(error)?
+    {
+        class = classify_failure(&logs);
     }
     Ok(class)
 }
@@ -160,13 +152,13 @@ pub(super) fn inspect(
         .ok_or_else(|| error("CI failure has no decision"))?;
     let event = decision_check_id(decision).ok_or_else(|| error("CI failure has no check ID"))?;
     let recorded_head = decision_recorded_head(decision);
+    let expected_head = pr.head_sha();
     let check = forge
-        .view_check_run(pr.repository(), event.as_str())
+        .view_check_run(pr.repository(), expected_head.as_str(), event.as_str())
         .map_err(error)?;
     let current_head = forge
         .view_pull_request_head(pr.repository(), pr.number().get())
         .map_err(error)?;
-    let expected_head = pr.head_sha();
     if recorded_head.is_some_and(|head| head != expected_head.as_str())
         || check.head_sha.as_deref() != Some(expected_head.as_str())
         || current_head.as_deref() != Some(expected_head.as_str())
@@ -176,7 +168,7 @@ pub(super) fn inspect(
             "CI failure does not belong to the current failing PR head",
         ));
     }
-    let class = classify_check_run(forge, pr, &check)?;
+    let class = classify_check_run(forge, pr, event.as_str(), &check)?;
     let fingerprint = format!("{}:{expected_head}:{event}", pr.key());
     Ok((
         pr.key().to_string(),
@@ -205,13 +197,13 @@ pub(super) fn evaluate_intervention(
             reason: "ci_intervention decision lacks a CI run event".to_owned(),
         });
     };
+    let expected_head = pr.head_sha().as_str();
     let check = forge
-        .view_check_run(pr.repository(), ci_id.as_str())
+        .view_check_run(pr.repository(), expected_head, ci_id.as_str())
         .map_err(error)?;
     let current_head = forge
         .view_pull_request_head(pr.repository(), pr.number().get())
         .map_err(error)?;
-    let expected_head = pr.head_sha().as_str();
     if decision_recorded_head(decision).is_some_and(|head| head != expected_head)
         || current_head.as_deref() != Some(expected_head)
         || check.head_sha.as_deref() != Some(expected_head)
@@ -263,7 +255,7 @@ pub(super) fn evaluate_intervention(
     if active_local_execution || pending_local_ci_failure {
         return Ok(CiInterventionAction::SuppressLocallyHandled);
     }
-    match classify_check_run(forge, pr, &check)? {
+    match classify_check_run(forge, pr, ci_id.as_str(), &check)? {
         FailureClass::Code => Ok(CiInterventionAction::SuppressLocallyHandled),
         FailureClass::Infrastructure | FailureClass::Unknown => Ok(CiInterventionAction::Deliver),
     }
@@ -361,6 +353,7 @@ pub(super) fn verify_local_checkout(
     herdr: &dyn HerdrControlPort,
     git: &dyn GitDispatchPort,
     session: &super::Session,
+    forge: Forge,
     repository: &str,
     branch: &str,
     expected_head: &CommitSha,
@@ -368,7 +361,7 @@ pub(super) fn verify_local_checkout(
     let snapshot = herdr.snapshot().ok()?;
     let verified = super::herdr::terminal_checkout(&snapshot, session)?;
     if !git
-        .repository_matches(&verified.checkout_path, repository)
+        .repository_matches(&verified.checkout_path, forge, repository)
         .ok()?
     {
         return None;

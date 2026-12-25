@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use agent_supervisor_domain::CommitSha;
+use agent_supervisor_domain::{CommitSha, Forge};
 
 use crate::command::{CommandOutput, RunnerError, TextCommandRunner, execute_command};
 
@@ -23,6 +23,33 @@ pub fn github_repository(remote: &str) -> Option<&str> {
         .or_else(|| remote.strip_prefix("https://github.com/"))
         .or_else(|| remote.strip_prefix("ssh://git@github.com/"))?;
     Some(repository.strip_suffix(".git").unwrap_or(repository))
+}
+
+#[must_use]
+pub fn bitbucket_repository(remote: &str) -> Option<&str> {
+    let remote = remote.trim();
+    let repository = remote
+        .strip_prefix("git@bitbucket.org:")
+        .or_else(|| remote.strip_prefix("ssh://git@bitbucket.org/"))
+        .or_else(|| strip_https_host(remote, "bitbucket.org"))?;
+    let repository = repository.trim_end_matches('/');
+    let repository = repository.strip_suffix(".git").unwrap_or(repository);
+    (repository.split('/').count() == 2 && repository.split('/').all(|segment| !segment.is_empty()))
+        .then_some(repository)
+}
+
+fn strip_https_host<'a>(remote: &'a str, host: &str) -> Option<&'a str> {
+    let rest = remote.strip_prefix("https://")?;
+    let (authority, path) = rest.split_once('/')?;
+    if authority == host {
+        return Some(path);
+    }
+    let (userinfo, actual_host) = authority.rsplit_once('@')?;
+    if !userinfo.is_empty() && actual_host == host {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 pub trait GitRepositoryPort {
@@ -320,7 +347,12 @@ pub trait GitDispatchPort {
 
     /// # Errors
     /// Returns an error if reading `remote.origin.url` fails.
-    fn repository_matches(&self, path: &str, repository: &str) -> Result<bool, String>;
+    fn repository_matches(
+        &self,
+        path: &str,
+        forge: Forge,
+        repository: &str,
+    ) -> Result<bool, String>;
 
     /// # Errors
     /// Returns an error if reading or validating the local `HEAD` commit fails.
@@ -363,7 +395,12 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
         )
     }
 
-    fn repository_matches(&self, path: &str, repository: &str) -> Result<bool, String> {
+    fn repository_matches(
+        &self,
+        path: &str,
+        forge: Forge,
+        repository: &str,
+    ) -> Result<bool, String> {
         let remote = self.commands.run_text(
             "git",
             &[
@@ -375,7 +412,12 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
                 "remote.origin.url".to_owned(),
             ],
         )?;
-        Ok(github_repository(&remote) == Some(repository))
+        Ok(match forge {
+            Forge::Github => github_repository(&remote) == Some(repository),
+            Forge::Bitbucket => bitbucket_repository(&remote)
+                .is_some_and(|found| found.eq_ignore_ascii_case(repository)),
+            Forge::Gitlab => false,
+        })
     }
 
     fn head_commit(&self, path: &str) -> Result<CommitSha, String> {
@@ -394,57 +436,4 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Listing(String);
-
-    impl TextCommandRunner for Listing {
-        fn run_text(&self, _: &str, _: &[String]) -> Result<String, String> {
-            Ok(self.0.clone())
-        }
-    }
-
-    #[test]
-    fn worktree_detection_matches_exact_branch_fields() -> Result<(), String> {
-        let listing = Listing(
-            "worktree /tmp/checkout\0HEAD abc\0branch refs/heads/task-long\0\0worktree /tmp/line\nbreak\0HEAD def\0branch refs/heads/task\0\0worktree /tmp/detached\0HEAD abc\0detached\0\0"
-                .to_owned(),
-        );
-        let git = JsonGitAdapter { commands: &listing };
-        let cwd = Path::new("/tmp/checkout");
-        assert!(git.worktree_exists(cwd, "task")?);
-        assert!(git.worktree_exists(cwd, "task-long")?);
-        assert!(!git.worktree_exists(cwd, "tas")?);
-        assert!(!git.worktree_exists(cwd, "detached")?);
-        for invalid in ["", "worktree /tmp/checkout"] {
-            let listing = Listing(invalid.to_owned());
-            assert!(
-                JsonGitAdapter { commands: &listing }
-                    .worktree_exists(cwd, "task")
-                    .is_err()
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn head_commit_accepts_full_lowercase_sha_and_rejects_invalid_output() -> Result<(), String> {
-        let sha1 = "a".repeat(40);
-        let sha256 = "f".repeat(64);
-        for valid in [sha1.clone(), format!("{sha1}\n"), sha256] {
-            let output = Listing(valid.clone());
-            let parsed = JsonGitAdapter { commands: &output }.head_commit("/tmp/checkout")?;
-            assert_eq!(parsed.as_str(), valid.trim());
-        }
-        for invalid in ["", "abc1234", &"A".repeat(40), &format!("{sha1}\n{sha1}")] {
-            let output = Listing(invalid.to_owned());
-            assert!(
-                JsonGitAdapter { commands: &output }
-                    .head_commit("/tmp/checkout")
-                    .is_err()
-            );
-        }
-        Ok(())
-    }
-}
+mod tests;

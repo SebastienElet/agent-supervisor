@@ -366,6 +366,7 @@ pub(super) fn classify_pending_decisions(
     paths: &StatePaths,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
     herdr: &HerdrSnapshot,
+    policy: &PlanPolicy,
 ) -> Result<(Vec<DecisionRecord>, usize), RunError> {
     let claims = ClaimStore::new(paths.clone());
     let mut justified = Vec::new();
@@ -394,7 +395,7 @@ pub(super) fn classify_pending_decisions(
             .unwrap_or(ReevaluationOutcome::DeferredDegraded)
         {
             ReevaluationOutcome::Justified => {
-                if personal::may_dispatch(decision, state) {
+                if personal::may_dispatch_for_policy(decision, state, policy) {
                     justified.push(decision.clone());
                 }
             }

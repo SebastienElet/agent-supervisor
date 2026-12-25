@@ -161,6 +161,7 @@ priority = 999
         non_launch_repo.clone(),
         agent_supervisor_runtime::run::dispatch::DispatchRepository {
             context: "work".to_owned(),
+            forge: agent_supervisor_config::WorkflowForge::Github,
             bot: Some("work-bot".to_owned()),
             user: Some("work-bot".to_owned()),
             checkout: std::path::PathBuf::from("/tmp/acme-corp/alpha"),

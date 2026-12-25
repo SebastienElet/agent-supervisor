@@ -196,6 +196,14 @@ impl RunSources {
             .linear_assignee_id
             .clone()
             .or(sources.linear_assignee_id);
+        if let Some(dispatch) = &mut sources.dispatch {
+            dispatch
+                .bkt_context
+                .clone_from(&sources.bitbucket.bkt_context);
+            dispatch
+                .linear_workspace
+                .clone_from(&sources.linear_workspace);
+        }
 
         if sources.github_repos.is_empty()
             && sources.bitbucket_repos.is_empty()
@@ -235,6 +243,8 @@ impl RunSources {
             config_path: Some(config_path.clone()),
             repositories: extracted.dispatch_repos,
             completion_confirm_secs: doc.dispatch.unwrap_or_default().completion_confirm_secs,
+            bkt_context: doc.bitbucket.as_ref().and_then(|b| b.bkt_context.clone()),
+            linear_workspace: doc.linear.as_ref().and_then(|l| l.workspace.clone()),
         });
         let planning = PlanPolicy {
             only_work: None,
@@ -427,14 +437,13 @@ fn extract_context_repositories(
                     active_cap,
                 },
             );
-            if let Some(checkout) = &repo.checkout
-                && repo.forge == WorkflowForge::Github
-            {
+            if let Some(checkout) = &repo.checkout {
                 context_active = true;
                 dispatch_repos.insert(
                     repo_id,
                     DispatchRepository {
                         context: context_name.clone(),
+                        forge: repo.forge,
                         bot: effective_bot.map(str::to_owned),
                         user: repo.user.clone(),
                         checkout: checkout.clone(),

@@ -1,15 +1,17 @@
-use std::collections::BTreeMap;
+mod values;
 
 use agent_supervisor_config::{
     Action, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step, StepProfileSelection,
     WorkflowConfig, WorkflowForge, WorkflowResolution,
 };
-use agent_supervisor_domain::{AdapterResult, PullRequest, PullRequestState, RepositoryId};
-use agent_supervisor_forge::dispatch::DispatchForgePort;
+use agent_supervisor_domain::{
+    AdapterResult, EventId, PullRequest, PullRequestState, RepositoryId, Tracker,
+};
+use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchLinearPort};
 use agent_supervisor_planning::{Candidate, CandidateKind, RepositoryPolicy};
 use agent_supervisor_store::store::{DecisionRecord, MachineState};
 
-use super::{DispatchConfig, error};
+use super::{DispatchConfig, DispatchRepository, error};
 use crate::{
     plan::PlanPolicy,
     run::{RunError, WakeupBatch},
@@ -53,6 +55,7 @@ impl Launch {
 pub(super) fn resolve(
     config: &DispatchConfig,
     forge: &dyn DispatchForgePort,
+    linear: &dyn DispatchLinearPort,
     batch: &WakeupBatch,
     candidate: &Candidate,
     state: &MachineState,
@@ -69,7 +72,7 @@ pub(super) fn resolve(
     let resolution = loaded
         .resolve_with_origins(
             &entry.context,
-            WorkflowForge::Github,
+            entry.forge,
             repo.as_str(),
             entry.bot.as_deref(),
         )
@@ -96,7 +99,8 @@ pub(super) fn resolve(
             branch: String::new(),
         });
     }
-    let (mut values, branch) = values(forge, batch, candidate, state)?;
+    let (mut values, branch) =
+        values::resolve_values(forge, linear, entry, batch, candidate, state)?;
     for (key, result) in state
         .planning()
         .step_results
@@ -115,7 +119,7 @@ pub(super) fn resolve(
         .render_prompt(
             PromptRequest {
                 context: &entry.context,
-                forge: WorkflowForge::Github,
+                forge: entry.forge,
                 repository: repo.as_str(),
                 bot: entry.bot.as_deref(),
                 workflow: &name,
@@ -177,7 +181,8 @@ fn select(
 ) -> Result<(String, String, Step), RunError> {
     let (name, id, step) = selected_step(resolved, candidate, batch.decisions.first(), state)
         .map_err(|event| error(format!("no resolved workflow step for {event}")))?;
-    if let Some(condition) = first_unmet_condition(entry, candidate, step) {
+    if let Some(condition) = first_unmet_condition(entry, candidate, batch.decisions.first(), step)
+    {
         return Err(error(format!("unmet workflow condition {condition:?}")));
     }
     if step.max_visits.is_some_and(|maximum| {
@@ -196,15 +201,38 @@ fn select(
     Ok(((*name).clone(), (*id).clone(), (*step).clone()))
 }
 
+pub(super) fn is_linear_ticket(decision: Option<&DecisionRecord>, candidate: &Candidate) -> bool {
+    candidate.kind == CandidateKind::LinearIssue
+        || decision.is_some_and(|decision| {
+            decision.event_ids().iter().any(|event| {
+                matches!(
+                    event,
+                    EventId::Ticket {
+                        tracker: Tracker::Linear,
+                        ..
+                    } | EventId::TicketComment {
+                        tracker: Tracker::Linear,
+                        ..
+                    }
+                )
+            })
+        })
+}
+
 fn first_unmet_condition<'a>(
-    entry: &super::DispatchRepository,
+    entry: &DispatchRepository,
     candidate: &Candidate,
+    decision: Option<&DecisionRecord>,
     step: &'a Step,
 ) -> Option<&'a str> {
+    let expected = if is_linear_ticket(decision, candidate) {
+        entry.linear_assignee()
+    } else {
+        entry.assignee()
+    };
     step.when.iter().flatten().find_map(|condition| {
         let allowed = match condition.as_str() {
-            "assigned" => entry
-                .assignee()
+            "assigned" => expected
                 .is_some_and(|assignee| candidate.assignees.iter().any(|item| item == assignee)),
             "structured" => true,
             "open" => candidate.open,
@@ -252,7 +280,7 @@ pub(super) fn human_step_ready(
     let resolved = loaded
         .resolve(
             &entry.context,
-            WorkflowForge::Github,
+            entry.forge,
             repo.as_str(),
             entry.bot.as_deref(),
         )
@@ -261,7 +289,7 @@ pub(super) fn human_step_ready(
         return Ok(false);
     };
     Ok(step.action == Some(Action::Human)
-        && first_unmet_condition(entry, candidate, step).is_none())
+        && first_unmet_condition(entry, candidate, Some(decision), step).is_none())
 }
 
 fn selected_step<'a>(
@@ -292,78 +320,21 @@ fn selected_step<'a>(
     .ok_or(event)
 }
 
-fn values(
-    forge: &dyn DispatchForgePort,
-    batch: &WakeupBatch,
-    candidate: &Candidate,
-    state: &MachineState,
-) -> Result<(BTreeMap<String, String>, String), RunError> {
-    let repo = candidate
-        .repository
-        .as_ref()
-        .ok_or_else(|| error("missing repository"))?;
-    let mut values = BTreeMap::new();
-    let branch = if let Some(pr) = super::ci::pull_request(batch, state) {
-        let details = forge
-            .view_pull_request(repo, pr.number().get())
-            .map_err(error)?;
-        if details.head_ref_oid.as_deref() != Some(pr.head_sha().as_str()) {
-            return Err(error("PR head changed before dispatch"));
-        }
-        for (variable, value) in [
-            ("pr.id", details.number),
-            ("pr.title", details.title),
-            ("pr.description", details.body),
-            ("pr.url", details.url),
-            ("pr.head", details.head_ref_oid),
-            ("pr.base", details.base_ref_name),
-            ("pr.author", details.author),
-        ] {
-            if let Some(value) = value {
-                values.insert(variable.to_owned(), value);
-            }
-        }
-        details
-            .head_ref_name
-            .ok_or_else(|| error("missing PR branch"))?
-    } else {
-        let number = candidate
-            .work_id
-            .rsplit_once('#')
-            .map(|(_, number)| number)
-            .ok_or_else(|| error("ticket has no forge number"))?;
-        let details = forge.view_issue(repo, number).map_err(error)?;
-        values.insert("ticket.id".to_owned(), candidate.work_id.clone());
-        for (variable, value) in [
-            ("ticket.title", details.title),
-            ("ticket.description", details.body),
-            ("ticket.links", details.url),
-            ("ticket.acceptance", details.body_text),
-        ] {
-            if let Some(value) = value {
-                values.insert(variable.to_owned(), value);
-            }
-        }
-        format!("issue-{number}-workflow")
-    };
-    Ok((values, branch))
-}
-
 pub(super) fn resolve_checkout<'a, 'b>(
     config: &'a DispatchConfig,
     candidate: &'b Candidate,
-) -> Result<(&'b RepositoryId, &'a std::path::Path), RunError> {
+) -> Result<(&'b RepositoryId, &'a DispatchRepository), RunError> {
     let repo = candidate
         .repository
         .as_ref()
         .ok_or_else(|| error("missing repository"))?;
-    let cwd = config
-        .checkout(repo)
+    let entry = config
+        .entry(repo)
         .ok_or_else(|| error("repository has no trusted checkout"))?;
-    if !cwd.is_absolute() {
+    if !entry.checkout.is_absolute() {
         return Err(error("trusted checkout path must be absolute"));
     }
-    Ok((repo, cwd))
+    Ok((repo, entry))
 }
 
 pub(super) fn can_locally_handle_ci_failed(
@@ -383,11 +354,14 @@ pub(super) fn can_locally_handle_ci_failed(
     let Some(entry) = config.entry(repo) else {
         return Ok(false);
     };
+    if WorkflowForge::try_from(pr.forge()).ok() != Some(entry.forge) {
+        return Ok(false);
+    }
     let loaded = config.load_config()?;
     let resolved = loaded
         .resolve(
             &entry.context,
-            WorkflowForge::Github,
+            entry.forge,
             repo.as_str(),
             entry.bot.as_deref(),
         )

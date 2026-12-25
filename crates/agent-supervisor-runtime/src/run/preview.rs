@@ -71,6 +71,7 @@ pub fn preview_pass_with_session_events(
         store.paths(),
         &inputs.degraded,
         &inputs.herdr_snapshot,
+        &policy,
     )?;
     let gate = super::delivery_gate(
         &state,

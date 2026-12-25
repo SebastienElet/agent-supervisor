@@ -258,5 +258,42 @@ fn reader_resolves_bitbucket_remotes_and_repo_root_while_rejecting_foreign_hosts
         let first = worktrees.first().ok_or("first worktree")?;
         assert_eq!(first.repo_root.as_deref(), Some(repo_root.as_path()));
     }
+    assert_linear_branch_on_bitbucket(&checkout, &reader)?;
+    Ok(())
+}
+
+fn assert_linear_branch_on_bitbucket(
+    checkout: &std::path::Path,
+    reader: &HerdrSnapshotReader,
+) -> Result<(), Box<dyn Error>> {
+    for args in [
+        vec![
+            "remote",
+            "set-url",
+            "origin",
+            "git@bitbucket.org:acme-corp/service.git",
+        ],
+        vec!["symbolic-ref", "HEAD", "refs/heads/ACME-42-workflow"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(checkout)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let (linear_snapshot, _) = reader.read_snapshot_with_worktrees()?;
+    assert_eq!(
+        linear_snapshot
+            .active_issue_sessions()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["ACME-42"]
+    );
     Ok(())
 }
