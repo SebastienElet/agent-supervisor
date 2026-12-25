@@ -12,7 +12,10 @@ use clap::{
 };
 
 use agent_supervisor_collect::{
-    bitbucket::{BitbucketConfig, BitbucketEdition, BktCliTransport, digest_bitbucket},
+    bitbucket::{
+        BitbucketConfig, BitbucketEdition, BktCliTransport, DEFAULT_MAX_REQUESTS_PER_PASS,
+        DEFAULT_POLL_INTERVAL_SECS, DEFAULT_REQUESTS_PER_HOUR, digest_bitbucket,
+    },
     github::{
         DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, DigestError,
         GhCliTransport, GithubRepo, digest_github, is_rate_limit_skipped,
@@ -51,7 +54,7 @@ pub struct DigestArgs {
 
     #[arg(
         long,
-        default_value_t = 600,
+        default_value_t = DEFAULT_POLL_INTERVAL_SECS,
         value_name = "SECONDS",
         help = "Minimum Bitbucket interval, enforced with --previous-state"
     )]
@@ -59,7 +62,7 @@ pub struct DigestArgs {
 
     #[arg(
         long,
-        default_value_t = 1000,
+        default_value_t = DEFAULT_REQUESTS_PER_HOUR,
         value_name = "REQUESTS",
         help = "Bitbucket hourly quota; Data Center is instance-specific"
     )]
@@ -67,7 +70,7 @@ pub struct DigestArgs {
 
     #[arg(
         long,
-        default_value_t = 100,
+        default_value_t = DEFAULT_MAX_REQUESTS_PER_PASS,
         value_name = "REQUESTS",
         help = "Maximum bkt API calls per pass"
     )]

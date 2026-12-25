@@ -8,7 +8,10 @@ use std::{
 use clap::Args;
 
 use agent_supervisor_collect::{
-    bitbucket::{BitbucketConfig, BktCliTransport},
+    bitbucket::{
+        BitbucketConfig, BktCliTransport, DEFAULT_MAX_REQUESTS_PER_PASS,
+        DEFAULT_POLL_INTERVAL_SECS, DEFAULT_REQUESTS_PER_HOUR,
+    },
     github::{
         DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, GhCliTransport,
         GithubRepo,
@@ -140,22 +143,24 @@ pub struct RunBitbucketArgs {
 
     #[arg(
         long,
-        default_value_t = 600,
         value_name = "SECONDS",
-        help = "Minimum interval between combined Bitbucket reads"
+        help = "Minimum interval between combined Bitbucket reads (default: 600)"
     )]
-    pub poll_interval_secs: u64,
-
-    #[arg(long, default_value_t = 1000, value_name = "REQUESTS")]
-    pub requests_per_hour: u64,
+    pub poll_interval_secs: Option<u64>,
 
     #[arg(
         long,
-        default_value_t = 100,
         value_name = "REQUESTS",
-        help = "Combined Bitbucket request budget, including discovery"
+        help = "Combined Bitbucket hourly quota (default: 1000)"
     )]
-    pub max_requests_per_pass: u64,
+    pub requests_per_hour: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "REQUESTS",
+        help = "Combined Bitbucket request budget, including discovery (default: 166)"
+    )]
+    pub max_requests_per_pass: Option<u64>,
 }
 
 #[must_use]
@@ -392,9 +397,18 @@ fn build_adapters(
         let config = BitbucketConfig::cloud_sources(repositories, sources.bitbucket_discover)
             .and_then(|config| {
                 config.with_polling(
-                    args.bitbucket.poll_interval_secs,
-                    args.bitbucket.requests_per_hour,
-                    args.bitbucket.max_requests_per_pass,
+                    sources
+                        .bitbucket
+                        .poll_interval_secs
+                        .unwrap_or(DEFAULT_POLL_INTERVAL_SECS),
+                    sources
+                        .bitbucket
+                        .requests_per_hour
+                        .unwrap_or(DEFAULT_REQUESTS_PER_HOUR),
+                    sources
+                        .bitbucket
+                        .max_requests_per_pass
+                        .unwrap_or(DEFAULT_MAX_REQUESTS_PER_PASS),
                 )
             })
             .map_err(RunError::Bitbucket)?;
@@ -402,7 +416,7 @@ fn build_adapters(
             config,
             BktCliTransport::new(
                 Duration::from_secs(args.timeout_secs),
-                args.bitbucket.bkt_context.clone(),
+                sources.bitbucket.bkt_context.clone(),
             ),
         )));
     }
@@ -418,6 +432,10 @@ fn source_overrides(args: &RunArgs) -> SourceOverrides {
         repos: args.repos.clone(),
         bitbucket_repos: args.bitbucket.bitbucket_repos.clone(),
         bitbucket_discover: args.bitbucket.bitbucket_discover,
+        bitbucket_bkt_context: args.bitbucket.bkt_context.clone(),
+        bitbucket_poll_interval_secs: args.bitbucket.poll_interval_secs,
+        bitbucket_requests_per_hour: args.bitbucket.requests_per_hour,
+        bitbucket_max_requests_per_pass: args.bitbucket.max_requests_per_pass,
         linear_team: args.linear_team.clone(),
         linear_workspace: args.linear_workspace.clone(),
         linear_assignee_id: args.linear_assignee_id.clone(),

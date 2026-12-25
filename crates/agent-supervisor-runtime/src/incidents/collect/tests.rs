@@ -409,6 +409,7 @@ fn herdr_incident_collection_scopes_to_configured_repos_and_declared_worktrees()
     let empty_plan = Plan {
         items: vec![],
         capacity: CapacityCounters::default(),
+        new_starts_per_pass: crate::plan::ResolvedCap::default(),
         input: None,
     };
 

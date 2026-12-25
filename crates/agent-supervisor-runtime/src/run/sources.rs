@@ -3,6 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use agent_supervisor_collect::bitbucket::{
+    BitbucketConfig, BitbucketEdition, DEFAULT_MAX_REQUESTS_PER_PASS, DEFAULT_POLL_INTERVAL_SECS,
+    DEFAULT_REQUESTS_PER_HOUR,
+};
 use agent_supervisor_config::{
     SelfUpdateConfig, SourceCatalog, SourceContexts, WebhookDestinationConfig, WorkflowConfig,
 };
@@ -25,9 +29,65 @@ pub struct SourceOverrides {
     pub repos: Vec<String>,
     pub bitbucket_repos: Vec<String>,
     pub bitbucket_discover: bool,
+    pub bitbucket_bkt_context: Option<String>,
+    pub bitbucket_poll_interval_secs: Option<u64>,
+    pub bitbucket_requests_per_hour: Option<u64>,
+    pub bitbucket_max_requests_per_pass: Option<u64>,
     pub linear_team: Option<String>,
     pub linear_workspace: Option<String>,
     pub linear_assignee_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BitbucketSourceConfig {
+    pub bkt_context: Option<String>,
+    pub poll_interval_secs: Option<u64>,
+    pub requests_per_hour: Option<u64>,
+    pub max_requests_per_pass: Option<u64>,
+}
+
+impl BitbucketSourceConfig {
+    fn apply_overrides(&mut self, overrides: &SourceOverrides) {
+        self.bkt_context = overrides
+            .bitbucket_bkt_context
+            .clone()
+            .or_else(|| self.bkt_context.take());
+        self.poll_interval_secs = overrides
+            .bitbucket_poll_interval_secs
+            .or(self.poll_interval_secs);
+        self.requests_per_hour = overrides
+            .bitbucket_requests_per_hour
+            .or(self.requests_per_hour);
+        self.max_requests_per_pass = overrides
+            .bitbucket_max_requests_per_pass
+            .or(self.max_requests_per_pass);
+    }
+
+    fn validate(&self) -> Result<(), RunError> {
+        if let Some(context) = &self.bkt_context
+            && context.trim().is_empty()
+        {
+            return Err(RunError::SourceConfig {
+                message: "bitbucket.bkt_context must not be empty".to_owned(),
+            });
+        }
+        if self.poll_interval_secs.is_some()
+            || self.requests_per_hour.is_some()
+            || self.max_requests_per_pass.is_some()
+        {
+            BitbucketConfig::validate_polling(
+                BitbucketEdition::Cloud,
+                self.poll_interval_secs
+                    .unwrap_or(DEFAULT_POLL_INTERVAL_SECS),
+                self.requests_per_hour.unwrap_or(DEFAULT_REQUESTS_PER_HOUR),
+                self.max_requests_per_pass
+                    .unwrap_or(DEFAULT_MAX_REQUESTS_PER_PASS),
+            )
+            .map_err(RunError::Bitbucket)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -36,6 +96,7 @@ pub struct RunSources {
     pub github_repos: Vec<String>,
     pub bitbucket_repos: Vec<String>,
     pub bitbucket_discover: bool,
+    pub bitbucket: BitbucketSourceConfig,
     pub linear_team: Option<String>,
     pub linear_workspace: Option<String>,
     pub linear_assignee_id: Option<String>,
@@ -129,6 +190,7 @@ impl RunSources {
             .bitbucket_repos
             .extend(overrides.bitbucket_repos.iter().cloned());
         sources.bitbucket_discover |= overrides.bitbucket_discover;
+        sources.bitbucket.apply_overrides(overrides);
         sources.linear_team = overrides.linear_team.clone().or(sources.linear_team);
         sources.linear_workspace = overrides
             .linear_workspace
@@ -187,6 +249,7 @@ impl RunSources {
                     .to_owned(),
             });
         }
+        self.bitbucket.validate()?;
         if self.linear_team.is_none()
             && (self.linear_workspace.is_some() || self.linear_assignee_id.is_some())
         {

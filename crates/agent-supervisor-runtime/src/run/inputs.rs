@@ -53,12 +53,8 @@ pub(super) fn collect_inputs(
     let mut adapter_results = Vec::new();
     for adapter in adapters {
         let expected = adapter.adapter_id();
-        let previous = previous_state
-            .and_then(|state| state.adapter_memory(expected))
-            .map(|memory| memory.polling_result(expected))
-            .transpose()
-            .map_err(RunError::Validation)?;
-        let result = adapter.collect_with_previous(previous.as_ref(), now.clone())?;
+        let memory = previous_state.and_then(|state| state.adapter_memory(expected));
+        let result = adapter.collect_with_memory(memory, now.clone())?;
         if result.adapter() != expected {
             return Err(RunError::AdapterMismatch {
                 expected,

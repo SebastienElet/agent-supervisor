@@ -130,3 +130,122 @@ fn incomplete_discovery_preserves_previous_facts_and_ignores_non_authored_or_clo
     );
     Ok(())
 }
+
+#[test]
+fn bitbucket_source_config_table_is_applied_validated_and_overridden_by_cli()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let config_path = harness.0.join("sources.toml");
+    fs::write(
+        &config_path,
+        r#"bitbucket_repos = ["acme-corp/service"]
+
+[bitbucket]
+bkt_context = "from-toml"
+poll_interval_secs = 900
+requests_per_hour = 1000
+max_requests_per_pass = 250
+"#,
+    )?;
+    let config_arg = config_path.to_str().ok_or("config path")?;
+    let report = harness.report(&["--config", config_arg])?;
+    assert!(report.partial_errors.is_empty());
+    let calls = fs::read_to_string(harness.0.join("calls"))?;
+    assert!(
+        calls
+            .lines()
+            .all(|line| line.ends_with("--method GET --context from-toml"))
+    );
+
+    fs::remove_file(harness.0.join("calls"))?;
+    harness.make_due()?;
+    let overridden = harness.report(&[
+        "--config",
+        config_arg,
+        "--bkt-context",
+        "from-cli",
+        "--max-requests-per-pass",
+        "1",
+    ])?;
+    assert!(!overridden.partial_errors.is_empty());
+    let cli_calls = fs::read_to_string(harness.0.join("calls"))?;
+    assert_eq!(cli_calls.lines().count(), 1);
+    assert!(
+        cli_calls
+            .lines()
+            .all(|line| line.ends_with("--method GET --context from-cli"))
+    );
+
+    for invalid_toml in [
+        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\nbkt_context = \"   \"\n",
+        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\nmax_requests_per_pass = 0\n",
+        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\nrequests_per_hour = 1001\n",
+        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\npoll_interval_secs = 120\nmax_requests_per_pass = 100\n",
+        "bitbucket_repos = [\"acme-corp/service\"]\n[bitbucket]\nunknown = 1\n",
+    ] {
+        let invalid_path = harness.0.join("invalid-bb.toml");
+        fs::write(&invalid_path, invalid_toml)?;
+        let output = harness.run(&["--config", invalid_path.to_str().ok_or("path")?])?;
+        assert!(!output.status.success(), "{invalid_toml}");
+    }
+    Ok(())
+}
+
+#[test]
+fn run_reuses_persisted_bitbucket_head_shas_from_adapter_memory_across_passes()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let short_sha = "aaaaaaaaaaaa";
+    let full_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut responses = harness.response_values()?;
+    let pr = responses
+        .get_mut("/repositories/acme-corp/service/pullrequests?state=OPEN&pagelen=50")
+        .and_then(|page| page.pointer_mut("/values/0"))
+        .ok_or("PR 0")?;
+    *pr.pointer_mut("/source/commit/hash").ok_or("hash")? = short_sha.into();
+    pr.as_object_mut()
+        .ok_or("pr obj")?
+        .insert("comment_count".to_owned(), 0.into());
+    pr.as_object_mut()
+        .ok_or("pr obj")?
+        .insert("task_count".to_owned(), 0.into());
+    responses.as_object_mut().ok_or("responses")?.insert(
+        format!("/repositories/acme-corp/service/commit/{short_sha}"),
+        json!({ "type": "commit", "hash": full_sha }),
+    );
+    harness.responses(&responses)?;
+
+    let first = harness.report(&["--bitbucket-repo", "acme-corp/service"])?;
+    assert!(
+        first.partial_errors.is_empty(),
+        "{:?}",
+        first.partial_errors
+    );
+    let pass1_calls = fs::read_to_string(harness.0.join("calls"))?;
+    assert_eq!(
+        pass1_calls
+            .lines()
+            .filter(|line| line.contains(&format!("/commit/{short_sha} ")))
+            .count(),
+        1
+    );
+    assert!(!pass1_calls.contains("/comments?"));
+    assert!(!pass1_calls.contains("/tasks?"));
+
+    fs::remove_file(harness.0.join("calls"))?;
+    harness.make_due()?;
+    let second = harness.report(&["--bitbucket-repo", "acme-corp/service"])?;
+    assert!(
+        second.partial_errors.is_empty(),
+        "{:?}",
+        second.partial_errors
+    );
+    let pass2_calls = fs::read_to_string(harness.0.join("calls"))?;
+    assert!(
+        !pass2_calls.contains(&format!("/commit/{short_sha} ")),
+        "second pass must reuse persisted full commit SHA from AdapterMemory: {pass2_calls}"
+    );
+    assert!(!pass2_calls.contains("/comments?"));
+    assert!(!pass2_calls.contains("/tasks?"));
+    Ok(())
+}

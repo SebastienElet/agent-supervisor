@@ -186,18 +186,20 @@ systemctl --user list-timers agent-supervisor.timer
 
 ## Bitbucket polling and partial reads
 
-All Bitbucket sources share these limits, including discovery:
+All Bitbucket sources share these limits, including discovery, configurable on the CLI
+or under an optional `[bitbucket]` table in `sources.toml` (CLI flags override TOML):
 
-| Option | Default |
-| --- | --- |
-| `--poll-interval-secs SECONDS` | 600 |
-| `--max-requests-per-pass REQUESTS` | 100 |
-| `--requests-per-hour REQUESTS` | 1000 |
+| Option | TOML key | Default |
+| --- | --- | --- |
+| `--bkt-context NAME` | `bitbucket.bkt_context` | *(unset)* |
+| `--poll-interval-secs SECONDS` | `bitbucket.poll_interval_secs` | 600 |
+| `--max-requests-per-pass REQUESTS` | `bitbucket.max_requests_per_pass` | 166 |
+| `--requests-per-hour REQUESTS` | `bitbucket.requests_per_hour` | 1000 |
 
 Limits must be positive; the Cloud hourly limit cannot exceed 1000. The pass budget
 must fit the configured interval: `max_requests_per_pass * 3600 <= poll_interval_secs
 * requests_per_hour`. Attempted `bkt api` calls count even when they fail. The
-600-second/100-call defaults permit at most 600 supervisor calls per hour under an
+600-second/166-call defaults permit at most 996 supervisor calls per hour under an
 unchanged configuration and one serialized poller. Remaining server quota, `bkt`
 internal retries and calls from other clients are not measured.
 
@@ -209,10 +211,15 @@ next eligible poll; use separate state roots for unrelated contexts.
 
 Bitbucket Cloud `/pullrequests` listings request `pagelen=50` and follow validated
 same-endpoint `next` links up to 10 pages within the pass request budget; abbreviated
-PR head commit hashes are resolved via `/commit/{short_hash}` within the same budget;
-other lists retain the adapter's 100-entry single-page bound. Continuation beyond those
-bounds, malformed data, request failures and budget exhaustion produce partial
-errors. Incomplete discovery
+PR head commit hashes are resolved via `/commit/{short_hash}` when not already cached
+within the pass or persisted in adapter memory; `/comments` and `/tasks` calls are
+skipped when Cloud reports `comment_count == 0` or `task_count == 0` (with no
+previously open task on that PR); other lists retain the adapter's 100-entry
+single-page bound. Repositories are listed before PR fan-out, and PRs deferred by
+budget exhaustion (`bitbucket_budget_exhausted`) are prioritized ahead of newer
+candidates on the next pass so no repository or tail of PRs is permanently starved.
+Continuation beyond those bounds, malformed data, request failures and budget
+exhaustion produce partial errors. Incomplete discovery
 preserves all previous Bitbucket facts and emits no Bitbucket events. An incomplete
 repository or PR preserves its previous facts and emits no events for that scope;
 complete scopes and other adapters can still progress. A new adapter's first read

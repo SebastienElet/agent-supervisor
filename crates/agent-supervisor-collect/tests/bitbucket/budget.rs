@@ -1,0 +1,499 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use agent_supervisor_collect::bitbucket::{
+    BUDGET_EXHAUSTED_CODE, BitbucketPassHints, DEFAULT_MAX_REQUESTS_PER_PASS,
+    digest_bitbucket_with_hints,
+};
+use agent_supervisor_domain::{CommitSha, ErrorCode, Forge, PullRequestKey, PullRequestNumber};
+
+use super::*;
+
+fn active_cloud_pr(
+    id: u64,
+    short_hash: &str,
+    updated_on: &str,
+    comment_count: u64,
+    task_count: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "title": format!("PR #{id}"),
+        "state": "OPEN",
+        "draft": false,
+        "comment_count": comment_count,
+        "task_count": task_count,
+        "source": { "commit": { "hash": short_hash } },
+        "author": { "uuid": "{alice}" },
+        "updated_on": updated_on
+    })
+}
+
+struct ActiveTwoRepoFixture {
+    config: BitbucketConfig,
+    transport: FixtureTransport,
+    all_heads: BTreeMap<PullRequestKey, CommitSha>,
+}
+
+fn build_active_two_repo_fixture(
+    prs_per_repo: u64,
+) -> Result<ActiveTwoRepoFixture, Box<dyn Error>> {
+    let mut responses = serde_json::Map::new();
+    let mut all_heads = BTreeMap::new();
+    let repos = ["acme/api", "acme/web"];
+    for (repo_idx, repo) in repos.iter().enumerate() {
+        let repo_id = RepositoryId::parse(*repo)?;
+        let mut values = Vec::new();
+        for id in 1..=prs_per_repo {
+            let full_sha = format!("{repo_idx:01x}{id:039x}");
+            let short_sha = full_sha.get(..12).ok_or("short sha")?;
+            all_heads.insert(
+                PullRequestKey::new(
+                    Forge::Bitbucket,
+                    repo_id.clone(),
+                    PullRequestNumber::new(id)?,
+                ),
+                CommitSha::parse(&full_sha)?,
+            );
+            let comment_count = u64::from(id.rem_euclid(2) == 0);
+            let task_count = u64::from(id.rem_euclid(5) == 0);
+            let updated_on = format!(
+                "2026-12-16T10:{:02}:{:02}Z",
+                id.div_euclid(60),
+                id.rem_euclid(60)
+            );
+            values.push(active_cloud_pr(
+                id,
+                short_sha,
+                &updated_on,
+                comment_count,
+                task_count,
+            ));
+            responses.insert(
+                format!("/repositories/{repo}/commit/{short_sha}"),
+                serde_json::json!({ "type": "commit", "hash": full_sha }),
+            );
+            responses.insert(
+                format!("/repositories/{repo}/commit/{full_sha}/statuses?pagelen=100"),
+                serde_json::json!({
+                    "values": [{
+                        "key": "ci/build",
+                        "state": if id.rem_euclid(7) == 0 { "NOT_RUN" } else { "SUCCESSFUL" },
+                        "updated_on": "2026-12-16T11:00:00Z"
+                    }]
+                }),
+            );
+            responses.insert(
+                format!("/repositories/{repo}/pullrequests/{id}/comments?pagelen=100"),
+                serde_json::json!({ "values": [] }),
+            );
+            responses.insert(
+                format!("/repositories/{repo}/pullrequests/{id}/tasks?pagelen=100"),
+                serde_json::json!({ "values": [] }),
+            );
+            responses.insert(
+                format!("/repositories/{repo}/pipelines?target.commit.hash={full_sha}&pagelen=100"),
+                serde_json::json!({ "values": [] }),
+            );
+        }
+        responses.insert(
+            format!("/repositories/{repo}/pullrequests?state=OPEN&pagelen=50"),
+            serde_json::json!({ "values": values }),
+        );
+    }
+    let repo_ids = repos
+        .iter()
+        .map(|repo| RepositoryId::parse(*repo))
+        .collect::<Result<Vec<_>, _>>()?;
+    let config = BitbucketConfig::cloud_sources(repo_ids, false)?;
+    let transport = FixtureTransport {
+        responses: serde_json::Value::Object(responses),
+        calls: RefCell::new(Vec::new()),
+    };
+    Ok(ActiveTwoRepoFixture {
+        config,
+        transport,
+        all_heads,
+    })
+}
+
+#[test]
+fn not_run_ci_state_is_mapped_to_completed_skipped_for_statuses_and_steps()
+-> Result<(), Box<dyn Error>> {
+    let mut transport = FixtureTransport::cloud()?;
+    *transport
+        .first_mut(STATUSES)?
+        .get_mut("state")
+        .ok_or("missing status state")? = "NOT_RUN".into();
+    *transport
+        .first_mut(PIPELINES)?
+        .get_mut("state")
+        .ok_or("missing pipeline state")? = serde_json::json!({ "name": "NOT_RUN" });
+    *transport
+        .first_mut(PIPELINES)?
+        .get_mut("completed_on")
+        .ok_or("missing pipeline completed_on")? = serde_json::Value::Null;
+    *transport
+        .first_mut(STEPS)?
+        .get_mut("state")
+        .ok_or("missing step state")? = serde_json::json!({
+        "name": "COMPLETED",
+        "result": { "name": "NOT_RUN" }
+    });
+    *transport
+        .first_mut(STEPS)?
+        .get_mut("started_on")
+        .ok_or("missing started_on")? = serde_json::Value::Null;
+    *transport
+        .first_mut(STEPS)?
+        .get_mut("completed_on")
+        .ok_or("missing completed_on")? = serde_json::Value::Null;
+
+    let result = collect(&transport)?;
+    assert!(!result.is_partial(), "{:?}", result.partial_errors());
+    let pr = result.pull_requests().first().ok_or("missing PR")?;
+    let status_run = pr
+        .ci_runs()
+        .iter()
+        .find(|run| run.id().as_str().starts_with("status/"))
+        .ok_or("missing status run")?;
+    assert_eq!(status_run.status(), CiStatus::Completed);
+    assert_eq!(status_run.conclusion(), Some(CiConclusion::Skipped));
+    let pipeline_run = pr
+        .ci_runs()
+        .iter()
+        .find(|run| run.id().as_str().starts_with("pipeline/"))
+        .ok_or("missing pipeline run")?;
+    assert_eq!(pipeline_run.status(), CiStatus::Completed);
+    assert_eq!(pipeline_run.conclusion(), Some(CiConclusion::Skipped));
+    let step_run = pr
+        .ci_runs()
+        .iter()
+        .find(|run| run.id().as_str().starts_with("step/"))
+        .ok_or("missing step run")?;
+    assert_eq!(step_run.status(), CiStatus::Completed);
+    assert_eq!(step_run.conclusion(), Some(CiConclusion::Skipped));
+    assert_eq!(step_run.updated_at(), None);
+
+    *transport
+        .first_mut(STEPS)?
+        .get_mut("started_on")
+        .ok_or("missing started_on")? = "not-a-timestamp".into();
+    assert!(collect(&transport)?.is_partial());
+    Ok(())
+}
+
+#[test]
+fn cloud_commit_sha_cache_reuses_heads_in_pass_and_across_passes_and_refreshes_on_push()
+-> Result<(), Box<dyn Error>> {
+    let short_a = "a1b2c3d4e5f6";
+    let full_a = "a1b2c3d4e5f60123456789abcdef0123456789ab";
+    let short_b = "b1c2d3e4f5a6";
+    let full_b = "b1c2d3e4f5a60123456789abcdef0123456789cd";
+    let mut responses = serde_json::Map::new();
+    responses.insert(
+        PRS.to_owned(),
+        serde_json::json!({
+            "values": [
+                active_cloud_pr(1, short_a, "2026-12-16T11:00:00Z", 0, 0),
+                active_cloud_pr(2, short_a, "2026-12-16T11:00:00Z", 0, 0),
+            ]
+        }),
+    );
+    responses.insert(
+        format!("/repositories/acme/service/commit/{short_a}"),
+        serde_json::json!({ "type": "commit", "hash": full_a }),
+    );
+    responses.insert(
+        format!("/repositories/acme/service/commit/{short_b}"),
+        serde_json::json!({ "type": "commit", "hash": full_b }),
+    );
+    for sha in [full_a, full_b] {
+        responses.insert(
+            format!("/repositories/acme/service/commit/{sha}/statuses?pagelen=100"),
+            serde_json::json!({ "values": [] }),
+        );
+        responses.insert(
+            format!("/repositories/acme/service/pipelines?target.commit.hash={sha}&pagelen=100"),
+            serde_json::json!({ "values": [] }),
+        );
+    }
+
+    let mut transport = FixtureTransport {
+        responses: serde_json::Value::Object(responses),
+        calls: RefCell::new(Vec::new()),
+    };
+    let pass1 = collect(&transport)?;
+    assert!(!pass1.is_partial(), "{:?}", pass1.partial_errors());
+    assert_eq!(pass1.pull_requests().len(), 2);
+    let commit_calls_pass1 = transport
+        .calls
+        .borrow()
+        .iter()
+        .filter(|path| path.ends_with(&format!("/commit/{short_a}")))
+        .count();
+    assert_eq!(
+        commit_calls_pass1, 1,
+        "shared abbreviated commit hash must be resolved only once per pass"
+    );
+
+    transport.calls.borrow_mut().clear();
+    let pass2 = digest_bitbucket(
+        &config()?,
+        Some(&pass1),
+        Timestamp::parse("2026-12-16T12:10:00Z")?,
+        &transport,
+    )?;
+    assert!(!pass2.is_partial(), "{:?}", pass2.partial_errors());
+    assert!(
+        !transport
+            .calls
+            .borrow()
+            .iter()
+            .any(|path| path.ends_with(short_a)),
+        "unchanged abbreviated commit hash must be reused from previous pass"
+    );
+
+    *transport
+        .response_mut(PRS)?
+        .pointer_mut("/values/0/source/commit/hash")
+        .ok_or("PR 1 hash")? = short_b.into();
+    transport.calls.borrow_mut().clear();
+    let pass3 = digest_bitbucket(
+        &config()?,
+        Some(&pass2),
+        Timestamp::parse("2026-12-16T12:20:00Z")?,
+        &transport,
+    )?;
+    assert!(!pass3.is_partial(), "{:?}", pass3.partial_errors());
+    assert!(
+        transport
+            .calls
+            .borrow()
+            .iter()
+            .any(|path| path.ends_with(short_b)),
+        "updated PR head must resolve the new commit SHA"
+    );
+    assert!(
+        pass3
+            .pull_requests()
+            .iter()
+            .any(|pr| pr.number().get() == 1 && pr.head_sha().as_str() == full_b)
+    );
+    Ok(())
+}
+
+#[test]
+fn cloud_zero_counts_skip_comments_and_tasks_unless_pr_had_open_task() -> Result<(), Box<dyn Error>>
+{
+    let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut transport = FixtureTransport::cloud()?;
+    let pr = transport.first_mut(PRS)?;
+    pr.as_object_mut()
+        .ok_or("pr object")?
+        .insert("comment_count".to_owned(), 0.into());
+    pr.as_object_mut()
+        .ok_or("pr object")?
+        .insert("task_count".to_owned(), 0.into());
+    transport
+        .responses
+        .as_object_mut()
+        .ok_or("responses")?
+        .remove(COMMENTS);
+    transport
+        .responses
+        .as_object_mut()
+        .ok_or("responses")?
+        .remove(TASKS);
+
+    let result = collect(&transport)?;
+    assert!(!result.is_partial(), "{:?}", result.partial_errors());
+    assert_eq!(result.api_consumption().consumed(), 4);
+    assert!(
+        !transport
+            .calls
+            .borrow()
+            .iter()
+            .any(|path| path.contains("/comments") || path.contains("/tasks"))
+    );
+
+    let mut resolved_transport = FixtureTransport::cloud()?;
+    *resolved_transport
+        .first_mut(TASKS)?
+        .get_mut("state")
+        .ok_or("task state")? = "RESOLVED".into();
+    let pr = resolved_transport.first_mut(PRS)?;
+    pr.as_object_mut()
+        .ok_or("pr object")?
+        .insert("comment_count".to_owned(), 0.into());
+    pr.as_object_mut()
+        .ok_or("pr object")?
+        .insert("task_count".to_owned(), 0.into());
+    let hints = BitbucketPassHints {
+        known_heads: BTreeMap::from([(
+            PullRequestKey::new(
+                Forge::Bitbucket,
+                RepositoryId::parse("acme/service")?,
+                PullRequestNumber::new(42)?,
+            ),
+            CommitSha::parse(sha)?,
+        )]),
+        open_task_prs: BTreeSet::from([PullRequestKey::new(
+            Forge::Bitbucket,
+            RepositoryId::parse("acme/service")?,
+            PullRequestNumber::new(42)?,
+        )]),
+    };
+    let after_resolution = digest_bitbucket_with_hints(
+        &config()?,
+        None,
+        &hints,
+        Timestamp::parse("2026-12-16T12:10:00Z")?,
+        &resolved_transport,
+    )?;
+    assert!(
+        !after_resolution.is_partial(),
+        "{:?}",
+        after_resolution.partial_errors()
+    );
+    assert!(
+        resolved_transport
+            .calls
+            .borrow()
+            .iter()
+            .any(|path| path == TASKS),
+        "PR with previously open task must still fetch /tasks when task_count drops to 0"
+    );
+    assert!(
+        events(&after_resolution)
+            .contains(&"bitbucket:acme/service#42:task=9223372036854775807:resolved".to_owned())
+    );
+    Ok(())
+}
+
+#[test]
+fn active_two_repo_cloud_collection_covers_all_prs_without_starvation() -> Result<(), Box<dyn Error>>
+{
+    let ActiveTwoRepoFixture {
+        config: cfg,
+        transport,
+        all_heads,
+    } = build_active_two_repo_fixture(30)?;
+    assert_eq!(cfg.max_requests_per_pass(), DEFAULT_MAX_REQUESTS_PER_PASS);
+
+    let pass1 = digest_bitbucket(
+        &cfg,
+        None,
+        Timestamp::parse("2026-12-16T12:00:00Z")?,
+        &transport,
+    )?;
+    assert!(
+        pass1
+            .pull_requests()
+            .iter()
+            .any(|pr| pr.repository().as_str() == "acme/api"),
+        "expected PRs from acme/api on pass 1"
+    );
+    assert!(
+        pass1
+            .pull_requests()
+            .iter()
+            .any(|pr| pr.repository().as_str() == "acme/web"),
+        "expected PRs from acme/web on pass 1 (no repo starvation)"
+    );
+
+    let pass2 = digest_bitbucket(
+        &cfg,
+        Some(&pass1),
+        Timestamp::parse("2026-12-16T12:10:00Z")?,
+        &transport,
+    )?;
+    let seen_two_passes: BTreeSet<_> = pass1
+        .pull_requests()
+        .iter()
+        .chain(pass2.pull_requests())
+        .map(|pr| (pr.repository().as_str().to_owned(), pr.number().get()))
+        .collect();
+    assert_eq!(
+        seen_two_passes.len(),
+        60,
+        "all 60 PRs across both repos must be collected across two cold passes"
+    );
+
+    let warm_hints = BitbucketPassHints {
+        known_heads: all_heads,
+        open_task_prs: BTreeSet::new(),
+    };
+    let warm = digest_bitbucket_with_hints(
+        &cfg,
+        Some(&pass2),
+        &warm_hints,
+        Timestamp::parse("2026-12-16T12:20:00Z")?,
+        &transport,
+    )?;
+    assert!(
+        !warm.is_partial(),
+        "warm pass of 60 active PRs should fit in default budget: {:?}",
+        warm.partial_errors()
+    );
+    assert_eq!(warm.pull_requests().len(), 60);
+    assert!(warm.api_consumption().consumed() <= DEFAULT_MAX_REQUESTS_PER_PASS);
+    Ok(())
+}
+
+#[test]
+fn tight_budget_rotates_fairly_across_repositories_and_marks_budget_exhausted_code()
+-> Result<(), Box<dyn Error>> {
+    let ActiveTwoRepoFixture {
+        config: base_cfg,
+        transport,
+        all_heads,
+    } = build_active_two_repo_fixture(8)?;
+    let cfg = base_cfg.with_polling(600, 1000, 18)?;
+    let hints = BitbucketPassHints {
+        known_heads: all_heads,
+        open_task_prs: BTreeSet::new(),
+    };
+
+    let pass1 = digest_bitbucket_with_hints(
+        &cfg,
+        None,
+        &hints,
+        Timestamp::parse("2026-12-16T12:00:00Z")?,
+        &transport,
+    )?;
+    assert!(pass1.is_partial());
+    assert!(
+        pass1
+            .partial_errors()
+            .iter()
+            .all(|error| error.code().map(ErrorCode::as_str) == Some(BUDGET_EXHAUSTED_CODE))
+    );
+
+    let pass2 = digest_bitbucket_with_hints(
+        &cfg,
+        Some(&pass1),
+        &hints,
+        Timestamp::parse("2026-12-16T12:10:00Z")?,
+        &transport,
+    )?;
+    let pass3 = digest_bitbucket_with_hints(
+        &cfg,
+        Some(&pass2),
+        &hints,
+        Timestamp::parse("2026-12-16T12:20:00Z")?,
+        &transport,
+    )?;
+    let seen: BTreeSet<_> = pass1
+        .pull_requests()
+        .iter()
+        .chain(pass2.pull_requests())
+        .chain(pass3.pull_requests())
+        .map(|pr| (pr.repository().as_str().to_owned(), pr.number().get()))
+        .collect();
+    assert_eq!(
+        seen.len(),
+        16,
+        "tight budget must rotate through all 16 PRs across both repos"
+    );
+    Ok(())
+}
