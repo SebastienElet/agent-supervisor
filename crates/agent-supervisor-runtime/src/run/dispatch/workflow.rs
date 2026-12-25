@@ -62,33 +62,20 @@ pub(super) fn resolve(
         .repository
         .as_ref()
         .ok_or_else(|| error("missing repository"))?;
-    let loaded =
-        WorkflowConfig::load(&config.config_dir).map_err(|failure| error(failure.to_string()))?;
+    let entry = config
+        .entry(repo)
+        .ok_or_else(|| error("repository has no trusted checkout"))?;
+    let loaded = config.load_config()?;
     let resolution = loaded
         .resolve_with_origins(
-            &config.context,
+            &entry.context,
             WorkflowForge::Github,
             repo.as_str(),
-            config.bot.as_deref(),
+            entry.bot.as_deref(),
         )
         .map_err(|failure| error(failure.to_string()))?;
-    let (name, id, step) = select(&resolution.resolved, config, batch, candidate, state)?;
-    let profile = match (resolution.profile_selection(&name, &id), planned) {
-        (None, None) => None,
-        (Some(StepProfileSelection::Single(resolved)), Some(chosen)) if resolved == *chosen => {
-            Some(resolved)
-        }
-        (Some(StepProfileSelection::Ordered(list)), Some(chosen))
-            if list.iter().any(|entry| entry == chosen) =>
-        {
-            Some(chosen.clone())
-        }
-        _ => {
-            return Err(error(
-                "workflow profile changed after planning; review required",
-            ));
-        }
-    };
+    let (name, id, step) = select(&resolution.resolved, entry, batch, candidate, state)?;
+    let profile = match_planned_profile(&resolution, &name, &id, planned)?;
     if resolution
         .resolved
         .review
@@ -127,10 +114,10 @@ pub(super) fn resolve(
     let rendered = loaded
         .render_prompt(
             PromptRequest {
-                context: &config.context,
+                context: &entry.context,
                 forge: WorkflowForge::Github,
                 repository: repo.as_str(),
-                bot: config.bot.as_deref(),
+                bot: entry.bot.as_deref(),
                 workflow: &name,
                 step: &id,
             },
@@ -159,16 +146,38 @@ pub(super) fn resolve(
     })
 }
 
+fn match_planned_profile(
+    resolution: &WorkflowResolution,
+    workflow: &str,
+    step: &str,
+    planned: Option<&ResolvedProfile>,
+) -> Result<Option<ResolvedProfile>, RunError> {
+    match (resolution.profile_selection(workflow, step), planned) {
+        (None, None) => Ok(None),
+        (Some(StepProfileSelection::Single(resolved)), Some(chosen)) if resolved == *chosen => {
+            Ok(Some(resolved))
+        }
+        (Some(StepProfileSelection::Ordered(list)), Some(chosen))
+            if list.iter().any(|entry| entry == chosen) =>
+        {
+            Ok(Some(chosen.clone()))
+        }
+        _ => Err(error(
+            "workflow profile changed after planning; review required",
+        )),
+    }
+}
+
 fn select(
     resolved: &ResolvedWorkflowConfig,
-    config: &DispatchConfig,
+    entry: &super::DispatchRepository,
     batch: &WakeupBatch,
     candidate: &Candidate,
     state: &MachineState,
 ) -> Result<(String, String, Step), RunError> {
     let (name, id, step) = selected_step(resolved, candidate, batch.decisions.first(), state)
         .map_err(|event| error(format!("no resolved workflow step for {event}")))?;
-    if let Some(condition) = first_unmet_condition(config, candidate, step) {
+    if let Some(condition) = first_unmet_condition(entry, candidate, step) {
         return Err(error(format!("unmet workflow condition {condition:?}")));
     }
     if step.max_visits.is_some_and(|maximum| {
@@ -188,16 +197,15 @@ fn select(
 }
 
 fn first_unmet_condition<'a>(
-    config: &DispatchConfig,
+    entry: &super::DispatchRepository,
     candidate: &Candidate,
     step: &'a Step,
 ) -> Option<&'a str> {
     step.when.iter().flatten().find_map(|condition| {
         let allowed = match condition.as_str() {
-            "assigned" => config
-                .bot
-                .as_ref()
-                .is_some_and(|bot| candidate.assignees.contains(bot)),
+            "assigned" => entry
+                .assignee()
+                .is_some_and(|assignee| candidate.assignees.iter().any(|item| item == assignee)),
             "structured" => true,
             "open" => candidate.open,
             _ => false,
@@ -238,22 +246,22 @@ pub(super) fn human_step_ready(
     let Some(repo) = candidate.repository.as_ref() else {
         return Ok(false);
     };
-    if !config.repositories.contains_key(repo) {
+    let Some(entry) = config.entry(repo) else {
         return Ok(false);
-    }
+    };
     let resolved = loaded
         .resolve(
-            &config.context,
+            &entry.context,
             WorkflowForge::Github,
             repo.as_str(),
-            config.bot.as_deref(),
+            entry.bot.as_deref(),
         )
         .map_err(|failure| error(failure.to_string()))?;
     let Ok((_, _, step)) = selected_step(&resolved, candidate, Some(decision), state) else {
         return Ok(false);
     };
     Ok(step.action == Some(Action::Human)
-        && first_unmet_condition(config, candidate, step).is_none())
+        && first_unmet_condition(entry, candidate, step).is_none())
 }
 
 fn selected_step<'a>(
@@ -350,13 +358,12 @@ pub(super) fn resolve_checkout<'a, 'b>(
         .as_ref()
         .ok_or_else(|| error("missing repository"))?;
     let cwd = config
-        .repositories
-        .get(repo)
+        .checkout(repo)
         .ok_or_else(|| error("repository has no trusted checkout"))?;
     if !cwd.is_absolute() {
         return Err(error("trusted checkout path must be absolute"));
     }
-    Ok((repo, cwd.as_path()))
+    Ok((repo, cwd))
 }
 
 pub(super) fn can_locally_handle_ci_failed(
@@ -373,17 +380,16 @@ pub(super) fn can_locally_handle_ci_failed(
     {
         return Ok(false);
     }
-    if !config.repositories.contains_key(repo) {
+    let Some(entry) = config.entry(repo) else {
         return Ok(false);
-    }
-    let loaded =
-        WorkflowConfig::load(&config.config_dir).map_err(|failure| error(failure.to_string()))?;
+    };
+    let loaded = config.load_config()?;
     let resolved = loaded
         .resolve(
-            &config.context,
+            &entry.context,
             WorkflowForge::Github,
             repo.as_str(),
-            config.bot.as_deref(),
+            entry.bot.as_deref(),
         )
         .map_err(|failure| error(failure.to_string()))?;
     let work_id = super::super::planning::pr_work_id(&pr.key().to_string(), state);
@@ -422,8 +428,10 @@ pub(super) fn can_locally_handle_ci_failed(
     let open = pr.state() == PullRequestState::Open;
     for condition in step.when.iter().flatten() {
         let allowed = match condition.as_str() {
-            "assigned" => config.bot.as_ref().is_some_and(|bot| {
-                linked_ticket.is_some_and(|ticket| ticket.scheduling().assignees.contains(bot))
+            "assigned" => entry.assignee().is_some_and(|assignee| {
+                linked_ticket.is_some_and(|ticket| {
+                    ticket.scheduling().assignees.iter().any(|a| a == assignee)
+                })
             }),
             "structured" => true,
             "open" => open,

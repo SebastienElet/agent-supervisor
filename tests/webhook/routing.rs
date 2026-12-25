@@ -12,45 +12,31 @@ struct RoutingCliEnv {
 impl RoutingCliEnv {
     fn write_config(config_dir: &Path, webhooks_toml: &str) -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(config_dir.join("prompts"))?;
-        fs::write(
-            config_dir.join("sources.toml"),
-            r#"github_repos = ["acme/service", "acme/docs"]
-
-[planning.caps]
-new_starts_per_pass = 2
-
-[planning.repositories."acme/service"]
-policy = "trusted"
-user = "work-bot"
-
-[planning.repositories."acme/docs"]
-policy = "trusted"
-user = "work-bot"
-
-[contexts.work.github]
-repos = ["acme/service"]
-bots = ["work-bot"]
-
-[contexts.personal.github]
-repos = ["acme/docs"]
-bots = []
-"#,
-        )?;
         fs::write(config_dir.join("prompts/start.md"), "Work on {{repo}}.")?;
+        let work_webhook = if webhooks_toml.contains("[webhooks.work_bot]") {
+            "webhook = \"work_bot\"\n"
+        } else {
+            ""
+        };
+        let personal_webhook = if webhooks_toml.contains("[webhooks.personal_bot]") {
+            "webhook = \"personal_bot\"\n"
+        } else {
+            ""
+        };
         fs::write(
-            config_dir.join("workflows.toml"),
+            config_dir.join("config.toml"),
             format!(
                 r#"version = 1
 skills = ["implement"]
-
-[global]
 prohibited = ["merge"]
-[global.caps]
+
+[caps]
 active_agents = 3
 open_tasks = 6
 active_per_repo = 1
 new_starts_per_pass = 2
-[global.defaults]
+
+[defaults]
 workflows = ["ticket"]
 
 [workflows.ticket.steps.start]
@@ -60,7 +46,23 @@ action = "agent"
 prompt = "prompts/start.md"
 skills = ["implement"]
 variables = ["repo"]
+
 {webhooks_toml}
+
+[contexts.work]
+{work_webhook}bots = ["work-bot"]
+
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
+
+[contexts.personal]
+{personal_webhook}
+[contexts.personal.repositories."acme/docs"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
 "#
             ),
         )?;
@@ -181,7 +183,7 @@ variables = ["repo"]
         cmd.arg("run")
             .args(extra_args)
             .args(["--no-issues", "--config"])
-            .arg(self.config_dir.join("sources.toml"))
+            .arg(self.config_dir.join("config.toml"))
             .arg("--state-dir")
             .arg(&self.state_root)
             .env_clear()
@@ -265,12 +267,6 @@ secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
 [webhooks.personal_bot]
 url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_PERSONAL"
 secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_PERSONAL"
-
-[contexts.work]
-webhook = "work_bot"
-
-[contexts.personal]
-webhook = "personal_bot"
 "#;
 
 #[test]

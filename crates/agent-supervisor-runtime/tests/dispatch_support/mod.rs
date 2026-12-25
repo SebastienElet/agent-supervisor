@@ -131,11 +131,15 @@ impl Harness {
     pub fn config(&self) -> Result<DispatchConfig, Box<dyn Error>> {
         Ok(DispatchConfig {
             config_dir: self.root.clone(),
-            context: "work".to_owned(),
-            bot: Some("work-bot".to_owned()),
+            config_path: None,
             repositories: BTreeMap::from([(
                 RepositoryId::parse(REPO)?,
-                PathBuf::from("/tmp/acme-corp/service"),
+                agent_supervisor_runtime::run::dispatch::DispatchRepository {
+                    context: "work".to_owned(),
+                    bot: Some("work-bot".to_owned()),
+                    user: Some("work-bot".to_owned()),
+                    checkout: PathBuf::from("/tmp/acme-corp/service"),
+                },
             )]),
             completion_confirm_secs: std::num::NonZeroU32::new(
                 agent_supervisor_runtime::run::dispatch::DEFAULT_COMPLETION_CONFIRM_SECS,
@@ -410,14 +414,11 @@ fn populate_ci(
 
 fn write_workflow(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
     fs::write(
-        root.join("sources.toml"),
-        format!("[contexts.work.github]\nrepos = [\"{REPO}\"]\nbots = [\"work-bot\"]\n"),
-    )?;
-    fs::write(
-        root.join("workflows.toml"),
-        r#"version = 1
+        root.join("config.toml"),
+        format!(
+            r#"version = 1
 skills = ["implement", "tdd"]
-[global.defaults]
+[defaults]
 workflows = ["ticket"]
 [workflows.ticket.steps.start]
 on = ["ticket_ready", "ci_failed", "resume"]
@@ -426,12 +427,17 @@ action = "agent"
 prompt = "prompts/start.md"
 skills = ["implement", "tdd"]
 variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
-next = {pr_opened = "wait"}
+next = {{pr_opened = "wait"}}
 [workflows.ticket.steps.wait]
 on = ["ci_passed"]
 priority = 0
 action = "wait"
-"#,
+[contexts.work]
+bots = ["work-bot"]
+[contexts.work.repositories."{REPO}"]
+forge = "github"
+"#
+        ),
     )?;
     fs::write(
         root.join("prompts/start.md"),

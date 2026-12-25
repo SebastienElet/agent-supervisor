@@ -144,10 +144,11 @@ impl Fixture {
             serde_json::to_vec(&graphql)?,
         )?;
         fs::write(
-            self.root.join("sources.toml"),
-            r#"github_repos = ["acme-corp/service"]
+            self.root.join("config.toml"),
+            r#"version = 1
 
-[planning.repositories."acme-corp/service"]
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 policy = "trusted"
 user = "acme-user"
 "#,
@@ -262,7 +263,7 @@ else:
             "--json",
             "--no-issues",
             "--config",
-            self.root.join("sources.toml").to_str().ok_or("path")?,
+            self.root.join("config.toml").to_str().ok_or("path")?,
         ])?;
         assert!(
             output.status.success(),

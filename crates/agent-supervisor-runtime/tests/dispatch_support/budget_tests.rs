@@ -247,11 +247,11 @@ fn dispatch_config_configure_policies_applies_optional_toml_budget_limit() -> Te
     h.config()?.configure_policies(&mut h.policy, &mut budget)?;
     assert_eq!(budget.max_grok_bot_usage_percent(), None);
 
-    let workflows_path = h.root.join("workflows.toml");
-    let body = std::fs::read_to_string(&workflows_path)?;
+    let config_path = h.root.join("config.toml");
+    let body = std::fs::read_to_string(&config_path)?;
     std::fs::write(
-        &workflows_path,
-        format!("{body}\n[global.budget]\nmax_grok_bot_usage_percent = 95.5\n"),
+        &config_path,
+        format!("{body}\n[budget]\nmax_grok_bot_usage_percent = 95.5\n"),
     )?;
     h.config()?.configure_policies(&mut h.policy, &mut budget)?;
     assert_eq!(budget.max_grok_bot_usage_percent(), Some(95.5));

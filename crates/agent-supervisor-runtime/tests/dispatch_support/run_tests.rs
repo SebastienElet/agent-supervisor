@@ -118,11 +118,11 @@ fn repository_overrides_are_reloaded_and_missing_required_values_refuse_before_l
             .iter()
             .any(|(_, args)| args.iter().any(|arg| arg.contains("Updated scoped prompt")))
     );
-    let workflow = fs::read_to_string(h.root.join("workflows.toml"))?.replace(
+    let workflow = fs::read_to_string(h.root.join("config.toml"))?.replace(
         "variables = [",
         "required_variables = [\"pr.head\"]\nvariables = [",
     );
-    fs::write(h.root.join("workflows.toml"), workflow)?;
+    fs::write(h.root.join("config.toml"), workflow)?;
     dispatcher.commands.calls.borrow_mut().clear();
     assert!(
         dispatcher
@@ -224,9 +224,9 @@ fn persisted_execution_rejects_an_invalid_submission_or_attempt_count() -> TestR
 #[test]
 fn a_terminal_step_that_does_not_expect_a_pr_finishes_without_a_missing_pr_alert() -> TestResult {
     let mut h = Harness::new(false)?;
-    let workflow = fs::read_to_string(h.root.join("workflows.toml"))?
+    let workflow = fs::read_to_string(h.root.join("config.toml"))?
         .replace("next = {pr_opened = \"wait\"}", "");
-    fs::write(h.root.join("workflows.toml"), workflow)?;
+    fs::write(h.root.join("config.toml"), workflow)?;
     let dispatcher = WorkflowDispatcher {
         config: h.config()?,
         commands: Commands::default(),
@@ -255,7 +255,7 @@ fn a_terminal_step_that_does_not_expect_a_pr_finishes_without_a_missing_pr_alert
 #[test]
 fn a_ci_failure_follows_the_documented_pr_opened_wait_transition() -> TestResult {
     let mut h = Harness::new(true)?;
-    let workflow = fs::read_to_string(h.root.join("workflows.toml"))?
+    let workflow = fs::read_to_string(h.root.join("config.toml"))?
         .replace(
             "on = [\"ticket_ready\", \"ci_failed\", \"resume\"]",
             "on = [\"ticket_ready\"]",
@@ -268,7 +268,7 @@ fn a_ci_failure_follows_the_documented_pr_opened_wait_transition() -> TestResult
         "[workflows.ticket.steps.wait]",
         "[workflows.ticket.steps.wait]\nmax_visits = 3",
     );
-    fs::write(h.root.join("workflows.toml"), workflow)?;
+    fs::write(h.root.join("config.toml"), workflow)?;
     h.state.planning_mut().executions.insert(
         WORK.to_owned(),
         agent_supervisor_runtime::run::dispatch::Execution {

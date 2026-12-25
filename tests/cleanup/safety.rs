@@ -56,7 +56,7 @@ fn staged_changes_keep_workspace() -> Result<(), Box<dyn Error>> {
 fn dry_run_pause_and_cli_only_sources_never_clean_up() -> Result<(), Box<dyn Error>> {
     for mode in ["dry-run", "paused", "cli-only"] {
         let fixture = Fixture::new(false)?;
-        let config = fixture.root.join("sources.toml");
+        let config = fixture.root.join("config.toml");
         let mut args = vec![
             "run",
             "--observation-only",
@@ -69,7 +69,7 @@ fn dry_run_pause_and_cli_only_sources_never_clean_up() -> Result<(), Box<dyn Err
             args.push("--dry-run");
         }
         if mode == "cli-only" {
-            fs::write(&config, "")?;
+            fs::write(&config, "version = 1\n")?;
             args.extend(["--repo", "acme-corp/service"]);
         }
         assert!(fixture.command(&args)?.status.success());

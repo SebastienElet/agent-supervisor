@@ -294,21 +294,23 @@ fn explicit_publish_cli_refuses_observe_target_with_clear_reason_and_zero_forge_
             gh_log.display()
         ),
     )?;
-    let config_path = root.join("sources.toml");
+    let config_path = root.join("config.toml");
     fs::write(
         &config_path,
-        r#"github_repos = ["acme-corp/service", "acme-corp/harness"]
-
-[planning.repositories."acme-corp/service"]
-policy = "trusted"
-user = "work-bot"
-
-[planning.repositories."acme-corp/harness"]
-policy = "observe"
+        r#"version = 1
 
 [incidents]
 target = "acme-corp/harness"
 allowed_sources = ["acme-corp/service"]
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
+
+[contexts.work.repositories."acme-corp/harness"]
+forge = "github"
+policy = "observe"
 "#,
     )?;
 

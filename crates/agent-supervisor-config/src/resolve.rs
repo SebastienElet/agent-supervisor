@@ -15,89 +15,93 @@ impl WorkflowConfig {
 
     pub(super) fn resolution(
         &self,
-        context: &str,
+        context_name: &str,
         forge: WorkflowForge,
         repository: &str,
         bot: Option<&str>,
     ) -> Result<super::WorkflowResolution, ConfigError> {
-        let scope = self
-            .sources
-            .contexts
-            .get(context)
-            .and_then(|forges| forges.get(&forge))
-            .ok_or_else(|| ConfigError(format!("unknown context/forge {context:?}/{forge:?}")))?;
-        if !scope.repos.iter().any(|repo| repo == repository) {
-            return fail(format!(
-                "unknown repository {repository:?} in {context}/{forge:?}"
-            ));
-        }
-        if bot.is_some_and(|id| !scope.bots.iter().any(|known| known == id)) {
-            return fail(format!(
-                "unknown bot identity {bot:?} in {context}/{forge:?}"
-            ));
-        }
-        let webhook = self
+        let context = self
             .document
             .contexts
-            .get(context)
-            .and_then(|settings| settings.webhook.clone());
+            .get(context_name)
+            .ok_or_else(|| ConfigError(format!("unknown context {context_name:?}")))?;
+        let repo = context
+            .repositories
+            .get(repository)
+            .filter(|entry| entry.forge == forge)
+            .ok_or_else(|| {
+                ConfigError(format!(
+                    "unknown repository {repository:?} in {context_name}/{forge:?}"
+                ))
+            })?;
+        let known_bots = context.declared_bots_for(repo);
+        if let Some(id) = bot
+            && !known_bots.iter().any(|known| known == id)
+        {
+            return fail(format!(
+                "unknown bot identity {bot:?} in {context_name}/{forge:?}"
+            ));
+        }
+        let webhook = context.webhook.clone();
         let mut resolved = ResolvedWorkflowConfig {
             profiles: self.document.profiles.clone(),
             provider_pools: self.document.provider_pools.clone(),
             webhook: webhook.clone(),
-            caps: self.document.global.effective_caps(),
+            caps: self.document.effective_caps(),
             workflows: self.document.workflows.clone(),
             permissions: Vec::new(),
             review: None,
         };
         let mut fields = super::provenance::initial(
             &resolved,
-            &self.document.global.caps,
-            &self.document.global.budget,
-            self.document.global.self_update.as_ref(),
-            &self.document.global.prohibited,
+            &self.document.caps,
+            &self.document.budget,
+            self.document.self_update.as_ref(),
+            &self.document.prohibited,
         )?;
         if let Some(destination) = webhook {
             fields.insert(
                 "webhook".to_owned(),
                 super::FieldResolution {
                     value: serde_json::Value::String(destination),
-                    winner: format!("contexts.{context}"),
+                    winner: format!("contexts.{context_name}"),
                 },
             );
         }
         let mut selected = Vec::new();
-        super::provenance::record(
-            &mut fields,
-            &self.document.global.defaults,
-            "global.defaults",
-        )?;
-        apply(&mut resolved, &mut selected, &self.document.global.defaults)?;
-        let mut rules: Vec<_> = self
-            .document
-            .rules
-            .iter()
-            .filter(|rule| {
-                rule.context == context
-                    && rule.forge == forge
-                    && matches_repo(&rule.repo, repository)
-                    && rule.bot.as_deref().is_none_or(|id| Some(id) == bot)
-            })
-            .collect();
-        rules.sort_by_key(|rule| rank(&rule.repo));
-        for rule in rules {
-            let winner = format!(
-                "{} / {:?} / {}{}",
-                rule.context,
-                rule.forge,
-                rule.repo,
-                rule.bot
-                    .as_ref()
-                    .map_or_else(String::new, |bot| format!(" / {bot}"))
-            );
-            super::provenance::record(&mut fields, &rule.config, &winner)?;
-            apply(&mut resolved, &mut selected, &rule.config)?;
+
+        let defaults = self.document.defaults.as_settings();
+        super::provenance::record(&mut fields, &defaults, "global.defaults")?;
+        apply(&mut resolved, &mut selected, &defaults)?;
+
+        let context_settings = context.as_settings();
+        let context_winner = format!("contexts.{context_name}");
+        super::provenance::record(&mut fields, &context_settings, &context_winner)?;
+        apply(&mut resolved, &mut selected, &context_settings)?;
+
+        if let Some((owner, _)) = repository.split_once('/')
+            && let Some(owner_override) = context.owners.get(owner)
+        {
+            let owner_settings = owner_override.as_settings();
+            let winner = format!("contexts.{context_name}.owners.{owner}");
+            super::provenance::record(&mut fields, &owner_settings, &winner)?;
+            apply(&mut resolved, &mut selected, &owner_settings)?;
         }
+
+        let repo_settings = repo.as_settings();
+        let repo_winner = format!("contexts.{context_name}.repositories.{repository}");
+        super::provenance::record(&mut fields, &repo_settings, &repo_winner)?;
+        apply(&mut resolved, &mut selected, &repo_settings)?;
+
+        if let Some(bot_id) = bot
+            && let Some(bot_override) = repo.bots.get(bot_id)
+        {
+            let bot_settings = bot_override.as_settings();
+            let winner = format!("contexts.{context_name}.repositories.{repository}.bots.{bot_id}");
+            super::provenance::record(&mut fields, &bot_settings, &winner)?;
+            apply(&mut resolved, &mut selected, &bot_settings)?;
+        }
+
         resolved.workflows.retain(|name, _| selected.contains(name));
         super::validation::validate_resolved(self, &resolved)?;
         fields.retain(|field, _| {
@@ -109,25 +113,6 @@ impl WorkflowConfig {
         });
         Ok(super::WorkflowResolution { resolved, fields })
     }
-}
-
-pub fn rank(selector: &str) -> u8 {
-    if selector == "*" {
-        1
-    } else if selector.ends_with("/*") {
-        2
-    } else {
-        3
-    }
-}
-
-pub fn matches_repo(selector: &str, repo: &str) -> bool {
-    selector == "*"
-        || selector == repo
-        || selector.strip_suffix("/*").is_some_and(|owner| {
-            repo.split_once('/')
-                .is_some_and(|(candidate, _)| candidate == owner)
-        })
 }
 
 pub fn apply(

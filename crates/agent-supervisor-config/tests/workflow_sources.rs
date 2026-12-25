@@ -1,44 +1,64 @@
 mod workflow_support;
 
-use std::{error::Error, fs};
+use std::error::Error;
 
-use workflow_support::{Harness, SOURCES};
+use workflow_support::{BASE, Harness};
 
 #[test]
-fn source_catalog_rejects_bad_identities_and_duplicates() -> Result<(), Box<dyn Error>> {
+fn context_and_repository_identities_reject_bad_names_and_duplicates() -> Result<(), Box<dyn Error>>
+{
     let harness = Harness::new()?;
-    for (source, message) in [
-        (String::new(), "declare at least one context"),
+    for (body, message) in [
         (
-            SOURCES.replace("[contexts.personal.github]", "[contexts.\"*\".github]"),
-            "invalid or empty source context",
+            BASE.replace("[contexts.personal]", "[contexts.\"*\"]")
+                .replace(
+                    "[contexts.personal.repositories.\"personal-org/tool\"]",
+                    "[contexts.\"*\".repositories.\"personal-org/tool\"]",
+                ),
+            "invalid source context",
         ),
         (
-            SOURCES.replace("[contexts.personal.github]", "[contexts.personal.missing]"),
+            BASE.replace("forge = \"bitbucket\"", "forge = \"missing\""),
             "unknown variant",
         ),
         (
-            SOURCES.replace(
-                "repos = [\"acme-corp/api\", \"acme-corp/web\"]",
-                "repos = [\"acme-corp/api\", \"acme-corp/api\"]",
+            BASE.replace(
+                "[contexts.work.repositories.\"acme-corp/web\"]",
+                "[contexts.work.repositories.\"ACME-CORP/API\"]",
             ),
             "duplicate repository identity",
         ),
         (
-            SOURCES.replace("acme-corp/web", "acme-corp/*"),
+            BASE.replace(
+                "[contexts.personal.repositories.\"personal-org/tool\"]",
+                "[contexts.personal.repositories.\"acme-corp/api\"]",
+            ),
+            "duplicate repository identity",
+        ),
+        (
+            BASE.replace(
+                "[contexts.work.repositories.\"acme-corp/web\"]",
+                "[contexts.work.repositories.\"acme-corp/*\"]",
+            ),
             "repository identity",
         ),
-        (SOURCES.replace("work-bot", "*"), "bot identity"),
-        (SOURCES.replace("work-bot", "Work Bot"), "bot identity"),
         (
-            SOURCES.replace(
+            BASE.replace("bots = [\"work-bot\"]", "bots = [\"*\"]"),
+            "bot identity",
+        ),
+        (
+            BASE.replace("bots = [\"work-bot\"]", "bots = [\"Work Bot\"]"),
+            "bot identity",
+        ),
+        (
+            BASE.replace(
                 "bots = [\"work-bot\"]",
                 "bots = [\"work-bot\", \"work-bot\"]",
             ),
             "duplicate bot identity",
         ),
     ] {
-        fs::write(harness.0.join("sources.toml"), source)?;
+        harness.write(&body)?;
         harness.rejects(message)?;
     }
     Ok(())

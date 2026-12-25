@@ -789,10 +789,11 @@ fn configure_fix_ci_workflow(root: &std::path::Path) -> TestResult {
         "Fix CI on {{repo}} at {{pr.head}}",
     )?;
     fs::write(
-        root.join("workflows.toml"),
-        r#"version = 1
+        root.join("config.toml"),
+        format!(
+            r#"version = 1
 skills = ["implement", "tdd"]
-[global.defaults]
+[defaults]
 workflows = ["ticket"]
 [workflows.ticket.steps.start]
 on = ["ticket_ready", "resume"]
@@ -801,7 +802,7 @@ action = "agent"
 prompt = "prompts/start.md"
 skills = ["implement", "tdd"]
 variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
-next = {pr_opened = "wait"}
+next = {{pr_opened = "wait"}}
 [workflows.ticket.steps.fix_ci]
 on = ["ci_failed"]
 priority = 80
@@ -813,8 +814,14 @@ variables = ["repo", "pr.head"]
 on = ["ci_passed"]
 priority = 0
 action = "wait"
-next = {ci_failed = "fix_ci"}
+next = {{ci_failed = "fix_ci"}}
+[contexts.work]
+bots = ["work-bot"]
+[contexts.work.repositories."{}"]
+forge = "github"
 "#,
+            crate::dispatch_support::REPO
+        ),
     )?;
     Ok(())
 }
@@ -1121,17 +1128,17 @@ fn configure_intervention_mode(
     mode: &str,
 ) -> TestResult {
     if mode == "no_local_ci_failed_agent_step" {
-        let body = fs::read_to_string(h.root.join("workflows.toml"))?.replace(
+        let body = fs::read_to_string(h.root.join("config.toml"))?.replace(
             "action = \"agent\"\nprompt = \"prompts/fix_ci.md\"",
             "action = \"human\"",
         );
-        fs::write(h.root.join("workflows.toml"), body)?;
+        fs::write(h.root.join("config.toml"), body)?;
     } else if mode == "max_visits_reached" {
-        let body = fs::read_to_string(h.root.join("workflows.toml"))?.replace(
+        let body = fs::read_to_string(h.root.join("config.toml"))?.replace(
             "[workflows.ticket.steps.fix_ci]",
             "[workflows.ticket.steps.fix_ci]\nmax_visits = 1",
         );
-        fs::write(h.root.join("workflows.toml"), body)?;
+        fs::write(h.root.join("config.toml"), body)?;
     } else if mode == "observe_only_repo" {
         for rule in h.policy.repositories.values_mut() {
             rule.policy = agent_supervisor_planning::RepositoryPolicy::Observe;

@@ -335,11 +335,11 @@ fn four_issue_adapter(h: &Harness) -> Result<AdapterResult, Box<dyn std::error::
 #[test]
 fn dispatch_honors_configured_new_starts_per_pass_and_starts_up_to_three_agents() -> TestResult {
     let mut h = Harness::new(false)?;
-    let workflow = fs::read_to_string(h.root.join("workflows.toml"))?;
+    let config = fs::read_to_string(h.root.join("config.toml"))?;
     fs::write(
-        h.root.join("workflows.toml"),
+        h.root.join("config.toml"),
         format!(
-            "{workflow}\n[global.caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 3\n"
+            "{config}\n[caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 3\n"
         ),
     )?;
     h.policy.caps.active_agents = 4;
@@ -404,19 +404,35 @@ fn dispatch_honors_configured_new_starts_per_pass_and_starts_up_to_three_agents(
     Ok(())
 }
 
-fn assert_new_starts_resolution(
-    planning_toml: &str,
-    workflow_extra: &str,
-    two_repos: bool,
+struct NewStartsCase<'a> {
+    global_caps: &'a str,
+    context_caps: &'a str,
+    service_caps: &'a str,
+    web_caps: Option<&'a str>,
     expected_value: usize,
-    expected_origin: &str,
-) -> TestResult {
+    expected_origin: &'a str,
+}
+
+fn assert_new_starts_resolution(case: &NewStartsCase<'_>) -> TestResult {
     use agent_supervisor_planning::budget::BudgetPolicy;
     use agent_supervisor_runtime::run::sources::RunSources;
 
-    let base_workflow = r#"version = 1
+    let h = Harness::new(false)?;
+    let web_section = case.web_caps.map_or_else(String::new, |caps| {
+        format!(
+            r#"
+[contexts.work.repositories."acme-corp/web"]
+forge = "github"
+checkout = "/tmp/acme-corp/web"
+{caps}
+"#
+        )
+    });
+    let config_toml = format!(
+        r#"version = 1
 skills = ["implement", "tdd"]
-[global.defaults]
+{}
+[defaults]
 workflows = ["ticket"]
 [workflows.ticket.steps.start]
 on = ["ticket_ready"]
@@ -425,133 +441,96 @@ action = "agent"
 prompt = "prompts/start.md"
 skills = ["implement"]
 variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
-"#;
-    let h = Harness::new(false)?;
-    let repos_list = if two_repos {
-        "[\"acme-corp/service\", \"acme-corp/web\"]"
-    } else {
-        "[\"acme-corp/service\"]"
-    };
-    let extra_dispatch_repo = if two_repos {
-        "\"acme-corp/web\" = \"/tmp/acme-corp/web\"\n"
-    } else {
-        ""
-    };
-    let sources_toml = format!(
-        r#"github_repos = {repos_list}
-{planning_toml}
-[dispatch]
-config_dir = "{}"
-context = "work"
+[contexts.work]
 bot = "work-bot"
-
-[dispatch.repositories]
-"acme-corp/service" = "/tmp/acme-corp/service"
-{extra_dispatch_repo}
-[contexts.work.github]
-repos = {repos_list}
-bots = ["work-bot"]
+{}
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+checkout = "/tmp/acme-corp/service"
+{}
+{web_section}
 "#,
-        h.root.display()
+        case.global_caps, case.context_caps, case.service_caps,
     );
-    fs::write(h.root.join("sources.toml"), sources_toml)?;
-    fs::write(
-        h.root.join("workflows.toml"),
-        format!("{base_workflow}\n{workflow_extra}"),
-    )?;
+    fs::write(h.root.join("config.toml"), config_toml)?;
 
-    let mut sources = RunSources::load_file(&h.root.join("sources.toml"))?;
+    let mut sources = RunSources::load_file(&h.root.join("config.toml"))?;
     let mut budget = BudgetPolicy::default();
     sources.configure_workflow_policies(&mut budget)?;
     assert_eq!(
-        sources.planning.caps.new_starts_per_pass, expected_value,
-        "planning={planning_toml:?} workflow={workflow_extra:?}"
+        sources.planning.caps.new_starts_per_pass, case.expected_value,
+        "global={:?} context={:?} service={:?} web={:?}",
+        case.global_caps, case.context_caps, case.service_caps, case.web_caps,
     );
     assert_eq!(
         sources.planning.effective_new_starts_per_pass_origin(),
-        expected_origin,
-        "planning={planning_toml:?} workflow={workflow_extra:?}"
+        case.expected_origin,
+        "global={:?} context={:?} service={:?} web={:?}",
+        case.global_caps,
+        case.context_caps,
+        case.service_caps,
+        case.web_caps,
     );
     Ok(())
 }
 
 #[test]
 fn dispatch_honors_planning_caps_context_and_repo_overrides_and_default() -> TestResult {
-    let cases: &[(&str, &str, bool, usize, &str)] = &[
-        ("", "", false, 1, "default"),
-        (
-            "[planning.caps]\nnew_starts_per_pass = 3\n",
-            "",
-            false,
-            3,
-            "planning.caps",
-        ),
-        (
-            "",
-            "[global.caps]\nnew_starts_per_pass = 3\n",
-            false,
-            3,
-            "global.caps",
-        ),
-        (
-            "",
-            "[global.caps]\nnew_starts_per_pass = 4\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"*\"\n[rules.config.caps]\nnew_starts_per_pass = 2\n",
-            false,
-            2,
-            "work / Github / *",
-        ),
-        (
-            "",
-            "[global.caps]\nnew_starts_per_pass = 4\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"*\"\n[rules.config.caps]\nnew_starts_per_pass = 2\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"acme-corp/service\"\n[rules.config.caps]\nnew_starts_per_pass = 3\n",
-            false,
-            3,
-            "work / Github / acme-corp/service",
-        ),
-        (
-            "[planning.caps]\nnew_starts_per_pass = 3\n",
-            "[global.caps]\nnew_starts_per_pass = 4\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"*\"\n[rules.config.caps]\nnew_starts_per_pass = 2\n",
-            false,
-            2,
-            "work / Github / *",
-        ),
-        (
-            "[planning.caps]\nnew_starts_per_pass = 2\n",
-            "[global.caps]\nnew_starts_per_pass = 4\n",
-            false,
-            2,
-            "planning.caps",
-        ),
-        (
-            "[planning.caps]\nnew_starts_per_pass = 1\n",
-            "[global.caps]\nnew_starts_per_pass = 3\n",
-            false,
-            1,
-            "planning.caps",
-        ),
-        (
-            "[planning.caps]\nnew_starts_per_pass = 3\n",
-            "[global.caps]\nnew_starts_per_pass = 1\n",
-            false,
-            1,
-            "global.caps",
-        ),
-        (
-            "",
-            "[global.caps]\nnew_starts_per_pass = 4\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"acme-corp/web\"\n[rules.config.caps]\nnew_starts_per_pass = 2\n",
-            true,
-            2,
-            "work / Github / acme-corp/web",
-        ),
+    let cases = [
+        NewStartsCase {
+            global_caps: "",
+            context_caps: "",
+            service_caps: "",
+            web_caps: None,
+            expected_value: 1,
+            expected_origin: "default",
+        },
+        NewStartsCase {
+            global_caps: "[caps]\nnew_starts_per_pass = 3\n",
+            context_caps: "",
+            service_caps: "",
+            web_caps: None,
+            expected_value: 3,
+            expected_origin: "global.caps",
+        },
+        NewStartsCase {
+            global_caps: "[caps]\nnew_starts_per_pass = 4\n",
+            context_caps: "[contexts.work.caps]\nnew_starts_per_pass = 2\n",
+            service_caps: "",
+            web_caps: None,
+            expected_value: 2,
+            expected_origin: "contexts.work",
+        },
+        NewStartsCase {
+            global_caps: "[caps]\nnew_starts_per_pass = 4\n",
+            context_caps: "[contexts.work.caps]\nnew_starts_per_pass = 2\n",
+            service_caps: "[contexts.work.repositories.\"acme-corp/service\".caps]\nnew_starts_per_pass = 3\n",
+            web_caps: None,
+            expected_value: 3,
+            expected_origin: "contexts.work.repositories.acme-corp/service",
+        },
+        NewStartsCase {
+            global_caps: "[caps]\nnew_starts_per_pass = 1\n",
+            context_caps: "",
+            service_caps: "",
+            web_caps: None,
+            expected_value: 1,
+            expected_origin: "global.caps",
+        },
+        NewStartsCase {
+            global_caps: "[caps]\nnew_starts_per_pass = 4\n",
+            context_caps: "",
+            service_caps: "",
+            web_caps: Some(
+                "[contexts.work.repositories.\"acme-corp/web\".caps]\nnew_starts_per_pass = 2\n",
+            ),
+            expected_value: 2,
+            expected_origin: "contexts.work.repositories.acme-corp/web",
+        },
     ];
 
-    for (planning_toml, workflow_extra, two_repos, expected_value, expected_origin) in cases {
-        assert_new_starts_resolution(
-            planning_toml,
-            workflow_extra,
-            *two_repos,
-            *expected_value,
-            expected_origin,
-        )?;
+    for case in &cases {
+        assert_new_starts_resolution(case)?;
     }
     Ok(())
 }
@@ -559,11 +538,11 @@ fn dispatch_honors_planning_caps_context_and_repo_overrides_and_default() -> Tes
 #[test]
 fn direct_multi_start_preserves_verified_launch_when_later_candidate_fails_start() -> TestResult {
     let mut h = Harness::new(false)?;
-    let workflow = fs::read_to_string(h.root.join("workflows.toml"))?;
+    let config = fs::read_to_string(h.root.join("config.toml"))?;
     fs::write(
-        h.root.join("workflows.toml"),
+        h.root.join("config.toml"),
         format!(
-            "{workflow}\n[global.caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 3\n"
+            "{config}\n[caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 3\n"
         ),
     )?;
     h.policy.caps.active_agents = 4;

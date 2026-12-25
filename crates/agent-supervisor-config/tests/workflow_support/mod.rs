@@ -7,34 +7,18 @@ use std::{
 
 use agent_supervisor_config::{ConfigError, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge};
 
-pub const SOURCES: &str = r#"
-github_repos = ["acme-corp/api", "acme-corp/web"]
-
-[contexts.work.github]
-repos = ["acme-corp/api", "acme-corp/web"]
-bots = ["work-bot"]
-
-[contexts.work.bitbucket]
-repos = ["acme-corp/api"]
-bots = ["work-bot"]
-
-[contexts.personal.github]
-repos = ["acme-corp/api"]
-bots = ["work-bot"]
-"#;
-
 pub const BASE: &str = r#"
 version = 1
 skills = ["implement", "review"]
-
-[global]
 prohibited = ["merge"]
-[global.caps]
+
+[caps]
 active_agents = 3
 open_tasks = 6
 active_per_repo = 1
 new_starts_per_pass = 1
-[global.defaults]
+
+[defaults]
 workflows = ["ticket"]
 
 [workflows.ticket.steps.start]
@@ -59,6 +43,24 @@ max_visits = 3
 on = ["blocked"]
 priority = 0
 action = "human"
+
+[contexts.work]
+bots = ["work-bot"]
+
+[contexts.work.repositories."acme-corp/api"]
+forge = "github"
+
+[contexts.work.repositories."acme-corp/web"]
+forge = "github"
+
+[contexts.work.repositories."acme-corp/bb-api"]
+forge = "bitbucket"
+
+[contexts.personal]
+bots = ["work-bot"]
+
+[contexts.personal.repositories."personal-org/tool"]
+forge = "github"
 "#;
 
 pub struct Harness(pub PathBuf);
@@ -73,7 +75,6 @@ impl Harness {
         ));
         fs::create_dir_all(root.join("prompts"))?;
         let harness = Self(root);
-        fs::write(harness.0.join("sources.toml"), SOURCES)?;
         harness.write(BASE)?;
         fs::write(
             harness.0.join("prompts/start.md"),
@@ -84,7 +85,7 @@ impl Harness {
     }
 
     pub fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
-        fs::write(self.0.join("workflows.toml"), body)?;
+        fs::write(self.0.join("config.toml"), body)?;
         Ok(())
     }
 

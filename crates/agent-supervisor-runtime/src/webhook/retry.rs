@@ -1,76 +1,10 @@
-use std::{num::NonZeroU32, time::Duration};
-
-use serde::{Deserialize, Serialize};
-
-use agent_supervisor_domain::Timestamp;
-use agent_supervisor_store::{
-    claims::add_duration,
-    store::{DecisionRecord, DecisionStatus},
-};
-
-use super::WebhookRecoveryError;
-
-pub const DEFAULT_MAX_DELIVERY_ATTEMPTS: u32 = 3;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct DecisionRetryPolicy {
-    pub ack_timeout_secs: NonZeroU32,
-    pub max_attempts: NonZeroU32,
-}
-
-impl Default for DecisionRetryPolicy {
-    fn default() -> Self {
-        Self {
-            ack_timeout_secs: NonZeroU32::new(
-                u32::try_from(super::DEFAULT_SENT_ACK_TIMEOUT_SECS).unwrap_or(u32::MAX),
-            )
-            .unwrap_or(NonZeroU32::MIN),
-            max_attempts: NonZeroU32::new(DEFAULT_MAX_DELIVERY_ATTEMPTS).unwrap_or(NonZeroU32::MIN),
-        }
-    }
-}
-
-impl DecisionRetryPolicy {
-    #[must_use]
-    pub fn exhausted(self, decision: &DecisionRecord) -> bool {
-        decision
-            .transitions()
-            .iter()
-            .filter(|transition| transition.to() == DecisionStatus::Sent)
-            .count()
-            >= usize::try_from(self.max_attempts.get()).unwrap_or(usize::MAX)
-    }
-
-    /// Returns the next acknowledgement deadline, or no deadline once retries are exhausted.
-    ///
-    /// # Errors
-    /// Returns an error if the timestamp cannot represent the configured deadline.
-    pub fn retry_at(
-        self,
-        decision: &DecisionRecord,
-    ) -> Result<Option<Timestamp>, WebhookRecoveryError> {
-        if self.exhausted(decision) || decision.status() != DecisionStatus::Sent {
-            return Ok(None);
-        }
-        let sent_at = decision
-            .transitions()
-            .iter()
-            .rev()
-            .find(|transition| transition.to() == DecisionStatus::Sent)
-            .map_or_else(|| decision.updated_at(), |transition| transition.at());
-        Ok(Some(add_duration(
-            sent_at,
-            Duration::from_secs(u64::from(self.ack_timeout_secs.get())),
-        )?))
-    }
-}
+pub use agent_supervisor_config::{DEFAULT_MAX_DELIVERY_ATTEMPTS, DecisionRetryPolicy};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_supervisor_domain::NonEmptyText;
-    use agent_supervisor_store::store::{DecisionId, DecisionKind};
+    use agent_supervisor_domain::{NonEmptyText, Timestamp};
+    use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
 
     #[test]
     fn retry_configuration_rejects_invalid_values_and_supports_partial_overrides()

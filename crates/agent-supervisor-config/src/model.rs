@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use agent_supervisor_planning::CapacityCaps;
 use serde::{Deserialize, Serialize};
@@ -46,14 +46,26 @@ pub enum Action {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CapOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_agents: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub open_tasks: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_per_repo: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub new_starts_per_pass: Option<usize>,
 }
 
 impl CapOverrides {
-    pub(super) const fn apply(&self, caps: &mut CapacityCaps) {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.active_agents.is_none()
+            && self.open_tasks.is_none()
+            && self.active_per_repo.is_none()
+            && self.new_starts_per_pass.is_none()
+    }
+
+    pub const fn apply(&self, caps: &mut CapacityCaps) {
         if let Some(value) = self.active_agents {
             caps.active_agents = value;
         }
@@ -76,16 +88,26 @@ pub struct Step {
     pub profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profiles: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
-    pub next: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_visits: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub variables: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub required_variables: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub next: BTreeMap<String, String>,
 }
 
 impl Step {
@@ -98,7 +120,7 @@ impl Step {
         }
     }
 
-    pub(super) fn apply(&mut self, patch: &Self) {
+    pub fn apply(&mut self, patch: &Self) {
         if patch.profile.is_some() {
             self.profile.clone_from(&patch.profile);
             self.profiles = None;
@@ -134,13 +156,18 @@ pub struct Workflow {
     pub steps: BTreeMap<String, Step>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    pub caps: CapOverrides,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workflows: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Vec<Permission>>,
+    #[serde(default, skip_serializing_if = "CapOverrides::is_empty")]
+    pub caps: CapOverrides,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub steps: BTreeMap<String, BTreeMap<String, Step>>,
 }
 
@@ -149,8 +176,8 @@ pub struct Settings {
 pub struct ReviewConfig {
     pub workflow: String,
     pub reviewer: String,
-    pub checkout: std::path::PathBuf,
-    pub agent_home: std::path::PathBuf,
+    pub checkout: PathBuf,
+    pub agent_home: PathBuf,
     pub tests: Vec<String>,
 }
 
@@ -161,12 +188,19 @@ pub struct BudgetConfig {
     pub max_grok_bot_usage_percent: Option<f64>,
 }
 
+impl BudgetConfig {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.max_grok_bot_usage_percent.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SelfUpdateConfig {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub checkout: Option<std::path::PathBuf>,
+    pub checkout: Option<PathBuf>,
 }
 
 impl Default for SelfUpdateConfig {
@@ -176,57 +210,6 @@ impl Default for SelfUpdateConfig {
             checkout: None,
         }
     }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Global {
-    pub caps: CapOverrides,
-    pub budget: BudgetConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub self_update: Option<SelfUpdateConfig>,
-    pub prohibited: Vec<Permission>,
-    pub defaults: Settings,
-}
-
-impl Global {
-    pub(super) fn effective_caps(&self) -> CapacityCaps {
-        let mut caps = CapacityCaps::default();
-        self.caps.apply(&mut caps);
-        caps
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Rule {
-    pub context: String,
-    pub forge: WorkflowForge,
-    pub repo: String,
-    pub bot: Option<String>,
-    #[serde(default)]
-    pub config: Settings,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Document {
-    pub version: u32,
-    #[serde(default)]
-    pub global: Global,
-    #[serde(default)]
-    pub skills: Vec<String>,
-    pub workflows: BTreeMap<String, Workflow>,
-    #[serde(default)]
-    pub profiles: BTreeMap<String, super::Profile>,
-    #[serde(default)]
-    pub provider_pools: BTreeMap<String, ProviderPoolPolicy>,
-    #[serde(default)]
-    pub webhooks: BTreeMap<String, super::WebhookDestinationConfig>,
-    #[serde(default)]
-    pub contexts: BTreeMap<String, super::ContextConfig>,
-    #[serde(default)]
-    pub rules: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

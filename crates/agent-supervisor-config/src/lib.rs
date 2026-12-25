@@ -1,9 +1,11 @@
+mod document;
 mod model;
 mod paths;
 mod profile;
 mod prompt;
 mod provenance;
 mod resolve;
+mod runtime_settings;
 mod sources;
 mod template;
 #[cfg(test)]
@@ -12,20 +14,31 @@ mod validation;
 mod webhook;
 mod workflow;
 
-use std::{collections::BTreeMap, fmt, path::Path};
+use std::{collections::BTreeMap, fmt, fs, path::Path};
 
+pub use document::{
+    BitbucketSettings, BotOverride, ConfigDocument, ContextDefinition,
+    DEFAULT_COMPLETION_CONFIRM_SECS, DefaultSettings, DispatchSettings, LinearSettings,
+    OwnerOverride, RepositoryConfig,
+};
 pub use model::{
     Action, BudgetConfig, CapOverrides, Permission, ProviderPoolPolicy, ProviderPoolQuota,
     ResolvedWorkflowConfig, ReviewConfig, SelfUpdateConfig, Step, Workflow, WorkflowForge,
 };
-pub use paths::{resolve_secret_file_path, validate_trusted_dir};
+pub use paths::{
+    CONFIG_FILE_NAME, LEGACY_CONFIG_FILES, detect_legacy_files, is_legacy_config_path,
+    legacy_migration_hint, resolve_secret_file_path, validate_trusted_dir,
+};
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use provenance::{FieldResolution, WorkflowResolution};
-pub use sources::{SourceCatalog, SourceContexts, SourcePlanning, SourceScope};
-pub use webhook::{ContextConfig, WebhookDestinationConfig};
+pub use runtime_settings::{
+    DEFAULT_MAX_DELIVERY_ATTEMPTS, DEFAULT_SENT_ACK_TIMEOUT_SECS, DecisionRetryPolicy,
+    WorktreeOverlapConfig,
+};
+pub use sources::{SourceContexts, SourceScope, exact_repo, identifier, valid_bot_id};
+pub use webhook::WebhookDestinationConfig;
 
-use model::Document;
 use paths::TrustedDirectory;
 
 #[derive(Debug)]
@@ -44,44 +57,113 @@ fn fail<T>(message: impl Into<String>) -> Result<T, ConfigError> {
 }
 
 pub struct WorkflowConfig {
-    document: Document,
-    sources: SourceCatalog,
+    document: ConfigDocument,
+    source_contexts: SourceContexts,
     directory: TrustedDirectory,
 }
 
 impl WorkflowConfig {
-    /// Loads and validates shared configuration outside analyzed worktrees.
+    /// Loads and validates `config.toml` from a trusted directory outside analyzed worktrees,
+    /// including `secret_file` permissions for `[webhook]` and `[webhooks.*]`.
     ///
     /// # Errors
-    /// Returns a diagnostic for untrusted paths, unreadable files or invalid configuration.
+    /// Returns a diagnostic for untrusted paths, legacy config files without `config.toml`,
+    /// unreadable files, weak secret permissions, or invalid configuration.
     pub fn load(directory: &Path) -> Result<Self, ConfigError> {
-        let mut directory = TrustedDirectory::open(directory)?;
-        if !directory.exists_in_root("sources.toml") && directory.exists_in_root("sources.json") {
+        let config = Self::load_dir_internal(directory, true)?;
+        config.validate_secrets()?;
+        Ok(config)
+    }
+
+    /// Loads and validates an explicit TOML configuration file (such as `--config PATH`),
+    /// anchoring relative prompt and secret paths in its parent directory.
+    ///
+    /// Does not inspect `secret_file` permissions on disk so dry-run previews remain usable;
+    /// call [`Self::validate_secrets`] when enforcing live or `validate` secret permissions.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for legacy config paths, unreadable files, or invalid configuration.
+    pub fn load_file(path: &Path) -> Result<Self, ConfigError> {
+        if is_legacy_config_path(path) {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
             return fail(format!(
-                "legacy sources.json found in {}; JSON configuration is no longer supported. Run `agent-supervisor migrate --config-dir {}` to convert to TOML",
-                directory.root().display(),
-                directory.root().display(),
+                "legacy configuration {} is no longer supported; run `agent-supervisor migrate --config-dir {}` to convert to {CONFIG_FILE_NAME}",
+                path.display(),
+                parent.display(),
             ));
         }
-        let sources: SourceCatalog = toml::from_str(&directory.read("sources.toml")?)
-            .map_err(|error| ConfigError(format!("sources.toml: {error}")))?;
-        sources.validate()?;
-        directory.exclude_worktrees(&sources.contexts)?;
-        let mut document: Document = toml::from_str(&directory.read("workflows.toml")?)
-            .map_err(|error| ConfigError(format!("workflows.toml: {error}")))?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| ConfigError(format!("invalid config path {}", path.display())))?;
+        let directory = TrustedDirectory::open(parent)?;
+        Self::load_from_trusted_dir(directory, file_name)
+    }
+
+    /// Loads and validates `config.toml` from `directory` without enforcing `secret_file`
+    /// permissions (used by `run`/`tick` where dry-run defers secret file reads).
+    ///
+    /// # Errors
+    /// Returns a diagnostic for untrusted paths, legacy config files without `config.toml`,
+    /// unreadable files, or invalid configuration.
+    pub fn load_dir_for_run(directory: &Path) -> Result<Self, ConfigError> {
+        Self::load_dir_internal(directory, false)
+    }
+
+    fn load_dir_internal(directory: &Path, _strict_secrets: bool) -> Result<Self, ConfigError> {
+        let directory = TrustedDirectory::open(directory)?;
+        if !directory.exists_in_root(CONFIG_FILE_NAME) {
+            let legacy = detect_legacy_files(directory.root());
+            if !legacy.is_empty() {
+                return fail(legacy_migration_hint(directory.root(), &legacy));
+            }
+            return fail(format!(
+                "cannot read \"{CONFIG_FILE_NAME}\" in {}",
+                directory.root().display()
+            ));
+        }
+        Self::load_from_trusted_dir(directory, CONFIG_FILE_NAME)
+    }
+
+    fn load_from_trusted_dir(
+        mut directory: TrustedDirectory,
+        file_name: &str,
+    ) -> Result<Self, ConfigError> {
+        let body = directory.read(file_name)?;
+        let mut document: ConfigDocument =
+            toml::from_str(&body).map_err(|error| ConfigError(format!("{file_name}: {error}")))?;
+        directory.exclude_worktrees(&document.contexts)?;
         for (name, profile) in &mut document.profiles {
             profile::validate_definition(name, profile)?;
             if let Some(settings) = &mut profile.settings {
                 *settings = directory.canonical_external_file(settings)?;
             }
         }
+        let source_contexts = sources::derive_source_contexts(&document.contexts);
         let config = Self {
             document,
-            sources,
+            source_contexts,
             directory,
         };
         config.validate()?;
         Ok(config)
+    }
+
+    /// Validates `secret_file` permissions (`0600`/`0400`) and readability for `[webhook]` and
+    /// all `[webhooks.*]` entries without printing secret values.
+    ///
+    /// # Errors
+    /// Returns a diagnostic if any secret file is missing, symlinked, overly permissive, or
+    /// invalid.
+    pub fn validate_secrets(&self) -> Result<(), ConfigError> {
+        webhook::validate_secrets(self)
     }
 
     /// Renders a prompt from this validated configuration snapshot.
@@ -91,7 +173,7 @@ impl WorkflowConfig {
     pub fn render_prompt(
         &self,
         request: PromptRequest<'_>,
-        values: &std::collections::BTreeMap<String, String>,
+        values: &BTreeMap<String, String>,
     ) -> Result<RenderedPrompt, ConfigError> {
         prompt::render(self, request, values)
     }
@@ -105,13 +187,23 @@ impl WorkflowConfig {
     }
 
     #[must_use]
+    pub const fn document(&self) -> &ConfigDocument {
+        &self.document
+    }
+
+    #[must_use]
+    pub fn config_dir(&self) -> &Path {
+        self.directory.root()
+    }
+
+    #[must_use]
     pub const fn max_grok_bot_usage_percent(&self) -> Option<f64> {
-        self.document.global.budget.max_grok_bot_usage_percent
+        self.document.budget.max_grok_bot_usage_percent
     }
 
     #[must_use]
     pub const fn self_update(&self) -> Option<&SelfUpdateConfig> {
-        self.document.global.self_update.as_ref()
+        self.document.self_update.as_ref()
     }
 
     #[must_use]
@@ -140,18 +232,21 @@ impl WorkflowConfig {
 
     #[must_use]
     pub const fn source_contexts(&self) -> &SourceContexts {
-        &self.sources.contexts
+        &self.source_contexts
     }
 
+    /// Finds the declaring `(context_name, forge)` for `repository`, if declared.
     #[must_use]
-    pub fn planning_new_starts_per_pass(&self) -> Option<usize> {
-        self.sources
-            .planning
-            .as_ref()
-            .and_then(|planning| planning.caps.new_starts_per_pass)
+    pub fn find_repository_context(&self, repository: &str) -> Option<(&str, WorkflowForge)> {
+        for (context_name, context) in &self.document.contexts {
+            if let Some(repo) = context.repositories.get(repository) {
+                return Some((context_name.as_str(), repo.forge));
+            }
+        }
+        None
     }
 
-    /// Resolves global, context/forge, owner and repository fields in that order.
+    /// Resolves global, context, owner, repository and bot fields in that order.
     ///
     /// # Errors
     /// Returns a diagnostic for any invalid configuration or undeclared query identity.
@@ -165,4 +260,36 @@ impl WorkflowConfig {
         self.validate()?;
         self.resolve_validated(context, forge, repository, bot)
     }
+
+    /// Validates an in-memory `ConfigDocument` against `directory` without writing `config.toml`.
+    ///
+    /// # Errors
+    /// Returns a diagnostic if `directory` is untrusted or `document` fails validation.
+    pub fn validate_document_in_dir(
+        directory: &Path,
+        mut document: ConfigDocument,
+    ) -> Result<Self, ConfigError> {
+        let mut directory = TrustedDirectory::open(directory)?;
+        directory.exclude_worktrees(&document.contexts)?;
+        for (name, profile) in &mut document.profiles {
+            profile::validate_definition(name, profile)?;
+            if let Some(settings) = &mut profile.settings {
+                *settings = directory.canonical_external_file(settings)?;
+            }
+        }
+        let source_contexts = sources::derive_source_contexts(&document.contexts);
+        let config = Self {
+            document,
+            source_contexts,
+            directory,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+/// Returns `true` if `path` exists via `symlink_metadata` (without following symlinks).
+#[must_use]
+pub fn path_exists_unfollowed(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
 }

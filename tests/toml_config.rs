@@ -52,9 +52,7 @@ fn run_bin(args: &[&str], home: &Path) -> Result<Output, Box<dyn Error>> {
 
 #[cfg(unix)]
 #[test]
-fn validate_checks_full_sources_toml_webhook_and_secret_permissions_without_leaks() -> TestResult {
-    use std::os::unix::fs::symlink;
-
+fn validate_checks_full_config_toml_webhook_and_secret_permissions_without_leaks() -> TestResult {
     let tmp = TempDir::new("validate-webhook")?;
     let cfg = tmp.0.join("config");
     fs::create_dir_all(&cfg)?;
@@ -64,15 +62,16 @@ fn validate_checks_full_sources_toml_webhook_and_secret_permissions_without_leak
     set_mode(&secret_path, 0o600)?;
 
     fs::write(
-        cfg.join("sources.toml"),
-        r#"github_repos = ["acme-corp/service"]
+        cfg.join("config.toml"),
+        r#"version = 1
 
 [webhook]
 url = "https://bot.example.com/webhook"
 timeout_secs = 20
 secret_file = "webhook-secret"
 
-[planning.repositories."acme-corp/service"]
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 policy = "trusted"
 user = "work-bot"
 "#,
@@ -110,17 +109,34 @@ user = "work-bot"
         assert!(!stderr.contains(secret_token));
         assert!(out.stdout.is_empty());
     }
+    Ok(())
+}
 
+#[cfg(unix)]
+#[test]
+fn validate_rejects_symlinked_secrets_inline_secrets_and_zero_caps() -> TestResult {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("validate-rejects")?;
+    let cfg = tmp.0.join("config");
+    fs::create_dir_all(&cfg)?;
+    let secret_token = "ultra-sensitive-webhook-token-128";
+    let secret_path = cfg.join("webhook-secret");
+    fs::write(&secret_path, format!("{secret_token}\n"))?;
     set_mode(&secret_path, 0o600)?;
+
     let link = cfg.join("secret-link");
     symlink(&secret_path, &link)?;
     fs::write(
-        cfg.join("sources.toml"),
-        r#"github_repos = ["acme-corp/service"]
+        cfg.join("config.toml"),
+        r#"version = 1
 
 [webhook]
 url = "https://bot.example.com/webhook"
 secret_file = "secret-link"
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 "#,
     )?;
     let sym_out = run_bin(
@@ -133,12 +149,15 @@ secret_file = "secret-link"
     assert!(!sym_err.contains(secret_token));
 
     fs::write(
-        cfg.join("sources.toml"),
-        r#"github_repos = ["acme-corp/service"]
+        cfg.join("config.toml"),
+        r#"version = 1
 
 [webhook]
 url = "https://bot.example.com/webhook"
 secret = "inline-secret-forbidden"
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 "#,
     )?;
     let inline_out = run_bin(
@@ -149,11 +168,14 @@ secret = "inline-secret-forbidden"
     assert!(String::from_utf8(inline_out.stderr)?.contains("unknown field"));
 
     fs::write(
-        cfg.join("sources.toml"),
-        r#"github_repos = ["acme-corp/service"]
+        cfg.join("config.toml"),
+        r#"version = 1
 
-[planning.caps]
+[caps]
 active_agents = 0
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 "#,
     )?;
     let bad_caps = run_bin(
@@ -161,7 +183,7 @@ active_agents = 0
         &tmp.0,
     )?;
     assert!(!bad_caps.status.success());
-    assert!(String::from_utf8(bad_caps.stderr)?.contains("planning caps"));
+    assert!(String::from_utf8(bad_caps.stderr)?.contains("cap active_agents"));
     Ok(())
 }
 
@@ -228,16 +250,14 @@ fn webhook_toml_resolves_secret_file_and_allows_env_overrides() -> TestResult {
     );
 
     set_mode(&secret_path, 0o600)?;
-    fs::write(
-        cfg.join("sources.toml"),
-        "[contexts.work.github]\nrepos = [\"acme-corp/service\"]\nbots = [\"work-bot\"]\n",
-    )?;
     fs::write(cfg.join("prompts/start.md"), "Work on {{repo}}.\n")?;
     fs::write(
-        cfg.join("workflows.toml"),
+        cfg.join("config.toml"),
         r#"version = 1
-[global.defaults]
+
+[defaults]
 workflows = ["ticket"]
+
 [workflows.ticket.steps.start]
 on = ["ticket_ready"]
 priority = 10
@@ -252,6 +272,10 @@ timeout_secs = 30
 
 [contexts.work]
 webhook = "work_bot"
+bots = ["work-bot"]
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 "#,
     )?;
     let loaded = WorkflowConfig::load(&cfg)?;

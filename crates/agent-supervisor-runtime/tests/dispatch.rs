@@ -43,7 +43,7 @@ fn quota_route() -> RouteDecision {
 #[test]
 fn reuses_existing_session_and_sends_rendered_markdown_and_resolved_skills() -> TestResult {
     let mut h = Harness::new(false)?;
-    let config = h.root.join("workflows.toml");
+    let config = h.root.join("config.toml");
     let workflow = fs::read_to_string(&config)?
         .replace(
             "priority = 60",
@@ -412,13 +412,13 @@ fn finish_without_expected_pr_is_reported_once_and_green_wait_is_silent() -> Tes
         1
     );
     let mut h = Harness::new(true)?;
-    let body = fs::read_to_string(h.root.join("workflows.toml"))?
+    let body = fs::read_to_string(h.root.join("config.toml"))?
         .replace("[\"ci_passed\"]", "[\"ci_failed\"]")
         .replace(
             "\"ticket_ready\", \"ci_failed\", \"resume\"",
             "\"ticket_ready\", \"resume\"",
         );
-    fs::write(h.root.join("workflows.toml"), body)?;
+    fs::write(h.root.join("config.toml"), body)?;
     let dispatcher = WorkflowDispatcher {
         config: h.config()?,
         commands: Commands::default(),
@@ -465,7 +465,7 @@ mod completion_tests;
 mod replay_tests;
 
 fn configure_profile(harness: &mut Harness, model: &str, pool: &str) -> TestResult {
-    let path = harness.root.join("workflows.toml");
+    let path = harness.root.join("config.toml");
     let original = fs::read_to_string(&path)?;
     let settings = harness.root.join("claude.json");
     fs::write(
@@ -671,7 +671,7 @@ fn incompatible_profile_changes_require_review_before_reusing_a_session() -> Tes
 #[test]
 fn interrupted_profile_start_cannot_fall_back_to_an_unverified_session() -> TestResult {
     let mut h = Harness::new(false)?;
-    let workflow_path = h.root.join("workflows.toml");
+    let workflow_path = h.root.join("config.toml");
     let legacy_workflow = fs::read_to_string(&workflow_path)?;
     configure_profile(&mut h, "qwen3-coder", "codex")?;
     let dispatcher = WorkflowDispatcher {

@@ -1,78 +1,60 @@
-# Shared workflow configuration
+# Unified configuration (`config.toml`)
 
-`agent-supervisor validate` reads `sources.toml`, optional `workflows.toml` and
-referenced Markdown prompts from `~/.config/agent-supervisor`. Use
-`--config-dir PATH` to select another trusted directory. There is no
-worktree-local lookup or fallback. The command is read-only, validates all TOML
-sections including `[webhook]` and `[webhooks.*]` `secret_file` permissions
-(`0600`/`0400`), never prints secret values, and exits unsuccessfully with a
-diagnostic on invalid configuration, legacy `sources.json` files, missing files
-or unreadable inputs.
+`agent-supervisor validate` reads `config.toml` and referenced Markdown prompts
+from `~/.config/agent-supervisor`. Use `--config-dir PATH` to select another
+trusted directory. There is no worktree-local lookup or fallback. The command is
+read-only, validates all TOML sections including `[webhook]` and `[webhooks.*]`
+`secret_file` permissions (`0600`/`0400`), never prints secret values, and exits
+unsuccessfully with a diagnostic on invalid configuration, legacy split files
+(`sources.toml`, `workflows.toml`, `sources.json`), missing files or unreadable
+inputs.
 
 The directory and all referenced files must be outside analyzed worktrees.
 Paths are canonicalized: absolute prompt paths, parent traversal and symlinks
 escaping the trusted directory are rejected. A directory inside any Git worktree
 (including linked worktrees) is rejected. Declare additional analyzed directories
-without Git metadata in `worktrees`; these must be existing absolute paths.
-Keep this directory under operator control, separately from repositories being
-analyzed. Schema version `1` is required in `workflows.toml`; unknown TOML fields
-are errors.
+without Git metadata in `[contexts.<context>].worktrees`; these must be existing
+absolute paths. Keep this directory under operator control, separately from
+repositories being analyzed. Schema `version = 1` is required in `config.toml`;
+unknown TOML fields are errors.
 
-## Source catalog
+## Contexts and repositories
 
-Keep connections, known repositories, planning policies and optional `[webhook]`
-settings in `sources.toml`. Existing top-level source selection and planning
-settings continue to serve `run`. Add a `[contexts]` catalog for workflow
-resolution; each context has independent `github` and/or `bitbucket` scopes. Bot
-entries are exact forge account IDs, never display names.
-
-```toml
-github_repos = ["acme-corp/api", "acme-corp/web"]
-
-[webhook]
-url = "https://hooks.example.com/work-bot"
-timeout_secs = 15
-secret_file = "webhook-secret" # chmod 600; see per-context destinations below for multiple bots
-
-[contexts.work.github]
-repos = ["acme-corp/api", "acme-corp/web"]
-bots = ["work-bot"]
-worktrees = []
-
-[contexts.personal.github]
-repos = ["acme-corp/web"]
-bots = []
-```
+Declare each context once under `[contexts.<context>]` and each repository once
+under `[contexts.<context>.repositories."<owner/repo>"]`. A repository's context
+is derived from where it is declared. Bot entries are exact forge account IDs,
+never display names.
 
 Repository identities have exactly two nonempty segments (`owner/repo`), using
 ASCII letters, digits, `.`, `_` or `-`; `.` and `..` segments are forbidden.
-Duplicate repositories, including case-only duplicates, are rejected within a
-scope. Matching uses the exact declared spelling. Context, workflow and step
-names use the same segment characters. Bot IDs may additionally contain `:`,
-`{` and `}` for forge account identifiers. Identity strings cannot contain spaces
-or wildcard characters. Unknown contexts, forges, repositories and bots refuse
-resolution; discovery does not implicitly opt a repository in.
+Duplicate repositories, including case-only duplicates, are rejected across the
+entire configuration. Matching uses the exact declared spelling. Context,
+workflow and step names use the same segment characters. Bot IDs may additionally
+contain `:`, `{` and `}` for forge account identifiers. Identity strings cannot
+contain spaces or wildcard characters. Unknown contexts, forges, repositories
+and bots refuse resolution; discovery does not implicitly opt a repository in.
 
 ## Workflow schema
 
-Save this as `workflows.toml`, and create `prompts/start.md` with the content
+Save this as `config.toml`, and create `prompts/start.md` with the content
 `Implement {{ticket.id}} in {{repo}}.`:
 
 ```toml
 version = 1
 skills = ["implement", "review"]
-
-[global]
 prohibited = ["merge"]
-[global.caps]
+
+[caps]
 active_agents = 3
 open_tasks = 6
 active_per_repo = 1
 new_starts_per_pass = 1
+
 # Optional Grok Bot webhook usage guard (off when omitted; values in (0, 100]):
-# [global.budget]
+# [budget]
 # max_grok_bot_usage_percent = 95
-[global.defaults]
+
+[defaults]
 workflows = ["ticket"]
 
 [workflows.ticket.steps.start]
@@ -98,30 +80,31 @@ on = ["blocked"]
 priority = 0
 action = "human"
 
-[[rules]]
-context = "work"
-forge = "github"
-repo = "*"
-[rules.config.steps.ticket.start]
+[contexts.work]
+bot = "work-bot"
+worktrees = []
+
+[contexts.work.steps.ticket.start]
 priority = 70
 
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/*"
-[rules.config.steps.ticket.start]
+[contexts.work.owners."acme-corp".steps.ticket.start]
 priority = 90
 skills = ["review"]
 
-[[rules]]
-context = "work"
+[contexts.work.repositories."acme-corp/api"]
 forge = "github"
-repo = "acme-corp/api"
-bot = "work-bot"
-[rules.config]
+checkout = "/srv/checkouts/api"
+policy = "assigned"
+user = "work-bot"
+
+[contexts.work.repositories."acme-corp/api".bots."work-bot"]
 permissions = ["publish", "approve"]
-[rules.config.steps.ticket.start]
+
+[contexts.work.repositories."acme-corp/api".bots."work-bot".steps.ticket.start]
 priority = 100
+
+[contexts.work.repositories."acme-corp/web"]
+forge = "github"
 ```
 
 `on`, `priority` and `action` are required for every base step. `on` is an event
@@ -141,39 +124,37 @@ the trusted source configuration described in [direct dispatch](direct-dispatch.
 
 ## Resolution and permissions
 
-Fields resolve in this fixed order, independently of rule declaration order:
+Fields resolve in this fixed order:
 
-1. `global.defaults`, under `global.caps` and `global.prohibited`.
-2. The context/forge rule with `repo = "*"`, covering only its declared repos.
-3. The exact owner rule with `repo = "acme-corp/*"`.
-4. The exact repository rule with `repo = "acme-corp/api"`.
+1. Top-level `[defaults]`, under `[caps]` and `prohibited`.
+2. Context overrides under `[contexts.<context>]`.
+3. Owner overrides under `[contexts.<context>.owners."<owner>"]`.
+4. Repository overrides under `[contexts.<context>.repositories."<owner/repo>"]`.
+5. Exact bot overrides under `[contexts.<context>.repositories."<owner/repo>".bots."<bot>"]`
+   (applied only when resolving with that exact declared bot).
 
-Partial or nested wildcards are rejected. Rules that reference an undeclared
-owner/repository are errors. An optional `bot` selector matches only that exact
-declared account. Omitting the bot at resolution never applies a bot-specific
-rule. Overlapping definitions for the same context, forge, selector and rank
-are errors, including a bot-agnostic rule competing with a bot-specific one.
-Different exact bots have disjoint scopes and may each define one rule.
+Owner override tables must match at least one declared repository in that context.
+Omitting the bot at resolution never applies a bot-specific override.
 
 An absent field preserves the inherited value. Every supplied list replaces the
 entire previous list; `[]` clears it. Tables merge by key, including individual
 step fields and `next` events. Overrides can modify existing workflows and steps
-only. `config.workflows` selects workflow names; the default selection is empty.
+only. `workflows` selects workflow names; the default selection is empty.
 All definitions are validated, including unselected workflows and overridden
 values. Workflow selection never hides an invalid definition.
 
 All caps must be positive. Local values can tighten limits or restore them up to
-the global cap; exceeding it is an error. Omitted global caps use `3`, `6`, `1`,
-`1`, respectively. `active_agents`, `open_tasks` and `active_per_repo` apply only
+the top-level `[caps]` hard cap; exceeding it is an error. Omitted `[caps]` use
+`3`, `6`, `1`, `1`, respectively. `active_agents`, `open_tasks` and `active_per_repo` apply only
 to supervisor-launched agents (plus open PRs for `open_tasks`); manual Herdr
-agents do not consume supervisor capacity. Local configuration cannot change global prohibitions.
-`[global.budget]` is optional and accepts `max_grok_bot_usage_percent`, an
+agents do not consume supervisor capacity. Local configuration cannot change top-level `prohibited`.
+`[budget]` is optional and accepts `max_grok_bot_usage_percent`, an
 exclusive upper bound in `(0, 100]` (values above 85 up to 100 are allowed).
 When omitted, Grok Bot usage never blocks webhook delivery (neither high nor
 unknown usage). When set, webhook delivery is deferred when Grok Bot usage is
 unavailable or at or above the configured percentage, while local coding-agent
 dispatch remains independent. Invalid values fail `agent-supervisor validate`.
-`[global.self_update]` is optional and enables self-updating the local supervisor
+`[self_update]` is optional and enables self-updating the local supervisor
 checkout from `origin/main` during live `run` passes (`enabled` defaults to `true`
 when the table is present; `checkout` is an optional absolute path without `..`
 and otherwise resolves from the running executable path). When absent or
@@ -185,8 +166,9 @@ the supervisor keeps running the current binary (rolling back the fast-forward o
 build or verification failure) and records the reason in the pass report, `status`
 and `top`.
 The sensitive permissions `publish`, `approve` and `merge` are separate grants,
-defaulting to none. They require both an exact repository selector and an exact
-declared bot selector. Generic grants and globally prohibited grants are rejected.
+defaulting to none. They can only be declared under an exact repository and exact
+declared bot table (`[contexts.<context>.repositories."<owner/repo>".bots."<bot>"]`).
+Generic grants and globally prohibited grants are rejected.
 Resolution returns configuration only. The [review engine](review.md) enforces
 forge permissions with revision, CI and branch-protection gates at execution.
 
@@ -210,7 +192,7 @@ declared repository/bot combinations before returning a resolved snapshot.
 
 `config::render_prompt(directory, request, values)` reloads trusted configuration
 and Markdown files on every call, then resolves the context, forge, repository and
-bot overrides before selecting the workflow and step. Updating `workflows.toml`
+bot overrides before selecting the workflow and step. Updating `config.toml`
 or a prompt file takes effect on the next call without recompiling. A malformed
 or unreadable update returns a diagnostic instead of reusing stale content.
 Only selected workflows can render; steps without a prompt return an error.
@@ -292,7 +274,7 @@ settings = "/opt/work-bot/claude-settings.json"
 harness = "codex"
 provider_pool = "codex"
 
-[global.defaults.steps.ticket.start]
+[defaults.steps.ticket.start]
 profile = "qwen"
 ```
 
@@ -324,7 +306,7 @@ route is eligible.
 
 ## Optional provider pool capacity and circuit breaking
 
-Declare `[provider_pools.<pool>]` in `workflows.toml` to share capacity across
+Declare `[provider_pools.<pool>]` in `config.toml` to share capacity across
 all profiles and repositories on one supervisor and to pause launches after
 repeated provider infrastructure failures:
 
@@ -341,7 +323,7 @@ failure_threshold = 3
 cooldown_secs = 300
 ```
 
-- `active_agents` is optional and positive (at most `global.caps.active_agents`).
+- `active_agents` is optional and positive (at most `[caps].active_agents`).
   Running supervisor sessions and in-flight reservations are deduplicated by
   work item and counted once against the shared pool cap across profiles and
   repositories. Manual Herdr sessions do not consume supervisor capacity. Other
@@ -370,7 +352,7 @@ cooldown_secs = 300
 
 ## Per-context webhook destinations
 
-Declare named webhook destinations in `workflows.toml` and bind each context to
+Declare named webhook destinations in `config.toml` and bind each context to
 one destination so separate contexts notify separate bots. Each destination
 should declare `url` and its own `0600` `secret_file` (one secret file per
 destination, inside `~/.config/agent-supervisor/` or another trusted path
@@ -404,7 +386,7 @@ destinations, invalid URLs or environment variable names, overly permissive or
 symlinked `secret_file` targets, and inline secret fields.
 
 When no per-context destination is configured, the default `[webhook]` table in
-`sources.toml` remains the destination without imposing a new named destination
+`config.toml` remains the destination without imposing a new named destination
 (`AGENT_SUPERVISOR_WEBHOOK_URL` and `AGENT_SUPERVISOR_WEBHOOK_SECRET` remain
 explicit overrides for that default table in CI or ad-hoc runs only). A bound
 context delivers only to its declared destination and fails closed if that

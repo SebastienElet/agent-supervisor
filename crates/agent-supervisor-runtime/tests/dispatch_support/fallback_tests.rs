@@ -141,7 +141,7 @@ fn with_used_percent(raw: &str, percent: f64) -> String {
 }
 
 fn configure_profile_list(harness: &mut Harness, profiles: &[&str]) -> TestResult {
-    let path = harness.root.join("workflows.toml");
+    let path = harness.root.join("config.toml");
     let original = fs::read_to_string(&path)?;
     let list = profiles
         .iter()
@@ -323,7 +323,7 @@ fn configure_optional_model_profiles(
     agy_model: Option<&str>,
     codex_model: Option<&str>,
 ) -> TestResult {
-    let path = harness.root.join("workflows.toml");
+    let path = harness.root.join("config.toml");
     let original = fs::read_to_string(&path)?;
     let list = profiles
         .iter()

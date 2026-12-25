@@ -333,23 +333,16 @@ fn make_event(
     })?)
 }
 
-const SHARED_POOL_SOURCES_TOML: &str = r#"
-[contexts.work.github]
-repos = ["acme/qwen-repo", "acme/oss-repo", "acme/codex-repo"]
-bots = ["work-bot"]
-worktrees = []
-"#;
-
-const SHARED_POOL_WORKFLOWS_TOML: &str = r#"version = 1
+const SHARED_POOL_CONFIG_TOML: &str = r#"version = 1
 skills = ["implement"]
 
-[global.caps]
+[caps]
 active_agents = 5
 open_tasks = 10
 active_per_repo = 2
 new_starts_per_pass = 5
 
-[global.defaults]
+[defaults]
 workflows = ["ticket"]
 
 [profiles.qwen]
@@ -389,18 +382,20 @@ variables = ["repo", "ticket.id"]
 required_variables = ["repo"]
 profile = "qwen"
 
-[[rules]]
-context = "work"
+[contexts.work]
+bots = ["work-bot"]
+
+[contexts.work.repositories."acme/qwen-repo"]
 forge = "github"
-repo = "acme/oss-repo"
-[rules.config.steps.ticket.start]
+
+[contexts.work.repositories."acme/oss-repo"]
+forge = "github"
+[contexts.work.repositories."acme/oss-repo".steps.ticket.start]
 profile = "oss"
 
-[[rules]]
-context = "work"
+[contexts.work.repositories."acme/codex-repo"]
 forge = "github"
-repo = "acme/codex-repo"
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."acme/codex-repo".steps.ticket.start]
 profile = "codex"
 "#;
 
@@ -411,11 +406,7 @@ fn write_shared_pool_config(root: &Path) -> Result<PlanPolicy, Box<dyn Error>> {
         config_dir.join("prompts/start.md"),
         "Implement {{ticket.id}} in {{repo}}.\n",
     )?;
-    fs::write(config_dir.join("sources.toml"), SHARED_POOL_SOURCES_TOML)?;
-    fs::write(
-        config_dir.join("workflows.toml"),
-        SHARED_POOL_WORKFLOWS_TOML,
-    )?;
+    fs::write(config_dir.join("config.toml"), SHARED_POOL_CONFIG_TOML)?;
 
     let loaded = WorkflowConfig::load(&config_dir)?;
     let mut policy = PlanPolicy {

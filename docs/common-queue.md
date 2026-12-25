@@ -23,24 +23,24 @@ Legacy serialized candidates using `created_at` remain readable.
 
 ## Scores
 
-`PlanPolicy.step_scores` configures the defaults. In `sources.toml`:
+`PlanPolicy.step_scores` configures the defaults. In `config.toml`:
 
 ```toml
-[planning.step_scores]
+[step_scores]
 review = 100
 ci_fix = 90
 resume = 80
 linear_ticket = 70
 github_ticket = 60
 
-[planning.linear_targets]
+[linear.targets]
 ACME-42 = ["acme-corp/service"]
 ```
 
 Omitted scores keep their defaults; unknown score keys are rejected. Scores are
 signed integers. A candidate's optional `step_score` takes precedence over its
 kind's default and carries the resolved workflow step's `priority` from
-`workflows.toml`. Configuration resolution stays in `config`; the planner does
+`config.toml`. Configuration resolution stays in `config`; the planner does
 not load files, render prompts or interpret workflow conditions.
 
 ## Readiness and repository selection

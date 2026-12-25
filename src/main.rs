@@ -46,11 +46,11 @@ enum SupervisorCommand {
     Status(StatusArgs),
     #[command(about = "Inspect and control the supervisor in a live terminal UI")]
     Top(TopArgs),
-    #[command(
-        about = "Validate trusted TOML configuration, webhook secrets, workflows and prompts"
-    )]
+    #[command(about = "Validate trusted config.toml, webhook secrets, workflows and prompts")]
     Validate(config::ValidateArgs),
-    #[command(about = "Migrate legacy JSON and loose webhook configuration files to TOML")]
+    #[command(
+        about = "Migrate legacy sources.toml, workflows.toml, sources.json and webhook files to config.toml"
+    )]
     Migrate(config::MigrateArgs),
     #[command(about = "Run an opted-in review workflow with revision-bound forge gates")]
     Review(forge::ReviewArgs),

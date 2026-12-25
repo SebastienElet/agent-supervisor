@@ -231,7 +231,7 @@ fn with_remaining_percent(raw: &str, remaining: f64) -> String {
 }
 
 fn configure_profile_list(harness: &mut Harness, profiles: &[&str]) -> TestResult {
-    let path = harness.root.join("workflows.toml");
+    let path = harness.root.join("config.toml");
     let original = fs::read_to_string(&path)?;
     let list = profiles
         .iter()
@@ -554,7 +554,7 @@ fn when_no_configured_profile_is_available_nothing_launches_and_reason_is_visibl
 #[test]
 fn undeclared_resume_excludes_review_comment_and_dispatches_next_candidate() -> TestResult {
     let mut h = Harness::new(true)?;
-    let path = h.root.join("workflows.toml");
+    let path = h.root.join("config.toml");
     let workflow = fs::read_to_string(&path)?.replace(", \"resume\"", "");
     fs::write(&path, workflow)?;
     let config = h.config()?;
@@ -660,19 +660,11 @@ fn non_launching_cli_fixture(
     let mut h = Harness::new(false)?;
     let non_launch_repo = agent_supervisor_domain::RepositoryId::parse("acme-corp/alpha")?;
     fs::write(
-        h.root.join("sources.toml"),
-        format!(
-            "[contexts.work.github]\nrepos = [\"{}\", \"{}\"]\nbots = [\"work-bot\"]\n",
-            non_launch_repo.as_str(),
-            dispatch_support::REPO
-        ),
-    )?;
-    fs::write(
-        h.root.join("workflows.toml"),
+        h.root.join("config.toml"),
         format!(
             r#"version = 1
 skills = ["implement", "tdd"]
-[global.defaults]
+[defaults]
 workflows = ["ticket"]
 [workflows.ticket.steps.start]
 on = ["ticket_ready", "ci_failed", "resume"]
@@ -686,22 +678,31 @@ next = {{pr_opened = "non_launch"}}
 on = ["ci_passed"]
 priority = 0
 action = "{action}"
-[[rules]]
-context = "work"
+[contexts.work]
+bots = ["work-bot"]
+[contexts.work.repositories."{}"]
 forge = "github"
-repo = "acme-corp/alpha"
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."{}"]
+forge = "github"
+[contexts.work.repositories."acme-corp/alpha".steps.ticket.start]
 on = ["ci_failed"]
-[rules.config.steps.ticket.non_launch]
+[contexts.work.repositories."acme-corp/alpha".steps.ticket.non_launch]
 on = ["ticket_ready"]
 priority = 999
-"#
+"#,
+            non_launch_repo.as_str(),
+            dispatch_support::REPO
         ),
     )?;
     let mut config = h.config()?;
     config.repositories.insert(
         non_launch_repo.clone(),
-        std::path::PathBuf::from("/tmp/acme-corp/alpha"),
+        agent_supervisor_runtime::run::dispatch::DispatchRepository {
+            context: "work".to_owned(),
+            bot: Some("work-bot".to_owned()),
+            user: Some("work-bot".to_owned()),
+            checkout: std::path::PathBuf::from("/tmp/acme-corp/alpha"),
+        },
     );
     h.policy.repositories.insert(
         non_launch_repo,
@@ -933,52 +934,56 @@ fn explain_and_pass_report_show_effective_new_starts_per_pass_and_origin() -> Te
 
     let cases = [
         (
-            "[planning.caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 3\n",
+            "[caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 3\n",
             "",
             3usize,
-            "planning.caps",
+            "global.caps",
         ),
         (
-            "[planning.caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\n",
-            "[global.caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 4\n[[rules]]\ncontext = \"work\"\nforge = \"github\"\nrepo = \"acme-corp/service\"\n[rules.config.caps]\nnew_starts_per_pass = 3\n",
+            "[caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 4\n",
+            "[contexts.work.repositories.\"acme-corp/service\".caps]\nnew_starts_per_pass = 3\n",
             3usize,
-            "work / Github / acme-corp/service",
+            "contexts.work.repositories.acme-corp/service",
         ),
     ];
 
-    for (planning_caps, workflow_extra, expected_value, expected_origin) in cases {
+    for (global_caps, repo_caps, expected_value, expected_origin) in cases {
         let h = Harness::new(false)?;
-        let base_workflow = fs::read_to_string(h.root.join("workflows.toml"))?;
         fs::write(
-            h.root.join("sources.toml"),
+            h.root.join("config.toml"),
             format!(
-                r#"github_repos = ["acme-corp/service"]
-{planning_caps}
-[planning.repositories."acme-corp/service"]
-policy = "trusted"
-user = "work-bot"
+                r#"version = 1
+skills = ["implement", "tdd"]
+{global_caps}
+[defaults]
+workflows = ["ticket"]
+[workflows.ticket.steps.start]
+on = ["ticket_ready", "ci_failed", "resume"]
+priority = 60
+action = "agent"
+prompt = "prompts/start.md"
+skills = ["implement", "tdd"]
+variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
+next = {{pr_opened = "wait"}}
+[workflows.ticket.steps.wait]
+on = ["ci_passed"]
+priority = 0
+action = "wait"
 
-[dispatch]
-config_dir = "{}"
-context = "work"
+[contexts.work]
 bot = "work-bot"
 
-[dispatch.repositories]
-"acme-corp/service" = "/tmp/acme-corp/service"
-
-[contexts.work.github]
-repos = ["acme-corp/service"]
-bots = ["work-bot"]
-"#,
-                h.root.display()
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+checkout = "/tmp/acme-corp/service"
+policy = "trusted"
+user = "work-bot"
+{repo_caps}
+"#
             ),
         )?;
-        fs::write(
-            h.root.join("workflows.toml"),
-            format!("{base_workflow}\n{workflow_extra}"),
-        )?;
 
-        let mut sources = RunSources::load_file(&h.root.join("sources.toml"))?;
+        let mut sources = RunSources::load_file(&h.root.join("config.toml"))?;
         let mut budget = BudgetPolicy::default();
         sources.configure_workflow_policies(&mut budget)?;
         let dispatcher = WorkflowDispatcher {

@@ -21,8 +21,7 @@ pub(in crate::run::dispatch) fn record_human_steps(
     if human_items.is_empty() {
         return Ok(());
     }
-    let loaded = agent_supervisor_config::WorkflowConfig::load(&config.config_dir)
-        .map_err(|failure| error(failure.to_string()))?;
+    let loaded = config.load_config()?;
     let mut changed = false;
     for item in human_items {
         let Some(decision) = justified_pending
@@ -82,8 +81,7 @@ pub(in crate::run::dispatch) fn silence_waits(
     if pending.is_empty() {
         return Ok(());
     }
-    let loaded = agent_supervisor_config::WorkflowConfig::load(&config.config_dir)
-        .map_err(|failure| error(failure.to_string()))?;
+    let loaded = config.load_config()?;
     for decision in pending {
         let Some(pr) = decision.event_ids().iter().find_map(|event| {
             if let agent_supervisor_domain::EventId::CiRun { pr, .. } = event {
@@ -94,12 +92,15 @@ pub(in crate::run::dispatch) fn silence_waits(
         }) else {
             continue;
         };
+        let Some(entry) = config.entry(pr.repository()) else {
+            continue;
+        };
         let resolved = loaded
             .resolve(
-                &config.context,
+                &entry.context,
                 agent_supervisor_config::WorkflowForge::Github,
                 pr.repository().as_str(),
-                config.bot.as_deref(),
+                entry.bot.as_deref(),
             )
             .map_err(|failure| error(failure.to_string()))?;
         let work = crate::run::planning::pr_work_id(&pr.to_string(), state);

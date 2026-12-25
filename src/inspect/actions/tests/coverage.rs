@@ -5,45 +5,34 @@ use agent_supervisor_runtime::plan::PlanInput;
 use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
 
 fn dispatch(h: &Harness) -> Result<(), Box<dyn Error>> {
-    let path = h.root.join("sources.toml");
-    let existing = fs::read_to_string(&path)?;
+    let path = h.root.join("config.toml");
     let updated = format!(
-        r#"{existing}
-[dispatch]
-config_dir = "{}"
-context = "work"
-bot = "work-bot"
+        r#"version = 1
 
-[dispatch.repositories]
-"acme-corp/service" = "{}"
-
-[contexts.work.github]
-repos = ["acme-corp/service"]
-bots = ["work-bot"]
-"#,
-        h.root.display(),
-        h.root.display(),
-    );
-    fs::write(path, updated)?;
-    fs::write(
-        h.root.join("workflows.toml"),
-        r#"
-version = 1
-[global.defaults]
+[defaults]
 workflows = ["ticket"]
+
 [workflows.ticket.steps.start]
 on = ["ticket_ready"]
 priority = 60
 action = "agent"
 prompt = "prompts/start.md"
-[[rules]]
-context = "work"
+
+[contexts.work]
+bot = "work-bot"
+
+[contexts.work.repositories."acme-corp/service"]
 forge = "github"
-repo = "acme-corp/service"
-[rules.config.steps.ticket.start]
+checkout = "{}"
+policy = "trusted"
+user = "work-bot"
+
+[contexts.work.repositories."acme-corp/service".steps.ticket.start]
 priority = 100
 "#,
-    )?;
+        h.root.display(),
+    );
+    fs::write(path, updated)?;
     fs::create_dir_all(h.root.join("prompts"))?;
     fs::write(
         h.root.join("prompts/start.md"),
@@ -141,7 +130,9 @@ fn explain_shows_field_by_field_exact_repository_winners() -> Result<(), Box<dyn
         return Err("detail".into());
     };
     assert!(
-        text.contains("steps.ticket.start.priority = 100 <- work / Github / acme-corp/service"),
+        text.contains(
+            "steps.ticket.start.priority = 100 <- contexts.work.repositories.acme-corp/service"
+        ),
         "{text}"
     );
     assert!(text.contains("steps.ticket.start.action = \"agent\" <- global.workflow"));
@@ -296,7 +287,7 @@ fn priority_timeout_is_not_retried_and_policy_unavailability_refuses_mutations()
         .ok_or("write accepted")?;
     assert!(error.contains("uncertain"));
     assert_eq!(commands.calls.borrow().len(), 3);
-    fs::write(h.root.join("sources.toml"), "invalid = [")?;
+    fs::write(h.root.join("config.toml"), "invalid = [")?;
     assert!(perform(Action::Pause, &h.store, &h.args, &h.target, &commands).is_err());
     assert!(perform(Action::Force, &h.store, &h.args, &h.target, &commands).is_err());
     assert!(!control::is_paused(h.store.paths())?);
@@ -311,17 +302,21 @@ fn linear_priority_requires_a_unique_managed_target_and_confirms_the_identifier(
     let item = h.target.item.as_mut().ok_or("item")?;
     item.candidate.kind = CandidateKind::LinearIssue;
     item.candidate.work_id = "ACME-42".into();
-    let path = h.root.join("sources.toml");
+    let path = h.root.join("config.toml");
     fs::write(
         &path,
-        r#"linear_team = "ACME"
+        r#"version = 1
 
-[planning.repositories."acme-corp/service"]
+[linear]
+team = "ACME"
+[linear.targets]
+ACME-42 = ["acme-corp/service"]
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+collect = false
 policy = "trusted"
 user = "work-bot"
-
-[planning.linear_targets]
-ACME-42 = ["acme-corp/service"]
 "#,
     )?;
     let commands = Commands { responses: RefCell::new(vec![json!({"data":{"issueUpdate":{"success":true,"issue":{"identifier":"ACME-42","priority":1}}}})].into()), ..Default::default() };

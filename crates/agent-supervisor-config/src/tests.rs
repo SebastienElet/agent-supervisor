@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, error::Error};
 use agent_supervisor_domain::Forge;
 use agent_supervisor_planning::CapacityCaps;
 
-use super::{Step, WorkflowForge, model::CapOverrides, resolve::matches_repo};
+use super::{Step, WorkflowForge, model::CapOverrides};
 
 #[test]
 fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()
@@ -66,15 +66,6 @@ fn cap_patch_retains_each_omitted_limit() {
             new_starts_per_pass: 1
         }
     );
-}
-
-#[test]
-fn owner_matching_never_admits_a_prefix_or_nested_owner() {
-    assert!(matches_repo("acme-corp/*", "acme-corp/api"));
-    assert!(matches_repo("acme-corp/*", "acme-corp/web"));
-    assert!(!matches_repo("acme-corp/*", "acme-corporation/api"));
-    assert!(!matches_repo("acme-corp/*", "nested/acme-corp/api"));
-    assert!(!matches_repo("acme-corp/api", "acme-corp/web"));
 }
 
 #[test]

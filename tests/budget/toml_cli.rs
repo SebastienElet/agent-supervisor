@@ -12,30 +12,15 @@ struct CliBudgetEnv {
 impl CliBudgetEnv {
     fn write_config(config_dir: &Path, budget_toml: &str) -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(config_dir.join("prompts"))?;
-        fs::write(
-            config_dir.join("sources.toml"),
-            r#"github_repos = ["acme/service"]
-
-[planning.repositories."acme/service"]
-policy = "trusted"
-user = "work-bot"
-
-[contexts.work.github]
-repos = ["acme/service"]
-bots = ["work-bot"]
-"#,
-        )?;
         fs::write(config_dir.join("prompts/start.md"), "Work on {{repo}}.")?;
         fs::write(
-            config_dir.join("workflows.toml"),
+            config_dir.join("config.toml"),
             format!(
                 r#"version = 1
 skills = ["implement"]
-
-[global]
 prohibited = ["merge"]
 {budget_toml}
-[global.defaults]
+[defaults]
 workflows = ["ticket"]
 
 [workflows.ticket.steps.start]
@@ -45,6 +30,14 @@ action = "agent"
 prompt = "prompts/start.md"
 skills = ["implement"]
 variables = ["repo"]
+
+[contexts.work]
+bots = ["work-bot"]
+
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
 "#
             ),
         )?;
@@ -155,7 +148,7 @@ variables = ["repo"]
         Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
             .args(extra_args)
             .args(["--no-issues", "--json", "--config"])
-            .arg(self.config_dir.join("sources.toml"))
+            .arg(self.config_dir.join("config.toml"))
             .arg("--state-dir")
             .arg(&self.state_dir)
             .env_clear()
@@ -235,7 +228,7 @@ fn cli_run_tick_and_top_enforce_and_surface_configured_above_85_toml_limit()
 -> Result<(), Box<dyn Error>> {
     let env = CliBudgetEnv::new(
         "configured-95",
-        "[global.budget]\nmax_grok_bot_usage_percent = 95\n",
+        "[budget]\nmax_grok_bot_usage_percent = 95\n",
     )?;
     let _ = env.run_report(&["run", "--dry-run"])?;
     let _ = env.run_report(&["run", "--observation-only"])?;
@@ -295,7 +288,7 @@ fn cli_run_tick_and_top_enforce_and_surface_configured_above_85_toml_limit()
 fn cli_run_accepts_limit_100_and_rejects_invalid_toml_limit() -> Result<(), Box<dyn Error>> {
     let env_100 = CliBudgetEnv::new(
         "configured-100",
-        "[global.budget]\nmax_grok_bot_usage_percent = 100\n",
+        "[budget]\nmax_grok_bot_usage_percent = 100\n",
     )?;
     let _ = env_100.run_report(&["run", "--dry-run"])?;
     env_100.append_comment("IC_LIMIT_100")?;
@@ -314,7 +307,7 @@ fn cli_run_accepts_limit_100_and_rejects_invalid_toml_limit() -> Result<(), Box<
 
     let invalid = CliBudgetEnv::new(
         "invalid-105",
-        "[global.budget]\nmax_grok_bot_usage_percent = 105\n",
+        "[budget]\nmax_grok_bot_usage_percent = 105\n",
     )?;
     let output = invalid.run_command(&["run", "--dry-run"])?;
     assert!(!output.status.success());

@@ -24,44 +24,57 @@ not read or pass Bitbucket tokens.
 
 ## Local TOML configuration
 
-The default file is `$HOME/.config/agent-supervisor/sources.toml`. Override it with
-`--config PATH`. All fields are optional; unknown fields and wrong types are errors.
-Legacy `sources.json` files are no longer read and fail with a migration error; see
-[Migration from legacy JSON and webhook files](#migration-from-legacy-json-and-webhook-files).
+The default file is `$HOME/.config/agent-supervisor/config.toml`. Override it with
+`--config PATH`. `version = 1` is required; unknown fields and wrong types are errors.
+Legacy `sources.toml`, `workflows.toml` and `sources.json` files without `config.toml`
+fail with a migration error; see
+[Migration to single-file config.toml](#migration-to-single-file-configtoml).
 Only neutral examples belong in this repository; keep actual source selections local.
 
 ```toml
-bitbucket_repos = ["acme-corp/service", "acme-corp/web"]
-bitbucket_discover = true
-linear_team = "ENG"
-linear_workspace = "work"
-linear_assignee_id = "user-id"
+version = 1
+
+[bitbucket]
+discover = true
+
+[linear]
+team = "ENG"
+workspace = "work"
+assignee_id = "user-id"
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "bitbucket"
+
+[contexts.work.repositories."acme-corp/web"]
+forge = "bitbucket"
 ```
 
-For GitHub, use `github_repos = ["acme-corp/service"]`. GitHub repositories, a
-Linear team, and Bitbucket sources can each be used alone or combined in the same
-pass. Linear workspace and assignee require a team, supplied either in the file or
-on the CLI.
+For GitHub, declare repositories with `forge = "github"` under their context
+(`[contexts.<context>.repositories."acme-corp/service"]`). Set `collect = false`
+on a repository entry when it is only a catalog or Linear target and should not
+be polled by `run`. GitHub repositories, a Linear team, and Bitbucket sources
+can each be used alone or combined in the same pass. Linear workspace and
+assignee require a team, supplied either in `config.toml` or on the CLI.
 
-Repository lists from the file and CLI are additive. Discovery is enabled if either
-requests it. CLI Linear values override the corresponding configured values.
-Existing GitHub and Linear options retain their meanings. Polling, context, state,
+Repository lists from `config.toml` and CLI flags are additive. Discovery is enabled if
+either requests it. CLI Linear values override the corresponding configured values.
+Existing GitHub and Linear options retain their meanings. Polling, state,
 timeout and delivery options remain CLI options.
 
-A missing default file is ignored (unless a legacy `sources.json` exists in that
-directory, which fails closed with a migration error). A supplied file must exist.
-Unreadable files, invalid TOML, legacy `.json` paths, invalid sources and an empty
-effective selection fail before source collection, state writes or webhook delivery.
-No config file is created automatically.
+A missing default `config.toml` is ignored unless legacy configuration files exist in
+that directory, in which case commands fail closed with a migration hint. A supplied
+`--config` file must exist. Unreadable files, invalid TOML, legacy paths, invalid sources
+and an empty effective selection fail before source collection, state writes or webhook
+delivery. No config file is created automatically.
 
 ## Webhook configuration
 
-The recommended local setup declares each webhook destination in TOML with
-`url` and its own `0600` `secret_file` (`0400` is also accepted), one secret
-file per destination. Keep loose `webhook-url` files and webhook environment
-wiring out of local service definitions.
+The recommended local setup declares each webhook destination in `config.toml`
+with `url` and its own `0600` `secret_file` (`0400` is also accepted), one
+secret file per destination. Keep loose `webhook-url` files and webhook
+environment wiring out of local service definitions.
 
-For a single default destination, configure `[webhook]` in `sources.toml`:
+For a single default destination, configure `[webhook]` in `config.toml`:
 
 ```toml
 [webhook]
@@ -72,7 +85,7 @@ secret_file = "webhook-secret"
 
 For multiple destinations bound to separate contexts, declare one
 `[webhooks.<name>]` table and one dedicated `0600` `secret_file` per
-destination in `workflows.toml`; see
+destination in `config.toml`; see
 [Per-context webhook destinations](workflow-config.md#per-context-webhook-destinations).
 
 - Specify exactly one URL source (`url` or `url_env`) and exactly one secret source
@@ -91,17 +104,17 @@ destination in `workflows.toml`; see
   a default webhook when `[webhook]` is omitted) during CI or ad-hoc CLI runs.
   Named `[webhooks.<name>]` destinations also accept `url_env` / `secret_env`
   for CI or ad-hoc runs, but local deployments should use `url` and `secret_file`.
-- Run `agent-supervisor validate` to validate `sources.toml`, `[webhook]` and
-  `[webhooks.*]` (including `secret_file` permissions and readability) and
-  `workflows.toml` without printing any secret values.
+- Run `agent-supervisor validate` to validate `config.toml`, `[webhook]` and
+  `[webhooks.*]` (including `secret_file` permissions and readability), workflows
+  and prompts without printing any secret values.
 
-## Migration from legacy JSON and webhook files
+## Migration to single-file config.toml
 
-### Automatic migration (`sources.json` and loose `webhook-url` / `webhook-secret`)
+### Automatic migration (`sources.toml`, `workflows.toml`, `sources.json`, and loose webhook files)
 
-When `sources.toml` does not exist yet, run the built-in migration command to
-convert `sources.json` and optional loose `webhook-url` / `webhook-secret`
-files while keeping `workflows.toml`:
+When `config.toml` does not exist yet, run the built-in migration command to
+convert `sources.toml` + `workflows.toml` (and legacy `sources.json` or loose
+`webhook-url` / `webhook-secret` files) into a single `config.toml`:
 
 ```sh
 agent-supervisor migrate --dry-run
@@ -110,37 +123,32 @@ agent-supervisor validate
 ```
 
 Pass `--config-dir PATH` when migrating a non-default directory. `migrate` validates
-the legacy JSON, writes `sources.toml` atomically, moves `webhook-url` into
-`[webhook].url`, tightens `webhook-secret` to `0600` and references it via
-`secret_file = "webhook-secret"`, backs up `sources.json` to `sources.json.bak` and
-`webhook-url` to `webhook-url.bak`, and validates the resulting TOML layout.
-`migrate` refuses to overwrite an existing `sources.toml` or existing `.bak`
-files.
+the legacy files, merges repositories, caps, contexts, workflows, profiles, webhooks and
+dispatch checkouts into `config.toml` written atomically, tightens loose `webhook-secret`
+to `0600` if present, backs up replaced files to `*.bak` (`sources.toml.bak`,
+`workflows.toml.bak`, `sources.json.bak`, `webhook-url.bak`), and validates the resulting
+`config.toml` without printing secret values. `migrate` refuses to overwrite an existing
+`config.toml` or existing `.bak` files.
 
-### Moving off shell wrappers, environment wiring, or an existing `sources.toml`
+### Moving off shell wrappers and environment wiring
 
-If `sources.toml` already exists alongside loose `webhook-url` / `webhook-secret`
-files, or if your scheduled job still exports `AGENT_SUPERVISOR_WEBHOOK_URL` and
+If your scheduled job still exports `AGENT_SUPERVISOR_WEBHOOK_URL` and
 `AGENT_SUPERVISOR_WEBHOOK_SECRET` through a shell wrapper:
 
-1. Convert `sources.json` to `sources.toml` if still present (keeping
-   `workflows.toml` unchanged).
-2. Declare `url` and `secret_file` in TOML:
-   - Single destination: add `[webhook]` in `sources.toml` with `url = "..."`
-     and `secret_file = "webhook-secret"`.
-   - Multiple destinations: declare each `[webhooks.<name>]` table in
-     `workflows.toml` with its own `url` and its own `secret_file` (one file
-     per destination).
+1. Run `agent-supervisor migrate` if you have not already moved to `config.toml`.
+2. Declare `url` and `secret_file` in `config.toml`:
+   - Single destination: add `[webhook]` with `url = "..."` and `secret_file = "webhook-secret"`.
+   - Multiple destinations: declare each `[webhooks.<name>]` table with its own
+     `url` and its own `secret_file` (one file per destination), and bind each
+     context with `webhook = "<name>"`.
 3. Enforce owner-only permissions on every secret file:
    `chmod 600 ~/.config/agent-supervisor/<secret-file>`.
-4. Remove or archive loose `webhook-url` files (and any `sources.json` / `.bak`
-   files once verified).
-5. Replace any launchd or systemd shell wrapper and delete
+4. Replace any launchd or systemd shell wrapper and delete
    `AGENT_SUPERVISOR_WEBHOOK_URL` / `AGENT_SUPERVISOR_WEBHOOK_SECRET` wiring
    from the service unit so it executes `agent-supervisor run` directly, then
    reload the unit (see
    [Scheduled execution (launchd and systemd)](#scheduled-execution-launchd-and-systemd)).
-6. Verify the TOML configuration and `secret_file` permissions in a clean
+5. Verify `config.toml` and `secret_file` permissions in a clean
    environment, then preview a pass:
 
 ```sh
@@ -154,7 +162,7 @@ env -u AGENT_SUPERVISOR_WEBHOOK_URL -u AGENT_SUPERVISOR_WEBHOOK_SECRET \
 
 Service units should start `agent-supervisor run` directly with no shell
 wrapper, no secret-reading shell code, and no webhook environment variables.
-Each pass reads `sources.toml`, `workflows.toml`, and every configured
+Each pass reads `config.toml`, referenced prompt files, and every configured
 `secret_file` from `~/.config/agent-supervisor/`.
 
 ### macOS (`launchd`)
@@ -187,7 +195,7 @@ systemctl --user list-timers agent-supervisor.timer
 ## Bitbucket polling and partial reads
 
 All Bitbucket sources share these limits, including discovery, configurable on the CLI
-or under an optional `[bitbucket]` table in `sources.toml` (CLI flags override TOML):
+or under an optional `[bitbucket]` table in `config.toml` (CLI flags override TOML):
 
 | Option | TOML key | Default |
 | --- | --- | --- |
@@ -228,10 +236,10 @@ across sources under the existing lock and delivery policies.
 
 ## Webhook decision retries
 
-Configure acknowledgement timing and the delivery limit in `sources.toml`:
+Configure acknowledgement timing and the delivery limit in `config.toml`:
 
 ```toml
-[planning.webhook_retry]
+[webhook_retry]
 ack_timeout_secs = 1800
 max_attempts = 3
 ```
@@ -260,12 +268,12 @@ assert that the underlying work is complete.
 
 ## Merged GitHub PR cleanup
 
-For repositories in the file's `github_repos`, live passes check previously tracked
-PRs that leave the open-PR snapshot and also discover linked Herdr worktrees whose
-checked-out branch matches an already-merged PR (including PRs opened and merged
-between two passes). A confirmed merge must target `main`, and its
-merge commit must be reachable from freshly fetched `origin/main`. Fork PRs and
-ambiguous workspace matches are skipped.
+For GitHub repositories declared in `config.toml`, live passes check previously
+tracked PRs that leave the open-PR snapshot and also discover linked Herdr
+worktrees whose checked-out branch matches an already-merged PR (including PRs
+opened and merged between two passes). A confirmed merge must target `main`, and
+its merge commit must be reachable from freshly fetched `origin/main`. Fork PRs
+and ambiguous workspace matches are skipped.
 
 The supervisor matches the PR branch and repository to a linked Herdr checkout.
 Before closing anything, it checks for tracked or untracked changes, worktree
@@ -287,25 +295,28 @@ live cleanup. Herdr and Git subprocesses use the configured command timeout.
 Repositories default to `observe`: events remain visible, without agent dispatch or
 forge mutation, including cleanup. An explicit `observe` policy on a repository
 also vetoes incident publication writes to that target (see [blocked incident loop](incidents.md)).
-Opt GitHub repositories into scheduling explicitly:
+Opt GitHub repositories into scheduling explicitly in `config.toml`:
 
 ```toml
-github_repos = ["acme-corp/service", "acme-corp/web"]
+version = 1
 
-[planning.repositories."acme-corp/service"]
-policy = "assigned"
-user = "work-bot"
-
-[planning.repositories."acme-corp/web"]
-policy = "trusted"
-user = "work-bot"
-active_cap = 2
-
-[planning.caps]
+[caps]
 active_agents = 3
 open_tasks = 6
-active_per_repo = 1
+active_per_repo = 2
 new_starts_per_pass = 1
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+policy = "assigned"
+user = "work-bot"
+[contexts.work.repositories."acme-corp/service".caps]
+active_per_repo = 1
+
+[contexts.work.repositories."acme-corp/web"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
 ```
 
 Caps must be positive. `assigned` requires assignment to the configured user;
@@ -338,11 +349,11 @@ threshold, unknown-quota suspension,
 10-minute debounce, four wake-ups per rolling hour and any configured weekday window.
 
 Wake-ups and dispatches can run at any hour on any day by default. To restrict
-them to weekdays, set both hours under `[planning.wakeup]` in `sources.toml`.
+them to weekdays, set both hours under `[wakeup]` in `config.toml`.
 For example, this allows starts from 09:00 inclusive to 17:00 exclusive in Paris.
 
 ```toml
-[planning.wakeup]
+[wakeup]
 window_start_hour = 9
 window_end_hour = 17
 timezone = "EuropeParis"
@@ -372,17 +383,17 @@ isolated state directory.
 ## Optional native session events
 
 Optional Claude Code hook ingestion, redaction, reconciliation with Herdr and
-`[session_events]` retention limits in `sources.toml` are documented in
+`[session_events]` retention limits in `config.toml` are documented in
 [native session events](session-events.md).
 
 ## Worktree overlap advisories (opt-in)
 
 Worktree overlap inspection is disabled by default so existing configurations
 and observe-only setups incur no extra Git reads. Enable it explicitly in
-`sources.toml`:
+`config.toml`:
 
 ```toml
-github_repos = ["acme-corp/service"]
+version = 1
 
 [worktree_overlaps]
 enabled = true
@@ -392,6 +403,9 @@ max_cached_worktrees = 64
 max_paths_per_worktree = 256
 max_hunks_per_file = 64
 max_pairs = 64
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 ```
 
 All fields under `worktree_overlaps` are optional when omitted (`enabled`
@@ -432,10 +446,10 @@ cache, `observations.json`, `status --json` and `top`.
 
 Observation-mode loop detection is disabled by default so existing configurations
 and observe-only setups incur no extra Git reads or state writes. Enable it
-explicitly in `sources.toml`:
+explicitly in `config.toml`:
 
 ```toml
-github_repos = ["acme-corp/service"]
+version = 1
 
 [loop_detection]
 enabled = true
@@ -443,6 +457,9 @@ repeated_failure_threshold = 3
 oscillation_cycles = 2
 max_history_per_attempt = 32
 max_tracked_attempts = 64
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 ```
 
 All fields under `loop_detection` are optional when omitted (`enabled` defaults
@@ -481,7 +498,7 @@ memory without modifying `state.json` or spool files):
 ## Autonomous outcome metrics (opt-in)
 
 Local autonomous outcome aggregates by profile, version, workflow step and task
-class are disabled by default. Enable `[outcome_metrics]` in `sources.toml` as
+class are disabled by default. Enable `[outcome_metrics]` in `config.toml` as
 documented in [autonomous outcome metrics](outcome-metrics.md). Existing
 configurations and `observe` policies remain unchanged, unknown token usage
 stays unknown, and metrics never alter routing or send external telemetry.

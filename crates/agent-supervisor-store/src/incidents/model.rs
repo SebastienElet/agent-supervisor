@@ -170,7 +170,7 @@ pub struct IncidentState {
     pub tasks_by_build: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicationConfig {
     pub target: RepositoryId,

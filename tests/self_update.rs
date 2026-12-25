@@ -110,32 +110,18 @@ impl SelfUpdateCliEnv {
 
     fn write_config(&self, self_update_toml: Option<&str>) -> Result<(), Box<dyn Error>> {
         fs::write(
-            self.config_dir.join("sources.toml"),
-            r#"github_repos = ["acme/service"]
-
-[planning.repositories."acme/service"]
-policy = "observe"
-
-[contexts.work.github]
-repos = ["acme/service"]
-bots = ["work-bot"]
-"#,
-        )?;
-        fs::write(
             self.config_dir.join("prompts/start.md"),
             "Work on {{repo}}.",
         )?;
         let extra = self_update_toml.unwrap_or_default();
         fs::write(
-            self.config_dir.join("workflows.toml"),
+            self.config_dir.join("config.toml"),
             format!(
                 r#"version = 1
 skills = ["implement"]
-
-[global]
 prohibited = ["merge"]
 {extra}
-[global.defaults]
+[defaults]
 workflows = ["ticket"]
 
 [workflows.ticket.steps.start]
@@ -145,6 +131,13 @@ action = "agent"
 prompt = "prompts/start.md"
 skills = ["implement"]
 variables = ["repo"]
+
+[contexts.work]
+bots = ["work-bot"]
+
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "observe"
 "#
             ),
         )?;
@@ -153,9 +146,7 @@ variables = ["repo"]
 
     fn enable_self_update(&self) -> Result<(), Box<dyn Error>> {
         let checkout = self.checkout.to_str().ok_or("non-UTF-8 checkout path")?;
-        self.write_config(Some(&format!(
-            "[global.self_update]\ncheckout = \"{checkout}\"\n"
-        )))
+        self.write_config(Some(&format!("[self_update]\ncheckout = \"{checkout}\"\n")))
     }
 
     fn push_main(&self, version: &str, body: &str) -> Result<String, Box<dyn Error>> {
@@ -200,7 +191,7 @@ variables = ["repo"]
     }
 
     fn run_pass_json(&self) -> Result<RunReport, Box<dyn Error>> {
-        let config = self.config_dir.join("sources.toml");
+        let config = self.config_dir.join("config.toml");
         let output = self.cli(&[
             "run",
             "--observation-only",
@@ -220,7 +211,7 @@ variables = ["repo"]
     }
 
     fn run_pass_human(&self) -> Result<String, Box<dyn Error>> {
-        let config = self.config_dir.join("sources.toml");
+        let config = self.config_dir.join("config.toml");
         let output = self.cli(&[
             "run",
             "--observation-only",

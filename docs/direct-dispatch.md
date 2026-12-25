@@ -1,23 +1,30 @@
 # Direct workflow dispatch
 
-Add a `[dispatch]` table to the trusted `sources.toml` used by `run`:
+Configure `checkout`, `policy`, `user`, and `workflows` directly on each repository in
+the trusted `config.toml` used by `run` (with optional `[dispatch]` settings):
 
 ```toml
+version = 1
+
 [dispatch]
-config_dir = "/opt/work-bot/supervisor-config"
-context = "work"
-bot = "work-bot"
 completion_confirm_secs = 300
 
-[dispatch.repositories]
-"acme-corp/service" = "/opt/work-bot/checkouts/service"
+[contexts.work]
+bot = "work-bot"
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+checkout = "/opt/work-bot/checkouts/service"
+policy = "assigned"
+user = "work-bot"
+workflows = ["ticket"]
 ```
 
-The configured directory contains the validated workflow catalog and Markdown
-prompts described in [workflow configuration](workflow-config.md). It must be
+The directory containing `config.toml` is the trusted configuration directory holding
+Markdown prompts as described in [workflow configuration](workflow-config.md). It must be
 outside analyzed worktrees. Checkout paths identify existing repositories;
 `herdr worktree create` creates the task checkout without changing user focus.
-A repository also needs an eligible `planning.repositories` rule. Missing rules
+A repository also needs an eligible `policy` (`assigned` or `trusted`). Missing policies
 and `observe` policies never authorize an agent launch. Existing GitHub source,
 assignment, capacity, debounce and hourly guards still apply, along with any
 configured weekday window. The selected

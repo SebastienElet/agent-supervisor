@@ -3,11 +3,11 @@ use super::*;
 #[test]
 fn resolved_step_priority_orders_the_common_queue_and_caps_are_tightened() -> TestResult {
     let mut h = Harness::new(false)?;
-    let workflow = fs::read_to_string(h.root.join("workflows.toml"))?
-        .replace("priority = 60", "priority = 999");
+    let workflow =
+        fs::read_to_string(h.root.join("config.toml"))?.replace("priority = 60", "priority = 999");
     fs::write(
-        h.root.join("workflows.toml"),
-        format!("{workflow}\n[global.caps]\nactive_agents = 1\n"),
+        h.root.join("config.toml"),
+        format!("{workflow}\n[caps]\nactive_agents = 1\n"),
     )?;
     h.config()?.configure_policy(&mut h.policy)?;
     assert_eq!(h.policy.caps.active_agents, 1);
@@ -122,19 +122,11 @@ fn two_repo_non_launching_setup(
     let mut h = Harness::new(false)?;
     let non_launch_repo = agent_supervisor_domain::RepositoryId::parse("acme-corp/alpha")?;
     fs::write(
-        h.root.join("sources.toml"),
-        format!(
-            "[contexts.work.github]\nrepos = [\"{}\", \"{}\"]\nbots = [\"work-bot\"]\n",
-            non_launch_repo.as_str(),
-            crate::dispatch_support::REPO
-        ),
-    )?;
-    fs::write(
-        h.root.join("workflows.toml"),
+        h.root.join("config.toml"),
         format!(
             r#"version = 1
 skills = ["implement", "tdd"]
-[global.defaults]
+[defaults]
 workflows = ["ticket"]
 [workflows.ticket.steps.start]
 on = ["ticket_ready", "ci_failed", "resume"]
@@ -148,22 +140,31 @@ next = {{pr_opened = "non_launch"}}
 on = ["ci_passed"]
 priority = 0
 action = "{action}"
-[[rules]]
-context = "work"
+[contexts.work]
+bots = ["work-bot"]
+[contexts.work.repositories."{}"]
 forge = "github"
-repo = "acme-corp/alpha"
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."{}"]
+forge = "github"
+[contexts.work.repositories."acme-corp/alpha".steps.ticket.start]
 on = ["ci_failed"]
-[rules.config.steps.ticket.non_launch]
+[contexts.work.repositories."acme-corp/alpha".steps.ticket.non_launch]
 on = ["ticket_ready"]
 priority = 999
-"#
+"#,
+            non_launch_repo.as_str(),
+            crate::dispatch_support::REPO
         ),
     )?;
     let mut config = h.config()?;
     config.repositories.insert(
         non_launch_repo.clone(),
-        std::path::PathBuf::from("/tmp/acme-corp/alpha"),
+        agent_supervisor_runtime::run::dispatch::DispatchRepository {
+            context: "work".to_owned(),
+            bot: Some("work-bot".to_owned()),
+            user: Some("work-bot".to_owned()),
+            checkout: std::path::PathBuf::from("/tmp/acme-corp/alpha"),
+        },
     );
     h.policy.repositories.insert(
         non_launch_repo,

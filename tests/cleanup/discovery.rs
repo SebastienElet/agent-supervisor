@@ -44,10 +44,11 @@ fn non_configured_and_observe_only_repositories_are_untouched() -> Result<(), Bo
 
     let observe_only = Fixture::new(false)?;
     fs::write(
-        observe_only.root.join("sources.toml"),
-        r#"github_repos = ["acme-corp/service"]
+        observe_only.root.join("config.toml"),
+        r#"version = 1
 
-[planning.repositories."acme-corp/service"]
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
 policy = "observe"
 "#,
     )?;

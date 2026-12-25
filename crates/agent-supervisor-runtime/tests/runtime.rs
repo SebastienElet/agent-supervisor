@@ -272,7 +272,7 @@ fn lock_contention_and_pause_control_short_circuit_without_dispatch() -> TestRes
 fn source_overrides_validate_configuration_without_cli_parser() -> TestResult {
     let temp = TempRoot::new("sources")?;
     let missing_sources = temp.0.join("empty.toml");
-    fs::write(&missing_sources, "")?;
+    fs::write(&missing_sources, "version = 1\n")?;
     assert!(
         RunSources::load(&SourceOverrides {
             config: Some(missing_sources.clone()),
@@ -283,7 +283,7 @@ fn source_overrides_validate_configuration_without_cli_parser() -> TestResult {
     let combined_toml = temp.0.join("combined.toml");
     fs::write(
         &combined_toml,
-        "github_repos = [\"acme-corp/service\"]\nlinear_team = \"ENG\"\nlinear_workspace = \"work\"\n",
+        "version = 1\n[linear]\nteam = \"ENG\"\nworkspace = \"work\"\n[contexts.work.repositories.\"acme-corp/service\"]\nforge = \"github\"\n",
     )?;
     let loaded_file = RunSources::load_file(&combined_toml)?;
     assert_eq!(

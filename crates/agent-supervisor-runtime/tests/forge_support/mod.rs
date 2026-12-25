@@ -24,21 +24,6 @@ impl Harness {
         ));
         fs::create_dir_all(&root)?;
         fs::write(
-            root.join("sources.toml"),
-            r#"[contexts.work.github]
-repos = ["acme-corp/service"]
-bots = ["1001", "1002", "work-bot"]
-
-[contexts.work.bitbucket]
-repos = ["acme-corp/service"]
-bots = ["{11111111-1111-1111-1111-111111111111}"]
-
-[contexts.personal.github]
-repos = ["acme-corp/service"]
-bots = ["1001"]
-"#,
-        )?;
-        fs::write(
             root.join("review.md"),
             "Review {{pr.head}} in {{repo}}: {{pr.description}}",
         )?;
@@ -56,18 +41,58 @@ bots = ["1001"]
         permissions: &[&str],
         opt_in: bool,
     ) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
+        self.config_for_forge(context, "github", selector, bot, permissions, opt_in)
+    }
+    pub fn config_for_forge(
+        &self,
+        context: &str,
+        forge: &str,
+        selector: &str,
+        bot: &str,
+        permissions: &[&str],
+        opt_in: bool,
+    ) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
         let grants = permissions
             .iter()
             .map(|p| format!("\"{p}\""))
             .collect::<Vec<_>>()
             .join(",");
-        let opt_in = if opt_in {
-            "[rules.config.review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
+        let rule_section = if selector == "*" {
+            let opt_in = if opt_in {
+                format!(
+                    "[contexts.{context}.review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "[contexts.{context}]\nbots = [\"1001\", \"1002\", \"work-bot\", \"{{11111111-1111-1111-1111-111111111111}}\"]\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt_in}\n[contexts.{context}.repositories.\"acme-corp/service\"]\nforge = \"{forge}\"\n"
+            )
+        } else if let Some(owner) = selector.strip_suffix("/*") {
+            let opt_in = if opt_in {
+                format!(
+                    "[contexts.{context}.owners.\"{owner}\".review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "[contexts.{context}]\nbots = [\"1001\", \"1002\", \"work-bot\", \"{{11111111-1111-1111-1111-111111111111}}\"]\n[contexts.{context}.owners.\"{owner}\"]\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt_in}\n[contexts.{context}.repositories.\"acme-corp/service\"]\nforge = \"{forge}\"\n"
+            )
         } else {
-            ""
+            let opt_in = if opt_in {
+                format!(
+                    "[contexts.{context}.repositories.\"{selector}\".bots.\"{bot}\".review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "[contexts.{context}]\nbots = [\"1001\", \"1002\", \"work-bot\", \"{{11111111-1111-1111-1111-111111111111}}\"]\n[contexts.{context}.repositories.\"{selector}\"]\nforge = \"{forge}\"\n[contexts.{context}.repositories.\"{selector}\".bots.\"{bot}\"]\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt_in}\n"
+            )
         };
         fs::write(
-            self.0.join("workflows.toml"),
+            self.0.join("config.toml"),
             format!(
                 r#"
 version = 1
@@ -83,15 +108,7 @@ priority = 90
 action = "agent"
 prompt = "fix.md"
 variables = ["repo", "pr.head", "steps.review-loop.review.result"]
-[[rules]]
-context = "{context}"
-forge = "github"
-repo = "{selector}"
-bot = "{bot}"
-[rules.config]
-permissions = [{grants}]
-workflows = ["review-loop"]
-{opt_in}
+{rule_section}
 "#
             ),
         )?;

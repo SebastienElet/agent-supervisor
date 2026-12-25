@@ -1,13 +1,53 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
 };
 
-use super::{ConfigError, SourceContexts, fail};
+use super::{ConfigError, ContextDefinition, fail};
+
+pub const CONFIG_FILE_NAME: &str = "config.toml";
+pub const LEGACY_CONFIG_FILES: &[&str] = &["sources.toml", "workflows.toml", "sources.json"];
 
 pub struct TrustedDirectory {
     root: PathBuf,
     worktrees: Vec<PathBuf>,
+}
+
+/// Returns the legacy configuration filenames currently present in `dir`.
+#[must_use]
+pub fn detect_legacy_files(dir: &Path) -> Vec<&'static str> {
+    LEGACY_CONFIG_FILES
+        .iter()
+        .copied()
+        .filter(|name| fs::symlink_metadata(dir.join(name)).is_ok())
+        .collect()
+}
+
+/// Returns `true` if `path` explicitly names a legacy config file (`sources.toml`,
+/// `workflows.toml`, `sources.json`, or any `.json` file).
+#[must_use]
+pub fn is_legacy_config_path(path: &Path) -> bool {
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return true;
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| matches!(name, "sources.toml" | "workflows.toml" | "sources.json"))
+}
+
+/// Formats a consistent migration hint when legacy config files exist without `config.toml`.
+#[must_use]
+pub fn legacy_migration_hint(dir: &Path, legacy_files: &[&str]) -> String {
+    format!(
+        "legacy configuration ({}) found in {} without {CONFIG_FILE_NAME}; run `agent-supervisor migrate --config-dir {}` to convert to {CONFIG_FILE_NAME}",
+        legacy_files.join(", "),
+        dir.display(),
+        dir.display(),
+    )
 }
 
 /// Canonicalizes and verifies that `path` is a directory outside any Git worktree.
@@ -151,14 +191,14 @@ impl TrustedDirectory {
         fs::symlink_metadata(self.root.join(name)).is_ok()
     }
 
-    pub fn exclude_worktrees(&mut self, contexts: &SourceContexts) -> Result<(), ConfigError> {
-        for scope in contexts
-            .values()
-            .flat_map(std::collections::BTreeMap::values)
-        {
-            for worktree in &scope.worktrees {
+    pub fn exclude_worktrees(
+        &mut self,
+        contexts: &BTreeMap<String, ContextDefinition>,
+    ) -> Result<(), ConfigError> {
+        for context in contexts.values() {
+            for worktree in &context.worktrees {
                 if !worktree.is_absolute() {
-                    return fail("sources.toml: worktrees must be absolute paths");
+                    return fail("config.toml: worktrees must be absolute paths");
                 }
                 let worktree = worktree.canonicalize().map_err(|error| {
                     ConfigError(format!(

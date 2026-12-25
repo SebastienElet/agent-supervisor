@@ -2,7 +2,7 @@ mod workflow_support;
 
 use std::{error::Error, fs};
 
-use workflow_support::{BASE, Harness, SOURCES};
+use workflow_support::{BASE, Harness};
 
 #[test]
 fn rejects_config_in_normal_and_linked_worktrees() -> Result<(), Box<dyn Error>> {
@@ -18,14 +18,14 @@ fn rejects_config_in_normal_and_linked_worktrees() -> Result<(), Box<dyn Error>>
 #[test]
 fn rejects_config_in_declared_analyzed_tree_without_git_marker() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let replaced = SOURCES.replace(
-        "[contexts.work.github]\nrepos = [\"acme-corp/api\", \"acme-corp/web\"]\nbots = [\"work-bot\"]",
+    let replaced = BASE.replace(
+        "[contexts.work]\nbots = [\"work-bot\"]",
         &format!(
-            "[contexts.work.github]\nrepos = [\"acme-corp/api\", \"acme-corp/web\"]\nbots = [\"work-bot\"]\nworktrees = [\"{}\"]",
+            "[contexts.work]\nbots = [\"work-bot\"]\nworktrees = [\"{}\"]",
             harness.0.display()
         ),
     );
-    fs::write(harness.0.join("sources.toml"), replaced)?;
+    harness.write(&replaced)?;
     harness.rejects("outside analyzed worktrees")?;
     Ok(())
 }
@@ -33,14 +33,14 @@ fn rejects_config_in_declared_analyzed_tree_without_git_marker() -> Result<(), B
 #[test]
 fn rejects_prompt_inside_declared_nested_analyzed_tree() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let replaced = SOURCES.replace(
-        "[contexts.work.github]\nrepos = [\"acme-corp/api\", \"acme-corp/web\"]\nbots = [\"work-bot\"]",
+    let replaced = BASE.replace(
+        "[contexts.work]\nbots = [\"work-bot\"]",
         &format!(
-            "[contexts.work.github]\nrepos = [\"acme-corp/api\", \"acme-corp/web\"]\nbots = [\"work-bot\"]\nworktrees = [\"{}\"]",
+            "[contexts.work]\nbots = [\"work-bot\"]\nworktrees = [\"{}\"]",
             harness.0.join("prompts").display()
         ),
     );
-    fs::write(harness.0.join("sources.toml"), replaced)?;
+    harness.write(&replaced)?;
     harness.rejects("inside analyzed worktree")?;
     Ok(())
 }
@@ -95,23 +95,21 @@ fn resolves_config_symlink_before_checking_worktree_boundary() -> Result<(), Box
 }
 
 #[test]
-fn rejects_missing_unreadable_legacy_json_or_malformed_files() -> Result<(), Box<dyn Error>> {
+fn rejects_missing_unreadable_legacy_or_malformed_files() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    fs::write(harness.0.join("sources.toml"), "[broken")?;
-    harness.rejects("sources.toml")?;
-    fs::write(harness.0.join("sources.toml"), SOURCES)?;
     harness.write("version = [")?;
-    harness.rejects("workflows.toml")?;
-    harness.write(BASE)?;
-    fs::remove_file(harness.0.join("sources.toml"))?;
+    harness.rejects("config.toml")?;
+    fs::remove_file(harness.0.join("config.toml"))?;
     harness.rejects("cannot read")?;
-    fs::write(harness.0.join("sources.json"), "{}")?;
-    harness.rejects("legacy sources.json")?;
-    fs::remove_file(harness.0.join("sources.json"))?;
-    fs::write(harness.0.join("sources.toml"), SOURCES)?;
-    fs::remove_file(harness.0.join("workflows.toml"))?;
-    harness.rejects("cannot read")?;
-    fs::create_dir(harness.0.join("workflows.toml"))?;
+
+    for legacy_file in ["sources.toml", "workflows.toml", "sources.json"] {
+        fs::write(harness.0.join(legacy_file), "")?;
+        harness.rejects("agent-supervisor migrate")?;
+        harness.rejects(legacy_file)?;
+        fs::remove_file(harness.0.join(legacy_file))?;
+    }
+
+    fs::create_dir(harness.0.join("config.toml"))?;
     harness.rejects("cannot read")?;
     Ok(())
 }

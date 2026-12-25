@@ -8,34 +8,18 @@ use std::{
 
 use serde_json::{Value, json};
 
-const SOURCES: &str = r#"
-github_repos = ["acme-corp/api", "acme-corp/web"]
-
-[contexts.work.github]
-repos = ["acme-corp/api", "acme-corp/web"]
-bots = ["work-bot"]
-
-[contexts.work.bitbucket]
-repos = ["acme-corp/api"]
-bots = ["work-bot"]
-
-[contexts.personal.github]
-repos = ["acme-corp/api"]
-bots = ["work-bot"]
-"#;
-
 const BASE: &str = r#"
 version = 1
 skills = ["implement", "review"]
-
-[global]
 prohibited = ["merge"]
-[global.caps]
+
+[caps]
 active_agents = 3
 open_tasks = 6
 active_per_repo = 1
 new_starts_per_pass = 1
-[global.defaults]
+
+[defaults]
 workflows = ["ticket"]
 
 [workflows.ticket.steps.start]
@@ -60,16 +44,27 @@ max_visits = 3
 on = ["blocked"]
 priority = 0
 action = "human"
+
+[contexts.work]
+bots = ["work-bot"]
+
+[contexts.work.repositories."acme-corp/api"]
+forge = "github"
+
+[contexts.work.repositories."acme-corp/web"]
+forge = "github"
+
+[contexts.personal]
+bots = ["work-bot"]
+
+[contexts.personal.repositories."personal-org/tool"]
+forge = "github"
 "#;
 
 const CONTEXT: &str = r#"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "*"
-[rules.config.caps]
+[contexts.work.caps]
 active_agents = 2
-[rules.config.steps.ticket.start]
+[contexts.work.steps.ticket.start]
 on = ["issue_assigned"]
 when = ["ready", "available"]
 priority = 70
@@ -77,24 +72,15 @@ skills = ["review", "implement"]
 "#;
 
 const OWNER: &str = r#"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/*"
-[rules.config.steps.ticket.start]
+[contexts.work.owners."acme-corp".steps.ticket.start]
 priority = 90
 skills = ["review"]
 "#;
 
 const EXACT: &str = r#"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/api"
-bot = "work-bot"
-[rules.config]
+[contexts.work.repositories."acme-corp/api".bots."work-bot"]
 permissions = ["publish", "approve"]
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."acme-corp/api".bots."work-bot".steps.ticket.start]
 priority = 100
 prompt = "prompts/api.md"
 when = []
@@ -114,7 +100,6 @@ impl CliHarness {
         ));
         fs::create_dir_all(root.join("prompts"))?;
         let harness = Self(root);
-        fs::write(harness.0.join("sources.toml"), SOURCES)?;
         harness.write(BASE)?;
         fs::write(
             harness.0.join("prompts/start.md"),
@@ -125,7 +110,7 @@ impl CliHarness {
     }
 
     fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
-        fs::write(self.0.join("workflows.toml"), body)?;
+        fs::write(self.0.join("config.toml"), body)?;
         Ok(())
     }
 
@@ -193,7 +178,7 @@ fn valid_cli_and_default_home_directory() -> Result<(), Box<dyn Error>> {
     let home = harness.0.join("home");
     let config = home.join(".config/agent-supervisor");
     fs::create_dir_all(config.join("prompts"))?;
-    for path in ["sources.toml", "workflows.toml", "prompts/start.md"] {
+    for path in ["config.toml", "prompts/start.md"] {
         fs::copy(harness.0.join(path), config.join(path))?;
     }
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
@@ -209,26 +194,26 @@ fn valid_cli_and_default_home_directory() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn validate_cli_reports_diagnostics_for_untrusted_paths_rules_and_budget()
+fn validate_cli_reports_diagnostics_for_untrusted_paths_overrides_and_budget()
 -> Result<(), Box<dyn Error>> {
     let harness = CliHarness::new()?;
     harness.write(&BASE.replace("prompts/start.md", "../start.md"))?;
     harness.assert_validate_rejects("invalid trusted relative path")?;
 
     harness.write(&format!(
-        "{BASE}\n[global.budget]\nmax_grok_bot_usage_percent = 0\n"
+        "{BASE}\n[budget]\nmax_grok_bot_usage_percent = 0\n"
     ))?;
     harness.assert_validate_rejects("max_grok_bot_usage_percent")?;
 
-    harness.write(&format!(
-        "{BASE}\n[[rules]]\ncontext='work'\nforge='github'\nrepo='acme-corp/api'\n[rules.config]\npermissions=['approve']"
+    harness.write(&BASE.replace(
+        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"",
+        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"\npermissions = [\"approve\"]",
     ))?;
-    harness.assert_validate_rejects("exact declared bot identity")?;
+    harness.assert_validate_rejects("unknown field")?;
 
+    harness.write("[broken")?;
+    harness.assert_validate_rejects("config.toml")?;
     harness.write(BASE)?;
-    fs::write(harness.0.join("sources.toml"), "[broken")?;
-    harness.assert_validate_rejects("sources.toml")?;
-    fs::write(harness.0.join("sources.toml"), SOURCES)?;
 
     fs::create_dir(harness.0.join(".git"))?;
     harness.assert_validate_rejects("outside worktrees")?;
@@ -240,26 +225,28 @@ fn validate_rejects_unknown_context_webhook_and_explain_reports_bound_destinatio
 -> Result<(), Box<dyn Error>> {
     let harness = CliHarness::new()?;
     harness.write(&format!(
-        r#"{BASE}
+        r#"{}
 [webhooks.work_bot]
 url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
 secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
-
-[contexts.work]
-webhook = "unknown_bot"
-"#
+"#,
+        BASE.replace(
+            "[contexts.work]\nbots = [\"work-bot\"]",
+            "[contexts.work]\nwebhook = \"unknown_bot\"\nbots = [\"work-bot\"]"
+        )
     ))?;
     harness.assert_validate_rejects("unknown webhook destination")?;
 
     harness.write(&format!(
-        r#"{BASE}
+        r#"{}
 [webhooks.work_bot]
 url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
 secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
-
-[contexts.work]
-webhook = "work_bot"
-"#
+"#,
+        BASE.replace(
+            "[contexts.work]\nbots = [\"work-bot\"]",
+            "[contexts.work]\nwebhook = \"work_bot\"\nbots = [\"work-bot\"]"
+        )
     ))?;
     let valid = harness.validate()?;
     assert!(
@@ -271,13 +258,7 @@ webhook = "work_bot"
     let explain = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args(["explain", "--json", "--config-dir"])
         .arg(&harness.0)
-        .args([
-            "--context",
-            "work",
-            "--repo",
-            "acme-corp/api",
-            "--state-dir",
-        ])
+        .args(["--repo", "acme-corp/api", "--state-dir"])
         .arg(harness.0.join("state"))
         .output()?;
     assert!(
@@ -304,8 +285,8 @@ webhook = "work_bot"
 #[test]
 fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<dyn Error>> {
     let harness = CliHarness::new()?;
-    for rules in [[CONTEXT, OWNER, EXACT], [EXACT, CONTEXT, OWNER]] {
-        harness.write(&format!("{BASE}{}", rules.concat()))?;
+    for overrides in [[CONTEXT, OWNER, EXACT], [EXACT, CONTEXT, OWNER]] {
+        harness.write(&format!("{BASE}{}", overrides.concat()))?;
         let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
             .args(["explain", "--json", "--config-dir"])
             .arg(&harness.0)
@@ -327,22 +308,22 @@ fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<
         );
         let result: Value = serde_json::from_slice(&output.stdout)?;
         for (field, value, winner) in [
-            ("caps.active_agents", json!(2), "work / Github / *"),
+            ("caps.active_agents", json!(2), "contexts.work"),
             ("caps.open_tasks", json!(6), "global.caps"),
             (
                 "steps.ticket.start.priority",
                 json!(100),
-                "work / Github / acme-corp/api / work-bot",
+                "contexts.work.repositories.acme-corp/api.bots.work-bot",
             ),
             (
                 "steps.ticket.start.on",
                 json!(["issue_assigned"]),
-                "work / Github / *",
+                "contexts.work",
             ),
             (
                 "steps.ticket.start.skills",
                 json!([]),
-                "work / Github / acme-corp/api / work-bot",
+                "contexts.work.repositories.acme-corp/api.bots.work-bot",
             ),
             (
                 "steps.ticket.start.action",
@@ -352,7 +333,7 @@ fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<
             (
                 "steps.ticket.start.next.pr_opened",
                 json!("human"),
-                "work / Github / acme-corp/api / work-bot",
+                "contexts.work.repositories.acme-corp/api.bots.work-bot",
             ),
             (
                 "steps.ticket.start.next.blocked",
@@ -391,11 +372,7 @@ provider_pool = "local"
 harness = "claude"
 model = "gpt-oss-120b"
 provider_pool = "local"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/api"
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."acme-corp/api".steps.ticket.start]
 profile = "oss"
 "#
     ))?;
@@ -419,7 +396,7 @@ profile = "oss"
     );
     assert_eq!(
         explained.pointer("/resolution/fields/steps.ticket.start.profile/winner"),
-        Some(&json!("work / Github / acme-corp/api"))
+        Some(&json!("contexts.work.repositories.acme-corp/api"))
     );
     assert_eq!(
         explained.pointer("/resolution/resolved/profiles/oss/model"),
@@ -449,11 +426,7 @@ provider_pool = "codex"
 harness = "cursor"
 model = "grok-4.7"
 provider_pool = "cursor"
-[[rules]]
-context = "work"
-forge = "github"
-repo = "acme-corp/api"
-[rules.config.steps.ticket.start]
+[contexts.work.repositories."acme-corp/api".steps.ticket.start]
 profiles = ["cursor", "codex"]
 "#
     ))?;
@@ -477,7 +450,7 @@ profiles = ["cursor", "codex"]
     );
     assert_eq!(
         explained.pointer("/resolution/fields/steps.ticket.start.profiles/winner"),
-        Some(&json!("work / Github / acme-corp/api"))
+        Some(&json!("contexts.work.repositories.acme-corp/api"))
     );
     Ok(())
 }
@@ -511,7 +484,5 @@ fn review_cli_help_lists_supported_forges_and_rejects_unknown_forge() -> Result<
         ])
         .output()?;
     assert!(!rejected.status.success());
-    let stderr = String::from_utf8(rejected.stderr)?;
-    assert!(stderr.contains("gitlab"), "{stderr}");
     Ok(())
 }

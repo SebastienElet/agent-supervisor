@@ -1,15 +1,16 @@
 # Scoped forge actions and review
 
 `agent-supervisor review` polls one pull request and advances the review workflow
-configured in `[rules.config.review]`.
+configured under `[contexts.<context>.repositories."<owner/repo>".bots."<bot>".review]`.
 It starts only when the configured user's stable account ID has a review request
 on that PR. Invoke it again to resume waiting work, for example from the same
 local scheduler that invokes `run`. It uses the supervisor's existing state root
 and exclusive run lock. It does not launch a web UI or require an agent ledger.
 
 Configure the workflow (under any chosen name, such as `review-loop`) and Markdown prompts
-in the trusted directory outside analyzed worktrees. Only an exact repository/bot rule can
-opt in. Selecting the workflow through `*` or `acme-corp/*` alone never enables execution.
+in `config.toml` inside the trusted directory outside analyzed worktrees. Only an exact
+repository/bot entry can opt in; context- or owner-level settings cannot grant review
+execution or sensitive permissions.
 
 ```toml
 version = 1
@@ -30,15 +31,17 @@ prompt = "prompts/fix.md"
 variables = ["repo", "pr.head", "steps.review-loop.review.result"]
 required_variables = ["pr.head", "steps.review-loop.review.result"]
 
-[[rules]]
-context = "work"
+[contexts.work]
+bots = ["1001"]
+
+[contexts.work.repositories."acme-corp/service"]
 forge = "github"
-repo = "acme-corp/service"
-bot = "1001"
-[rules.config]
+
+[contexts.work.repositories."acme-corp/service".bots."1001"]
 workflows = ["review-loop"]
 permissions = ["publish", "approve", "merge"]
-[rules.config.review]
+
+[contexts.work.repositories."acme-corp/service".bots."1001".review]
 workflow = "review-loop"
 reviewer = "2001"
 checkout = "/opt/work-bot/checkouts/service"
@@ -46,8 +49,8 @@ agent_home = "/opt/work-bot/coding-home"
 tests = ["cargo", "test", "--locked"]
 ```
 
-`sources.toml` must declare these repositories and bot IDs in the matching
-`contexts` scope. The numbers above are neutral fixture IDs. GitHub uses numeric
+Declare these repositories and bot IDs under the matching context in `config.toml`.
+The numbers above are neutral fixture IDs. GitHub uses numeric
 account IDs from `/user` and `requestedReviewer.databaseId`; Bitbucket Cloud uses
 account UUIDs, including braces. Logins and display names never activate a grant.
 For Bitbucket, use `forge = "bitbucket"`, UUIDs for `bot` and `reviewer`, and an
