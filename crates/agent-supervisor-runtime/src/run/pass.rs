@@ -263,6 +263,7 @@ pub(super) fn evaluate_diff_pass(
         lock.paths(),
         &inputs.degraded,
         &inputs.herdr_snapshot,
+        options.planning,
     )?;
     persist_diff_pass(lock, &mut state, &prepared, options)?;
     let dispatch = dispatch_and_record_human_steps(

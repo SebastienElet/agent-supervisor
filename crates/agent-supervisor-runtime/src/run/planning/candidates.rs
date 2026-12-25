@@ -79,7 +79,7 @@ pub(super) fn decision_candidate(
         | EventId::Review { pr, .. }
         | EventId::Comment { pr, .. }
         | EventId::Task { pr, .. } => {
-            if pr.forge() != Forge::Github {
+            if !matches!(pr.forge(), Forge::Github | Forge::Bitbucket) {
                 return None;
             }
             Candidate {

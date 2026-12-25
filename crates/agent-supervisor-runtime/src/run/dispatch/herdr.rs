@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use agent_supervisor_config::ResolvedProfile;
-use agent_supervisor_domain::sha256;
+use agent_supervisor_domain::{Forge, sha256};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
@@ -93,10 +93,11 @@ pub(super) fn prepared_session(
     git: &dyn GitDispatchPort,
     prepared: &PreparedWorktree,
     candidate: &Candidate,
+    forge: Forge,
     branch: &str,
 ) -> Result<Session, RunError> {
     let snapshot = herdr.snapshot().map_err(error)?;
-    find(git, &snapshot, candidate, branch)?
+    find(git, &snapshot, candidate, forge, branch)?
         .filter(|session| prepared.root_pane_id.as_deref() == Some(session.pane_id.as_str()))
         .ok_or_else(|| error("prepared worktree has no observable session"))
 }
@@ -104,6 +105,7 @@ pub(super) fn prepared_session(
 pub(super) fn workspace_label(work_id: &str) -> &str {
     work_id
         .strip_prefix("pr:github:")
+        .or_else(|| work_id.strip_prefix("pr:bitbucket:"))
         .unwrap_or(work_id)
         .rsplit('/')
         .next()
@@ -124,10 +126,37 @@ pub(super) fn agent_name(decision_id: &str) -> String {
     name
 }
 
+fn matches_work_branch(candidate: &Candidate, branch: &str, current: &str) -> bool {
+    if current == branch {
+        return true;
+    }
+    if !candidate.issue {
+        return false;
+    }
+    if let Some((_, number)) = candidate.work_id.rsplit_once('#') {
+        return current.starts_with(&format!("issue-{number}-"))
+            || current == format!("issue/{number}")
+            || current.starts_with(&format!("issue/{number}/"));
+    }
+    matches_linear_branch(current, &candidate.work_id)
+}
+
+fn matches_linear_branch(current: &str, work_id: &str) -> bool {
+    if work_id.is_empty() || current.len() < work_id.len() {
+        return false;
+    }
+    let Some((prefix, rest)) = current.split_at_checked(work_id.len()) else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case(work_id)
+        && (rest.is_empty() || rest.starts_with('-') || rest.starts_with('/'))
+}
+
 pub(super) fn find(
     git: &dyn GitDispatchPort,
     snapshot: &DispatchSnapshot,
     candidate: &Candidate,
+    forge: Forge,
     branch: &str,
 ) -> Result<Option<Session>, RunError> {
     let repo = candidate
@@ -140,18 +169,13 @@ pub(super) fn find(
             continue;
         };
         let current = git.current_branch(path).map_err(error)?;
-        let issue = candidate.work_id.rsplit_once('#').map(|(_, number)| number);
-        if current != branch
-            && !(candidate.issue
-                && issue.is_some_and(|number| {
-                    current.starts_with(&format!("issue-{number}-"))
-                        || current == format!("issue/{number}")
-                        || current.starts_with(&format!("issue/{number}/"))
-                }))
-        {
+        if !matches_work_branch(candidate, branch, &current) {
             continue;
         }
-        if !git.repository_matches(path, repo.as_str()).map_err(error)? {
+        if !git
+            .repository_matches(path, forge, repo.as_str())
+            .map_err(error)?
+        {
             continue;
         }
         let workspace_id = workspace.workspace_id.as_deref();
@@ -246,6 +270,7 @@ pub(super) fn prepare_session(
     batch: &WakeupBatch,
     launch: &super::workflow::Launch,
     existing: Option<Session>,
+    forge: Forge,
     cwd: &Path,
     state: &agent_supervisor_store::store::MachineState,
 ) -> Result<Session, RunError> {
@@ -273,22 +298,29 @@ pub(super) fn prepare_session(
             base,
         )
         .map_err(error)?;
-    let session = prepared_session(herdr_port, git_port, &prepared, candidate, &launch.branch)
-        .and_then(|session| {
-            super::recovery::verify_session_profile(
-                state,
-                candidate,
-                Some(&session),
-                launch.profile.as_ref(),
-            )?;
-            start_agent(
-                herdr_port,
-                candidate,
-                batch,
-                &session,
-                launch.profile.as_ref(),
-            )
-        });
+    let session = prepared_session(
+        herdr_port,
+        git_port,
+        &prepared,
+        candidate,
+        forge,
+        &launch.branch,
+    )
+    .and_then(|session| {
+        super::recovery::verify_session_profile(
+            state,
+            candidate,
+            Some(&session),
+            launch.profile.as_ref(),
+        )?;
+        start_agent(
+            herdr_port,
+            candidate,
+            batch,
+            &session,
+            launch.profile.as_ref(),
+        )
+    });
     if open {
         return session;
     }
@@ -313,6 +345,7 @@ pub(super) fn verify_ready_for_submit(
     state: &agent_supervisor_store::store::MachineState,
     candidate: &Candidate,
     session: Session,
+    forge: Forge,
     repo: &str,
     branch: &str,
     ci: Option<&super::ci::CiFixContext>,
@@ -327,6 +360,7 @@ pub(super) fn verify_ready_for_submit(
             herdr_port,
             git_port,
             &session,
+            forge,
             repo,
             branch,
             &ci_fix.expected_head,

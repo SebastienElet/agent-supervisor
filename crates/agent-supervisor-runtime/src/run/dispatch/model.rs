@@ -6,6 +6,7 @@ use std::{
 
 use agent_supervisor_config::{
     DEFAULT_COMPLETION_CONFIRM_SECS as CONFIG_DEFAULT_COMPLETION_CONFIRM_SECS, WorkflowConfig,
+    WorkflowForge,
 };
 use agent_supervisor_domain::RepositoryId;
 
@@ -16,6 +17,7 @@ pub const DEFAULT_COMPLETION_CONFIRM_SECS: u32 = CONFIG_DEFAULT_COMPLETION_CONFI
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchRepository {
     pub context: String,
+    pub forge: WorkflowForge,
     pub bot: Option<String>,
     pub user: Option<String>,
     pub checkout: PathBuf,
@@ -26,6 +28,11 @@ impl DispatchRepository {
     pub fn assignee(&self) -> Option<&str> {
         self.bot.as_deref().or(self.user.as_deref())
     }
+
+    #[must_use]
+    pub fn linear_assignee(&self) -> Option<&str> {
+        self.user.as_deref().or(self.bot.as_deref())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +41,8 @@ pub struct DispatchConfig {
     pub config_path: Option<PathBuf>,
     pub repositories: BTreeMap<RepositoryId, DispatchRepository>,
     pub completion_confirm_secs: NonZeroU32,
+    pub bkt_context: Option<String>,
+    pub linear_workspace: Option<String>,
 }
 
 impl DispatchConfig {

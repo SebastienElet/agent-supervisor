@@ -8,7 +8,7 @@ pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_d
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, NonEmptyText, PullRequestState, RepositoryId, Timestamp,
+    AdapterId, AdapterResult, NonEmptyText, PullRequestState, Timestamp,
 };
 use agent_supervisor_planning::{CandidateKind, Reason, Workload};
 use agent_supervisor_process::{
@@ -67,7 +67,7 @@ pub(super) fn snapshot(
         .collect();
     let represented: BTreeSet<_> = candidates
         .iter()
-        .filter(|candidate| candidate.kind == CandidateKind::Issue)
+        .filter(|candidate| candidate.is_ticket_start())
         .map(|candidate| candidate.work_id.clone())
         .collect();
     for adapter in state.adapters().values() {
@@ -154,13 +154,10 @@ fn live_workload(
             },
             |(work, _)| work.clone(),
         );
-        let repository = agent.repository().cloned().or_else(|| {
-            work_id
-                .strip_prefix("pr:github:")
-                .unwrap_or(&work_id)
-                .rsplit_once('#')
-                .and_then(|(repo, _)| RepositoryId::parse(repo).ok())
-        });
+        let repository = agent
+            .repository()
+            .cloned()
+            .or_else(|| super::parse_work_repository(&work_id));
         let provider_pool = if active && managed {
             active_works.insert(work_id.clone());
             binding.and_then(|(_, exec)| provider_circuits::execution_pool(exec, agent.agent()))
@@ -177,11 +174,7 @@ fn live_workload(
     }
     for (work_id, execution) in &state.planning().executions {
         if execution.submitted && !execution.verified && active_works.insert(work_id.clone()) {
-            let repository = work_id
-                .strip_prefix("pr:github:")
-                .unwrap_or(work_id)
-                .rsplit_once('#')
-                .and_then(|(repo, _)| RepositoryId::parse(repo).ok());
+            let repository = super::parse_work_repository(work_id);
             workload.push(Workload {
                 work_id: work_id.clone(),
                 repository,
@@ -312,7 +305,10 @@ pub(super) fn discard_ineligible_pending(
             ) || decision.id().as_str().starts_with("relaunch-")
         })
         .filter_map(|decision| {
-            let candidate = decision_candidate(decision, state, herdr)?;
+            let mut candidate = decision_candidate(decision, state, herdr)?;
+            if candidate.repository.is_none() {
+                candidate.repository = policy.candidate_repository(&candidate).cloned();
+            }
             let reason = crate::plan::eligibility(&candidate, policy)?;
             matches!(
                 reason,

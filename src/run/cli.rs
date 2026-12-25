@@ -302,9 +302,10 @@ fn build_dispatcher(
 ) -> Result<Box<dyn WakeupDispatcher>, RunError> {
     let base: Box<dyn WakeupDispatcher> = if preview
         || args.delivery.observation_only
-        || !adapters
-            .iter()
-            .any(|adapter| adapter.adapter_id() == AdapterId::Github)
+        || (sources.dispatch.is_none()
+            && !adapters
+                .iter()
+                .any(|adapter| adapter.adapter_id() == AdapterId::Github))
     {
         Box::new(DisabledWakeupDispatcher)
     } else {

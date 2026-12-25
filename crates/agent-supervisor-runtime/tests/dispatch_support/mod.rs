@@ -136,6 +136,7 @@ impl Harness {
                 RepositoryId::parse(REPO)?,
                 agent_supervisor_runtime::run::dispatch::DispatchRepository {
                     context: "work".to_owned(),
+                    forge: agent_supervisor_config::WorkflowForge::Github,
                     bot: Some("work-bot".to_owned()),
                     user: Some("work-bot".to_owned()),
                     checkout: PathBuf::from("/tmp/acme-corp/service"),
@@ -145,6 +146,8 @@ impl Harness {
                 agent_supervisor_runtime::run::dispatch::DEFAULT_COMPLETION_CONFIRM_SECS,
             )
             .ok_or("default completion confirm secs")?,
+            bkt_context: None,
+            linear_workspace: None,
         })
     }
     pub fn lock(&self) -> Result<RunLock, Box<dyn Error>> {
