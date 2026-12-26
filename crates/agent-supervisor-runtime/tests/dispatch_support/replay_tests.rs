@@ -36,6 +36,8 @@ impl AdapterSource for PrCommentsSource {
             updated_at: collected_at.clone(),
             ci_runs: Vec::new(),
             reviews: Vec::new(),
+            requested_reviewers: None,
+            review_viewer: None,
             comments: self.comments.borrow().clone(),
             threads: Vec::new(),
             tasks: Vec::new(),

@@ -1,3 +1,4 @@
+mod agent_prompt;
 mod values;
 
 use agent_supervisor_config::{
@@ -28,18 +29,21 @@ pub(super) struct Launch {
 
 impl Launch {
     pub(super) fn into_execution(
-        self,
-        decision_id: String,
-        terminal_id: String,
+        mut self,
+        candidate: &Candidate,
+        batch: &WakeupBatch,
+        terminal_id: &str,
+        state_root: &std::path::Path,
     ) -> (super::Execution, String) {
+        agent_prompt::append_agent_instructions(&mut self.prompt, candidate, batch, state_root);
         let expects_pr = self.definition.next.contains_key("pr_opened");
         (
             super::Execution {
                 profile: self.profile,
-                decision_id,
+                decision_id: candidate.id.clone(),
                 workflow: self.workflow,
                 step: self.step,
-                terminal_id,
+                terminal_id: terminal_id.to_owned(),
                 before_seq: 0,
                 before_completion: None,
                 submitted: false,

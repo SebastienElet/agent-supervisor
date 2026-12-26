@@ -194,6 +194,8 @@ fn make_pr(
         updated_at: ts(at)?,
         ci_runs,
         reviews,
+        requested_reviewers: None,
+        review_viewer: None,
         comments: Vec::new(),
         threads: Vec::new(),
         tasks: Vec::new(),

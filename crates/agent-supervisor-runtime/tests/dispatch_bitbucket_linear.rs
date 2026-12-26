@@ -1709,3 +1709,41 @@ fn poll_interval_skip_preserves_prior_scoped_bitbucket_partial_error() -> TestRe
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn bitbucket_reads_pending_reviewers_for_the_selected_account() -> TestResult {
+    let mut responses = bitbucket_responses_json("SUCCESSFUL", "SUCCESSFUL", 0);
+    let replies = responses.as_object_mut().ok_or("Bitbucket replies")?;
+    replies.insert("/user".to_owned(), json!({"uuid": "{reader}"}));
+    replies.insert(
+        format!("/repositories/{REPO}/pullrequests/42"),
+        json!({
+            "id": 42,
+            "state": "OPEN",
+            "source": {"commit": {"hash": FULL_SHA}},
+            "reviewers": [{"uuid": "{reader}"}, {"uuid": "{completed}"}],
+            "participants": [{"user": {"uuid": "{completed}"}, "state": "approved"}],
+        }),
+    );
+    let repository = RepositoryId::parse(REPO)?;
+    let config = BitbucketConfig::cloud_sources(vec![repository.clone()], false)?
+        .with_review_repositories(std::collections::BTreeSet::from([repository]));
+    let result = digest_bitbucket(
+        &config,
+        None,
+        ts("2026-12-16T11:00:00Z")?,
+        &StubBktTransport(responses),
+    )?;
+    assert!(result.partial_errors().is_empty());
+    let pr = result.pull_requests().first().ok_or("PR")?;
+    assert_eq!(
+        pr.review_viewer()
+            .map(agent_supervisor_domain::ActorId::as_str),
+        Some("{reader}")
+    );
+    let [reviewer] = pr.requested_reviewers().ok_or("reviewers")? else {
+        return Err("expected one outstanding reviewer".into());
+    };
+    assert_eq!(reviewer.as_str(), "{reader}");
+    Ok(())
+}

@@ -27,18 +27,7 @@ pub(in crate::run) struct NotificationDispatch {
 }
 
 pub(in crate::run) fn is_notification(decision: &DecisionRecord) -> bool {
-    (decision.kind().as_str() == "declared_blocked"
-        && decision
-            .event_ids()
-            .iter()
-            .any(|event| matches!(event, EventId::Herdr { .. })))
-        || matches!(
-            decision.kind().as_str(),
-            "ci_intervention"
-                | "workflow_human"
-                | "finished_without_pr"
-                | "dispatch_start_unverified"
-        )
+    decision.is_operator_notification()
 }
 
 #[expect(
@@ -67,11 +56,12 @@ pub(in crate::run) fn notify(
     if state.mode() == RunMode::DryRun && route.agent == Agent::None {
         return Ok(NotificationDispatch::default());
     }
-    let candidates: Vec<_> = eligible
+    let mut candidates: Vec<_> = eligible
         .iter()
         .filter(|decision| {
             decision.status() == DecisionStatus::Pending
-                && (is_notification(decision) || lone_stall(decision, eligible))
+                && is_notification(decision)
+                && !crate::run::human::is_inactive_pr_decision(decision)
         })
         .cloned()
         .collect();
@@ -79,6 +69,8 @@ pub(in crate::run) fn notify(
         return Ok(NotificationDispatch::default());
     }
 
+    candidates
+        .sort_by_key(|decision| decision.kind().as_str() != crate::run::human::REVIEW_REQUESTED);
     let mut summary = NotificationDispatch::default();
     let decisions = filter_deliverable(
         state,
@@ -263,20 +255,5 @@ fn targets_unresolved_workspace(
                             && herdr.is_workspace_unresolved(agent.workspace_id())
                     })
             )
-        })
-}
-
-fn lone_stall(decision: &DecisionRecord, eligible: &[DecisionRecord]) -> bool {
-    decision.kind().as_str() == "declared_blocked"
-        && !eligible.iter().any(|other| {
-            other.id() != decision.id()
-                && !is_notification(other)
-                && other.kind().as_str() != "declared_blocked"
-                && other.event_ids().iter().any(|event| {
-                    decision
-                        .event_ids()
-                        .iter()
-                        .any(|own| crate::control::work_key(event) == crate::control::work_key(own))
-                })
         })
 }

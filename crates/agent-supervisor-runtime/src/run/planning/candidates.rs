@@ -69,7 +69,9 @@ pub(super) fn decision_candidate(
     state: &MachineState,
     herdr: &HerdrSnapshot,
 ) -> Option<Candidate> {
-    if crate::run::dispatch::is_notification(decision) {
+    if crate::run::dispatch::is_notification(decision)
+        || crate::run::human::is_inactive_pr_decision(decision)
+    {
         return None;
     }
     let event = decision.event_ids().first()?;

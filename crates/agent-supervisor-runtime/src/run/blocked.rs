@@ -335,7 +335,7 @@ impl BlockedTrackerState {
                     }
                 } else if let Some(old_id) = &entry.declared_decision_id
                     && existing_decision_status(old_id)
-                        .is_some_and(|status| should_reevaluate_decision(status, self.mode))
+                        .is_none_or(|status| should_reevaluate_decision(status, self.mode))
                 {
                     obsolete_decisions.push((
                         old_id.clone(),

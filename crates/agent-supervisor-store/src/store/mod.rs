@@ -7,7 +7,7 @@ mod machine;
 pub use adapter_memory::AdapterMemory;
 pub use decision::{
     DecisionId, DecisionKind, DecisionRecord, DecisionRecordInput, DecisionStatus,
-    DecisionTransition, DeliveryChannel, HandledRecord,
+    DecisionTransition, DeliveryChannel, HandledRecord, HumanDecisionContext,
 };
 pub use error::StoreError;
 pub use fs::{

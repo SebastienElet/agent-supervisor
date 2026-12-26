@@ -966,6 +966,8 @@ fn make_ci_passed_decision(
             Some(at.clone()),
         )?],
         reviews: Vec::new(),
+        requested_reviewers: None,
+        review_viewer: None,
         comments: Vec::new(),
         threads: Vec::new(),
         tasks: Vec::new(),

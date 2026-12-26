@@ -171,6 +171,7 @@ struct RawPullRequest {
     author: Option<RawActor>,
     commits: Option<RawCommitsConnection>,
     reviews: Option<RawConnection>,
+    review_requests: Option<RawConnection>,
     comments: Option<RawConnection>,
     review_threads: Option<RawConnection>,
 }

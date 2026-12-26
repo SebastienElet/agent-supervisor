@@ -1,5 +1,5 @@
 mod record;
-pub use record::{DecisionRecord, DecisionRecordInput};
+pub use record::{DecisionRecord, DecisionRecordInput, HumanDecisionContext};
 
 use std::{fmt, num::NonZeroU64, str::FromStr};
 

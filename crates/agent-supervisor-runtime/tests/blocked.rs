@@ -38,7 +38,7 @@ use agent_supervisor_runtime::run::{
     AdapterSource, BLOCKED_STATE_FILE_NAME, BlockedConfig, BlockedTracker, BlockedTrackerState,
     DEFAULT_BLOCKED_THRESHOLD, DEFAULT_BLOCKED_THRESHOLD_SECS, DisabledWakeupDispatcher,
     HerdrSource, KIND_DECLARED_BLOCKED, RunError, RunReport, RunStatus, WakeupBatch,
-    WakeupDispatcher, WakeupOutcome, WorkKey, WorkObservation,
+    WakeupDispatcher, WakeupOutcome, WorkKey, WorkObservation, read_blocked_state,
 };
 use agent_supervisor_store::claims::{ClaimNumber, ClaimStore, Clock, ExecutionId, ManualClock};
 use agent_supervisor_store::store::{DecisionStatus, RunLockAcquisition, RunMode, StateStore};
@@ -346,6 +346,8 @@ impl PrBuilder {
             updated_at: ts(&self.updated_at)?,
             ci_runs: self.ci_runs,
             reviews: self.reviews,
+            requested_reviewers: None,
+            review_viewer: None,
             comments: self.comments,
             threads: Vec::new(),
             tasks: self.tasks,

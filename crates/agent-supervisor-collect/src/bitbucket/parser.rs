@@ -232,10 +232,55 @@ pub(super) fn pull_request(
         updated_at,
         ci_runs: Vec::new(),
         reviews: Vec::new(),
+        requested_reviewers: None,
+        review_viewer: None,
         comments: Vec::new(),
         threads: Vec::new(),
         tasks: Vec::new(),
     })
+}
+
+pub(super) fn requested_reviewers(
+    detail: &Value,
+    number: PullRequestNumber,
+    head: &CommitSha,
+) -> Result<Option<Vec<ActorId>>, BitbucketError> {
+    if integer(detail, "id")? != number.get()
+        || string(detail, "state")? != "OPEN"
+        || detail
+            .pointer("/source/commit/hash")
+            .and_then(Value::as_str)
+            != Some(head.as_str())
+    {
+        return Ok(None);
+    }
+    let Some(reviewers) = detail.get("reviewers").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let Some(participants) = detail.get("participants").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let completed = participants
+        .iter()
+        .filter(|participant| {
+            participant.get("approved").and_then(Value::as_bool) == Some(true)
+                || matches!(
+                    participant.get("state").and_then(Value::as_str),
+                    Some("approved" | "changes_requested")
+                )
+        })
+        .map(|participant| actor(nested(participant, "user")?, BitbucketEdition::Cloud))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    let pending = reviewers
+        .iter()
+        .map(|reviewer| actor(reviewer, BitbucketEdition::Cloud))
+        .filter(|reviewer| {
+            reviewer
+                .as_ref()
+                .map_or(true, |user| !completed.contains(user))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(pending))
 }
 
 pub(super) fn pull_request_updated_at(

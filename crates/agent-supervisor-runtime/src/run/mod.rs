@@ -5,6 +5,7 @@ pub use api::{
     RunPolicies, run_pass, run_pass_with_blocked_config, run_pass_with_budget,
     run_pass_with_planning, run_pass_with_policy, run_pass_with_sources,
 };
+mod human;
 mod inputs;
 use inputs::collect_inputs;
 mod advisories;

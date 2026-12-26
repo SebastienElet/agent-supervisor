@@ -109,6 +109,8 @@ fn sample_pr(state: PullRequestState, head_sha: &str) -> Result<PullRequest, Box
         updated_at: ts("2026-12-15T10:15:00Z")?,
         ci_runs: Vec::new(),
         reviews: Vec::new(),
+        requested_reviewers: None,
+        review_viewer: None,
         comments: Vec::new(),
         threads: Vec::new(),
         tasks: Vec::new(),

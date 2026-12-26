@@ -1,0 +1,325 @@
+use agent_supervisor_domain::{
+    AdapterId, EventId, NonEmptyText, PullRequest, PullRequestState, find_ticket,
+};
+use agent_supervisor_store::{
+    derive_decision_id,
+    store::{DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState},
+};
+
+use super::{
+    KIND_DECLARED_BLOCKED, KIND_FINISHED_WITHOUT_PR, PassInputs, ReevaluationOutcome, RunError,
+};
+use crate::plan::PlanPolicy;
+
+pub(super) const REVIEW_REQUESTED: &str = "review_requested";
+
+pub(super) fn is_inactive_pr_decision(decision: &DecisionRecord) -> bool {
+    matches!(
+        decision.kind().as_str(),
+        KIND_DECLARED_BLOCKED | "workflow_human"
+    ) && decision
+        .event_ids()
+        .iter()
+        .any(|event| matches!(event, EventId::PullRequestHead { .. }))
+        && decision.event_ids().iter().all(|event| {
+            matches!(
+                event,
+                EventId::PullRequestHead { .. }
+                    | EventId::Herdr {
+                        status: agent_supervisor_domain::AgentStatus::Working
+                            | agent_supervisor_domain::AgentStatus::Idle
+                            | agent_supervisor_domain::AgentStatus::Done
+                            | agent_supervisor_domain::AgentStatus::Unknown,
+                        ..
+                    }
+            )
+        })
+}
+
+fn awaits_review(pr: &PullRequest, policy: &PlanPolicy) -> Option<bool> {
+    if pr.state() != PullRequestState::Open || pr.is_draft() {
+        return Some(false);
+    }
+    let Some(configured) = policy.requested_reviewer(pr.repository()) else {
+        return Some(false);
+    };
+    let explicit = policy
+        .workflow_resolutions
+        .get(pr.repository())
+        .and_then(|resolution| resolution.resolved.review.as_ref())
+        .is_some();
+    let reviewer = if pr.forge() == agent_supervisor_domain::Forge::Bitbucket && !explicit {
+        pr.review_viewer()?.as_str()
+    } else {
+        configured
+    };
+    let same_actor = |id: &str| {
+        id.trim_matches(['{', '}'])
+            .eq_ignore_ascii_case(reviewer.trim_matches(['{', '}']))
+    };
+    Some(
+        !same_actor(pr.author().as_str())
+            && pr
+                .requested_reviewers()?
+                .iter()
+                .any(|id| same_actor(id.as_str())),
+    )
+}
+
+pub(super) fn requested_reviews(
+    inputs: &PassInputs,
+    policy: &PlanPolicy,
+) -> Result<Vec<DecisionRecord>, RunError> {
+    let kind = DecisionKind::parse(REVIEW_REQUESTED).map_err(RunError::Store)?;
+    let mut reviews = Vec::new();
+    for adapter in &inputs.adapter_results {
+        for pr in adapter.pull_requests() {
+            if awaits_review(pr, policy) != Some(true)
+                || inputs
+                    .degraded
+                    .get(&adapter.adapter())
+                    .is_none_or(|scope| scope.covers_pr(&pr.key()))
+            {
+                continue;
+            }
+            let key = pr.key();
+            let summary = text(format!("Review requested on {key}"))?;
+            let events = vec![EventId::PullRequestHead {
+                pr: key,
+                head_sha: pr.head_sha().clone(),
+            }];
+            let id = derive_decision_id(&kind, &events).map_err(RunError::Store)?;
+            reviews.push(
+                DecisionRecord::new_pending(id, kind.clone(), events, summary, inputs.now.clone())
+                    .map_err(RunError::Store)?,
+            );
+        }
+    }
+    Ok(reviews)
+}
+
+pub(super) fn reconcile(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    policy: &PlanPolicy,
+) -> Result<Vec<DecisionId>, RunError> {
+    let mut obsolete = Vec::new();
+    let mut contexts = Vec::new();
+    for decision in state.decisions() {
+        let reason = if is_inactive_pr_decision(decision) {
+            Some("Pull request inactivity does not require a human decision".to_owned())
+        } else if decision.kind().as_str() == REVIEW_REQUESTED {
+            review_obsolete_reason(decision, inputs, policy)
+        } else if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR {
+            inputs.degraded.iter().find_map(|(adapter, degraded)| {
+                match super::evaluate_pending_decision_with_herdr(
+                    decision,
+                    *adapter,
+                    degraded,
+                    state,
+                    &inputs.herdr_snapshot,
+                ) {
+                    ReevaluationOutcome::Obsolete { reason } => Some(reason),
+                    ReevaluationOutcome::Justified | ReevaluationOutcome::DeferredDegraded => None,
+                }
+            })
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            obsolete.push((decision.id().clone(), text(reason)?));
+        } else if decision.is_operator_notification() {
+            let context = context_for(state, inputs, decision)?;
+            if decision.human_context() != Some(&context) {
+                contexts.push((decision.id().clone(), context));
+            }
+        }
+    }
+    for (id, context) in contexts {
+        state
+            .set_decision_human_context(&id, context)
+            .map_err(RunError::Store)?;
+    }
+    let mut ids = Vec::new();
+    for (id, reason) in obsolete {
+        state
+            .mark_decision_obsolete(&id, inputs.now.clone(), reason)
+            .map_err(RunError::Store)?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+pub(super) fn review_is_justified(
+    state: &MachineState,
+    refreshed: &std::collections::BTreeMap<AdapterId, super::DegradedScopes>,
+    decision: &DecisionRecord,
+    policy: &PlanPolicy,
+) -> bool {
+    let [EventId::PullRequestHead { pr, head_sha }] = decision.event_ids() else {
+        return false;
+    };
+    state.adapters().values().any(|adapter| {
+        refreshed
+            .get(&adapter.adapter())
+            .is_some_and(|scope| !scope.covers_pr(pr))
+            && adapter.pull_requests().iter().any(|current| {
+                &current.key() == pr
+                    && current.head_sha() == head_sha
+                    && awaits_review(current, policy) == Some(true)
+            })
+    })
+}
+
+fn review_obsolete_reason(
+    decision: &DecisionRecord,
+    inputs: &PassInputs,
+    policy: &PlanPolicy,
+) -> Option<String> {
+    let [EventId::PullRequestHead { pr, head_sha }] = decision.event_ids() else {
+        return Some("Review request lacks a pull request identity".to_owned());
+    };
+    for adapter in &inputs.adapter_results {
+        if !adapter.adapter().supports_forge(pr.forge())
+            || inputs
+                .degraded
+                .get(&adapter.adapter())
+                .is_none_or(|scope| scope.covers_pr(pr))
+        {
+            continue;
+        }
+        let Some(current) = adapter
+            .pull_requests()
+            .iter()
+            .find(|current| &current.key() == pr)
+        else {
+            continue;
+        };
+        if current.head_sha() != head_sha || awaits_review(current, policy) == Some(false) {
+            return Some("The review request is no longer current".to_owned());
+        }
+    }
+    None
+}
+
+pub(super) fn enrich_new_notifications(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+) -> Result<(), RunError> {
+    let contexts = state
+        .decisions()
+        .iter()
+        .filter(|decision| {
+            decision.is_operator_notification() && decision.human_context().is_none()
+        })
+        .map(|decision| Ok((decision.id().clone(), context_for(state, inputs, decision)?)))
+        .collect::<Result<Vec<_>, RunError>>()?;
+    for (id, context) in contexts {
+        state
+            .set_decision_human_context(&id, context)
+            .map_err(RunError::Store)?;
+    }
+    Ok(())
+}
+
+fn context_for(
+    state: &MachineState,
+    inputs: &PassInputs,
+    decision: &DecisionRecord,
+) -> Result<HumanDecisionContext, RunError> {
+    let bound = state.planning().executions.iter().find(|(work, execution)| {
+        if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR {
+            super::dispatch::matches_finished_without_pr_alert(state, work, execution, decision)
+        } else {
+            decision.event_ids().iter().any(|event| matches!(
+                event, EventId::Herdr { terminal_id, .. } if terminal_id.as_str() == execution.terminal_id
+            ))
+        }
+    });
+    let question = bound
+        .and_then(|(_, execution)| DecisionId::parse(&execution.decision_id).ok())
+        .and_then(|id| state.find_decision(&id))
+        .and_then(DecisionRecord::human_context)
+        .and_then(|context| context.question.clone())
+        .or_else(|| {
+            decision
+                .human_context()
+                .and_then(|context| context.question.clone())
+        });
+    let work_id = decision
+        .event_ids()
+        .iter()
+        .find_map(|event| event_pr(event).map(ToString::to_string))
+        .or_else(|| bound.map(|(work, _)| work.clone()))
+        .or_else(|| {
+            decision
+                .human_context()
+                .map(|context| context.work_id.to_string())
+        })
+        .or_else(|| {
+            decision
+                .event_ids()
+                .iter()
+                .find_map(|event| work_from_event(state, inputs, event))
+        })
+        .ok_or(RunError::InvalidConfig {
+            reason: "human decision lacks a work identity",
+        })?;
+    Ok(HumanDecisionContext {
+        work_id: text(work_id)?,
+        question,
+    })
+}
+
+const fn event_pr(event: &EventId) -> Option<&agent_supervisor_domain::PullRequestKey> {
+    match event {
+        EventId::PullRequestHead { pr, .. }
+        | EventId::CiRun { pr, .. }
+        | EventId::Review { pr, .. }
+        | EventId::Comment { pr, .. }
+        | EventId::Task { pr, .. } => Some(pr),
+        EventId::Ticket { .. } | EventId::TicketComment { .. } | EventId::Herdr { .. } => None,
+    }
+}
+
+fn work_from_event(state: &MachineState, inputs: &PassInputs, event: &EventId) -> Option<String> {
+    match event {
+        EventId::Ticket {
+            tracker, ticket_id, ..
+        }
+        | EventId::TicketComment {
+            tracker, ticket_id, ..
+        } => find_ticket(state.adapters(), *tracker, ticket_id)
+            .map(|ticket| ticket.key().to_string())
+            .or_else(|| {
+                [AdapterId::Github, AdapterId::Gitlab, AdapterId::Linear]
+                    .into_iter()
+                    .find_map(|adapter| {
+                        state
+                            .adapter_memory(adapter)?
+                            .events
+                            .get(event)?
+                            .as_ref()
+                            .map(ToString::to_string)
+                    })
+            })
+            .or_else(|| Some(format!("{tracker}:{ticket_id}"))),
+        EventId::Herdr { terminal_id, .. } => inputs
+            .herdr_snapshot
+            .agents()
+            .iter()
+            .find(|agent| agent.terminal_id() == terminal_id)
+            .and_then(|agent| agent.issue_key())
+            .map(ToString::to_string)
+            .or_else(|| Some(format!("session:{terminal_id}"))),
+        EventId::PullRequestHead { .. }
+        | EventId::CiRun { .. }
+        | EventId::Review { .. }
+        | EventId::Comment { .. }
+        | EventId::Task { .. } => None,
+    }
+}
+
+fn text(message: impl Into<String>) -> Result<NonEmptyText, RunError> {
+    NonEmptyText::parse(message).map_err(RunError::Validation)
+}

@@ -110,6 +110,15 @@ impl PlanPolicy {
         self.planning().candidate_repository(candidate)
     }
 
+    #[must_use]
+    pub fn requested_reviewer(&self, repository: &RepositoryId) -> Option<&str> {
+        self.workflow_resolutions
+            .get(repository)
+            .and_then(|resolution| resolution.resolved.review.as_ref())
+            .map(|review| review.reviewer.as_str())
+            .or_else(|| self.repositories.get(repository)?.user.as_deref())
+    }
+
     pub(crate) fn linear_target(&self, work_id: &str) -> Option<&RepositoryId> {
         self.planning().linear_target(work_id)
     }

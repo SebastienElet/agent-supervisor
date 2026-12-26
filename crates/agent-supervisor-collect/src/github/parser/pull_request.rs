@@ -199,6 +199,8 @@ fn parse_pull_request(
         updated_at,
         ci_runs,
         reviews,
+        requested_reviewers: requested_reviewers(raw.review_requests),
+        review_viewer: None,
         comments,
         threads,
         tasks: Vec::new(),
@@ -219,6 +221,25 @@ fn parse_pr_state(raw: &str) -> Result<PullRequestState, EntityFailure> {
             message: format!("unknown GitHub pull request state `{other}`"),
         }),
     }
+}
+
+fn requested_reviewers(connection: Option<RawConnection>) -> Option<Vec<ActorId>> {
+    let connection = connection?;
+    if connection.page_info?.has_next_page {
+        return None;
+    }
+    let mut reviewers = Vec::new();
+    for node in connection.nodes? {
+        let reviewer = node.get("requestedReviewer")?;
+        if reviewer.is_null() || reviewer.get("__typename")?.as_str()? != "User" {
+            continue;
+        }
+        reviewers.push(ActorId::parse(reviewer.get("login")?.as_str()?).ok()?);
+        if let Some(id) = reviewer.get("databaseId").and_then(Value::as_u64) {
+            reviewers.push(ActorId::parse(id.to_string()).ok()?);
+        }
+    }
+    Some(reviewers)
 }
 
 pub(super) fn parse_actor(actor: Option<RawActor>) -> Result<ActorId, EntityFailure> {

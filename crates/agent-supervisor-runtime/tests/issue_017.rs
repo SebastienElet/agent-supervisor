@@ -215,6 +215,8 @@ fn snapshot(at: &str, comment_ids: &[&str]) -> Result<AdapterResult, Box<dyn Err
         updated_at: timestamp.clone(),
         ci_runs: Vec::new(),
         reviews: Vec::new(),
+        requested_reviewers: None,
+        review_viewer: None,
         comments,
         threads: Vec::new(),
         tasks: Vec::new(),

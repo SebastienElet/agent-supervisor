@@ -3,7 +3,7 @@ use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrSnapshot};
 use agent_supervisor_store::{
     incidents::Evidence,
     planning::Execution,
-    store::{DecisionId, DecisionKind, DecisionRecord, MachineState},
+    store::{DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState},
 };
 
 use super::{herdr, recovery::has_confirmed_missing_pr};
@@ -96,18 +96,23 @@ pub(super) fn alert_finished_without_pr(
     if state.find_decision(&id).is_none() {
         let kind = DecisionKind::parse(FINISHED_WITHOUT_PR_KIND).map_err(RunError::Store)?;
         let decision = DecisionRecord::new_pending(
-            id,
+            id.clone(),
             kind,
             origin.event_ids().to_vec(),
-            NonEmptyText::parse(
-                "Agent finished without the expected pull request; human intervention required",
-            )
-            .map_err(RunError::Validation)?,
+            NonEmptyText::parse("Agent stopped before publishing the expected pull request")
+                .map_err(RunError::Validation)?,
             now.clone(),
         )
         .map_err(RunError::Store)?;
         state
             .insert_pending_decision(decision)
+            .map_err(RunError::Store)?;
+        let context = HumanDecisionContext {
+            work_id: NonEmptyText::parse(work).map_err(RunError::Validation)?,
+            question: state.take_agent_question(origin.id()),
+        };
+        state
+            .set_decision_human_context(&id, context)
             .map_err(RunError::Store)?;
     }
     Ok(())

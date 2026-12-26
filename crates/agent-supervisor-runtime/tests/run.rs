@@ -318,6 +318,8 @@ impl PrBuilder {
             updated_at: ts(&self.updated_at)?,
             ci_runs: self.ci_runs,
             reviews: self.reviews,
+            requested_reviewers: None,
+            review_viewer: None,
             comments: self.comments,
             threads: self.threads,
             tasks: self.tasks,
