@@ -28,7 +28,7 @@ pub(super) fn evaluate_finished_without_pr(
         if degraded.covers_ticket_pull_requests(ticket) {
             return ReevaluationOutcome::DeferredDegraded;
         }
-        if !matches!(ticket.state().as_str(), "open" | "todo" | "in_progress") {
+        if !ticket.state().is_open_for_work() {
             return ReevaluationOutcome::Obsolete {
                 reason: format!(
                     "ticket `{tracker}:{ticket_id}` is now in state `{}`",

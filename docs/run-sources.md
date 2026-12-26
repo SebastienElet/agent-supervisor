@@ -52,9 +52,9 @@ forge = "bitbucket"
 For GitHub, declare repositories with `forge = "github"` under their context
 (`[contexts.<context>.repositories."acme-corp/service"]`). Set `collect = false`
 on a repository entry when it is only a catalog or Linear target and should not
-be polled by `run`. GitHub repositories, a Linear team, and Bitbucket sources
-can each be used alone or combined in the same pass. Linear workspace and
-assignee require a team, supplied either in `config.toml` or on the CLI.
+be polled by `run`. GitHub, Linear and Bitbucket sources can be used alone or
+combined in the same pass. The single-team Linear configuration accepts
+`team` in TOML or `--linear-team` on the CLI.
 
 Repository lists from `config.toml` and CLI flags are additive. Discovery is enabled if
 either requests it. CLI Linear values override the corresponding configured values.
@@ -66,6 +66,41 @@ that directory, in which case commands fail closed with a migration hint. A supp
 `--config` file must exist. Unreadable files, invalid TOML, legacy paths, invalid sources
 and an empty effective selection fail before source collection, state writes or webhook
 delivery. No config file is created automatically.
+
+## Linear discovery
+
+Use the existing Linear CLI credential and the assignee ID already used by the
+repository rules. Discovery selects assigned issues in Backlog, Todo and
+In Progress, and keeps In Review out of automatic dispatch.
+
+```toml
+[linear]
+discover = true
+assignee_id = "user-id"
+teams = ["ENG", "WEB"]
+exclude_tickets = ["ENG-42"]
+exclude_labels = ["manual"]
+
+[linear.team_targets]
+ENG = "example/service"
+WEB = "example/web"
+
+[linear.targets]
+"ENG-23" = ["example/web"]
+```
+
+Omit `teams` and `team` to collect across all teams. The existing `team` setting
+or `--linear-team` selects a single team when present. Declare the target
+repositories under their contexts, with a matching `user`, dispatch workflow
+and checkout. A ticket entry in `linear.targets` takes precedence over its team
+default. Tickets with no unique route stay out of dispatch. Exclusions match
+ticket keys and label names case-insensitively.
+
+An existing Herdr session or an open PR blocks a new start. Link PRs as Linear
+attachments or include the ticket identifier in the title of a collected PR.
+A Linear blocking relation is satisfied when the prerequisite is completed or
+its linked PRs show a merge and none is still open or unresolved. Incomplete
+attachment and relation pages defer the affected ticket.
 
 ## Webhook configuration
 

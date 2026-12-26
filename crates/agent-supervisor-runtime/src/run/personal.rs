@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, Forge, NonEmptyText, TicketKey, Timestamp, Tracker,
+    AdapterId, AdapterResult, EventId, Forge, NonEmptyText, Ticket, TicketKey, Timestamp, Tracker,
 };
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::HerdrSnapshot;
@@ -37,29 +37,24 @@ pub(super) fn enqueue_open_issues(
         .adapters()
         .values()
         .flat_map(AdapterResult::tickets)
-        .filter(|ticket| {
-            !ticket.has_open_pull_request()
-                && ((ticket.tracker() == Tracker::GithubIssues
-                    && ticket.state().as_str() == "open")
-                    || (ticket.tracker() == Tracker::Linear
-                        && matches!(ticket.state().as_str(), "todo" | "in_progress")))
-        })
+        .filter(|ticket| can_start_ticket(ticket))
         .cloned()
         .collect();
     for ticket in tickets {
         let mut candidate = super::planning::issue_candidate(
             &ticket,
+            state,
             format!("issue:{}", ticket.key()),
             sessions,
             now,
         );
         if ticket.tracker() == Tracker::Linear {
-            let Some(repo) = policy.candidate_repository(&candidate) else {
+            let Some(repo) = policy
+                .candidate_repository(&candidate)
+                .filter(|repo| policy.workflow_resolutions.contains_key(*repo))
+            else {
                 continue;
             };
-            if !policy.workflow_resolutions.contains_key(repo) {
-                continue;
-            }
             candidate.repository = Some(repo.clone());
         }
         if crate::plan::eligibility(&candidate, policy).is_some() {
@@ -125,6 +120,14 @@ pub(super) fn enqueue_open_issues(
         created.push(id);
     }
     Ok(created)
+}
+
+fn can_start_ticket(ticket: &Ticket) -> bool {
+    !ticket.has_open_pull_request()
+        && matches!(
+            (ticket.tracker(), ticket.state().as_str()),
+            (Tracker::GithubIssues, "open") | (Tracker::Linear, "backlog" | "todo" | "in_progress")
+        )
 }
 
 fn is_completed_or_leased(
@@ -214,7 +217,7 @@ fn is_workflow_managed(
                     .values()
                     .flat_map(AdapterResult::tickets)
                     .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
-                    .and_then(|ticket| unique_linear_target(ticket.key().as_str(), policy))
+                    .and_then(|ticket| policy.linear_target(ticket.key().as_str()))
                     .is_some_and(|repo| repo_is_workflow_managed(repo, policy)),
                 Tracker::GitlabIssues => false,
             },
@@ -235,15 +238,6 @@ fn repo_is_workflow_managed(
             .repositories
             .get(repo)
             .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)
-}
-
-fn unique_linear_target<'a>(
-    work_id: &str,
-    policy: &'a PlanPolicy,
-) -> Option<&'a agent_supervisor_domain::RepositoryId> {
-    let mut targets = policy.linear_targets.get(work_id)?.iter();
-    let first = targets.next()?;
-    targets.all(|target| target == first).then_some(first)
 }
 
 fn no_conflicting_active_issue_start(decision: &DecisionRecord, state: &MachineState) -> bool {

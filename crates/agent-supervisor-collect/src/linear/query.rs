@@ -12,11 +12,14 @@ pub const ISSUE_PAGE_SIZE: usize = 25;
 /// Maximum number of cursor-paginated issue pages fetched in a single pass (up to 500 active issues).
 pub const MAX_ISSUE_PAGES: usize = 20;
 
-pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!, $after: String) {\n  issues(first: 25, after: $after, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage endCursor }\n  }\n}";
+pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!, $after: String) {\n  issues(first: 25, after: $after, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type name }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage endCursor }\n  }\n}";
 
 #[derive(Debug, Clone)]
 pub struct LinearConfig {
-    team: String,
+    teams: Vec<String>,
+    discover: bool,
+    exclude_tickets: Vec<String>,
+    exclude_labels: Vec<String>,
     workspace: Option<String>,
     assignee_id: Option<agent_supervisor_domain::ExternalId>,
 }
@@ -27,19 +30,64 @@ impl LinearConfig {
     /// # Errors
     /// Returns [`LinearError`] when the team key is empty or malformed.
     pub fn new(team: String) -> Result<Self, LinearError> {
-        if team.is_empty()
-            || team.len() > 64
-            || !team
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-        {
-            return Err(LinearError("Linear team must be a nonempty key of at most 64 ASCII letters, digits, hyphens or underscores".to_owned()));
-        }
+        validate_team(&team)?;
         Ok(Self {
-            team,
+            teams: vec![team],
+            discover: false,
+            exclude_tickets: Vec::new(),
+            exclude_labels: Vec::new(),
             workspace: None,
             assignee_id: None,
         })
+    }
+
+    /// Discovers the assignee’s issues across the given teams, or every team if empty.
+    ///
+    /// # Errors
+    /// Returns an error when a team key or assignee ID is malformed.
+    pub fn discovery(teams: Vec<String>, assignee_id: String) -> Result<Self, LinearError> {
+        for team in &teams {
+            validate_team(team)?;
+        }
+        Ok(Self {
+            teams,
+            discover: true,
+            exclude_tickets: Vec::new(),
+            exclude_labels: Vec::new(),
+            workspace: None,
+            assignee_id: Some(agent_supervisor_domain::ExternalId::parse(assignee_id)?),
+        })
+    }
+
+    #[must_use]
+    pub fn with_exclusions(mut self, tickets: Vec<String>, labels: Vec<String>) -> Self {
+        self.exclude_tickets = tickets;
+        self.exclude_labels = labels;
+        self
+    }
+
+    pub(super) const fn discovers(&self) -> bool {
+        self.discover
+    }
+
+    pub(super) fn includes(&self, ticket: &agent_supervisor_domain::Ticket) -> bool {
+        !self
+            .exclude_tickets
+            .iter()
+            .any(|key| key.eq_ignore_ascii_case(ticket.key().as_str()))
+            && !self.exclude_labels.iter().any(|excluded| {
+                ticket
+                    .scheduling()
+                    .labels
+                    .iter()
+                    .any(|label| excluded.eq_ignore_ascii_case(label))
+            })
+            && (!self.discover
+                || ticket.scheduling().assignees.iter().any(|id| {
+                    self.assignee_id
+                        .as_ref()
+                        .is_some_and(|assigned| id == assigned.as_str())
+                }))
     }
 
     /// Selects an existing CLI workspace credential without reading it.
@@ -73,13 +121,21 @@ impl LinearConfig {
 
     #[must_use]
     pub(super) fn request_page(&self, after: Option<&str>) -> LinearRequest {
-        let mut filter = serde_json::Map::from_iter([
-            ("team".to_owned(), json!({"key": {"eq": self.team}})),
-            (
-                "state".to_owned(),
-                json!({"type": {"nin": ["completed", "canceled"]}}),
-            ),
-        ]);
+        let states = if self.discover {
+            json!({"in": ["backlog", "unstarted", "started"]})
+        } else {
+            json!({"nin": ["completed", "canceled"]})
+        };
+        let mut filter =
+            serde_json::Map::from_iter([("state".to_owned(), json!({"type": states}))]);
+        let team_filter = match self.teams.as_slice() {
+            [] => None,
+            [team] => Some(json!({ "eq": team })),
+            teams => Some(json!({ "in": teams })),
+        };
+        if let Some(keys) = team_filter {
+            filter.insert("team".to_owned(), json!({"key": keys}));
+        }
         if let Some(assignee) = &self.assignee_id {
             filter.insert(
                 "assignee".to_owned(),
@@ -92,11 +148,31 @@ impl LinearConfig {
             variables.insert("after".to_owned(), Value::String(cursor.to_owned()));
         }
         LinearRequest {
-            query: QUERY.to_owned(),
+            query: if self.discover {
+                QUERY.replace("      labels", DISCOVERY_FIELDS)
+            } else {
+                QUERY.to_owned()
+            },
             variables: Value::Object(variables),
             workspace: self.workspace.clone(),
         }
     }
+}
+
+const DISCOVERY_FIELDS: &str = "      attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage } }\n      inverseRelations(first: 5) { nodes { type issue { identifier state { type } attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage } } } } pageInfo { hasNextPage } }\n      labels";
+
+fn validate_team(team: &str) -> Result<(), LinearError> {
+    if team.is_empty()
+        || team.len() > 64
+        || !team
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err(LinearError::new(
+            "Linear team must be a nonempty key of at most 64 ASCII letters, digits, hyphens or underscores",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

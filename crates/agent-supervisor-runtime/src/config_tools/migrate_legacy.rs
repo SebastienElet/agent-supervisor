@@ -327,5 +327,6 @@ fn build_linear_settings(
             workspace,
             assignee_id,
             targets,
+            ..LinearSettings::default()
         })
 }

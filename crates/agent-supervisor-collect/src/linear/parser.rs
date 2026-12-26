@@ -2,9 +2,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use agent_supervisor_domain::{
-    ActorId, AdapterResult, Comment, CoordinatorId, ErrorCode, ExternalId, NonEmptyText,
-    PartialError, PartialErrorScope, Ticket, TicketInput, TicketKey, TicketState, Timestamp,
-    Tracker,
+    ActorId, AdapterResult, Comment, CoordinatorId, Dependency, DependencyResolution, ErrorCode,
+    ExternalId, NonEmptyText, PartialError, PartialErrorScope, PullRequestNumber, RepositoryId,
+    Ticket, TicketInput, TicketKey, TicketState, Timestamp, Tracker,
 };
 
 use super::LinearError;
@@ -33,11 +33,33 @@ struct Issue {
     updated_at: Timestamp,
     labels: Connection<Label>,
     comments: Connection<RawComment>,
+    attachments: Option<Connection<Attachment>>,
+    inverse_relations: Option<Connection<Relation>>,
 }
 
 #[derive(Deserialize)]
 struct WorkflowState {
     r#type: String,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Attachment {
+    url: String,
+    metadata: Value,
+}
+
+#[derive(Deserialize)]
+struct Relation {
+    r#type: String,
+    issue: Prerequisite,
+}
+
+#[derive(Deserialize)]
+struct Prerequisite {
+    identifier: TicketKey,
+    state: WorkflowState,
+    attachments: Connection<Attachment>,
 }
 
 #[derive(Deserialize)]
@@ -85,7 +107,7 @@ pub(super) enum ParsedPage {
     },
 }
 
-pub(super) fn parse_page(body: &str) -> Result<ParsedPage, LinearError> {
+pub(super) fn parse_page(body: &str, discover: bool) -> Result<ParsedPage, LinearError> {
     let raw: Value = serde_json::from_str(body)?;
     if let Some(errors) = raw.get("errors") {
         let errors = errors
@@ -120,7 +142,7 @@ pub(super) fn parse_page(body: &str) -> Result<ParsedPage, LinearError> {
             .cloned()
             .map(serde_json::from_value::<ExternalId>)
             .transpose()?;
-        match parse_issue(node) {
+        match parse_issue(node, discover) {
             Ok(Some(ticket)) => {
                 if let Some(id) = id {
                     node_ids.push(id);
@@ -165,7 +187,7 @@ pub(super) fn parse_page(body: &str) -> Result<ParsedPage, LinearError> {
 /// # Errors
 /// Returns [`LinearError`] for malformed JSON or invalid normalized state.
 pub fn parse_response(body: &str, now: Timestamp) -> Result<AdapterResult, LinearError> {
-    match parse_page(body)? {
+    match parse_page(body, false)? {
         ParsedPage::AdapterError { code, message } => super::result(
             now,
             Vec::new(),
@@ -192,8 +214,8 @@ pub fn parse_response(body: &str, now: Timestamp) -> Result<AdapterResult, Linea
     }
 }
 
-fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
-    let scheduling = crate::metadata::linear_metadata(&node);
+fn parse_issue(node: Value, discover: bool) -> Result<Option<Ticket>, LinearError> {
+    let mut scheduling = crate::metadata::linear_metadata(&node);
     let raw: Issue = serde_json::from_value(node)?;
     if raw.labels.page_info.has_next_page || raw.comments.page_info.has_next_page {
         return Err(LinearError(
@@ -221,10 +243,36 @@ fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
     {
         return Ok(None);
     }
+    if discover {
+        if raw
+            .state
+            .name
+            .as_ref()
+            .is_none_or(|name| name.trim().is_empty())
+        {
+            return Err(LinearError::new("Linear workflow state name is missing"));
+        }
+        scheduling.linked_pull_requests = pull_requests(raw.attachments)?
+            .into_iter()
+            .filter(|(_, status)| *status == PullRequestStatus::Pending)
+            .map(|(key, _)| key)
+            .collect();
+        scheduling.dependencies = dependencies(raw.inverse_relations)?;
+    }
+    let has_open_pull_request = !scheduling.linked_pull_requests.is_empty();
     let state = match raw.state.r#type.as_str() {
         "triage" => "triage",
         "backlog" => "backlog",
         "unstarted" => "todo",
+        "started"
+            if raw
+                .state
+                .name
+                .as_ref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("In Review")) =>
+        {
+            "in_review"
+        }
         "started" => "in_progress",
         "completed" => "done",
         "canceled" | "duplicate" => "canceled",
@@ -250,7 +298,7 @@ fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(Ticket::new(TicketInput {
         scheduling,
-        has_open_pull_request: false,
+        has_open_pull_request,
         tracker: Tracker::Linear,
         id: raw.id,
         key: raw.identifier,
@@ -260,4 +308,87 @@ fn parse_issue(node: Value) -> Result<Option<Ticket>, LinearError> {
         coordinator,
         comments,
     })?))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PullRequestStatus {
+    Pending,
+    Closed,
+    Merged,
+}
+
+fn pull_requests(
+    attachments: Option<Connection<Attachment>>,
+) -> Result<Vec<(String, PullRequestStatus)>, LinearError> {
+    let attachments = attachments
+        .filter(|items| !items.page_info.has_next_page)
+        .ok_or_else(|| LinearError::new("Linear pull request attachments are incomplete"))?;
+    Ok(attachments
+        .nodes
+        .into_iter()
+        .filter_map(|attachment| {
+            let url = attachment
+                .url
+                .split(['?', '#'])
+                .next()?
+                .trim_end_matches('/');
+            let (forge, path, separator) =
+                if let Some(path) = url.strip_prefix("https://github.com/") {
+                    ("github", path, "/pull/")
+                } else {
+                    (
+                        "bitbucket",
+                        url.strip_prefix("https://bitbucket.org/")?,
+                        "/pull-requests/",
+                    )
+                };
+            let (repo, number) = path.split_once(separator)?;
+            let repo = RepositoryId::parse(repo).ok()?;
+            let number = PullRequestNumber::new(number.parse().ok()?).ok()?;
+            let status = match attachment
+                .metadata
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("merged") => PullRequestStatus::Merged,
+                Some("closed" | "declined" | "superseded") => PullRequestStatus::Closed,
+                _ => PullRequestStatus::Pending,
+            };
+            Some((format!("{forge}:{repo}#{number}"), status))
+        })
+        .collect())
+}
+
+fn dependencies(relations: Option<Connection<Relation>>) -> Result<Vec<Dependency>, LinearError> {
+    let relations = relations
+        .filter(|items| !items.page_info.has_next_page)
+        .ok_or_else(|| LinearError::new("Linear prerequisite relations are incomplete"))?;
+    relations
+        .nodes
+        .into_iter()
+        .filter(|relation| relation.r#type == "blocks")
+        .map(|relation| {
+            let issue = relation.issue;
+            let requests = pull_requests(Some(issue.attachments))?;
+            let merged = requests
+                .iter()
+                .any(|(_, status)| *status == PullRequestStatus::Merged)
+                && requests
+                    .iter()
+                    .all(|(_, status)| *status != PullRequestStatus::Pending);
+            let resolution = match issue.state.r#type.as_str() {
+                "completed" => DependencyResolution::Completed,
+                "canceled" | "duplicate" => DependencyResolution::NotPlanned,
+                _ if merged => DependencyResolution::Completed,
+                "triage" | "backlog" | "unstarted" | "started" => DependencyResolution::Open,
+                _ => DependencyResolution::Unknown,
+            };
+            Ok(Dependency {
+                key: issue.identifier.to_string(),
+                resolution,
+            })
+        })
+        .collect()
 }

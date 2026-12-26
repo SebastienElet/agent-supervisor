@@ -1,5 +1,6 @@
 use agent_supervisor_domain::{
-    AdapterResult, EventId, Forge, RepositoryId, Ticket, TicketKey, Timestamp, Tracker,
+    AdapterResult, EventId, Forge, PullRequestState, RepositoryId, Ticket, TicketKey, Timestamp,
+    Tracker, find_ticket,
 };
 use agent_supervisor_planning::{Candidate, CandidateKind, Priority, Readiness, StepTrigger};
 use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
@@ -7,6 +8,7 @@ use agent_supervisor_store::store::{DecisionRecord, MachineState};
 
 pub(in crate::run) fn issue_candidate(
     ticket: &Ticket,
+    state: &MachineState,
     id: String,
     sessions: &[TicketKey],
     queued_at: &Timestamp,
@@ -37,13 +39,29 @@ pub(in crate::run) fn issue_candidate(
         author: metadata.author.clone(),
         assignees: metadata.assignees.clone(),
         labels: metadata.labels.clone(),
-        open: matches!(ticket.state().as_str(), "open" | "todo" | "in_progress"),
-        linked_pr: ticket.has_open_pull_request(),
+        open: ticket.state().is_open_for_work(),
+        linked_pr: ticket.has_open_pull_request() || linear_issue_has_open_pr(ticket, state),
         active_session: sessions.contains(ticket.key()),
         metadata_complete: metadata.complete,
         dependencies: metadata.dependencies.clone(),
         available: true,
     }
+}
+
+fn linear_issue_has_open_pr(ticket: &Ticket, state: &MachineState) -> bool {
+    ticket.tracker() == Tracker::Linear
+        && state
+            .adapters()
+            .values()
+            .flat_map(AdapterResult::pull_requests)
+            .any(|pr| {
+                pr.state() == PullRequestState::Open
+                    && pr
+                        .title()
+                        .as_str()
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                        .any(|token| token.eq_ignore_ascii_case(ticket.key().as_str()))
+            })
 }
 
 pub(super) fn decision_candidate(
@@ -62,13 +80,10 @@ pub(super) fn decision_candidate(
         | EventId::TicketComment {
             tracker, ticket_id, ..
         } => {
-            let ticket = state
-                .adapters()
-                .values()
-                .flat_map(AdapterResult::tickets)
-                .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)?;
+            let ticket = find_ticket(state.adapters(), *tracker, ticket_id)?;
             issue_candidate(
                 ticket,
+                state,
                 decision.id().to_string(),
                 herdr.active_issue_sessions(),
                 decision.created_at(),
@@ -108,6 +123,9 @@ pub(super) fn decision_candidate(
         }
         EventId::Herdr { .. } => return None,
     };
+    if candidate.kind == CandidateKind::LinearIssue && candidate.linked_pr {
+        return Some(candidate);
+    }
     inherit_ticket_metadata(&mut candidate, state, herdr);
     if decision.id().as_str().starts_with("relaunch-") {
         candidate.kind = CandidateKind::Resume;

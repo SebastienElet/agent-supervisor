@@ -64,6 +64,8 @@ pub struct PlanPolicy {
     pub workflow_resolutions: BTreeMap<RepositoryId, WorkflowResolution>,
     pub workflow_priorities: BTreeMap<RepositoryId, BTreeMap<String, i64>>,
     pub linear_targets: BTreeMap<String, Vec<RepositoryId>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub linear_team_targets: BTreeMap<String, RepositoryId>,
     #[serde(default)]
     pub wakeup: WakeupPolicy,
     pub webhook_retry: DecisionRetryPolicy,
@@ -108,6 +110,10 @@ impl PlanPolicy {
         self.planning().candidate_repository(candidate)
     }
 
+    pub(crate) fn linear_target(&self, work_id: &str) -> Option<&RepositoryId> {
+        self.planning().linear_target(work_id)
+    }
+
     pub(super) fn planning(&self) -> planning::PlanPolicy<'_> {
         planning::PlanPolicy {
             only_work: self.only_work.as_deref(),
@@ -117,6 +123,7 @@ impl PlanPolicy {
             step_scores: self.step_scores,
             workflow_priorities: &self.workflow_priorities,
             linear_targets: &self.linear_targets,
+            linear_team_targets: &self.linear_team_targets,
             wakeup: &self.wakeup,
         }
     }

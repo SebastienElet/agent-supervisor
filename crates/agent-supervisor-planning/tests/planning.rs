@@ -67,6 +67,7 @@ fn blocked_priority_preserves_capacity_and_diagnostics() -> Result<(), Box<dyn s
         step_scores: StepScores::default(),
         workflow_priorities: &BTreeMap::new(),
         linear_targets: &BTreeMap::new(),
+        linear_team_targets: &BTreeMap::new(),
         wakeup: &WakeupPolicy::default(),
     };
     let state = PlanState {
@@ -185,6 +186,7 @@ fn manual_sessions_are_reported_separately_and_never_reduce_supervisor_capacity(
         step_scores: StepScores::default(),
         workflow_priorities: &BTreeMap::new(),
         linear_targets: &BTreeMap::new(),
+        linear_team_targets: &BTreeMap::new(),
         wakeup: &WakeupPolicy::default(),
     };
     let state = PlanState {
@@ -297,6 +299,7 @@ fn wide_policy<'a>(
     empty_lt: &'a BTreeMap<String, Vec<RepositoryId>>,
     wakeup: &'a WakeupPolicy,
 ) -> PlanPolicy<'a> {
+    static EMPTY_TEAM_TARGETS: BTreeMap<String, RepositoryId> = BTreeMap::new();
     PlanPolicy {
         only_work: None,
         repositories,
@@ -305,6 +308,7 @@ fn wide_policy<'a>(
         step_scores: StepScores::default(),
         workflow_priorities: empty_wp,
         linear_targets: empty_lt,
+        linear_team_targets: &EMPTY_TEAM_TARGETS,
         wakeup,
     }
 }
@@ -435,6 +439,7 @@ fn running_session_and_reservation_for_same_work_are_counted_once()
         step_scores: StepScores::default(),
         workflow_priorities: &BTreeMap::new(),
         linear_targets: &BTreeMap::new(),
+        linear_team_targets: &BTreeMap::new(),
         wakeup: &WakeupPolicy::default(),
     };
     let state = PlanState {
@@ -623,6 +628,7 @@ fn ordered_fallback_skips_tripped_pool_with_next_retry_and_selects_healthy_provi
         step_scores: StepScores::default(),
         workflow_priorities: &BTreeMap::new(),
         linear_targets: &BTreeMap::new(),
+        linear_team_targets: &BTreeMap::new(),
         wakeup: &WakeupPolicy::default(),
     };
     let mut circuit = ProviderCircuit::default();
@@ -796,6 +802,7 @@ fn non_launching_workflow_steps_stay_visible_without_consuming_slots()
         step_scores: StepScores::default(),
         workflow_priorities: &workflow_priorities,
         linear_targets: &linear_targets,
+        linear_team_targets: &BTreeMap::new(),
         wakeup: &wakeup,
     };
     let (empty_ts, empty_circuits, empty_repos, empty_strings) = (
