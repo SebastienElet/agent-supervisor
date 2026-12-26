@@ -227,9 +227,80 @@ fn old_pr_stalls_are_retired_while_current_review_requests_notify_once()
         serde_json::json!(["acme-user"]),
     );
     let current: AdapterResult = serde_json::from_value(snapshot.clone())?;
-    let event = current.pull_requests().first().ok_or("PR")?.head_event_id();
+    let old = seed_legacy_pr_stalls(&store, &current, &at)?;
+    let server =
+        LocalWebhookServer::start(vec![PlannedHttpResponse::status(204, "No Content", "")])?;
+    let dispatcher = dispatcher_for_server(
+        &server.url("/hook"),
+        &ephemeral_test_key("review"),
+        Duration::from_secs(5),
+    )?;
+    let herdr = StaticHerdr::ok()?;
+    let mut planning = scheduling::policy();
+    planning.webhook_retry.max_attempts = std::num::NonZeroU32::MIN;
+    let policies = agent_supervisor_runtime::run::RunPolicies {
+        planning,
+        ..agent_supervisor_runtime::run::RunPolicies::default()
+    };
+    let run = |time, adapter| -> Result<RunReport, Box<dyn Error>> {
+        Ok(agent_supervisor_runtime::run::run_pass_with_planning(
+            &store,
+            ts(time)?,
+            &herdr,
+            &[&StubAdapter::ok(adapter)],
+            &StubCodexbar::codex_eligible(),
+            &dispatcher,
+            &policies,
+        )?)
+    };
+    let report = run("2026-12-15T14:12:00Z", current.clone())?;
+    assert_eq!(report.sent_decisions.len(), 1);
+    assert!(old.iter().all(|id| report.obsoleted_decisions.contains(id)));
+    let id = report.sent_decisions.first().ok_or("review id")?;
+    let persisted = store.load_state()?.ok_or("state")?;
+    let review = persisted.active_decision(id).ok_or("review decision")?;
+    assert_eq!(review.kind().as_str(), "review_requested");
+    let context = review.human_context().ok_or("review context")?;
+    assert_eq!(context.work_id.as_str(), "github:acme/service#42");
+    assert!(context.question.is_none());
+
+    let later = run("2026-12-15T14:45:00Z", current.clone())?;
+    assert!(later.sent_decisions.is_empty());
+    let persisted = store.load_state()?.ok_or("state")?;
+    let awaiting = persisted.active_decision(id).ok_or("awaiting review")?;
+    assert_eq!(awaiting.status(), DecisionStatus::AwaitingHuman);
+
+    let next = run("2026-12-15T14:46:00Z", current)?;
+    assert!(next.sent_decisions.is_empty());
+    assert!(next.created_decisions.is_empty());
+    let reloaded = store.load_state()?.ok_or("state after next pass")?;
+    assert_eq!(reloaded.active_decision(id), Some(awaiting));
+    assert_eq!(server.requests().len(), 1);
+
+    *snapshot
+        .pointer_mut("/pull_requests/0/requested_reviewers")
+        .ok_or("reviewers")? = serde_json::json!([]);
+    let removed = run("2026-12-15T18:12:00Z", serde_json::from_value(snapshot)?)?;
+    assert!(removed.obsoleted_decisions.contains(id));
+    assert!(removed.sent_decisions.is_empty());
+    let persisted = store.load_state()?.ok_or("state")?;
+    assert!(
+        !persisted
+            .decisions()
+            .iter()
+            .any(|decision| decision.kind().as_str() == "declared_blocked")
+    );
+    Ok(())
+}
+
+fn seed_legacy_pr_stalls(
+    store: &StateStore,
+    adapter: &AdapterResult,
+    at: &Timestamp,
+) -> Result<Vec<DecisionId>, Box<dyn Error>> {
+    let event = adapter.pull_requests().first().ok_or("PR")?.head_event_id();
     let mut state = agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
-    state.upsert_adapter(current.clone());
+    state.upsert_adapter(adapter.clone());
     let mut old = Vec::new();
     for (name, kind, delivered, waiting) in [
         ("pending-stall", "declared_blocked", false, false),
@@ -260,57 +331,6 @@ fn old_pr_stalls_are_retired_while_current_review_requests_notify_once()
         }
         old.push(id);
     }
-    save(&store, &state)?;
-    let server =
-        LocalWebhookServer::start(vec![PlannedHttpResponse::status(204, "No Content", "")])?;
-    let dispatcher = dispatcher_for_server(
-        &server.url("/hook"),
-        &ephemeral_test_key("review"),
-        Duration::from_secs(5),
-    )?;
-    let herdr = StaticHerdr::ok()?;
-    let run = |time, adapter| -> Result<RunReport, Box<dyn Error>> {
-        Ok(run_pass(
-            &store,
-            ts(time)?,
-            &herdr,
-            &StubAdapter::ok(adapter),
-            &StubCodexbar::codex_eligible(),
-            &dispatcher,
-        )?)
-    };
-    let report = run("2026-12-15T14:12:00Z", current.clone())?;
-    assert_eq!(report.sent_decisions.len(), 1);
-    assert!(old.iter().all(|id| report.obsoleted_decisions.contains(id)));
-    let id = report.sent_decisions.first().ok_or("review id")?;
-    let persisted = store.load_state()?.ok_or("state")?;
-    let review = persisted.active_decision(id).ok_or("review decision")?;
-    assert_eq!(review.kind().as_str(), "review_requested");
-    let context = review.human_context().ok_or("review context")?;
-    assert_eq!(context.work_id.as_str(), "github:acme/service#42");
-    assert!(context.question.is_none());
-
-    let later = run("2026-12-15T14:45:00Z", current)?;
-    assert!(later.sent_decisions.is_empty());
-    assert_eq!(server.requests().len(), 1);
-    let persisted = store.load_state()?.ok_or("state")?;
-    assert_eq!(
-        persisted.active_decision(id).map(DecisionRecord::status),
-        Some(DecisionStatus::AwaitingHuman)
-    );
-
-    *snapshot
-        .pointer_mut("/pull_requests/0/requested_reviewers")
-        .ok_or("reviewers")? = serde_json::json!([]);
-    let removed = run("2026-12-15T18:12:00Z", serde_json::from_value(snapshot)?)?;
-    assert!(removed.obsoleted_decisions.contains(id));
-    assert!(removed.sent_decisions.is_empty());
-    let persisted = store.load_state()?.ok_or("state")?;
-    assert!(
-        !persisted
-            .decisions()
-            .iter()
-            .any(|decision| decision.kind().as_str() == "declared_blocked")
-    );
-    Ok(())
+    save(store, &state)?;
+    Ok(old)
 }
