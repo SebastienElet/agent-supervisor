@@ -139,7 +139,7 @@ pub(super) fn initialize_baseline_pass(
         lock.paths(),
         &inputs.degraded,
         &inputs.now,
-        inputs.herdr_snapshot.active_issue_sessions(),
+        &inputs.herdr_snapshot,
         options.planning,
     )?;
     let (blocked_baseline, blocked_decisions) = blocked::baseline_state(&baseline, &blocked_ctx)?;
@@ -226,7 +226,7 @@ pub(super) fn evaluate_diff_pass(
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = inputs.rate_limit_skipped();
-    let partial_errors = inputs.partial_errors();
+    let mut partial_errors = inputs.partial_errors();
     let herdr_counters = inputs.herdr_snapshot.counters();
     track_cleanup(&mut state, options.cleanup);
     state
@@ -265,7 +265,7 @@ pub(super) fn evaluate_diff_pass(
         &inputs.herdr_snapshot,
         options.planning,
     )?;
-    persist_diff_pass(lock, &mut state, &prepared, options)?;
+    persist_diff_pass(lock, &mut state, &prepared, &inputs, options)?;
     let dispatch = dispatch_and_record_human_steps(
         lock,
         &mut state,
@@ -287,6 +287,7 @@ pub(super) fn evaluate_diff_pass(
     );
     let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
+    merge_herdr_partial_errors(&mut partial_errors, dispatch.herdr.as_ref());
     let scoped_terminals = inputs.scoped_terminals(observed_herdr.agents(), &state);
     Ok(RunReport {
         preview: false,
@@ -366,6 +367,20 @@ fn dispatch_and_record_human_steps(
 fn track_cleanup(state: &mut MachineState, cleanup: Option<&crate::cleanup::CleanupConfig>) {
     if let Some(cleanup) = cleanup {
         crate::cleanup::track(state, cleanup);
+    }
+}
+
+fn merge_herdr_partial_errors(
+    partial_errors: &mut Vec<agent_supervisor_domain::PartialError>,
+    fresh: Option<&agent_supervisor_process::herdr::HerdrSnapshot>,
+) {
+    for err in fresh
+        .into_iter()
+        .flat_map(agent_supervisor_process::herdr::HerdrSnapshot::partial_errors)
+    {
+        if !partial_errors.contains(err) {
+            partial_errors.push(err.clone());
+        }
     }
 }
 
@@ -458,6 +473,7 @@ fn persist_diff_pass(
     lock: &RunLock,
     state: &mut MachineState,
     prepared: &super::PreparedPass,
+    inputs: &PassInputs,
     options: RunPassOptions<'_>,
 ) -> Result<(), RunError> {
     for record in &prepared.recovered_handled {
@@ -473,7 +489,12 @@ fn persist_diff_pass(
     )?;
     blocked::save_blocked_state(lock, &prepared.blocked_state)?;
     if let Some(cleanup) = options.cleanup {
-        crate::cleanup::run(lock, state, cleanup)?;
+        crate::cleanup::run_with_unresolved(
+            lock,
+            state,
+            cleanup,
+            inputs.herdr_snapshot.unresolved_workspaces(),
+        )?;
     }
     Ok(())
 }

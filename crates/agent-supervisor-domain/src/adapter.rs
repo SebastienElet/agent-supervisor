@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, num::NonZeroU64};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AdapterId, ErrorCode, EventId, ExternalId, Forge, NonEmptyText, PullRequest, PullRequestKey,
-    PullRequestNumber, RepositoryId, Ticket, Timestamp, Tracker, ValidationError,
+    AdapterId, ErrorCode, EventId, ExternalId, Forge, HerdrId, NonEmptyText, PullRequest,
+    PullRequestKey, PullRequestNumber, RepositoryId, Ticket, Timestamp, Tracker, ValidationError,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -150,6 +150,9 @@ pub enum PartialErrorScope {
         tracker: Tracker,
         id: ExternalId,
     },
+    HerdrWorkspace {
+        workspace_id: HerdrId,
+    },
     Adapter,
 }
 
@@ -280,6 +283,12 @@ fn index_partial_errors(
                     });
                 }
                 indexed.tickets.insert((*tracker, id));
+            }
+            PartialErrorScope::HerdrWorkspace { .. } => {
+                return Err(ValidationError::AdapterSourceMismatch {
+                    adapter: adapter.as_str(),
+                    found: "herdr",
+                });
             }
             PartialErrorScope::Adapter => {}
         }

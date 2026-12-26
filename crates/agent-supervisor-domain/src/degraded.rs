@@ -45,6 +45,7 @@ impl DegradedScopes {
                 PartialErrorScope::Ticket { tracker, id } => {
                     degraded.tickets.insert((*tracker, id.clone()));
                 }
+                PartialErrorScope::HerdrWorkspace { .. } => {}
                 PartialErrorScope::Adapter => {
                     let code = err.code().map(ErrorCode::as_str);
                     degraded.all_tickets = true;

@@ -16,7 +16,10 @@ pub use model::{
     AgentSnapshot, AgentSnapshotInput, HerdrSnapshot, HerdrSnapshotInput, SnapshotCounters,
 };
 pub use parse::{MAX_SNAPSHOT_BYTES, parse_snapshot, parse_snapshot_str};
-pub use reader::{DEFAULT_TIMEOUT, HerdrSnapshotReader, READ_ONLY_ARGS};
+pub use reader::{
+    DEFAULT_GIT_COMMAND_TIMEOUT, DEFAULT_GIT_DEADLINE, DEFAULT_TIMEOUT, HerdrSnapshotReader,
+    READ_ONLY_ARGS,
+};
 pub use sessions::ActiveWorktree;
 
 pub trait HerdrSource {

@@ -9,10 +9,16 @@ use crate::command::{CommandOptions, ProcessError, StreamPolicy, execute_command
 use super::{
     ActiveWorktree, HerdrError, HerdrSnapshot, MAX_SNAPSHOT_BYTES,
     parse::{parse_snapshot_with_limit, try_parse_api_error},
+    sessions::{
+        DEFAULT_GIT_COMMAND_TIMEOUT as SESSIONS_GIT_COMMAND_TIMEOUT,
+        DEFAULT_GIT_DEADLINE as SESSIONS_GIT_DEADLINE, GitReadOptions,
+    },
 };
 
 pub const READ_ONLY_ARGS: [&str; 2] = ["api", "snapshot"];
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_GIT_COMMAND_TIMEOUT: Duration = SESSIONS_GIT_COMMAND_TIMEOUT;
+pub const DEFAULT_GIT_DEADLINE: Duration = SESSIONS_GIT_DEADLINE;
 
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -22,6 +28,9 @@ pub struct HerdrSnapshotReader {
     program: PathBuf,
     timeout: Duration,
     max_output_bytes: usize,
+    git_program: PathBuf,
+    git_command_timeout: Duration,
+    git_deadline: Duration,
 }
 
 impl HerdrSnapshotReader {
@@ -36,7 +45,46 @@ impl HerdrSnapshotReader {
             program: program.into(),
             timeout: DEFAULT_TIMEOUT,
             max_output_bytes: MAX_SNAPSHOT_BYTES,
+            git_program: PathBuf::from("git"),
+            git_command_timeout: DEFAULT_GIT_COMMAND_TIMEOUT,
+            git_deadline: DEFAULT_GIT_DEADLINE,
         }
+    }
+
+    #[must_use]
+    pub fn with_git_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.git_program = program.into();
+        self
+    }
+
+    /// Overrides the per-command timeout for local Git metadata enrichment.
+    ///
+    /// # Errors
+    /// Returns [`HerdrError::InvalidConfig`] if `timeout` is zero.
+    pub fn with_git_command_timeout(mut self, timeout: Duration) -> Result<Self, HerdrError> {
+        if timeout.is_zero() {
+            return Err(HerdrError::InvalidConfig {
+                field: "git_command_timeout",
+                reason: "must be > 0",
+            });
+        }
+        self.git_command_timeout = timeout;
+        Ok(self)
+    }
+
+    /// Overrides the overall deadline for local Git metadata enrichment.
+    ///
+    /// # Errors
+    /// Returns [`HerdrError::InvalidConfig`] if `deadline` is zero.
+    pub fn with_git_deadline(mut self, deadline: Duration) -> Result<Self, HerdrError> {
+        if deadline.is_zero() {
+            return Err(HerdrError::InvalidConfig {
+                field: "git_deadline",
+                reason: "must be > 0",
+            });
+        }
+        self.git_deadline = deadline;
+        Ok(self)
     }
 
     /// Overrides the subprocess timeout.
@@ -82,6 +130,21 @@ impl HerdrSnapshotReader {
     #[must_use]
     pub const fn max_output_bytes(&self) -> usize {
         self.max_output_bytes
+    }
+
+    #[must_use]
+    pub fn git_program(&self) -> &Path {
+        &self.git_program
+    }
+
+    #[must_use]
+    pub const fn git_command_timeout(&self) -> Duration {
+        self.git_command_timeout
+    }
+
+    #[must_use]
+    pub const fn git_deadline(&self) -> Duration {
+        self.git_deadline
     }
 
     /// Runs `<program> api snapshot` in read-only mode and returns the validated snapshot.
@@ -138,9 +201,20 @@ impl HerdrSnapshotReader {
         }
 
         let mut snapshot = parse_snapshot_with_limit(&output.stdout, self.max_output_bytes)?;
-        let (identities, active_worktrees) = super::sessions::read(&output.stdout)?;
-        snapshot.set_active_issue_sessions(identities);
-        Ok((snapshot, active_worktrees))
+        let enrichment = super::sessions::read(
+            &output.stdout,
+            &GitReadOptions {
+                program: &self.git_program,
+                command_timeout: self.git_command_timeout,
+                overall_deadline: self.git_deadline,
+            },
+        )?;
+        snapshot.apply_session_enrichment(
+            enrichment.identities,
+            enrichment.unresolved_workspaces,
+            enrichment.partial_errors,
+        );
+        Ok((snapshot, enrichment.active_worktrees))
     }
 }
 

@@ -1,21 +1,26 @@
+mod git;
+
 use std::{
     collections::BTreeMap,
-    io,
     path::{Path, PathBuf},
-    process::Command,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use agent_supervisor_domain::{RepositoryId, TicketKey};
+use agent_supervisor_domain::{
+    ErrorCode, NonEmptyText, PartialError, PartialErrorScope, RepositoryId, TicketKey,
+};
 use serde_json::Value;
-
-use crate::command::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw};
 
 use super::{AgentStatus, HerdrError, HerdrId};
 
-const GIT_READ_TIMEOUT: Duration = Duration::from_secs(1);
-const GIT_READ_LIMIT_BYTES: usize = 4096;
-const GIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
+pub(super) const DEFAULT_GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const DEFAULT_GIT_DEADLINE: Duration = Duration::from_secs(5);
+
+const MAX_CONCURRENT_GIT_READS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveWorktree {
@@ -33,13 +38,153 @@ pub(super) struct WorkspaceIdentity {
     pub active: bool,
 }
 
+pub(super) struct GitReadOptions<'a> {
+    pub program: &'a Path,
+    pub command_timeout: Duration,
+    pub overall_deadline: Duration,
+}
+
+pub(super) struct SessionEnrichment {
+    pub identities: BTreeMap<HerdrId, WorkspaceIdentity>,
+    pub active_worktrees: Vec<ActiveWorktree>,
+    pub unresolved_workspaces: Vec<HerdrId>,
+    pub partial_errors: Vec<PartialError>,
+}
+
+struct WorkspaceTask {
+    workspace_id: Option<HerdrId>,
+    checkout_path: PathBuf,
+    repo_root: Option<PathBuf>,
+    raw_status: AgentStatus,
+}
+
+enum WorkspaceResolution {
+    Resolved {
+        workspace_id: Option<HerdrId>,
+        checkout_path: PathBuf,
+        repo_root: Option<PathBuf>,
+        status: AgentStatus,
+        repository: Option<RepositoryId>,
+        issue: Option<TicketKey>,
+    },
+    Unresolved {
+        workspace_id: Option<HerdrId>,
+        checkout_path: PathBuf,
+        repo_root: Option<PathBuf>,
+        error: HerdrError,
+    },
+}
+
 pub(super) fn read(
     raw: &[u8],
-) -> Result<(BTreeMap<HerdrId, WorkspaceIdentity>, Vec<ActiveWorktree>), HerdrError> {
+    options: &GitReadOptions<'_>,
+) -> Result<SessionEnrichment, HerdrError> {
     let value: Value = serde_json::from_slice(raw).map_err(HerdrError::InvalidJson)?;
-    let mut issues = BTreeMap::new();
+    let tasks = collect_workspace_tasks(&value)?;
+    if tasks.is_empty() {
+        return Ok(SessionEnrichment {
+            identities: BTreeMap::new(),
+            active_worktrees: Vec::new(),
+            unresolved_workspaces: Vec::new(),
+            partial_errors: Vec::new(),
+        });
+    }
+
+    let pass_deadline = Instant::now() + options.overall_deadline;
+    let resolutions = resolve_all_tasks(&tasks, options, pass_deadline);
+
+    let mut identities = BTreeMap::new();
     let mut active_worktrees = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut unresolved_workspaces = Vec::new();
+    let mut partial_errors = Vec::new();
+
+    for resolution in resolutions {
+        match resolution {
+            WorkspaceResolution::Resolved {
+                workspace_id: Some(id),
+                checkout_path,
+                repo_root,
+                status,
+                repository,
+                issue,
+            } => {
+                let active = status != AgentStatus::Done;
+                if active {
+                    active_worktrees.push(ActiveWorktree {
+                        workspace_id: id.clone(),
+                        checkout_path,
+                        repo_root,
+                        agent_status: status,
+                        repository: repository.clone(),
+                        issue_key: issue.clone(),
+                    });
+                }
+                if let Some(repository) = repository {
+                    identities.insert(
+                        id,
+                        WorkspaceIdentity {
+                            repository,
+                            issue,
+                            active,
+                        },
+                    );
+                }
+            }
+            WorkspaceResolution::Unresolved {
+                workspace_id: Some(id),
+                checkout_path,
+                repo_root,
+                error,
+            } => {
+                active_worktrees.push(ActiveWorktree {
+                    workspace_id: id.clone(),
+                    checkout_path,
+                    repo_root,
+                    agent_status: AgentStatus::Unknown,
+                    repository: None,
+                    issue_key: None,
+                });
+                partial_errors.push(workspace_partial_error(id.clone(), &error)?);
+                unresolved_workspaces.push(id);
+            }
+            WorkspaceResolution::Resolved {
+                workspace_id: None, ..
+            }
+            | WorkspaceResolution::Unresolved {
+                workspace_id: None, ..
+            } => {}
+        }
+    }
+
+    active_worktrees.sort_by(|left, right| left.workspace_id.cmp(&right.workspace_id));
+    unresolved_workspaces.sort();
+    unresolved_workspaces.dedup();
+    partial_errors.sort_by(|left, right| {
+        partial_error_workspace_key(left).cmp(partial_error_workspace_key(right))
+    });
+
+    Ok(SessionEnrichment {
+        identities,
+        active_worktrees,
+        unresolved_workspaces,
+        partial_errors,
+    })
+}
+
+fn partial_error_workspace_key(error: &PartialError) -> &str {
+    match error.scope() {
+        PartialErrorScope::HerdrWorkspace { workspace_id } => workspace_id.as_str(),
+        PartialErrorScope::PullRequest { .. }
+        | PartialErrorScope::Repository { .. }
+        | PartialErrorScope::GithubIssues { .. }
+        | PartialErrorScope::GithubPullRequests { .. }
+        | PartialErrorScope::Ticket { .. }
+        | PartialErrorScope::Adapter => "",
+    }
+}
+
+fn collect_workspace_tasks(value: &Value) -> Result<Vec<WorkspaceTask>, HerdrError> {
+    let mut tasks = Vec::new();
     for workspace in value
         .pointer("/result/snapshot/workspaces")
         .and_then(Value::as_array)
@@ -56,198 +201,120 @@ pub(super) fn read(
             .pointer("/worktree/repo_root")
             .and_then(Value::as_str)
             .map(PathBuf::from);
-        let path = Path::new(raw_path);
-        let status = workspace
+        let raw_status = workspace
             .get("agent_status")
             .cloned()
             .and_then(|value| serde_json::from_value::<AgentStatus>(value).ok())
             .unwrap_or(AgentStatus::Unknown);
-        let active = status != AgentStatus::Done;
         let workspace_id = workspace
             .get("workspace_id")
             .and_then(Value::as_str)
             .map(HerdrId::parse)
             .transpose()?;
-        let (repository, issue) = read_workspace_git(path, deadline)?;
-        if let Some(id) = workspace_id {
-            if active {
-                active_worktrees.push(ActiveWorktree {
-                    workspace_id: id.clone(),
-                    checkout_path: PathBuf::from(raw_path),
-                    repo_root,
-                    agent_status: status,
-                    repository: repository.clone(),
-                    issue_key: issue.clone(),
-                });
-            }
-            if let Some(repository) = repository {
-                issues.insert(
-                    id,
-                    WorkspaceIdentity {
-                        repository,
-                        issue,
-                        active,
-                    },
-                );
-            }
-        }
-    }
-    active_worktrees.sort_by(|left, right| left.workspace_id.cmp(&right.workspace_id));
-    Ok((issues, active_worktrees))
-}
-
-fn read_workspace_git(
-    path: &Path,
-    deadline: Instant,
-) -> Result<(Option<RepositoryId>, Option<TicketKey>), HerdrError> {
-    if !path.is_absolute() || !path.is_dir() {
-        return Ok((None, None));
-    }
-    let Some(remote) = git_read(
-        path,
-        &["config", "--local", "--get", "remote.origin.url"],
-        deadline,
-    )?
-    else {
-        return Ok((None, None));
-    };
-    let Some((repository, is_github)) = parse_remote_repository(&remote) else {
-        return Ok((None, None));
-    };
-    let branch = git_read(
-        path,
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        deadline,
-    )?;
-    let issue = if is_github {
-        branch
-            .as_deref()
-            .and_then(|branch| {
-                issue_number(branch)
-                    .map(|number| format!("{repository}#{number}"))
-                    .or_else(|| linear_issue_key(branch).map(str::to_owned))
-            })
-            .map(TicketKey::parse)
-            .transpose()?
-    } else {
-        branch
-            .as_deref()
-            .and_then(linear_issue_key)
-            .map(TicketKey::parse)
-            .transpose()?
-    };
-    Ok((Some(repository), issue))
-}
-
-fn parse_remote_repository(remote: &str) -> Option<(RepositoryId, bool)> {
-    let remote = remote.trim();
-    let (path, is_github) = if let Some(rest) = remote
-        .strip_prefix("git@github.com:")
-        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| strip_https_host(remote, "github.com"))
-    {
-        (rest, true)
-    } else {
-        let rest = remote
-            .strip_prefix("git@bitbucket.org:")
-            .or_else(|| remote.strip_prefix("ssh://git@bitbucket.org/"))
-            .or_else(|| strip_https_host(remote, "bitbucket.org"))?;
-        (rest, false)
-    };
-    let repo = path.trim_end_matches('/');
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    if repo.split('/').count() != 2 {
-        return None;
-    }
-    let repository = RepositoryId::parse(repo).ok()?;
-    Some((repository, is_github))
-}
-
-fn strip_https_host<'a>(remote: &'a str, host: &str) -> Option<&'a str> {
-    let rest = remote.strip_prefix("https://")?;
-    let (authority, path) = rest.split_once('/')?;
-    if authority == host {
-        return Some(path);
-    }
-    let (userinfo, actual_host) = authority.rsplit_once('@')?;
-    if !userinfo.is_empty() && actual_host == host {
-        Some(path)
-    } else {
-        None
-    }
-}
-
-fn issue_number(branch: &str) -> Option<u64> {
-    let suffix = branch
-        .strip_prefix("issue-")
-        .or_else(|| branch.strip_prefix("issue/"))
-        .or_else(|| branch.strip_prefix("issues/"))?;
-    let number = suffix.split(['-', '/']).next()?;
-    if number.starts_with('0') {
-        return None;
-    }
-    number.parse().ok().filter(|number| *number > 0)
-}
-
-fn linear_issue_key(branch: &str) -> Option<&str> {
-    let (prefix, rest) = branch.split_once('-')?;
-    if prefix.is_empty()
-        || !prefix.as_bytes().first()?.is_ascii_uppercase()
-        || !prefix
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-    {
-        return None;
-    }
-    let number = rest.split(['-', '/']).next()?;
-    if number.is_empty() || number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let key_len = prefix.len() + 1 + number.len();
-    branch.get(..key_len)
-}
-
-fn git_read(
-    path: &Path,
-    args: &[&str],
-    pass_deadline: Instant,
-) -> Result<Option<String>, HerdrError> {
-    let remaining = pass_deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(HerdrError::TimedOut {
-            timeout: GIT_READ_TIMEOUT,
+        tasks.push(WorkspaceTask {
+            workspace_id,
+            checkout_path: PathBuf::from(raw_path),
+            repo_root,
+            raw_status,
         });
     }
+    Ok(tasks)
+}
 
-    let mut command = Command::new("git");
-    command
-        .arg("--no-optional-locks")
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(path)
-        .args(args);
-    let options = CommandOptions::new(remaining.min(GIT_READ_TIMEOUT))
-        .with_stdout(StreamPolicy::Reject {
-            max_bytes: GIT_READ_LIMIT_BYTES,
-        })
-        .with_stderr(StreamPolicy::Discard)
-        .with_poll_interval(GIT_POLL_INTERVAL);
-
-    let output = execute_command_raw(&mut command, None, options).map_err(|err| match err {
-        ProcessError::TimedOut { .. } => HerdrError::TimedOut {
-            timeout: GIT_READ_TIMEOUT,
-        },
-        ProcessError::OutputTooLarge { limit_bytes } => {
-            HerdrError::OutputTooLarge { limit: limit_bytes }
-        }
-        ProcessError::SpawnFailed(source)
-        | ProcessError::StdinWrite(source)
-        | ProcessError::Io(source) => HerdrError::Io(source),
-    })?;
-
-    if output.exit_code != Some(0) {
-        return Ok(None);
+fn resolve_all_tasks(
+    tasks: &[WorkspaceTask],
+    options: &GitReadOptions<'_>,
+    pass_deadline: Instant,
+) -> Vec<WorkspaceResolution> {
+    if tasks.len() <= 1 {
+        return tasks
+            .iter()
+            .map(|task| resolve_workspace_task(task, options, pass_deadline))
+            .collect();
     }
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|_| HerdrError::Io(io::Error::other("invalid git output")))?;
-    Ok(Some(stdout.trim().to_owned()))
+
+    let next_index = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(tasks.len()));
+    let worker_count = tasks.len().min(MAX_CONCURRENT_GIT_READS);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(task) = tasks.get(index) else {
+                        break;
+                    };
+                    let resolution = resolve_workspace_task(task, options, pass_deadline);
+                    let mut guard = results
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.push(resolution);
+                }
+            });
+        }
+    });
+
+    results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn resolve_workspace_task(
+    task: &WorkspaceTask,
+    options: &GitReadOptions<'_>,
+    pass_deadline: Instant,
+) -> WorkspaceResolution {
+    match git::read_workspace_git(
+        task.workspace_id.as_ref(),
+        &task.checkout_path,
+        options,
+        pass_deadline,
+    ) {
+        Ok((repository, issue)) => WorkspaceResolution::Resolved {
+            workspace_id: task.workspace_id.clone(),
+            checkout_path: task.checkout_path.clone(),
+            repo_root: task.repo_root.clone(),
+            status: task.raw_status,
+            repository,
+            issue,
+        },
+        Err(error) => WorkspaceResolution::Unresolved {
+            workspace_id: task.workspace_id.clone(),
+            checkout_path: task.checkout_path.clone(),
+            repo_root: task.repo_root.clone(),
+            error,
+        },
+    }
+}
+
+fn workspace_partial_error(
+    workspace_id: HerdrId,
+    error: &HerdrError,
+) -> Result<PartialError, HerdrError> {
+    let code_str = match error {
+        HerdrError::GitCommandTimedOut { .. } => "herdr_git_command_timeout",
+        HerdrError::GitDeadlineExceeded { .. } => "herdr_git_deadline_exceeded",
+        HerdrError::EmptySnapshot
+        | HerdrError::OutputTooLarge { .. }
+        | HerdrError::InvalidUtf8(_)
+        | HerdrError::InvalidJson(_)
+        | HerdrError::ApiError { .. }
+        | HerdrError::UnexpectedResponseType { .. }
+        | HerdrError::InvalidSnapshot { .. }
+        | HerdrError::Validation(_)
+        | HerdrError::InvalidConfig { .. }
+        | HerdrError::SpawnFailed { .. }
+        | HerdrError::CommandFailed { .. }
+        | HerdrError::TimedOut { .. }
+        | HerdrError::GitCommandFailed { .. }
+        | HerdrError::Io(_) => "herdr_git_metadata_failed",
+    };
+    let code = ErrorCode::parse(code_str)?;
+    let message = NonEmptyText::parse(error.to_string())?;
+    Ok(PartialError::new(
+        PartialErrorScope::HerdrWorkspace { workspace_id },
+        Some(code),
+        message,
+    ))
 }

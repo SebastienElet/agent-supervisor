@@ -39,7 +39,7 @@ pub(in crate::run) fn baseline_state(
         ctx.now.clone(),
         ctx.config,
         observations,
-        |key| is_work_deferred(key, ctx.refreshed),
+        |key| is_work_deferred(key, ctx.herdr, ctx.refreshed),
         |_| None,
     )?;
     Ok((blocked_state, evaluation.new_decisions))
@@ -66,7 +66,7 @@ pub(in crate::run) fn evaluate_pass_and_apply_obsoletions(
         ctx.now.clone(),
         ctx.config,
         observations,
-        |key| is_work_deferred(key, ctx.refreshed),
+        |key| is_work_deferred(key, ctx.herdr, ctx.refreshed),
         |id| state.find_decision(id).map(DecisionRecord::status),
     )?;
     for (id, reason_raw) in eval.obsolete_decisions {
@@ -189,6 +189,9 @@ fn stale_herdr_blocked_reason(
     else {
         return Some(format!("Herdr terminal `{terminal_id}` no longer exists"));
     };
+    if ctx.herdr.is_workspace_unresolved(agent.workspace_id()) {
+        return None;
+    }
     if agent.agent().is_none() || agent.status() == AgentStatus::Done {
         return Some(format!(
             "Herdr terminal `{terminal_id}` is no longer active"
@@ -221,7 +224,7 @@ pub(in crate::run) fn collect_pass_observations(
     for adapter in adapters.values() {
         for pr in adapter.pull_requests() {
             let key = pr.key();
-            if is_work_deferred(&WorkKey::PullRequest(key.clone()), refreshed) {
+            if is_work_deferred(&WorkKey::PullRequest(key.clone()), herdr, refreshed) {
                 continue;
             }
             if pr.state() == PullRequestState::Open {
@@ -233,6 +236,7 @@ pub(in crate::run) fn collect_pass_observations(
     for agent in herdr.agents() {
         if agent.agent().is_some()
             && agent.status() != AgentStatus::Done
+            && !herdr.is_workspace_unresolved(agent.workspace_id())
             && scope.matches_herdr_agent(agent, worktrees, executions)
         {
             observations.push(WorkObservation::from_herdr_agent(agent));
@@ -244,6 +248,7 @@ pub(in crate::run) fn collect_pass_observations(
 
 pub(in crate::run) fn is_work_deferred(
     key: &WorkKey,
+    herdr: &HerdrSnapshot,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
 ) -> bool {
     match key {
@@ -251,6 +256,9 @@ pub(in crate::run) fn is_work_deferred(
             .iter()
             .find(|(adapter, _)| adapter.supports_forge(pr_key.forge()))
             .is_none_or(|(_, degraded)| degraded.covers_pr(pr_key)),
-        WorkKey::HerdrAgent(_) => false,
+        WorkKey::HerdrAgent(terminal_id) => herdr.agents().iter().any(|agent| {
+            agent.terminal_id() == terminal_id
+                && herdr.is_workspace_unresolved(agent.workspace_id())
+        }),
     }
 }
