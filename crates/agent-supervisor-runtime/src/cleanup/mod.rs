@@ -2,11 +2,11 @@ mod discover;
 
 use std::{ops::Range, time::Duration};
 
-use agent_supervisor_domain::{AdapterId, Forge, PullRequestState, Timestamp};
+use agent_supervisor_domain::{AdapterId, Forge, HerdrId, PullRequestState, Timestamp};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, GithubCleanupAdapter};
 use agent_supervisor_process::{
     git::{GitRepositoryPort, SystemGitAdapter, github_repository},
-    herdr::{AgentStatus, HerdrWorkspacePort, SystemHerdrWorkspaceAdapter},
+    herdr::{AgentStatus, HerdrWorkspacePort, SystemHerdrWorkspaceAdapter, WorkspaceSummary},
 };
 use agent_supervisor_store::{
     cleanup::{CleanupRecord, Target},
@@ -58,6 +58,19 @@ pub fn run(
     state: &mut MachineState,
     config: &CleanupConfig,
 ) -> Result<(), crate::run::RunError> {
+    run_with_unresolved(lock, state, config, &[])
+}
+
+/// Executes safe worktree and branch cleanup while skipping workspaces with unresolved metadata.
+///
+/// # Errors
+/// Returns [`crate::run::RunError`] if persisting updated cleanup records fails.
+pub fn run_with_unresolved(
+    lock: &RunLock,
+    state: &mut MachineState,
+    config: &CleanupConfig,
+    unresolved_workspaces: &[HerdrId],
+) -> Result<(), crate::run::RunError> {
     let forge = GithubCleanupAdapter {
         timeout: config.timeout,
     };
@@ -67,7 +80,15 @@ pub fn run(
     let git = SystemGitAdapter {
         timeout: config.timeout,
     };
-    run_with_ports(lock, state, config, &forge, &herdr, &git)
+    run_with_ports_and_unresolved(
+        lock,
+        state,
+        config,
+        &forge,
+        &herdr,
+        &git,
+        unresolved_workspaces,
+    )
 }
 
 /// Executes safe worktree and branch cleanup using explicit forge, Herdr, and Git adapters.
@@ -82,10 +103,32 @@ pub fn run_with_ports(
     herdr: &dyn HerdrWorkspacePort,
     git: &dyn GitRepositoryPort,
 ) -> Result<(), crate::run::RunError> {
+    run_with_ports_and_unresolved(lock, state, config, forge, herdr, git, &[])
+}
+
+/// Executes safe worktree and branch cleanup using explicit adapters while skipping unresolved
+/// workspaces.
+///
+/// # Errors
+/// Returns [`crate::run::RunError`] if persisting updated cleanup records fails.
+pub fn run_with_ports_and_unresolved(
+    lock: &RunLock,
+    state: &mut MachineState,
+    config: &CleanupConfig,
+    forge: &dyn CleanupForgePort,
+    herdr: &dyn HerdrWorkspacePort,
+    git: &dyn GitRepositoryPort,
+    unresolved_workspaces: &[HerdrId],
+) -> Result<(), crate::run::RunError> {
     if state.mode() == RunMode::DryRun || config.repositories.is_empty() {
         return Ok(());
     }
-    let ports = CleanupPorts { forge, herdr, git };
+    let ports = CleanupPorts {
+        forge,
+        herdr,
+        git,
+        unresolved_workspaces,
+    };
     let initial_len = state.cleanups().len();
     process_records(lock, state, config, &ports, 0..initial_len)?;
     discover::discover_untracked_worktrees(state, config, &ports);
@@ -148,6 +191,15 @@ pub(super) struct CleanupPorts<'a> {
     pub(super) forge: &'a dyn CleanupForgePort,
     pub(super) herdr: &'a dyn HerdrWorkspacePort,
     pub(super) git: &'a dyn GitRepositoryPort,
+    pub(super) unresolved_workspaces: &'a [HerdrId],
+}
+
+pub(super) fn is_workspace_unknown(ports: &CleanupPorts<'_>, workspace: &WorkspaceSummary) -> bool {
+    workspace.agent_status == AgentStatus::Unknown
+        || ports
+            .unresolved_workspaces
+            .iter()
+            .any(|id| id == &workspace.id)
 }
 
 fn discover(ports: &CleanupPorts<'_>, record: &CleanupRecord) -> Result<Option<Target>, String> {
@@ -165,6 +217,9 @@ fn discover(ports: &CleanupPorts<'_>, record: &CleanupRecord) -> Result<Option<T
     let merge = pr.merge_commit.ok_or("missing_merge_commit")?.oid;
     let mut matches = Vec::new();
     for workspace in ports.herdr.list_workspaces()? {
+        if is_workspace_unknown(ports, &workspace) {
+            continue;
+        }
         let Some(worktree) = workspace.worktree else {
             continue;
         };
@@ -328,6 +383,9 @@ fn prepare(
             [workspace] if workspace.id.as_str() == target.workspace => workspace,
             _ => return Err("workspace_changed".to_owned()),
         };
+        if is_workspace_unknown(ports, workspace) {
+            return Err("workspace_unknown".to_owned());
+        }
         if workspace.agent_status == AgentStatus::Working {
             return Err("agent_working".to_owned());
         }

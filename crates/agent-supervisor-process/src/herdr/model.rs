@@ -1,3 +1,5 @@
+mod counters;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
@@ -6,80 +8,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
-    AgentStatus, HerdrId, NonEmptyText, SCHEMA_VERSION, ValidationError,
+    AgentStatus, HerdrId, NonEmptyText, PartialError, SCHEMA_VERSION, ValidationError,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SnapshotCounters {
-    pub workspaces: u64,
-    pub tabs: u64,
-    pub panes: u64,
-    pub agents: u64,
-    pub idle: u64,
-    pub working: u64,
-    pub blocked: u64,
-    pub done: u64,
-    pub unknown: u64,
-}
-
-impl SnapshotCounters {
-    #[must_use]
-    pub const fn workspaces(self) -> u64 {
-        self.workspaces
-    }
-
-    #[must_use]
-    pub const fn tabs(self) -> u64 {
-        self.tabs
-    }
-
-    #[must_use]
-    pub const fn panes(self) -> u64 {
-        self.panes
-    }
-
-    #[must_use]
-    pub const fn agents(self) -> u64 {
-        self.agents
-    }
-
-    #[must_use]
-    pub const fn idle(self) -> u64 {
-        self.idle
-    }
-
-    #[must_use]
-    pub const fn working(self) -> u64 {
-        self.working
-    }
-
-    #[must_use]
-    pub const fn blocked(self) -> u64 {
-        self.blocked
-    }
-
-    #[must_use]
-    pub const fn done(self) -> u64 {
-        self.done
-    }
-
-    #[must_use]
-    pub const fn unknown(self) -> u64 {
-        self.unknown
-    }
-
-    #[must_use]
-    pub const fn count_for(self, status: AgentStatus) -> u64 {
-        match status {
-            AgentStatus::Idle => self.idle,
-            AgentStatus::Working => self.working,
-            AgentStatus::Blocked => self.blocked,
-            AgentStatus::Done => self.done,
-            AgentStatus::Unknown => self.unknown,
-        }
-    }
-}
+pub use counters::SnapshotCounters;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -217,8 +149,24 @@ pub struct HerdrSnapshotInput {
     pub active_issue_sessions: Vec<agent_supervisor_domain::TicketKey>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeserializedHerdrSnapshot {
+    schema_version: u32,
+    herdr_version: NonEmptyText,
+    protocol: NonZeroU32,
+    counters: SnapshotCounters,
+    agents: Vec<AgentSnapshot>,
+    #[serde(default)]
+    active_issue_sessions: Vec<agent_supervisor_domain::TicketKey>,
+    #[serde(default)]
+    unresolved_workspaces: Vec<HerdrId>,
+    #[serde(default)]
+    partial_errors: Vec<PartialError>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "HerdrSnapshotInput")]
+#[serde(try_from = "DeserializedHerdrSnapshot")]
 pub struct HerdrSnapshot {
     schema_version: u32,
     herdr_version: NonEmptyText,
@@ -226,6 +174,10 @@ pub struct HerdrSnapshot {
     counters: SnapshotCounters,
     agents: Vec<AgentSnapshot>,
     active_issue_sessions: Vec<agent_supervisor_domain::TicketKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unresolved_workspaces: Vec<HerdrId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    partial_errors: Vec<PartialError>,
 }
 
 impl HerdrSnapshot {
@@ -319,6 +271,8 @@ impl HerdrSnapshot {
             counters,
             agents: input.agents,
             active_issue_sessions: input.active_issue_sessions,
+            unresolved_workspaces: Vec::new(),
+            partial_errors: Vec::new(),
         })
     }
 
@@ -332,9 +286,43 @@ impl HerdrSnapshot {
         &self.active_issue_sessions
     }
 
-    pub(super) fn set_active_issue_sessions(
+    #[must_use]
+    pub fn unresolved_workspaces(&self) -> &[HerdrId] {
+        &self.unresolved_workspaces
+    }
+
+    #[must_use]
+    pub const fn has_unresolved_workspaces(&self) -> bool {
+        !self.unresolved_workspaces.is_empty()
+    }
+
+    #[must_use]
+    pub fn is_workspace_unresolved(&self, workspace_id: &HerdrId) -> bool {
+        self.unresolved_workspaces
+            .iter()
+            .any(|id| id == workspace_id)
+    }
+
+    #[must_use]
+    pub fn partial_errors(&self) -> &[PartialError] {
+        &self.partial_errors
+    }
+
+    #[must_use]
+    pub fn with_unresolved_workspaces(
+        mut self,
+        unresolved_workspaces: Vec<HerdrId>,
+        partial_errors: Vec<PartialError>,
+    ) -> Self {
+        self.mark_unresolved_workspaces(unresolved_workspaces, partial_errors);
+        self
+    }
+
+    pub(super) fn apply_session_enrichment(
         &mut self,
         identities: BTreeMap<HerdrId, super::sessions::WorkspaceIdentity>,
+        unresolved_workspaces: Vec<HerdrId>,
+        partial_errors: Vec<PartialError>,
     ) {
         for agent in &mut self.agents {
             if let Some(identity) = identities.get(&agent.workspace_id) {
@@ -342,12 +330,55 @@ impl HerdrSnapshot {
                 agent.repository = Some(identity.repository.clone());
             }
         }
+        self.mark_unresolved_workspaces(unresolved_workspaces, partial_errors);
+        let unresolved: BTreeSet<&HerdrId> = self.unresolved_workspaces.iter().collect();
         self.active_issue_sessions = identities
-            .into_values()
-            .filter_map(|identity| identity.active.then_some(identity.issue).flatten())
+            .into_iter()
+            .filter(|(workspace_id, _)| !unresolved.contains(workspace_id))
+            .filter_map(|(_, identity)| identity.active.then_some(identity.issue).flatten())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+    }
+
+    fn mark_unresolved_workspaces(
+        &mut self,
+        unresolved_workspaces: Vec<HerdrId>,
+        partial_errors: Vec<PartialError>,
+    ) {
+        let unresolved: BTreeSet<HerdrId> = unresolved_workspaces.into_iter().collect();
+        for agent in &mut self.agents {
+            if unresolved.contains(&agent.workspace_id) {
+                agent.status = AgentStatus::Unknown;
+                agent.issue_key = None;
+                agent.repository = None;
+            }
+        }
+        self.recompute_agent_counters();
+        self.unresolved_workspaces = unresolved.into_iter().collect();
+        self.partial_errors = partial_errors;
+    }
+
+    fn recompute_agent_counters(&mut self) {
+        let mut idle: u64 = 0;
+        let mut working: u64 = 0;
+        let mut blocked: u64 = 0;
+        let mut done: u64 = 0;
+        let mut unknown: u64 = 0;
+        for agent in &self.agents {
+            match agent.status {
+                AgentStatus::Idle => idle = idle.saturating_add(1),
+                AgentStatus::Working => working = working.saturating_add(1),
+                AgentStatus::Blocked => blocked = blocked.saturating_add(1),
+                AgentStatus::Done => done = done.saturating_add(1),
+                AgentStatus::Unknown => unknown = unknown.saturating_add(1),
+            }
+        }
+        self.counters.idle = idle;
+        self.counters.working = working;
+        self.counters.blocked = blocked;
+        self.counters.done = done;
+        self.counters.unknown = unknown;
     }
 
     #[must_use]
@@ -378,6 +409,29 @@ impl HerdrSnapshot {
     #[must_use]
     pub fn agent_by_pane(&self, pane_id: &HerdrId) -> Option<&AgentSnapshot> {
         self.agents.iter().find(|a| a.pane_id() == pane_id)
+    }
+}
+
+impl TryFrom<DeserializedHerdrSnapshot> for HerdrSnapshot {
+    type Error = ValidationError;
+
+    fn try_from(input: DeserializedHerdrSnapshot) -> Result<Self, Self::Error> {
+        let mut snapshot = Self::new(HerdrSnapshotInput {
+            schema_version: input.schema_version,
+            herdr_version: input.herdr_version,
+            protocol: input.protocol,
+            counters: input.counters,
+            agents: input.agents,
+            active_issue_sessions: input.active_issue_sessions,
+        })?;
+        snapshot.unresolved_workspaces = input
+            .unresolved_workspaces
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        snapshot.partial_errors = input.partial_errors;
+        Ok(snapshot)
     }
 }
 

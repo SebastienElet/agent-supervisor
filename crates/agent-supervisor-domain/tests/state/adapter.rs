@@ -270,6 +270,28 @@ fn adapter_result_rejects_source_mismatches() -> Result<(), Box<dyn Error>> {
         "adapter `github` cannot emit items or errors for `linear`",
     )?;
 
+    let mut herdr_workspace_partial_error = sample_github_adapter_result_json();
+    herdr_workspace_partial_error
+        .as_object_mut()
+        .ok_or("object")?
+        .insert(
+            "partial_errors".to_owned(),
+            json!([
+                {
+                    "scope": {
+                        "kind": "herdr_workspace",
+                        "workspace_id": "w2"
+                    },
+                    "code": "herdr_git_command_timeout",
+                    "message": "herdr workspace `w2` timed out"
+                }
+            ]),
+        );
+    assert_json_rejected(
+        herdr_workspace_partial_error,
+        "adapter `github` cannot emit items or errors for `herdr`",
+    )?;
+
     Ok(())
 }
 

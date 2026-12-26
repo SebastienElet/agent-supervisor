@@ -83,20 +83,37 @@ fn collect_with_build(
             ctx.harness_build_id,
         );
     }
+    let unresolved_tasks: std::collections::BTreeSet<String> = ctx
+        .snapshot
+        .agents()
+        .iter()
+        .filter(|agent| ctx.snapshot.is_workspace_unresolved(agent.workspace_id()))
+        .flat_map(|agent| {
+            let terminal = agent.terminal_id().as_str();
+            let bound = state
+                .planning()
+                .executions
+                .iter()
+                .filter(move |(_, execution)| execution.terminal_id == terminal)
+                .map(|(work, _)| work.clone());
+            std::iter::once(format!("herdr:{terminal}")).chain(bound)
+        })
+        .collect();
     let incidents = &mut state.planning_mut().incidents;
     let absent: Vec<_> = incidents
         .active
         .iter()
         .filter(|(task, id)| {
-            !observations.iter().any(|observation| {
-                observation.task == **task
-                    && incidents.incidents.get(*id).is_none_or(|incident| {
-                        !matches!(
-                            incident.evidence,
-                            Evidence::StartUnverified | Evidence::MissingPullRequest
-                        ) || incident.evidence == observation.evidence
-                    })
-            })
+            !unresolved_tasks.contains(task.as_str())
+                && !observations.iter().any(|observation| {
+                    observation.task == **task
+                        && incidents.incidents.get(*id).is_none_or(|incident| {
+                            !matches!(
+                                incident.evidence,
+                                Evidence::StartUnverified | Evidence::MissingPullRequest
+                            ) || incident.evidence == observation.evidence
+                        })
+                })
         })
         .map(|(task, _)| task.clone())
         .collect();
@@ -209,6 +226,7 @@ fn agent_observations(state: &MachineState, ctx: &ObservationContext<'_>) -> Vec
     let mut observations = Vec::new();
     for agent in ctx.snapshot.agents() {
         if agent.agent().is_none()
+            || ctx.snapshot.is_workspace_unresolved(agent.workspace_id())
             || !ctx
                 .scope
                 .matches_herdr_agent(agent, ctx.worktrees, &state.planning().executions)

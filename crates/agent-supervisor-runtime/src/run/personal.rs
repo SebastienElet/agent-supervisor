@@ -4,6 +4,7 @@ use agent_supervisor_domain::{
     AdapterId, AdapterResult, EventId, Forge, NonEmptyText, TicketKey, Timestamp, Tracker,
 };
 use agent_supervisor_planning::RepositoryPolicy;
+use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
     claims::ClaimStore,
     derive_decision_id,
@@ -21,9 +22,13 @@ pub(super) fn enqueue_open_issues(
     paths: &StatePaths,
     degraded: &BTreeMap<AdapterId, DegradedScopes>,
     now: &Timestamp,
-    sessions: &[TicketKey],
+    herdr: &HerdrSnapshot,
     policy: &PlanPolicy,
 ) -> Result<Vec<DecisionId>, RunError> {
+    if herdr.has_unresolved_workspaces() {
+        return Ok(Vec::new());
+    }
+    let sessions = herdr.active_issue_sessions();
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
     let store = StateStore::new(paths.root(), paths.mode());
     let claims = ClaimStore::new(paths.clone());

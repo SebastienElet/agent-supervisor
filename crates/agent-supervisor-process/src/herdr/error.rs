@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, io, path::PathBuf, str::Utf8Error, time::Duration};
 
-use agent_supervisor_domain::ValidationError;
+use agent_supervisor_domain::{HerdrId, ValidationError};
 
 #[derive(Debug)]
 pub enum HerdrError {
@@ -35,6 +35,21 @@ pub enum HerdrError {
     },
     TimedOut {
         timeout: Duration,
+    },
+    GitCommandTimedOut {
+        workspace_id: Option<HerdrId>,
+        command: &'static str,
+        timeout: Duration,
+    },
+    GitDeadlineExceeded {
+        workspace_id: Option<HerdrId>,
+        deadline: Duration,
+    },
+    GitCommandFailed {
+        workspace_id: Option<HerdrId>,
+        command: &'static str,
+        status_code: Option<i32>,
+        stderr: String,
     },
     Io(io::Error),
 }
@@ -88,6 +103,39 @@ impl fmt::Display for HerdrError {
             Self::TimedOut { timeout } => {
                 write!(f, "herdr api snapshot timed out after {timeout:?}")
             }
+            Self::GitCommandTimedOut {
+                workspace_id,
+                command,
+                timeout,
+            } => match workspace_id {
+                Some(id) => write!(
+                    f,
+                    "herdr workspace `{id}` git command `{command}` timed out after {timeout:?}"
+                ),
+                None => write!(
+                    f,
+                    "herdr workspace git command `{command}` timed out after {timeout:?}"
+                ),
+            },
+            Self::GitDeadlineExceeded {
+                workspace_id,
+                deadline,
+            } => match workspace_id {
+                Some(id) => write!(
+                    f,
+                    "herdr workspace `{id}` git metadata read exceeded overall deadline of {deadline:?}"
+                ),
+                None => write!(
+                    f,
+                    "herdr workspace git metadata read exceeded overall deadline of {deadline:?}"
+                ),
+            },
+            Self::GitCommandFailed {
+                workspace_id,
+                command,
+                status_code,
+                stderr,
+            } => format_git_command_failed(f, workspace_id.as_ref(), command, *status_code, stderr),
             Self::Io(err) => write!(f, "I/O error while reading herdr snapshot: {err}"),
         }
     }
@@ -107,8 +155,30 @@ impl Error for HerdrError {
             | Self::InvalidSnapshot { .. }
             | Self::InvalidConfig { .. }
             | Self::CommandFailed { .. }
-            | Self::TimedOut { .. } => None,
+            | Self::TimedOut { .. }
+            | Self::GitCommandTimedOut { .. }
+            | Self::GitDeadlineExceeded { .. }
+            | Self::GitCommandFailed { .. } => None,
         }
+    }
+}
+
+fn format_git_command_failed(
+    f: &mut fmt::Formatter<'_>,
+    workspace_id: Option<&HerdrId>,
+    command: &str,
+    status_code: Option<i32>,
+    stderr: &str,
+) -> fmt::Result {
+    match workspace_id {
+        Some(id) => write!(f, "herdr workspace `{id}` git command `{command}` "),
+        None => write!(f, "herdr workspace git command `{command}` "),
+    }?;
+    match status_code {
+        Some(code) if stderr.is_empty() => write!(f, "failed with exit code {code}"),
+        Some(code) => write!(f, "failed with exit code {code}: {stderr}"),
+        None if stderr.is_empty() => f.write_str("terminated by signal"),
+        None => write!(f, "terminated by signal: {stderr}"),
     }
 }
 

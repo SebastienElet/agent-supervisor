@@ -83,7 +83,8 @@ impl DeferredScopes {
                 | PartialErrorScope::PullRequest { .. }
                 | PartialErrorScope::GithubIssues { .. }
                 | PartialErrorScope::GithubPullRequests { .. }
-                | PartialErrorScope::Ticket { .. } => {}
+                | PartialErrorScope::Ticket { .. }
+                | PartialErrorScope::HerdrWorkspace { .. } => {}
             }
         }
         scopes

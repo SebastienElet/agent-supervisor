@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use agent_supervisor_domain::{EventId, NonEmptyText};
+use agent_supervisor_domain::{AgentStatus, EventId, NonEmptyText};
 use agent_supervisor_planning::wakeup::{WakeupGate, WakeupPolicy};
 use agent_supervisor_process::route::Agent;
 use agent_supervisor_store::store::{
@@ -151,7 +151,15 @@ fn filter_deliverable(
 ) -> Result<Vec<DecisionRecord>, RunError> {
     let mut decisions = Vec::with_capacity(candidates.len());
     for decision in candidates {
+        if targets_unresolved_workspace(&decision, &inputs.herdr_snapshot) {
+            continue;
+        }
         if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR {
+            if super::bound_finished_without_pr_status(state, &inputs.herdr_snapshot, &decision)
+                == Some(AgentStatus::Unknown)
+            {
+                continue;
+            }
             let action = if state.mode() == RunMode::Live {
                 dispatcher.recheck_finished_without_pr(&decision, state, herdr_source)?
             } else {
@@ -239,6 +247,23 @@ fn filter_deliverable(
         decisions.push(decision);
     }
     Ok(decisions)
+}
+
+fn targets_unresolved_workspace(
+    decision: &DecisionRecord,
+    herdr: &agent_supervisor_process::herdr::HerdrSnapshot,
+) -> bool {
+    decision.kind().as_str() == "declared_blocked"
+        && decision.event_ids().iter().any(|event| {
+            matches!(
+                event,
+                EventId::Herdr { terminal_id, .. }
+                    if herdr.agents().iter().any(|agent| {
+                        agent.terminal_id() == terminal_id
+                            && herdr.is_workspace_unresolved(agent.workspace_id())
+                    })
+            )
+        })
 }
 
 fn lone_stall(decision: &DecisionRecord, eligible: &[DecisionRecord]) -> bool {

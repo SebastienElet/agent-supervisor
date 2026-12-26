@@ -101,7 +101,7 @@ impl PassInputs {
             paths,
             &self.degraded,
             &self.now,
-            self.herdr_snapshot.active_issue_sessions(),
+            &self.herdr_snapshot,
             policy,
         )
     }
@@ -196,9 +196,15 @@ impl PassInputs {
     }
 
     pub(super) fn partial_errors(&self) -> Vec<PartialError> {
-        self.adapter_results
+        self.herdr_snapshot
+            .partial_errors()
             .iter()
-            .flat_map(|result| result.partial_errors().iter().cloned())
+            .cloned()
+            .chain(
+                self.adapter_results
+                    .iter()
+                    .flat_map(|result| result.partial_errors().iter().cloned()),
+            )
             .collect()
     }
 

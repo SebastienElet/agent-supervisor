@@ -5,7 +5,7 @@ use agent_supervisor_forge::cleanup::CleanupPullRequestSummary;
 use agent_supervisor_process::git::github_repository;
 use agent_supervisor_store::{cleanup::CleanupRecord, store::MachineState};
 
-use super::{CleanupConfig, CleanupPorts};
+use super::{CleanupConfig, CleanupPorts, is_workspace_unknown};
 
 pub(super) fn discover_untracked_worktrees(
     state: &mut MachineState,
@@ -17,6 +17,9 @@ pub(super) fn discover_untracked_worktrees(
     };
     let mut checked_branches = BTreeSet::new();
     for workspace in workspaces {
+        if is_workspace_unknown(ports, &workspace) {
+            continue;
+        }
         let Some(worktree) = workspace.worktree else {
             continue;
         };
