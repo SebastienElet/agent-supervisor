@@ -8,7 +8,10 @@ use crate::{
     route::route_for_policy,
     webhook::DecisionRetryPolicy,
 };
-use agent_supervisor_domain::{AdapterResult, Timestamp};
+use agent_supervisor_collect::polling::POLL_INTERVAL_CODE;
+use agent_supervisor_domain::{
+    AdapterResult, ErrorCode, PartialError, PartialErrorScope, Timestamp,
+};
 use agent_supervisor_planning::{
     Candidate,
     budget::{BudgetDeferral, BudgetGate, BudgetPolicy},
@@ -365,14 +368,20 @@ pub(super) fn verify_dispatch(
     let mut refreshed = BTreeMap::new();
     let mut results = Vec::new();
     for source in sources.adapters {
-        let result =
-            source.collect_with_previous(state.adapter(source.adapter_id()), now.clone())?;
-        if result.adapter() != source.adapter_id() {
+        let previous = state.adapter(source.adapter_id());
+        let collected = source.collect_with_previous(previous, now.clone())?;
+        if collected.adapter() != source.adapter_id() {
             return Err(RunError::AdapterMismatch {
                 expected: source.adapter_id(),
-                found: result.adapter(),
+                found: collected.adapter(),
             });
         }
+        let result = match previous {
+            Some(previous) if skipped_only_for_poll_interval(&collected, previous) => {
+                previous.clone()
+            }
+            _ => collected,
+        };
         refreshed.insert(
             result.adapter(),
             DegradedScopes::from_adapter_result(&result),
@@ -398,6 +407,23 @@ pub(super) fn verify_dispatch(
         adapters: results,
         herdr: fresh_herdr,
     })
+}
+
+fn is_poll_interval_error(error: &PartialError) -> bool {
+    error.scope() == &PartialErrorScope::Adapter
+        && error.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
+}
+
+fn skipped_only_for_poll_interval(collected: &AdapterResult, previous: &AdapterResult) -> bool {
+    collected
+        .partial_errors()
+        .iter()
+        .any(is_poll_interval_error)
+        && collected
+            .partial_errors()
+            .iter()
+            .filter(|error| !is_poll_interval_error(error))
+            .all(|error| previous.partial_errors().contains(error))
 }
 
 fn record_sent_items(
