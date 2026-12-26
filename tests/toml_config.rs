@@ -396,3 +396,152 @@ user = "work-bot"
     assert!(rel_err.contains("checkout"), "{rel_err}");
     Ok(())
 }
+
+#[cfg(unix)]
+fn assert_validate_rejects(
+    cfg: &Path,
+    home: &Path,
+    expected: &[&str],
+    forbidden: &[&str],
+) -> TestResult {
+    let out = run_bin(
+        &["validate", "--config-dir", cfg.to_str().ok_or("path")?],
+        home,
+    )?;
+    assert!(!out.status.success(), "expected validate failure");
+    let stderr = String::from_utf8(out.stderr)?;
+    for needle in expected {
+        assert!(stderr.contains(needle), "missing {needle:?} in: {stderr}");
+    }
+    for secret in forbidden {
+        assert!(!stderr.contains(secret), "leaked secret in stderr");
+    }
+    assert!(out.stdout.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+fn multi_context_dispatch_toml(work_checkout: &Path, personal_checkout: &Path) -> String {
+    format!(
+        r#"version = 1
+[dispatch]
+completion_confirm_secs = 60
+[defaults]
+workflows = ["ticket"]
+[workflows.ticket.steps.start]
+on = ["ticket_ready"]
+priority = 60
+action = "agent"
+prompt = "prompts/start.md"
+variables = ["repo"]
+[webhooks.work_bot]
+url = "https://hooks.example.com/work"
+secret_file = "work-secret"
+[webhooks.personal_bot]
+url = "https://hooks.example.com/personal"
+secret_file = "personal-secret"
+[contexts.work]
+webhook = "work_bot"
+[contexts.work.repositories."acme/service"]
+forge = "github"
+checkout = "{}"
+policy = "trusted"
+user = "work-bot"
+[contexts.personal]
+webhook = "personal_bot"
+[contexts.personal.repositories."me/tool"]
+forge = "github"
+checkout = "{}"
+policy = "trusted"
+user = "me"
+"#,
+        work_checkout.display(),
+        personal_checkout.display(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_checks_active_context_destinations_secret_files_and_repo_conflicts() -> TestResult {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("validate-context-webhooks")?;
+    let cfg = tmp.0.join("config");
+    let checkout_work = tmp.0.join("checkouts/work");
+    let checkout_personal = tmp.0.join("checkouts/personal");
+    fs::create_dir_all(cfg.join("prompts"))?;
+    fs::create_dir_all(&checkout_work)?;
+    fs::create_dir_all(&checkout_personal)?;
+    fs::write(cfg.join("prompts/start.md"), "Work on {{repo}}.\n")?;
+
+    let work_secret = "super-secret-work-token-228";
+    let personal_secret = "super-secret-personal-token-228";
+    let secrets = [work_secret, personal_secret];
+    let work_secret_path = cfg.join("work-secret");
+    let personal_secret_path = cfg.join("personal-secret");
+    fs::write(&work_secret_path, format!("{work_secret}\n"))?;
+    fs::write(&personal_secret_path, format!("{personal_secret}\n"))?;
+    set_mode(&work_secret_path, 0o600)?;
+    set_mode(&personal_secret_path, 0o400)?;
+
+    let valid_toml = multi_context_dispatch_toml(&checkout_work, &checkout_personal);
+    fs::write(cfg.join("config.toml"), &valid_toml)?;
+
+    let ok = run_bin(
+        &["validate", "--config-dir", cfg.to_str().ok_or("path")?],
+        &tmp.0,
+    )?;
+    assert!(
+        ok.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let ok_stdout = String::from_utf8(ok.stdout)?;
+    assert!(!ok_stdout.contains(work_secret));
+    assert!(!ok_stdout.contains(personal_secret));
+
+    fs::write(
+        cfg.join("config.toml"),
+        valid_toml.replace("webhook = \"work_bot\"", "webhook = \"unknown_bot\""),
+    )?;
+    assert_validate_rejects(&cfg, &tmp.0, &["unknown webhook destination"], &secrets)?;
+
+    fs::write(
+        cfg.join("config.toml"),
+        valid_toml.replace(
+            "[contexts.personal.repositories.\"me/tool\"]",
+            "[contexts.personal.repositories.\"acme/service\"]",
+        ),
+    )?;
+    assert_validate_rejects(
+        &cfg,
+        &tmp.0,
+        &["duplicate repository identity", "work", "personal"],
+        &secrets,
+    )?;
+
+    fs::write(cfg.join("config.toml"), &valid_toml)?;
+    set_mode(&personal_secret_path, 0o644)?;
+    assert_validate_rejects(&cfg, &tmp.0, &["0600"], &secrets)?;
+
+    set_mode(&personal_secret_path, 0o400)?;
+    let link = cfg.join("personal-secret-link");
+    symlink(&personal_secret_path, &link)?;
+    fs::write(
+        cfg.join("config.toml"),
+        valid_toml.replace(
+            "secret_file = \"personal-secret\"",
+            "secret_file = \"personal-secret-link\"",
+        ),
+    )?;
+    assert_validate_rejects(&cfg, &tmp.0, &["symlink"], &secrets)?;
+
+    fs::write(
+        cfg.join("config.toml"),
+        valid_toml.replace(
+            "secret_file = \"personal-secret\"",
+            "secret_file = \"missing-secret\"",
+        ),
+    )?;
+    assert_validate_rejects(&cfg, &tmp.0, &["missing-secret"], &secrets)
+}

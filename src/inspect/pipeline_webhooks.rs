@@ -1,5 +1,6 @@
 use agent_supervisor_process::route::Agent;
 use agent_supervisor_runtime::{
+    inspection::RecordedDelivery,
     observations::{Observations, PassObservation},
     projection::DecisionRow,
 };
@@ -7,7 +8,7 @@ use agent_supervisor_store::store::RunMode;
 use agent_supervisor_webhook::WebhookDelivery;
 
 use super::{
-    format::{clock_time, is_human_decision_id},
+    format::{clock_time, is_human_decision_id, terminal_text},
     pipeline::PipelineRow,
 };
 
@@ -49,6 +50,25 @@ pub(super) fn compact_receipt(receipt: &WebhookDelivery) -> String {
         "{destination}{context} · HTTP {} · id={}",
         receipt.status_code, receipt.delivery_id
     )
+}
+
+pub(super) fn status_delivery_summary(deliveries: &[RecordedDelivery]) -> String {
+    let entries: Vec<String> = deliveries
+        .iter()
+        .map(|delivery| {
+            let destination = terminal_text(delivery.destination.as_deref().unwrap_or("default"));
+            let context = delivery
+                .context
+                .as_deref()
+                .map_or_else(String::new, |ctx| format!(" [{}]", terminal_text(ctx)));
+            format!(
+                "{destination}{context} HTTP {} id={}",
+                delivery.status_code,
+                terminal_text(&delivery.delivery_id)
+            )
+        })
+        .collect();
+    format!("{} delivered ({})", deliveries.len(), entries.join(", "))
 }
 
 fn summarize_decision_ids<S: AsRef<str>>(ids: &[S]) -> String {

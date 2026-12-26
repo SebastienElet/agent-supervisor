@@ -442,6 +442,9 @@ mod retry_limits;
 #[path = "webhook/routing.rs"]
 mod routing;
 
+#[path = "webhook/dispatch_routing.rs"]
+mod dispatch_routing;
+
 fn assert_single_decision_status(
     store: &StateStore,
     expected: DecisionStatus,

@@ -322,6 +322,18 @@ fn cli_routes_two_contexts_to_two_destinations_and_surfaces_them_without_leaking
         &personal_secret,
     )?;
 
+    assert_two_context_inspect_surfaces(
+        &env,
+        &[&pass_stdout, &pass_stderr],
+        &[&work_secret, &personal_secret, &work_url, &personal_url],
+    )
+}
+
+fn assert_two_context_inspect_surfaces(
+    env: &RoutingCliEnv,
+    extra_outputs: &[&str],
+    forbidden: &[&str],
+) -> Result<(), Box<dyn Error>> {
     let explain_json_text = String::from_utf8(env.inspect_cli(&["explain", "--json"])?.stdout)?;
     let explain_val: serde_json::Value = serde_json::from_str(&explain_json_text)?;
     assert_eq!(
@@ -357,20 +369,35 @@ fn cli_routes_two_contexts_to_two_destinations_and_surfaces_them_without_leaking
             .stdout,
     )?;
     let status_text = String::from_utf8(env.inspect_cli(&["status", "--json"])?.stdout)?;
+    let status_val: serde_json::Value = serde_json::from_str(&status_text)?;
+    assert_eq!(
+        status_val
+            .get("deliveries")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(2),
+        "{status_text}"
+    );
+    let status_human = String::from_utf8(env.inspect_cli(&["status"])?.stdout)?;
+    assert!(
+        status_human.contains("work_bot"),
+        "expected work_bot in status:\n{status_human}"
+    );
+    assert!(
+        status_human.contains("personal_bot"),
+        "expected personal_bot in status:\n{status_human}"
+    );
 
-    env.assert_no_leaks(
-        &[
-            &pass_stdout,
-            &pass_stderr,
-            &explain_json_text,
-            &explain_human,
-            &top_webhooks,
-            &top_attention,
-            &status_text,
-        ],
-        &[&work_secret, &personal_secret, &work_url, &personal_url],
-    )?;
-    Ok(())
+    let mut surfaces: Vec<&str> = extra_outputs.to_vec();
+    surfaces.extend([
+        explain_json_text.as_str(),
+        explain_human.as_str(),
+        top_webhooks.as_str(),
+        top_attention.as_str(),
+        status_text.as_str(),
+        status_human.as_str(),
+    ]);
+    env.assert_no_leaks(&surfaces, forbidden)
 }
 
 #[test]

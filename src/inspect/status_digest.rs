@@ -432,18 +432,9 @@ fn append_delivery_and_advisory_sections(
     snapshot: &Snapshot,
 ) {
     if !snapshot.deliveries.is_empty() {
-        let mut by_code: BTreeMap<u16, usize> = BTreeMap::new();
-        for delivery in &snapshot.deliveries {
-            *by_code.entry(delivery.status_code).or_default() += 1;
-        }
-        let detail = by_code
-            .into_iter()
-            .map(|(code, count)| format!("{count} HTTP {code}"))
-            .collect::<Vec<_>>()
-            .join(", ");
         sections.push((
             "Webhooks".to_owned(),
-            format!("{} delivered ({detail})", snapshot.deliveries.len()),
+            super::pipeline_webhooks::status_delivery_summary(&snapshot.deliveries),
         ));
     }
 

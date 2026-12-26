@@ -92,9 +92,6 @@ pub(in crate::run::dispatch) fn silence_waits(
         }) else {
             continue;
         };
-        if pr.forge() != agent_supervisor_domain::Forge::Github {
-            continue;
-        }
         let Some(entry) = config.entry(pr.repository()) else {
             continue;
         };

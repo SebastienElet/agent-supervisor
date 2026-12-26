@@ -24,6 +24,7 @@ pub(super) fn read_env_utf8(
 
 pub(super) fn resolve_default_webhook<F>(
     routing: &WebhookRoutingConfig,
+    worktrees: &[std::path::PathBuf],
     default_timeout: Duration,
     lookup: &mut F,
 ) -> Result<Option<WebhookConfig>, WebhookError>
@@ -62,7 +63,7 @@ where
     let secret = match (env_secret, &spec.secret_file, &spec.secret_env) {
         (Some(override_secret), _, _) => WebhookSecret::parse(override_secret)?,
         (None, Some(secret_file), _) => {
-            load_configured_secret_file(secret_file, routing.config_dir.as_deref())?
+            load_configured_secret_file(secret_file, routing.config_dir.as_deref(), worktrees)?
         }
         (None, None, Some(secret_env)) => {
             let raw = lookup(secret_env, "secret")?.ok_or_else(|| {
@@ -88,6 +89,7 @@ pub(super) fn resolve_named_destination<F>(
     name: &str,
     spec: &WebhookDestinationConfig,
     base_dir: Option<&Path>,
+    worktrees: &[std::path::PathBuf],
     default_timeout: Duration,
     lookup: &mut F,
 ) -> Result<Option<WebhookConfig>, WebhookError>
@@ -126,7 +128,7 @@ where
             }
         }
         (Some(raw_url), None, Some(secret_file), None) => {
-            let secret = load_configured_secret_file(secret_file, base_dir)?;
+            let secret = load_configured_secret_file(secret_file, base_dir, worktrees)?;
             Ok(Some(
                 WebhookConfig::new(WebhookUrl::parse(raw_url.clone())?, secret)
                     .with_timeout(timeout)?,
@@ -148,7 +150,7 @@ where
             let Some(raw_url) = lookup(url_env, "url")? else {
                 return Ok(None);
             };
-            let secret = load_configured_secret_file(secret_file, base_dir)?;
+            let secret = load_configured_secret_file(secret_file, base_dir, worktrees)?;
             Ok(Some(
                 WebhookConfig::new(WebhookUrl::parse(raw_url)?, secret).with_timeout(timeout)?,
             ))
@@ -184,12 +186,14 @@ pub(super) fn missing_destination_hint(
 fn load_configured_secret_file(
     secret_file: &Path,
     base_dir: Option<&Path>,
+    worktrees: &[std::path::PathBuf],
 ) -> Result<WebhookSecret, WebhookError> {
     let config_dir = base_dir.unwrap_or_else(|| Path::new("."));
-    let resolved = resolve_secret_file_path(secret_file, config_dir, &[]).map_err(|error| {
-        WebhookError::SecretFile {
-            message: error.to_string(),
-        }
-    })?;
+    let resolved =
+        resolve_secret_file_path(secret_file, config_dir, worktrees).map_err(|error| {
+            WebhookError::SecretFile {
+                message: error.to_string(),
+            }
+        })?;
     read_secret_file(&resolved)
 }
