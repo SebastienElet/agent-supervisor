@@ -168,6 +168,25 @@ pub fn reconcile_decisions(
         if is_direct_delivery(&decision, state) || decision.status() == DecisionStatus::Claimed {
             continue;
         }
+        if decision.is_operator_notification()
+            && (decision.status() == DecisionStatus::Pending
+                || policy.exhausted(&decision)
+                || policy
+                    .retry_at(&decision)?
+                    .is_some_and(|deadline| now >= &deadline))
+            && decision
+                .transitions()
+                .iter()
+                .any(|transition| transition.to() == DecisionStatus::Sent)
+        {
+            state.await_decision_human(
+                &id,
+                now.clone(),
+                text("Notification already delivered; awaiting the operator")?,
+            )?;
+            summary.waiting_decisions.push(id);
+            continue;
+        }
         if decision.status() == DecisionStatus::AwaitingHuman {
             summary.exhausted_decisions.push(id);
         } else if policy.exhausted(&decision) {

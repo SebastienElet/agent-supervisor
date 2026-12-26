@@ -34,6 +34,7 @@ pub struct BitbucketConfig {
     requests_per_hour: u64,
     max_requests_per_pass: u64,
     discover: bool,
+    review_repositories: BTreeSet<RepositoryId>,
 }
 
 impl BitbucketConfig {
@@ -86,6 +87,7 @@ impl BitbucketConfig {
             requests_per_hour: DEFAULT_REQUESTS_PER_HOUR,
             max_requests_per_pass: DEFAULT_MAX_REQUESTS_PER_PASS,
             discover,
+            review_repositories: BTreeSet::new(),
         })
     }
 
@@ -131,6 +133,16 @@ impl BitbucketConfig {
         self.requests_per_hour = requests_per_hour;
         self.max_requests_per_pass = max_requests_per_pass;
         Ok(self)
+    }
+
+    #[must_use]
+    pub fn with_review_repositories(mut self, repositories: BTreeSet<RepositoryId>) -> Self {
+        self.review_repositories = repositories;
+        self
+    }
+
+    pub(super) const fn review_repositories(&self) -> &BTreeSet<RepositoryId> {
+        &self.review_repositories
     }
 
     #[must_use]

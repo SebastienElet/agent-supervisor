@@ -45,6 +45,7 @@ pub(super) fn prepare_pass(
         .into_iter()
         .filter(|work| !state.planning().executions.contains_key(work))
         .collect();
+    obsoleted_decisions.extend(super::human::reconcile(state, inputs, policy)?);
     let (requeued_decisions, recovered_handled) = if inputs.mode == RunMode::Live {
         reconcile_sent_decisions(state, inputs, paths, policy.webhook_retry)?
     } else {
@@ -147,6 +148,9 @@ pub(super) fn queue_new_decisions(
     let mut created_decisions = Vec::new();
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
     for candidate in candidates {
+        if super::human::is_inactive_pr_decision(&candidate) {
+            continue;
+        }
         if candidate
             .event_ids()
             .iter()
@@ -384,6 +388,12 @@ pub(super) fn classify_pending_decisions(
             })?
             .is_some()
         {
+            continue;
+        }
+        if decision.kind().as_str() == super::human::REVIEW_REQUESTED {
+            if super::human::review_is_justified(state, refreshed, decision, policy) {
+                justified.push(decision.clone());
+            }
             continue;
         }
         match refreshed

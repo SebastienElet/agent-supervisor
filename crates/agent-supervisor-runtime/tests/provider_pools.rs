@@ -1026,6 +1026,8 @@ fn ci_failures_never_trip_provider_circuits() -> Result<(), Box<dyn Error>> {
         )?],
         reviews: Vec::new(),
         threads: Vec::new(),
+        requested_reviewers: None,
+        review_viewer: None,
         comments: Vec::new(),
         tasks: Vec::new(),
     })?;

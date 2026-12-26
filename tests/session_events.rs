@@ -905,3 +905,97 @@ fn assert_no_secrets_under(dir: &Path) -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn agent_question_and_linear_reservations_use_local_state() -> Result<(), Box<dyn Error>> {
+    let root = temp_dir("operator-question")?;
+    let store = StateStore::new(&root, RunMode::Live);
+    let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
+        store.try_acquire_run_lock()?
+    else {
+        return Err("fixture lock busy".into());
+    };
+    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let mut state = agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
+    let id = DecisionId::parse("example-launch")?;
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        id.clone(),
+        DecisionKind::parse("issue_start")?,
+        vec![agent_supervisor_domain::EventId::Ticket {
+            tracker: Tracker::Linear,
+            ticket_id: ExternalId::parse("example-issue")?,
+            state: TicketState::parse("todo")?,
+            updated_at: at.clone(),
+        }],
+        NonEmptyText::parse("Example launch")?,
+        at.clone(),
+    )?)?;
+    state.planning_mut().executions.insert(
+        "ENG-1".to_owned(),
+        Execution {
+            decision_id: id.to_string(),
+            terminal_id: "terminal-1".to_owned(),
+            workflow: "ticket".to_owned(),
+            step: "start".to_owned(),
+            submitted: true,
+            verified: true,
+            expects_pr: true,
+            before_seq: 0,
+            before_completion: None,
+            completion: None,
+            profile: None,
+        },
+    );
+    let unknown = DecisionId::parse("unknown-launch")?;
+    assert!(
+        state
+            .record_agent_question(&unknown, NonEmptyText::parse("Example?")?)
+            .is_err()
+    );
+    for minute in 0..5 {
+        let reservation = Timestamp::parse(format!("2026-12-15T14:0{minute}:00Z"))?;
+        state.reserve_linear_status_update(&id, reservation)?;
+    }
+    assert!(
+        state
+            .reserve_linear_status_update(&id, Timestamp::parse("2026-12-15T14:04:59Z")?)
+            .is_err()
+    );
+    assert!(state.reserve_linear_status_update(&id, at).is_err());
+    state.reserve_linear_status_update(&id, Timestamp::parse("2026-12-15T14:05:00Z")?)?;
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let mut process = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .env_clear()
+        .args([
+            "events",
+            "question",
+            "--decision",
+            id.as_str(),
+            "--state-dir",
+        ])
+        .arg(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    process
+        .stdin
+        .take()
+        .ok_or("stdin")?
+        .write_all(b"Which scenario should be accepted?\n")?;
+    let result = process.wait_with_output()?;
+    assert!(result.status.success());
+    let persisted = store.load_state()?.ok_or("state")?;
+    let context = persisted
+        .active_decision(&id)
+        .and_then(DecisionRecord::human_context)
+        .ok_or("context")?;
+    assert_eq!(context.work_id.as_str(), "ENG-1");
+    assert_eq!(
+        context.question.as_ref().map(NonEmptyText::as_str),
+        Some("Which scenario should be accepted?")
+    );
+    Ok(())
+}

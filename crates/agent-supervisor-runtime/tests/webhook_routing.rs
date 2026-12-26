@@ -180,6 +180,8 @@ fn make_pr(
         updated_at: at.clone(),
         ci_runs,
         reviews: Vec::new(),
+        requested_reviewers: None,
+        review_viewer: None,
         comments: Vec::new(),
         threads: Vec::new(),
         tasks: Vec::new(),

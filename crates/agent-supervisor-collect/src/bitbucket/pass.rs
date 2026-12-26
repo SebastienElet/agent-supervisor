@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use agent_supervisor_domain::{
-    CommitSha, Forge, PartialError, PartialErrorScope, PullRequest, PullRequestKey,
+    ActorId, CommitSha, Forge, PartialError, PartialErrorScope, PullRequest, PullRequestKey,
     PullRequestNumber, RepositoryId,
 };
 
@@ -20,6 +20,8 @@ pub(super) struct Pass<'a, T> {
     pub consumed: u64,
     pub budget: u64,
     pub hints: BitbucketPassHints,
+    pub review_repositories: &'a BTreeSet<RepositoryId>,
+    pub review_viewer: Option<ActorId>,
     pub commit_sha_cache: BTreeMap<(RepositoryId, String), CommitSha>,
 }
 
@@ -111,6 +113,9 @@ impl<T: super::BktTransport> Pass<'_, T> {
     pub(super) fn discover_repositories(&mut self) -> Result<Vec<RepositoryId>, BitbucketError> {
         let user = self.get("/user")?;
         let uuid = parser::string(&user, "uuid")?;
+        if !self.review_repositories.is_empty() {
+            self.review_viewer = Some(ActorId::parse(uuid)?);
+        }
         let mut repositories = BTreeSet::new();
         let mut seen_workspaces = BTreeSet::new();
         for access in self.list("/user/workspaces?pagelen=100")? {
@@ -145,6 +150,19 @@ impl<T: super::BktTransport> Pass<'_, T> {
             }
         }
         Ok(repositories.into_iter().collect())
+    }
+
+    pub(super) fn read_review_viewer(&mut self) {
+        if self.edition == BitbucketEdition::Cloud
+            && self.review_viewer.is_none()
+            && !self.review_repositories.is_empty()
+        {
+            self.review_viewer = self.get("/user").ok().and_then(|user| {
+                parser::string(&user, "uuid")
+                    .ok()
+                    .and_then(|id| ActorId::parse(id).ok())
+            });
+        }
     }
 
     pub(super) fn list_repository_candidates(
@@ -306,6 +324,12 @@ impl<T: super::BktTransport> Pass<'_, T> {
                 ))?;
                 input.ci_runs.extend(parser::pipeline(&pipeline, &steps)?);
             }
+        }
+        if edition == BitbucketEdition::Cloud && self.review_repositories.contains(repository) {
+            let path = format!("{root}/pullrequests/{number}");
+            let detail = self.get(&path)?;
+            input.requested_reviewers = parser::requested_reviewers(&detail, number, sha)?;
+            input.review_viewer.clone_from(&self.review_viewer);
         }
         PullRequest::new(input).map_err(Into::into)
     }

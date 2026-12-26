@@ -258,7 +258,7 @@ fn assert_weekly_counts_do_not_block_dispatch(mode: RunMode) -> Result<(), Box<d
         .push(comment("c-tue-1", "carol", &h.clock.now()?)?);
     let tue_sent = h.poll_low()?;
     assert_eq!(tue_sent.counters.wakeups, 1);
-    assert_eq!(tue_sent.sent_decisions.len(), 2);
+    assert_eq!(tue_sent.sent_decisions.len(), 1);
     assert!(tue_sent.budget_deferral.is_none());
     h.record_handled(&tue_sent.sent_decisions, &h.clock.now()?)?;
     let state = h.store.load_state()?.ok_or("expected Tuesday state")?;
@@ -275,13 +275,7 @@ fn assert_weekly_counts_do_not_block_dispatch(mode: RunMode) -> Result<(), Box<d
             .count(),
         1
     );
-    assert_eq!(
-        tue_kinds
-            .iter()
-            .filter(|kind| **kind == KIND_DECLARED_BLOCKED)
-            .count(),
-        1
-    );
+    assert!(!tue_kinds.contains(&KIND_DECLARED_BLOCKED));
 
     h.clock.set(ts("2026-12-16T08:00:00Z")?)?;
     let t_wed = h.clock.now()?;

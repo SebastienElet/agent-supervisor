@@ -20,6 +20,10 @@ pub struct PullRequestInput {
     pub updated_at: Timestamp,
     pub ci_runs: Vec<CiRun>,
     pub reviews: Vec<Review>,
+    #[serde(default)]
+    pub requested_reviewers: Option<Vec<ActorId>>,
+    #[serde(default)]
+    pub review_viewer: Option<ActorId>,
     pub comments: Vec<Comment>,
     pub threads: Vec<CommentThread>,
     pub tasks: Vec<PullRequestTask>,
@@ -39,6 +43,10 @@ pub struct PullRequest {
     updated_at: Timestamp,
     ci_runs: Vec<CiRun>,
     reviews: Vec<Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_reviewers: Option<Vec<ActorId>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_viewer: Option<ActorId>,
     comments: Vec<Comment>,
     threads: Vec<CommentThread>,
     tasks: Vec<PullRequestTask>,
@@ -126,6 +134,8 @@ impl PullRequest {
             updated_at: input.updated_at,
             ci_runs: input.ci_runs,
             reviews: input.reviews,
+            requested_reviewers: input.requested_reviewers,
+            review_viewer: input.review_viewer,
             comments: input.comments,
             threads: input.threads,
             tasks: input.tasks,
@@ -185,6 +195,16 @@ impl PullRequest {
     #[must_use]
     pub fn ci_runs(&self) -> &[CiRun] {
         &self.ci_runs
+    }
+
+    #[must_use]
+    pub const fn review_viewer(&self) -> Option<&ActorId> {
+        self.review_viewer.as_ref()
+    }
+
+    #[must_use]
+    pub fn requested_reviewers(&self) -> Option<&[ActorId]> {
+        self.requested_reviewers.as_deref()
     }
 
     #[must_use]

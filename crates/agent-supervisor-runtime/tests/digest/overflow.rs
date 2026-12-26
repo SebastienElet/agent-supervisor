@@ -57,7 +57,7 @@ fn targeted_read_replaces_ten_threads_with_eleven_complete_threads() -> TestResu
     assert_eq!(requests.len(), 2);
     let request = requests.last().ok_or("no refetch")?;
     let doc = Document::parse(request)?;
-    assert_eq!(doc.nodes, 1201);
+    assert_eq!(doc.nodes, 1221);
     assert!(doc.has("pullRequest"));
     assert!(!doc.has("pullRequests") && !doc.has("issues"));
     assert_eq!(request.variables.get("number"), Some(&json!(41)));

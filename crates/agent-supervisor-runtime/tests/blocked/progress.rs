@@ -63,15 +63,16 @@ fn default_threshold_is_three_hours_and_config_is_adjustable_with_strict_validat
         custom_config,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p_exact.counters.decisions_created, 1);
-    assert_eq!(p_exact.counters.decisions_needed, 1);
-
-    let persisted = store.load_state()?.ok_or("expected dry-run state")?;
-    assert_eq!(persisted.decisions().len(), 1);
-    assert_eq!(
-        persisted.decisions().first().map(|d| d.kind().as_str()),
-        Some(KIND_DECLARED_BLOCKED)
+    assert_eq!(p_exact.counters.decisions_created, 0);
+    assert_eq!(p_exact.counters.decisions_needed, 0);
+    let diagnostics = read_blocked_state(store.paths())?.ok_or("blocked state")?;
+    assert!(
+        diagnostics
+            .works()
+            .values()
+            .any(|work| work.declared_decision_id.is_some())
     );
+
     Ok(())
 }
 
@@ -141,10 +142,10 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
         &dispatcher,
     )?;
     assert_eq!(p2.counters.events_detected, 0);
-    assert_eq!(p2.counters.decisions_created, 2);
-    assert_eq!(p2.counters.decisions_needed, 2);
+    assert_eq!(p2.counters.decisions_created, 1);
+    assert_eq!(p2.counters.decisions_needed, 1);
     assert_eq!(p2.counters.wakeups, 1);
-    assert_eq!(p2.sent_decisions.len(), 2);
+    assert_eq!(p2.sent_decisions.len(), 1);
     assert_eq!(p2.pending_decisions.len(), 0);
     assert_eq!(dispatcher.batches().len(), 1);
     claim_sent_decisions(&store, &p2.sent_decisions, &clock)?;
@@ -188,7 +189,7 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
 
     let persisted = store.load_state()?.ok_or("expected state")?;
     assert_eq!(persisted.decisions().len(), 0);
-    assert_eq!(persisted.history().len(), 2);
+    assert_eq!(persisted.history().len(), 1);
     assert!(
         persisted
             .history()
@@ -407,7 +408,7 @@ fn non_progress_changes_and_reordered_lists_do_not_reset_timer() -> Result<(), B
 }
 
 #[test]
-fn observed_pr_stall_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>> {
+fn operator_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>> {
     use agent_supervisor_store::planning::{Reservation, ReservationDelivery};
 
     let tmp = TempDir::new("observed-stall")?;
@@ -415,7 +416,17 @@ fn observed_pr_stall_notifications_never_reserve_an_agent() -> Result<(), Box<dy
     let clock = ManualClock::new(ts("2026-12-16T08:00:00Z")?);
     let pr = PrBuilder::open(18, 'a', clock.now()?.as_str()).build()?;
     let work = format!("pr:{}", pr.key());
-    let herdr = StubHerdr::new(herdr_snapshot(Vec::new())?);
+    let agent = make_agent(&AgentSpec {
+        terminal_id: "term_review",
+        pane_id: "w1:p1",
+        agent_name: Some("codex"),
+        status: AgentStatus::Working,
+        state_change_seq: 10,
+        completion_seq: None,
+        focused: false,
+        revision: 1,
+    })?;
+    let herdr = StubHerdr::new(herdr_snapshot(vec![agent])?);
     let dispatcher = RecordingDispatcher::accepting();
     let pass = || -> Result<RunReport, Box<dyn Error>> {
         let adapter = StubAdapter::new(adapter_result(clock.now()?, vec![pr.clone()], vec![])?);

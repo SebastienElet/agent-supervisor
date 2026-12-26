@@ -1,12 +1,15 @@
 use std::{cell::RefCell, num::NonZeroU32, rc::Rc};
 
-use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
+use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, NonEmptyText, Timestamp};
 use agent_supervisor_runtime::run::{
     AdapterSource, DegradedScopes, DisabledWakeupDispatcher, ReevaluationOutcome, RunError,
     RunPolicies, WakeupBatch, WakeupDispatcher, WakeupOutcome, dispatch::WorkflowDispatcher,
     evaluate_pending_decision_with_herdr, run_pass_with_planning,
 };
-use agent_supervisor_store::{incidents::Evidence, store::DecisionStatus};
+use agent_supervisor_store::{
+    incidents::Evidence,
+    store::{DecisionId, DecisionStatus},
+};
 use serde_json::json;
 
 use super::{Commands, Harness, Quota, TestResult, WORK};
@@ -530,6 +533,19 @@ fn sent_finished_without_pr_becomes_obsolete_on_working_resume_and_re_escalates_
         1
     );
 
+    {
+        let lock = h.lock()?;
+        let mut state = lock.load_state()?.ok_or("agent state")?;
+        let execution = state.planning().executions.get(WORK).ok_or("execution")?;
+        let origin = DecisionId::parse(&execution.decision_id)?;
+        state.record_agent_question(
+            &origin,
+            NonEmptyText::parse("Which validation environment should I use?")?,
+        )?;
+        lock.save_state(&state)?;
+        lock.release()?;
+    }
+
     dispatcher.commands.completion.set(Some(1));
     dispatcher.commands.seq.set(3);
     "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
@@ -543,6 +559,12 @@ fn sent_finished_without_pr_becomes_obsolete_on_working_resume_and_re_escalates_
         .find(|d| d.kind().as_str() == "finished_without_pr")
         .ok_or("sent finished_without_pr")?
         .clone();
+    let context = sent_alert.human_context().ok_or("human context")?;
+    assert_eq!(context.work_id.as_str(), WORK);
+    assert_eq!(
+        context.question.as_ref().map(NonEmptyText::as_str),
+        Some("Which validation environment should I use?")
+    );
     assert_eq!(sent_alert.status(), DecisionStatus::Sent);
     assert_eq!(*sent_webhooks.borrow(), vec!["finished_without_pr"]);
     assert_eq!(sent_state.planning().incidents.active.len(), 1);
@@ -577,6 +599,9 @@ fn sent_finished_without_pr_becomes_obsolete_on_working_resume_and_re_escalates_
         .iter()
         .find(|d| d.kind().as_str() == "finished_without_pr")
         .ok_or("second finished_without_pr")?;
+    let context = second_alert.human_context().ok_or("second human context")?;
+    assert!(context.question.is_none());
+
     assert_ne!(second_alert.id(), sent_alert.id());
     assert_eq!(sent_webhooks.borrow().len(), 2);
     assert_eq!(final_state.planning().incidents.active.len(), 1);

@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use agent_supervisor_domain::{NonEmptyText, Timestamp};
 
 use super::MachineState;
-use crate::store::{DecisionId, DeliveryChannel, StoreError};
+use crate::store::{DecisionId, DeliveryChannel, HumanDecisionContext, StoreError};
 
 impl MachineState {
     fn active_decision_index(&self, id: &DecisionId) -> Result<usize, StoreError> {
@@ -11,6 +11,127 @@ impl MachineState {
             .iter()
             .position(|d| d.id() == id)
             .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })
+    }
+
+    /// # Errors
+    /// Returns an error when the decision is no longer active.
+    pub fn set_decision_human_context(
+        &mut self,
+        id: &DecisionId,
+        context: HumanDecisionContext,
+    ) -> Result<(), StoreError> {
+        let decision = self
+            .decisions
+            .iter_mut()
+            .find(|decision| decision.id() == id)
+            .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })?;
+        decision.set_human_context(context);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns an error when the decision is no longer bound to a submitted execution.
+    pub fn record_agent_question(
+        &mut self,
+        id: &DecisionId,
+        question: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        let (work_id, _) = self
+            .planning
+            .executions
+            .iter()
+            .find(|(_, execution)| execution.submitted && execution.decision_id == id.as_str())
+            .ok_or(StoreError::InvalidCombination {
+                reason: "question requires a submitted execution",
+            })?;
+        let work_id =
+            NonEmptyText::parse(work_id.clone()).map_err(|_| StoreError::InvalidCombination {
+                reason: "invalid execution work identity",
+            })?;
+        let origin = self
+            .decisions
+            .iter_mut()
+            .chain(self.history.iter_mut())
+            .find(|decision| decision.id() == id)
+            .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })?;
+        if origin.is_operator_notification() {
+            return Err(StoreError::InvalidCombination {
+                reason: "question must refer to the agent's launch decision",
+            });
+        }
+        origin.set_human_context(HumanDecisionContext {
+            work_id,
+            question: Some(question),
+        });
+        Ok(())
+    }
+
+    pub fn take_agent_question(&mut self, id: &DecisionId) -> Option<NonEmptyText> {
+        self.decisions
+            .iter_mut()
+            .chain(self.history.iter_mut())
+            .find(|decision| decision.id() == id)?
+            .take_agent_question()
+    }
+
+    /// # Errors
+    /// Returns an error when the shared window is full, the clock regresses, or the execution is not a Linear ticket.
+    pub fn reserve_linear_status_update(
+        &mut self,
+        id: &DecisionId,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        let eligible = self
+            .planning
+            .executions
+            .values()
+            .any(|execution| execution.submitted && execution.decision_id == id.as_str())
+            && self.find_decision(id).is_some_and(|origin| {
+                origin.event_ids().iter().any(|event| {
+                    matches!(
+                        event,
+                        agent_supervisor_domain::EventId::Ticket {
+                            tracker: agent_supervisor_domain::Tracker::Linear,
+                            ..
+                        } | agent_supervisor_domain::EventId::TicketComment {
+                            tracker: agent_supervisor_domain::Tracker::Linear,
+                            ..
+                        }
+                    )
+                })
+            });
+        if !eligible {
+            return Err(StoreError::InvalidCombination {
+                reason: "status update requires a submitted Linear ticket execution",
+            });
+        }
+        let reservations = &mut self.planning.linear_status_reservations;
+        if reservations.iter().any(|reserved| reserved > &now) {
+            return Err(StoreError::InvalidCombination {
+                reason: "status update clock precedes a recorded reservation",
+            });
+        }
+        let mut current = Vec::new();
+        for reserved in reservations.iter() {
+            let expiration = agent_supervisor_domain::add_duration(
+                reserved,
+                std::time::Duration::from_secs(300),
+            )
+            .map_err(|_| StoreError::InvalidCombination {
+                reason: "status update reservation timestamp overflow",
+            })?;
+            if expiration > now {
+                current.push(reserved.clone());
+            }
+        }
+        *reservations = current;
+        if reservations.len() >= 5 {
+            return Err(StoreError::InvalidCombination {
+                reason: "shared Linear status update window is full",
+            });
+        }
+        reservations.push(now);
+        Ok(())
     }
 
     /// Marks an active `pending` decision as `sent`.

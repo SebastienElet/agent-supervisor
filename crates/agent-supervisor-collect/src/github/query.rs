@@ -280,6 +280,12 @@ fn pull_request(threads: u32) -> Result<Selection, DigestError> {
         "",
         &Selection::new("id state submittedAt author { login }"),
     )?;
+    pr.connection(
+        "reviewRequests",
+        20,
+        "",
+        &Selection::new("requestedReviewer { __typename ... on User { login databaseId } }"),
+    )?;
     pr.connection("comments", PR_COMMENTS, "", &comments())?;
     let mut thread = Selection::new("id isResolved isOutdated");
     thread.connection("comments", THREAD_COMMENTS, "", &comments())?;
@@ -328,17 +334,17 @@ mod tests {
                 Page::Initial {
                     include_issues: true,
                 },
-                14_230,
+                14_330,
             ),
             (
                 Page::Initial {
                     include_issues: false,
                 },
-                1_810,
+                1_910,
             ),
             (Page::Issues("after"), 37_260),
-            (Page::PullRequests("after"), 1_810),
-            (Page::Detail(42), 1_201),
+            (Page::PullRequests("after"), 1_910),
+            (Page::Detail(42), 1_221),
         ] {
             assert_eq!(page.build(&repo, expected)?, page.request(&repo)?);
             assert_eq!(page.build(&repo, expected - 1), Err(OVER_BUDGET));

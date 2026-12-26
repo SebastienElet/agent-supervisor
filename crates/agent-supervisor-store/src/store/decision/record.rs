@@ -1,3 +1,6 @@
+mod human;
+pub use human::HumanDecisionContext;
+
 use super::{
     DecisionId, DecisionKind, DecisionStatus, DecisionTransition, DeliveryChannel, StoreError,
 };
@@ -13,6 +16,8 @@ pub struct DecisionRecordInput {
     pub kind: DecisionKind,
     pub event_ids: Vec<EventId>,
     pub summary: NonEmptyText,
+    #[serde(default)]
+    pub human_context: Option<HumanDecisionContext>,
     pub status: DecisionStatus,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -31,6 +36,8 @@ pub struct DecisionRecord {
     kind: DecisionKind,
     event_ids: Vec<EventId>,
     summary: NonEmptyText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    human_context: Option<HumanDecisionContext>,
     status: DecisionStatus,
     created_at: Timestamp,
     updated_at: Timestamp,
@@ -59,6 +66,7 @@ impl DecisionRecord {
             kind,
             event_ids,
             summary,
+            human_context: None,
             status: DecisionStatus::Pending,
             created_at: created_at.clone(),
             updated_at: created_at,
@@ -166,6 +174,7 @@ impl DecisionRecord {
             kind: input.kind,
             event_ids: input.event_ids,
             summary: input.summary,
+            human_context: input.human_context,
             status: input.status,
             created_at: input.created_at,
             updated_at: input.updated_at,

@@ -101,6 +101,13 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             forge: forge_port,
             linear: &linear_port,
         };
+        if batch
+            .decisions
+            .iter()
+            .any(crate::run::human::is_inactive_pr_decision)
+        {
+            return Ok(WakeupOutcome::Skipped);
+        }
         self.launch_with_ports(ports, repo, entry, lock, state, batch, candidate, planned)
     }
 
@@ -204,7 +211,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             return Ok(WakeupOutcome::Skipped);
         };
         let (execution, prompt) =
-            launch.into_execution(candidate.id.clone(), session.terminal_id.clone());
+            launch.into_execution(candidate, batch, &session.terminal_id, lock.paths().root());
         state
             .planning_mut()
             .executions

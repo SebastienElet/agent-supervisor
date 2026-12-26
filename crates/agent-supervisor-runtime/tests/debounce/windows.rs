@@ -122,7 +122,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
     assert_eq!(t_mon_open, ts("2026-12-21T08:00:00Z")?);
     let pass_mon_open = poll(vec![ci_sat_fail, ci_sun_ok], vec![c_fri_in, c_fri_after])?;
     assert_eq!(pass_mon_open.counters.wakeups, 1);
-    assert_eq!(pass_mon_open.sent_decisions.len(), 3);
+    assert_eq!(pass_mon_open.sent_decisions.len(), 2);
 
     assert_eq!(
         h.dispatcher.batches().len(),
@@ -137,13 +137,7 @@ fn assert_weekday_window(mode: RunMode) -> Result<(), Box<dyn Error>> {
         .collect();
     assert!(monday_kinds.contains(&KIND_PR_COMMENT));
     assert!(monday_kinds.contains(&KIND_CI_PASSED));
-    assert_eq!(
-        monday_kinds
-            .iter()
-            .filter(|kind| **kind == KIND_DECLARED_BLOCKED)
-            .count(),
-        1
-    );
+    assert!(!monday_kinds.contains(&KIND_DECLARED_BLOCKED));
     assert!(!monday_kinds.contains(&KIND_CI_FAILURE));
     Ok(())
 }

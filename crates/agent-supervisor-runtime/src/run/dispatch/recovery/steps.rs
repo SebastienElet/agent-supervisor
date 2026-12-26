@@ -30,6 +30,9 @@ pub(in crate::run::dispatch) fn record_human_steps(
         else {
             continue;
         };
+        if crate::run::human::is_inactive_pr_decision(decision) {
+            continue;
+        }
         let Some(repo) = item.candidate.repository.as_ref() else {
             continue;
         };

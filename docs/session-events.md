@@ -157,3 +157,26 @@ dispatch, webhooks and forge mutations while still recording observations.
 - `agent-supervisor status --json` exposes reconciled sessions, recent bounded
   events and ingestion counters under `session_events`; `agent-supervisor top`
   lists sanitized session events in its activity feed.
+
+## Operator questions
+
+A workflow agent can record a concrete question on the launch decision before
+stopping. The generated prompt supplies the decision ID and state root.
+`agent-supervisor events question --decision ID --state-dir PATH` takes one
+UTF-8 line on standard input, with a 1 KiB limit. It accepts a submitted local
+execution and stores the question without reading a transcript. Retry the
+local command if the supervisor holds the state lock.
+
+A human notification's webhook carries its decision ID. Look up that ID in
+`state.json` under `decisions[]`, or under `history[]` once archived.
+`human_context.work_id` identifies the ticket, pull request or unbound session.
+`human_context.question` holds the recorded question. A JSON `null` means the
+question was unavailable. The webhook does not carry the free-form text.
+
+Before each permitted Linear status update, agents use
+`agent-supervisor events reserve-linear-update --decision ID --state-dir PATH`
+against the same supervisor state root. The command reserves one of five slots
+in a rolling five-minute window under the shared state lock. It makes no
+Linear request. Treat each reservation as permission for one immediate
+attempt, including attempts that fail. Every agent that updates statuses must
+use the same guard for the limit to cover all agents.

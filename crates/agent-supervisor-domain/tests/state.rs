@@ -151,6 +151,8 @@ fn base_pr_input() -> Result<PullRequestInput, Box<dyn Error>> {
         updated_at: Timestamp::parse("2026-12-15T14:00:00Z")?,
         ci_runs: vec![],
         reviews: vec![],
+        requested_reviewers: None,
+        review_viewer: None,
         comments: vec![],
         threads: vec![],
         tasks: vec![],

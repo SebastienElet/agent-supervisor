@@ -96,14 +96,22 @@ impl PassInputs {
         paths: &StatePaths,
         policy: &PlanPolicy,
     ) -> Result<Vec<DecisionId>, RunError> {
-        personal::enqueue_open_issues(
+        let mut ids = personal::enqueue_open_issues(
             state,
             paths,
             &self.degraded,
             &self.now,
             &self.herdr_snapshot,
             policy,
-        )
+        )?;
+        ids.extend(super::queue_new_decisions(
+            state,
+            super::human::requested_reviews(self, policy)?,
+            paths,
+            &mut BTreeMap::new(),
+        )?);
+        super::human::enrich_new_notifications(state, self)?;
+        Ok(ids)
     }
 
     pub(super) fn blocked_context(&self) -> blocked::BlockedPassContext<'_> {

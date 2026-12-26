@@ -122,7 +122,10 @@ impl WebhookPayload {
         for meta in &decisions {
             meta.validate()?;
         }
-        decisions.sort_by(|left, right| left.id.cmp(&right.id));
+        decisions.sort_by(|left, right| {
+            (left.kind != "review_requested", &left.id)
+                .cmp(&(right.kind != "review_requested", &right.id))
+        });
 
         let id_refs: Vec<&str> = decisions.iter().map(|d| d.id.as_str()).collect();
         let delivery_id = derive_delivery_id(evaluated_at, &id_refs);

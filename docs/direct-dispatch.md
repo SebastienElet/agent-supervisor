@@ -166,3 +166,20 @@ supervisor relies on the operator's local harness configuration and records the
 settings file path as part of the launch intent. Herdr's session observation
 reports the harness kind and lifecycle, so manual in-session model changes
 cannot be verified by the supervisor.
+
+## Inactivity and review requests
+
+An inactive pull request alone does not request human intervention or launch
+an agent. Existing inactivity notices are archived when reevaluated. Operator
+notifications that were delivered wait for acknowledgement after the timeout,
+so the supervisor does not resend them automatically.
+
+Periodic collection surfaces an outstanding review as `review_requested`
+with its pull request identity. On Bitbucket Cloud, the repository must be
+configured for collection with a user or an explicit reviewer. The read-only
+adapter uses individual pull request details for reviewers and participants,
+within its request budget. It uses the authenticated account of the selected
+Bitbucket context unless a review reviewer is explicitly configured. On
+GitHub it uses the configured reviewer or repository user and the
+`reviewRequests` connection. Incomplete review evidence defers review
+delivery and leaves previously recorded decisions available for reevaluation.

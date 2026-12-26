@@ -136,6 +136,8 @@ pub fn digest_bitbucket_with_hints(
         budget: config.max_requests_per_pass(),
         hints: BitbucketPassHints::from_previous(previous, hints),
         commit_sha_cache: BTreeMap::new(),
+        review_repositories: config.review_repositories(),
+        review_viewer: None,
     };
     let mut pull_requests = Vec::new();
     let mut errors = Vec::new();
@@ -158,6 +160,7 @@ pub fn digest_bitbucket_with_hints(
             }
         }
     }
+    pass.read_review_viewer();
     let deferred = schedule::DeferredScopes::from_previous(previous);
     let mut candidates = Vec::new();
     for repository in &repositories {

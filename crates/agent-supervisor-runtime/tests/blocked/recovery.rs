@@ -1,7 +1,18 @@
 use super::*;
 
+fn diagnostic_stall(
+    store: &StateStore,
+    key: &WorkKey,
+) -> Result<Option<agent_supervisor_store::store::DecisionId>, Box<dyn Error>> {
+    Ok(read_blocked_state(store.paths())?
+        .ok_or("blocked state")?
+        .works()
+        .get(key)
+        .and_then(|work| work.declared_decision_id.clone()))
+}
+
 #[test]
-fn dry_run_simulated_blocked_decisions_become_obsolete_without_replay() -> Result<(), Box<dyn Error>>
+fn dry_run_tracks_pr_inactivity_without_creating_operator_decisions() -> Result<(), Box<dyn Error>>
 {
     let tmp = TempDir::new("simulated-blocked-obsolete")?;
     let store = StateStore::new(tmp.path(), RunMode::DryRun);
@@ -16,15 +27,16 @@ fn dry_run_simulated_blocked_decisions_become_obsolete_without_replay() -> Resul
     let short = BlockedConfig::from_secs(3600)?;
     let normal = BlockedConfig::default();
 
-    for (at, pr, config, expected) in [
-        ("2026-12-16T08:00:00Z", pr_a.clone(), short, (0, 0)),
-        ("2026-12-16T09:00:00Z", pr_a.clone(), short, (1, 0)),
-        ("2026-12-16T09:30:00Z", pr_a.clone(), short, (0, 0)),
-        ("2026-12-16T09:32:00Z", pr_a.clone(), normal, (0, 1)),
-        ("2026-12-16T11:00:00Z", pr_a, normal, (1, 0)),
-        ("2026-12-16T11:02:00Z", pr_b.clone(), normal, (0, 1)),
-        ("2026-12-16T14:02:00Z", pr_b, normal, (1, 0)),
-        ("2026-12-16T14:04:00Z", pr_closed, normal, (0, 1)),
+    let key = WorkKey::PullRequest(pr_a.key());
+    for (at, pr, config, stalled) in [
+        ("2026-12-16T08:00:00Z", pr_a.clone(), short, false),
+        ("2026-12-16T09:00:00Z", pr_a.clone(), short, true),
+        ("2026-12-16T09:30:00Z", pr_a.clone(), short, true),
+        ("2026-12-16T09:32:00Z", pr_a.clone(), normal, false),
+        ("2026-12-16T11:00:00Z", pr_a, normal, true),
+        ("2026-12-16T11:02:00Z", pr_b.clone(), normal, false),
+        ("2026-12-16T14:02:00Z", pr_b, normal, true),
+        ("2026-12-16T14:04:00Z", pr_closed, normal, false),
     ] {
         let report = run_pass_with_blocked_config(
             &store,
@@ -35,29 +47,19 @@ fn dry_run_simulated_blocked_decisions_become_obsolete_without_replay() -> Resul
             &dispatcher,
             config,
         )?;
-        assert_eq!(
-            (report.counters.wakeups, report.counters.decisions_obsoleted),
-            expected,
-            "unexpected wakeups/obsoletions at {at}"
-        );
+        assert_eq!(report.counters.wakeups, 0);
         assert!(report.pending_decisions.is_empty());
+        assert_eq!(diagnostic_stall(&store, &key)?.is_some(), stalled, "{at}");
     }
     let persisted = store.load_state()?.ok_or("expected state")?;
     assert!(persisted.decisions().is_empty());
-    assert_eq!(persisted.history().len(), 3);
-    assert!(
-        persisted
-            .history()
-            .iter()
-            .all(|decision| decision.status() == DecisionStatus::Obsolete)
-    );
+    assert!(persisted.history().is_empty());
     assert!(dispatcher.batches().is_empty());
     Ok(())
 }
 
 #[test]
-fn progress_after_blocked_obsoletes_pending_decision_and_allows_fresh_stall_episode()
--> Result<(), Box<dyn Error>> {
+fn progress_resets_the_pr_inactivity_diagnostic() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("progress-then-restall")?;
     let store = StateStore::new(tmp.path(), RunMode::DryRun);
     let clock = ManualClock::new(ts("2026-12-16T09:00:00Z")?);
@@ -68,6 +70,7 @@ fn progress_after_blocked_obsoletes_pending_decision_and_allows_fresh_stall_epis
     let pr_b = PrBuilder::open(55, 'b', "2026-12-16T12:15:00Z").build()?;
     let pr_a_again = PrBuilder::open(55, 'a', "2026-12-16T12:20:00Z").build()?;
 
+    let key = WorkKey::PullRequest(pr_a.key());
     let _ = run_pr_pass(
         &store,
         clock.now()?,
@@ -87,8 +90,8 @@ fn progress_after_blocked_obsoletes_pending_decision_and_allows_fresh_stall_epis
         cfg,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p1.counters.decisions_created, 1);
-    let d1 = p1.created_decisions.first().ok_or("expected D1")?.clone();
+    assert_eq!(p1.counters.decisions_created, 0);
+    let d1 = diagnostic_stall(&store, &key)?.ok_or("first diagnostic")?;
 
     let p2 = run_pr_pass(
         &store,
@@ -101,7 +104,8 @@ fn progress_after_blocked_obsoletes_pending_decision_and_allows_fresh_stall_epis
     )?;
     assert_eq!(p2.counters.decisions_created, 0);
     assert_eq!(p2.counters.decisions_obsoleted, 0);
-    assert_eq!(p2.pending_decisions, vec![d1.clone()]);
+    assert!(p2.pending_decisions.is_empty());
+    assert_eq!(diagnostic_stall(&store, &key)?.as_ref(), Some(&d1));
 
     let p3 = run_pr_pass(
         &store,
@@ -112,8 +116,8 @@ fn progress_after_blocked_obsoletes_pending_decision_and_allows_fresh_stall_epis
         cfg,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p3.counters.decisions_obsoleted, 1);
-    assert_eq!(p3.obsoleted_decisions, vec![d1.clone()]);
+    assert!(p3.obsoleted_decisions.is_empty());
+    assert!(diagnostic_stall(&store, &key)?.is_none());
     assert!(p3.pending_decisions.is_empty());
 
     let p4 = run_pr_pass(
@@ -136,8 +140,8 @@ fn progress_after_blocked_obsoletes_pending_decision_and_allows_fresh_stall_epis
         cfg,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p5.counters.decisions_created, 1);
-    let d2 = p5.created_decisions.first().ok_or("expected D2")?.clone();
+    assert_eq!(p5.counters.decisions_created, 0);
+    let d2 = diagnostic_stall(&store, &key)?.ok_or("second diagnostic")?;
     assert_ne!(d1, d2);
     Ok(())
 }
@@ -203,7 +207,7 @@ fn closed_pr_and_done_or_unattached_herdr_agents_obsolete_pending_and_do_not_dec
         cfg,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p1.counters.decisions_created, 1);
+    assert_eq!(p1.counters.decisions_created, 0);
 
     let finished_agent = make_agent(&AgentSpec {
         terminal_id: "term_active",
@@ -228,7 +232,7 @@ fn closed_pr_and_done_or_unattached_herdr_agents_obsolete_pending_and_do_not_dec
         cfg,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p2.counters.decisions_obsoleted, 2);
+    assert_eq!(p2.counters.decisions_obsoleted, 1);
     assert_eq!(p2.counters.decisions_created, 0);
     assert!(p2.pending_decisions.is_empty());
     Ok(())
@@ -245,6 +249,8 @@ fn degraded_scope_defers_blocked_pr_without_obsoleting_or_false_declaration()
 
     let pr1 = PrBuilder::open(1, 'a', "2026-12-16T08:00:00Z").build()?;
     let pr2 = PrBuilder::open(2, 'b', "2026-12-16T08:00:00Z").build()?;
+    let key1 = WorkKey::PullRequest(pr1.key());
+    let key2 = WorkKey::PullRequest(pr2.key());
     let _ = run_pr_pass(
         &store,
         clock.now()?,
@@ -274,8 +280,9 @@ fn degraded_scope_defers_blocked_pr_without_obsoleting_or_false_declaration()
         cfg,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p1.counters.decisions_created, 1);
-    assert_eq!(p1.counters.decisions_needed, 1);
+    assert_eq!(p1.counters.decisions_created, 0);
+    assert!(diagnostic_stall(&store, &key1)?.is_none());
+    assert!(diagnostic_stall(&store, &key2)?.is_some());
 
     let p2 = run_pr_pass(
         &store,
@@ -286,8 +293,8 @@ fn degraded_scope_defers_blocked_pr_without_obsoleting_or_false_declaration()
         cfg,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p2.counters.decisions_created, 1);
-    assert_eq!(p2.counters.decisions_needed, 2);
+    assert_eq!(p2.counters.decisions_created, 0);
+    let declared = diagnostic_stall(&store, &key1)?.ok_or("first diagnostic")?;
 
     let p3 = run_pr_pass(
         &store,
@@ -299,8 +306,8 @@ fn degraded_scope_defers_blocked_pr_without_obsoleting_or_false_declaration()
         &DisabledWakeupDispatcher,
     )?;
     assert_eq!(p3.counters.decisions_obsoleted, 0);
-    assert_eq!(p3.counters.decisions_deferred, 1);
-    assert_eq!(p3.counters.decisions_needed, 1);
+    assert_eq!(p3.counters.decisions_needed, 0);
+    assert_eq!(diagnostic_stall(&store, &key1)?.as_ref(), Some(&declared));
     Ok(())
 }
 
@@ -314,6 +321,7 @@ fn dry_run_isolation_threshold_raise_and_crash_recovery_preserve_invariants()
     let empty_herdr = herdr_snapshot(Vec::new())?;
     let pr = PrBuilder::open(12, 'a', "2026-12-16T08:00:00Z").build()?;
 
+    let key = WorkKey::PullRequest(pr.key());
     let cfg_1h = BlockedConfig::from_secs(3600)?;
     let cfg_3h = BlockedConfig::default();
 
@@ -341,8 +349,8 @@ fn dry_run_isolation_threshold_raise_and_crash_recovery_preserve_invariants()
         cfg_1h,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p1.counters.decisions_created, 1);
-    let d1 = p1.created_decisions.first().ok_or("expected D1")?.clone();
+    assert_eq!(p1.counters.decisions_created, 0);
+    let d1 = diagnostic_stall(&dry_store, &key)?.ok_or("first diagnostic")?;
 
     fs::write(&dry_blocked_file, &blocked_before_1h)?;
     let p_recover = run_pr_pass(
@@ -355,7 +363,8 @@ fn dry_run_isolation_threshold_raise_and_crash_recovery_preserve_invariants()
         &DisabledWakeupDispatcher,
     )?;
     assert_eq!(p_recover.counters.decisions_created, 0);
-    assert_eq!(p_recover.pending_decisions, vec![d1.clone()]);
+    assert!(p_recover.pending_decisions.is_empty());
+    assert_eq!(diagnostic_stall(&dry_store, &key)?.as_ref(), Some(&d1));
 
     let p_raised = run_pr_pass(
         &dry_store,
@@ -366,7 +375,8 @@ fn dry_run_isolation_threshold_raise_and_crash_recovery_preserve_invariants()
         cfg_3h,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p_raised.counters.decisions_obsoleted, 1);
+    assert_eq!(p_raised.counters.decisions_obsoleted, 0);
+    assert!(diagnostic_stall(&dry_store, &key)?.is_none());
     assert!(p_raised.pending_decisions.is_empty());
 
     let p_3h = run_pr_pass(
@@ -378,8 +388,8 @@ fn dry_run_isolation_threshold_raise_and_crash_recovery_preserve_invariants()
         cfg_3h,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(p_3h.counters.decisions_created, 1);
-    let d2 = p_3h.created_decisions.first().ok_or("expected D2")?.clone();
+    assert_eq!(p_3h.counters.decisions_created, 0);
+    let d2 = diagnostic_stall(&dry_store, &key)?.ok_or("second diagnostic")?;
     assert_ne!(d1, d2);
     Ok(())
 }

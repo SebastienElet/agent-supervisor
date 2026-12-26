@@ -59,6 +59,8 @@ pub struct PlanState {
     pub handled_events: BTreeSet<String>,
     pub ignored_work: BTreeSet<String>,
     pub wakeups: Vec<Timestamp>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub linear_status_reservations: Vec<Timestamp>,
 }
 
 impl PlanState {
@@ -84,6 +86,7 @@ impl PlanState {
             handled_events: BTreeSet::new(),
             ignored_work: BTreeSet::new(),
             wakeups: Vec::new(),
+            linear_status_reservations: Vec::new(),
         }
     }
 }

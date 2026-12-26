@@ -403,6 +403,14 @@ fn build_adapters(
                 )
             })
             .map_err(RunError::Bitbucket)?;
+        let review_repositories = sources
+            .planning
+            .repositories
+            .keys()
+            .filter(|repository| sources.planning.requested_reviewer(repository).is_some())
+            .cloned()
+            .collect();
+        let config = config.with_review_repositories(review_repositories);
         adapters.push(Box::new(BitbucketAdapterSource::new(
             config,
             BktCliTransport::new(

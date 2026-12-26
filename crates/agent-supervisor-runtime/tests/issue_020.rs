@@ -169,6 +169,8 @@ impl Scenario {
             updated_at: now.clone(),
             ci_runs: Vec::new(),
             reviews: Vec::new(),
+            requested_reviewers: None,
+            review_viewer: None,
             comments,
             threads: Vec::new(),
             tasks: Vec::new(),
