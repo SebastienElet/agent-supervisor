@@ -3,17 +3,23 @@ use std::{
     error::Error,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use agent_supervisor_collect::{
     bitbucket::{BitbucketConfig, BktTransport, digest_bitbucket},
-    linear::parse_response as parse_linear_response,
+    linear::{
+        LinearConfig, LinearError, LinearRequest, LinearResponse, LinearTransport,
+        parse_response as parse_linear_response,
+    },
+    polling::POLL_INTERVAL_CODE,
 };
 use agent_supervisor_config::WorkflowForge;
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, ApiConsumption, EventId, ExternalId, Forge, NonEmptyText,
-    PullRequestKey, PullRequestNumber, RepositoryId, Timestamp,
+    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, ErrorCode,
+    EventId, ExternalId, Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequestKey,
+    PullRequestNumber, RepositoryId, SCHEMA_VERSION, Timestamp,
 };
 use agent_supervisor_planning::{
     Candidate, CandidateKind, ForgeRequest, Priority, Readiness, Reason, StepTrigger,
@@ -23,10 +29,10 @@ use agent_supervisor_process::{
     route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
 };
 use agent_supervisor_runtime::run::{
-    AdapterSource, DisabledWakeupDispatcher, HerdrSource, RunError, RunPolicies, WakeupBatch,
-    WakeupDispatcher,
+    AdapterSource, BitbucketAdapterSource, DisabledWakeupDispatcher, HerdrSource,
+    LinearAdapterSource, RunError, RunPolicies, WakeupBatch, WakeupDispatcher,
     dispatch::{DispatchCommand, WorkflowDispatcher},
-    run_pass_with_planning,
+    preview_pass, run_pass_with_planning,
     sources::{RunSources, SourceOverrides},
 };
 use agent_supervisor_store::{
@@ -569,73 +575,7 @@ fn bitbucket_snapshot(
     comment_count: usize,
     now: Timestamp,
 ) -> Result<AdapterResult, Box<dyn Error>> {
-    let mut comments = vec![json!({
-        "id": 9001,
-        "user": {"uuid": "{bob}"},
-        "created_on": "2026-12-16T10:00:00+00:00",
-        "updated_on": "2026-12-16T10:00:01+00:00",
-        "deleted": false
-    })];
-    if comment_count > 1 {
-        comments.push(json!({
-            "id": 9002,
-            "user": {"uuid": "{reviewer}"},
-            "created_on": "2026-12-16T11:05:00+00:00",
-            "updated_on": "2026-12-16T11:05:00+00:00",
-            "deleted": false
-        }));
-    }
-    let responses = json!({
-        "/repositories/acme-corp/service/pullrequests?state=OPEN&pagelen=50": {
-            "values": [{
-                "id": 42,
-                "title": "Fix billing pipeline",
-                "state": "OPEN",
-                "draft": false,
-                "source": {"commit": {"hash": SHORT_SHA}},
-                "author": {"uuid": "{work-bot}"},
-                "updated_on": "2026-12-16T11:00:00+00:00"
-            }]
-        },
-        "/repositories/acme-corp/service/commit/a1b2c3d4e5f6": {
-            "type": "commit",
-            "hash": FULL_SHA
-        },
-        "/repositories/acme-corp/service/commit/a1b2c3d4e5f60123456789abcdef0123456789ab/statuses?pagelen=100": {
-            "values": [{
-                "key": "tests:unit",
-                "state": status_state,
-                "updated_on": "2026-12-16T11:01:00+00:00",
-                "name": "Unit tests"
-            }]
-        },
-        "/repositories/acme-corp/service/pullrequests/42/comments?pagelen=100": {
-            "values": comments
-        },
-        "/repositories/acme-corp/service/pullrequests/42/tasks?pagelen=100": {
-            "values": []
-        },
-        "/repositories/acme-corp/service/pipelines?target.commit.hash=a1b2c3d4e5f60123456789abcdef0123456789ab&pagelen=100": {
-            "values": [{
-                "uuid": PIPELINE_UUID,
-                "build_number": 9,
-                "target": {"commit": {"hash": FULL_SHA}},
-                "state": {"name": "COMPLETED", "result": {"name": step_state}},
-                "created_on": "2026-12-16T10:30:00+00:00",
-                "completed_on": "2026-12-16T11:01:00+00:00"
-            }]
-        },
-        "/repositories/acme-corp/service/pipelines/%7B11111111-2222-3333-4444-555555555555%7D/steps?pagelen=100": {
-            "values": [{
-                "uuid": STEP_UUID,
-                "name": "Cargo check",
-                "run_number": 1,
-                "state": {"name": "COMPLETED", "result": {"name": step_state}},
-                "started_on": "2026-12-16T10:30:00+00:00",
-                "completed_on": "2026-12-16T11:01:00+00:00"
-            }]
-        }
-    });
+    let responses = bitbucket_responses_json(step_state, status_state, comment_count);
     let config = BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?;
     Ok(digest_bitbucket(
         &config,
@@ -1168,6 +1108,601 @@ fn cli_overrides_propagate_to_dispatch_and_unmanaged_linear_tickets_never_launch
         );
     }
     assert!(dispatcher.commands.calls.borrow().is_empty());
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+struct CountingLinearTransport {
+    body: String,
+    calls: Rc<Cell<usize>>,
+}
+
+impl LinearTransport for CountingLinearTransport {
+    fn execute(&self, _request: &LinearRequest) -> Result<LinearResponse, LinearError> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(LinearResponse {
+            status_code: 200,
+            headers: std::collections::BTreeMap::new(),
+            body: self.body.clone(),
+        })
+    }
+}
+
+struct CountingHerdr {
+    reads: Cell<usize>,
+    appear_active_on_read: Option<usize>,
+}
+
+impl HerdrSource for CountingHerdr {
+    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
+        let read = self.reads.get();
+        self.reads.set(read + 1);
+        let mut value =
+            serde_json::to_value(EmptyHerdr.read_snapshot()?).map_err(HerdrError::InvalidJson)?;
+        if self
+            .appear_active_on_read
+            .is_some_and(|threshold| read >= threshold)
+        {
+            *value
+                .get_mut("active_issue_sessions")
+                .ok_or(HerdrError::EmptySnapshot)? = json!(["ACME-42"]);
+        }
+        serde_json::from_value(value).map_err(HerdrError::InvalidJson)
+    }
+}
+
+fn bitbucket_responses_json(step_state: &str, status_state: &str, comment_count: usize) -> Value {
+    let mut comments = vec![json!({
+        "id": 9001,
+        "user": {"uuid": "{bob}"},
+        "created_on": "2026-12-16T10:00:00+00:00",
+        "updated_on": "2026-12-16T10:00:01+00:00",
+        "deleted": false
+    })];
+    if comment_count > 1 {
+        comments.push(json!({
+            "id": 9002,
+            "user": {"uuid": "{reviewer}"},
+            "created_on": "2026-12-16T11:05:00+00:00",
+            "updated_on": "2026-12-16T11:05:00+00:00",
+            "deleted": false
+        }));
+    }
+    json!({
+        "/repositories/acme-corp/service/pullrequests?state=OPEN&pagelen=50": {
+            "values": [{
+                "id": 42,
+                "title": "Fix billing pipeline",
+                "state": "OPEN",
+                "draft": false,
+                "source": {"commit": {"hash": SHORT_SHA}},
+                "author": {"uuid": "{work-bot}"},
+                "updated_on": "2026-12-16T11:00:00+00:00"
+            }]
+        },
+        "/repositories/acme-corp/service/commit/a1b2c3d4e5f6": {
+            "type": "commit",
+            "hash": FULL_SHA
+        },
+        "/repositories/acme-corp/service/commit/a1b2c3d4e5f60123456789abcdef0123456789ab/statuses?pagelen=100": {
+            "values": [{
+                "key": "tests:unit",
+                "state": status_state,
+                "updated_on": "2026-12-16T11:01:00+00:00",
+                "name": "Unit tests"
+            }]
+        },
+        "/repositories/acme-corp/service/pullrequests/42/comments?pagelen=100": {
+            "values": comments
+        },
+        "/repositories/acme-corp/service/pullrequests/42/tasks?pagelen=100": {
+            "values": []
+        },
+        "/repositories/acme-corp/service/pipelines?target.commit.hash=a1b2c3d4e5f60123456789abcdef0123456789ab&pagelen=100": {
+            "values": [{
+                "uuid": PIPELINE_UUID,
+                "build_number": 9,
+                "target": {"commit": {"hash": FULL_SHA}},
+                "state": {"name": "COMPLETED", "result": {"name": step_state}},
+                "created_on": "2026-12-16T10:30:00+00:00",
+                "completed_on": "2026-12-16T11:01:00+00:00"
+            }]
+        },
+        "/repositories/acme-corp/service/pipelines/%7B11111111-2222-3333-4444-555555555555%7D/steps?pagelen=100": {
+            "values": [{
+                "uuid": STEP_UUID,
+                "name": "Cargo check",
+                "run_number": 1,
+                "state": {"name": "COMPLETED", "result": {"name": step_state}},
+                "started_on": "2026-12-16T10:30:00+00:00",
+                "completed_on": "2026-12-16T11:01:00+00:00"
+            }]
+        }
+    })
+}
+
+fn linear_response_body() -> String {
+    let conn = |nodes| json!({"nodes": nodes, "pageInfo": {"hasNextPage": false}});
+    json!({
+        "data": {
+            "issues": conn(json!([{
+                "id": "linear-uuid-42",
+                "identifier": "ACME-42",
+                "title": "Ship Bitbucket and Linear dispatch",
+                "state": {"type": "unstarted"},
+                "createdAt": "2026-12-15T14:00:00Z",
+                "updatedAt": "2026-12-16T11:00:00Z",
+                "priority": 2,
+                "description": "Implement direct workflow dispatch for ACME-42",
+                "creator": {"id": "linear-user-1"},
+                "assignee": {"id": "linear-user-1"},
+                "labels": conn(json!([])),
+                "comments": conn(json!([]))
+            }]))
+        }
+    })
+    .to_string()
+}
+
+fn assert_poll_interval_preview_behavior(
+    store: &StateStore,
+    linear: &LinearAdapterSource<CountingLinearTransport>,
+    policies: &RunPolicies,
+) -> TestResult {
+    let bb_failing_ci = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?,
+        StubBktTransport(bitbucket_responses_json("FAILED", "SUCCESSFUL", 1)),
+    );
+    let failing_plan = preview_pass(
+        store,
+        ts("2026-12-16T11:12:00Z")?,
+        &EmptyHerdr,
+        &[&bb_failing_ci, linear],
+        &Quota,
+        policies,
+    )?
+    .plan
+    .ok_or("failing preview plan")?;
+    assert!(
+        failing_plan.items.iter().any(|item| {
+            item.candidate.work_id == "pr:bitbucket:acme-corp/service#42"
+                && item.reason == Reason::Selected
+        }),
+        "Bitbucket candidate must remain Selected instead of DEGRADED: {:?}",
+        failing_plan.items
+    );
+    assert!(
+        failing_plan
+            .items
+            .iter()
+            .any(|item| item.candidate.work_id == "ACME-42" && item.candidate.available),
+        "Linear ticket must remain present and available in plan: {:?}",
+        failing_plan.items
+    );
+    assert!(
+        failing_plan
+            .items
+            .iter()
+            .all(|item| item.reason != Reason::Degraded),
+        "no candidate should be DEGRADED on poll_interval skip: {:?}",
+        failing_plan.items
+    );
+
+    let bb_green = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?,
+        StubBktTransport(bitbucket_responses_json("SUCCESSFUL", "SUCCESSFUL", 1)),
+    );
+    let preview_herdr = CountingHerdr {
+        reads: Cell::new(0),
+        appear_active_on_read: None,
+    };
+    let preview_plan = preview_pass(
+        store,
+        ts("2026-12-16T11:12:00Z")?,
+        &preview_herdr,
+        &[&bb_green, linear],
+        &Quota,
+        policies,
+    )?
+    .plan
+    .ok_or("preview plan")?;
+    assert!(preview_herdr.reads.get() >= 2);
+    assert!(
+        preview_plan
+            .items
+            .iter()
+            .any(|item| item.candidate.work_id == "ACME-42" && item.reason == Reason::Selected),
+        "expected ACME-42 selected in preview plan, got {:?}",
+        preview_plan.items
+    );
+
+    let active_on_verify_herdr = CountingHerdr {
+        reads: Cell::new(0),
+        appear_active_on_read: Some(1),
+    };
+    let blocked_plan = preview_pass(
+        store,
+        ts("2026-12-16T11:12:00Z")?,
+        &active_on_verify_herdr,
+        &[&bb_green, linear],
+        &Quota,
+        policies,
+    )?
+    .plan
+    .ok_or("blocked plan")?;
+    assert!(
+        blocked_plan
+            .items
+            .iter()
+            .any(|item| item.candidate.work_id == "ACME-42" && item.reason == Reason::ActiveSession),
+        "dispatch verification must still refresh Herdr and block active sessions: {:?}",
+        blocked_plan.items
+    );
+    Ok(())
+}
+
+#[test]
+fn dispatch_verification_preserves_collected_data_when_adapters_skip_for_poll_interval()
+-> TestResult {
+    let root = temp_dir("poll-interval-verify")?;
+    let config_path = write_bitbucket_linear_config(&root, "bitbucket")?;
+    let sources = load_sources(&config_path)?;
+    let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
+    let store = StateStore::new(root.join("state"), RunMode::Live);
+    let dispatcher = WorkflowDispatcher {
+        config: dispatch,
+        commands: DispatchFixtureCommands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let policies = RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    };
+
+    let linear_calls = Rc::new(Cell::new(0));
+    let linear = LinearAdapterSource::new(
+        LinearConfig::new("ACME".to_owned())?,
+        CountingLinearTransport {
+            body: linear_response_body(),
+            calls: Rc::clone(&linear_calls),
+        },
+    );
+    let bb_green = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?,
+        StubBktTransport(bitbucket_responses_json("SUCCESSFUL", "SUCCESSFUL", 1)),
+    );
+
+    let baseline = run_pass_with_planning(
+        &store,
+        ts("2026-12-16T11:00:00Z")?,
+        &EmptyHerdr,
+        &[&bb_green, &linear],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(baseline.pending_decisions.len(), 1);
+    assert_eq!(linear_calls.get(), 1);
+
+    assert_poll_interval_preview_behavior(&store, &linear, &policies)?;
+
+    let live = run_pass_with_planning(
+        &store,
+        ts("2026-12-16T11:12:00Z")?,
+        &EmptyHerdr,
+        &[&bb_green, &linear],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    let live_plan = live.plan.ok_or("live plan")?;
+    assert!(
+        live_plan
+            .items
+            .iter()
+            .any(|item| item.candidate.work_id == "ACME-42" && item.reason == Reason::Selected),
+        "expected ACME-42 selected in live plan, got {:?}",
+        live_plan.items
+    );
+    assert!(
+        live_plan
+            .items
+            .iter()
+            .all(|item| item.reason != Reason::Degraded),
+        "Bitbucket candidates must not become DEGRADED in live plan: {:?}",
+        live_plan.items
+    );
+    assert_eq!(live.sent_decisions.len(), 1);
+    assert_eq!(
+        linear_calls.get(),
+        5,
+        "each pass after baseline must poll Linear once and skip verification via poll_interval"
+    );
+    let observations = agent_supervisor_runtime::observations::Observations::load(store.paths())?;
+    let observed_linear = observations
+        .adapters
+        .iter()
+        .find(|adapter| adapter.adapter() == AdapterId::Linear)
+        .ok_or("observed Linear adapter")?;
+    assert_eq!(observed_linear.tickets().len(), 1);
+    assert!(observed_linear.partial_errors().is_empty());
+    assert!(
+        dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .any(|(program, args)| {
+                program == "herdr"
+                    && args.get(1).is_some_and(|sub| sub == "prompt")
+                    && args.iter().any(|arg| arg.contains("ACME-42"))
+            })
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+struct SequenceLinearAdapter {
+    results: RefCell<std::collections::VecDeque<Result<AdapterResult, RunError>>>,
+}
+
+impl AdapterSource for SequenceLinearAdapter {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Linear
+    }
+
+    fn collect(
+        &self,
+        _previous: Option<&ApiConsumption>,
+        _now: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        self.results
+            .borrow_mut()
+            .pop_front()
+            .ok_or(RunError::InvalidConfig {
+                reason: "exhausted sequence adapter",
+            })?
+    }
+}
+
+fn linear_error_result(
+    now: Timestamp,
+    partial_errors: Vec<PartialError>,
+) -> Result<AdapterResult, Box<dyn Error>> {
+    Ok(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Linear,
+        collected_at: now,
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Requests, 0, None, None, None)?,
+        pull_requests: Vec::new(),
+        tickets: Vec::new(),
+        partial_errors,
+    })?)
+}
+
+fn assert_verification_error_blocks_dispatch(
+    label: &str,
+    t0: &Timestamp,
+    t1: &Timestamp,
+    first_call: Result<AdapterResult, RunError>,
+    second_call: Result<AdapterResult, RunError>,
+    expect_err: bool,
+) -> TestResult {
+    let root = temp_dir(&format!("verify-error-{label}"))?;
+    let config_path = write_bitbucket_linear_config(&root, "bitbucket")?;
+    let sources = load_sources(&config_path)?;
+    let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
+    let store = StateStore::new(root.join("state"), RunMode::Live);
+    let dispatcher = WorkflowDispatcher {
+        config: dispatch,
+        commands: DispatchFixtureCommands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let policies = RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    };
+
+    let adapter = SequenceLinearAdapter {
+        results: RefCell::new(
+            [Ok(linear_snapshot(0, t0.clone())?), first_call, second_call].into(),
+        ),
+    };
+
+    run_pass_with_planning(
+        &store,
+        t0.clone(),
+        &EmptyHerdr,
+        &[&adapter],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    let outcome = run_pass_with_planning(
+        &store,
+        t1.clone(),
+        &EmptyHerdr,
+        &[&adapter],
+        &Quota,
+        &dispatcher,
+        &policies,
+    );
+    if expect_err {
+        assert!(outcome.is_err(), "{label}: expected fatal error");
+    } else {
+        let report = outcome?;
+        assert!(
+            report.sent_decisions.is_empty(),
+            "{label}: unsafe dispatch must be prevented"
+        );
+        let plan = report.plan.ok_or("plan")?;
+        assert!(
+            plan.selected().next().is_none(),
+            "{label}: degraded verification must select nothing, got {:?}",
+            plan.items
+        );
+    }
+    assert!(
+        dispatcher.commands.calls.borrow().is_empty(),
+        "{label}: Herdr/forge must not be invoked on error"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn real_adapter_errors_during_dispatch_verification_still_prevent_unsafe_dispatch() -> TestResult {
+    let t0 = ts("2026-12-16T11:00:00Z")?;
+    let t1 = ts("2026-12-16T11:02:00Z")?;
+
+    let partial_degraded = linear_error_result(
+        t1.clone(),
+        vec![PartialError::new(
+            PartialErrorScope::Adapter,
+            Some(ErrorCode::parse("graphql_truncated")?),
+            NonEmptyText::parse("Linear pagination failed")?,
+        )],
+    )?;
+    let mixed_poll_and_error = linear_error_result(
+        t1.clone(),
+        vec![
+            PartialError::new(
+                PartialErrorScope::Adapter,
+                Some(ErrorCode::parse(POLL_INTERVAL_CODE)?),
+                NonEmptyText::parse("poll interval")?,
+            ),
+            PartialError::new(
+                PartialErrorScope::Adapter,
+                Some(ErrorCode::parse("linear_partial")?),
+                NonEmptyText::parse("unexpected upstream failure")?,
+            ),
+        ],
+    )?;
+
+    for (label, first_call, second_call, expect_err) in [
+        (
+            "partial-adapter-error",
+            Ok(linear_snapshot(0, t1.clone())?),
+            Ok(partial_degraded.clone()),
+            false,
+        ),
+        (
+            "mixed-poll-and-real-error",
+            Ok(linear_snapshot(0, t1.clone())?),
+            Ok(mixed_poll_and_error),
+            false,
+        ),
+        (
+            "pre-existing-degraded-then-poll-interval",
+            Ok(partial_degraded),
+            Ok(linear_error_result(
+                t1.clone(),
+                vec![PartialError::new(
+                    PartialErrorScope::Adapter,
+                    Some(ErrorCode::parse(POLL_INTERVAL_CODE)?),
+                    NonEmptyText::parse("poll interval")?,
+                )],
+            )?),
+            false,
+        ),
+        (
+            "fatal-transport-error",
+            Ok(linear_snapshot(0, t1.clone())?),
+            Err(RunError::Linear(LinearError::new("network timeout"))),
+            true,
+        ),
+    ] {
+        assert_verification_error_blocks_dispatch(
+            label,
+            &t0,
+            &t1,
+            first_call,
+            second_call,
+            expect_err,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn poll_interval_skip_preserves_prior_scoped_bitbucket_partial_error() -> TestResult {
+    let root = temp_dir("scoped-partial-poll-skip")?;
+    let config_path = write_bitbucket_linear_config(&root, "bitbucket")?;
+    let sources = load_sources(&config_path)?;
+    let store = StateStore::new(root.join("state"), RunMode::Live);
+    let policies = RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    };
+
+    let linear = LinearAdapterSource::new(
+        LinearConfig::new("ACME".to_owned())?,
+        CountingLinearTransport {
+            body: linear_response_body(),
+            calls: Rc::new(Cell::new(0)),
+        },
+    );
+    let bb_baseline = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?,
+        StubBktTransport(bitbucket_responses_json("SUCCESSFUL", "SUCCESSFUL", 1)),
+    );
+    run_pass_with_planning(
+        &store,
+        ts("2026-12-16T11:00:00Z")?,
+        &EmptyHerdr,
+        &[&bb_baseline, &linear],
+        &Quota,
+        &DisabledWakeupDispatcher,
+        &policies,
+    )?;
+
+    let bb_failed_ci = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?,
+        StubBktTransport(bitbucket_responses_json("FAILED", "SUCCESSFUL", 1)),
+    );
+    run_pass_with_planning(
+        &store,
+        ts("2026-12-16T11:12:00Z")?,
+        &EmptyHerdr,
+        &[&bb_failed_ci, &linear],
+        &Quota,
+        &DisabledWakeupDispatcher,
+        &policies,
+    )?;
+
+    let mut broken_pr = bitbucket_responses_json("FAILED", "SUCCESSFUL", 1);
+    broken_pr
+        .as_object_mut()
+        .ok_or("responses object")?
+        .remove("/repositories/acme-corp/service/pullrequests/42/comments?pagelen=100");
+    let bb_partial_error = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?,
+        StubBktTransport(broken_pr),
+    );
+    let report = preview_pass(
+        &store,
+        ts("2026-12-16T11:24:00Z")?,
+        &EmptyHerdr,
+        &[&bb_partial_error, &linear],
+        &Quota,
+        &policies,
+    )?;
+    let plan = report.plan.ok_or("plan")?;
+    assert!(
+        plan.items.iter().any(|item| {
+            item.candidate.work_id == "pr:bitbucket:acme-corp/service#42"
+                && item.reason == Reason::Degraded
+        }),
+        "pre-existing PR partial error must stay Degraded after poll_interval skip: {:?}",
+        plan.items
+    );
+    assert!(
+        plan.items
+            .iter()
+            .any(|item| item.candidate.work_id == "ACME-42" && item.reason == Reason::Selected),
+        "healthy Linear ticket must still be Selected: {:?}",
+        plan.items
+    );
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
