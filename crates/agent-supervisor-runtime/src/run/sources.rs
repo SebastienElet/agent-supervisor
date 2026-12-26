@@ -1,16 +1,16 @@
+mod adapters;
+
+pub use adapters::BitbucketSourceConfig;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
-use agent_supervisor_collect::bitbucket::{
-    BitbucketConfig, BitbucketEdition, DEFAULT_MAX_REQUESTS_PER_PASS, DEFAULT_POLL_INTERVAL_SECS,
-    DEFAULT_REQUESTS_PER_HOUR,
-};
 use agent_supervisor_config::{
-    CONFIG_FILE_NAME, SelfUpdateConfig, SourceContexts, WebhookDestinationConfig, WorkflowConfig,
-    WorkflowForge, detect_legacy_files, legacy_migration_hint,
+    CONFIG_FILE_NAME, LinearSettings, SelfUpdateConfig, SourceContexts, WebhookDestinationConfig,
+    WorkflowConfig, WorkflowForge, detect_legacy_files, legacy_migration_hint,
 };
 use agent_supervisor_domain::{ProviderPoolPolicy, ProviderPoolQuota, RepositoryId};
 use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule, budget::BudgetPolicy};
@@ -42,66 +42,6 @@ pub struct SourceOverrides {
     pub linear_assignee_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BitbucketSourceConfig {
-    pub bkt_context: Option<String>,
-    pub poll_interval_secs: Option<u64>,
-    pub requests_per_hour: Option<u64>,
-    pub max_requests_per_pass: Option<u64>,
-}
-
-impl BitbucketSourceConfig {
-    fn from_settings(settings: Option<&agent_supervisor_config::BitbucketSettings>) -> Self {
-        settings.map_or_else(Self::default, |bb| Self {
-            bkt_context: bb.bkt_context.clone(),
-            poll_interval_secs: bb.poll_interval_secs,
-            requests_per_hour: bb.requests_per_hour,
-            max_requests_per_pass: bb.max_requests_per_pass,
-        })
-    }
-
-    fn apply_overrides(&mut self, overrides: &SourceOverrides) {
-        self.bkt_context = overrides
-            .bitbucket_bkt_context
-            .clone()
-            .or_else(|| self.bkt_context.take());
-        self.poll_interval_secs = overrides
-            .bitbucket_poll_interval_secs
-            .or(self.poll_interval_secs);
-        self.requests_per_hour = overrides
-            .bitbucket_requests_per_hour
-            .or(self.requests_per_hour);
-        self.max_requests_per_pass = overrides
-            .bitbucket_max_requests_per_pass
-            .or(self.max_requests_per_pass);
-    }
-
-    fn validate(&self) -> Result<(), RunError> {
-        if let Some(context) = &self.bkt_context
-            && context.trim().is_empty()
-        {
-            return Err(RunError::SourceConfig {
-                message: "bitbucket.bkt_context must not be empty".to_owned(),
-            });
-        }
-        if self.poll_interval_secs.is_some()
-            || self.requests_per_hour.is_some()
-            || self.max_requests_per_pass.is_some()
-        {
-            BitbucketConfig::validate_polling(
-                BitbucketEdition::Cloud,
-                self.poll_interval_secs
-                    .unwrap_or(DEFAULT_POLL_INTERVAL_SECS),
-                self.requests_per_hour.unwrap_or(DEFAULT_REQUESTS_PER_HOUR),
-                self.max_requests_per_pass
-                    .unwrap_or(DEFAULT_MAX_REQUESTS_PER_PASS),
-            )
-            .map_err(RunError::Bitbucket)?;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Default)]
 pub struct RunSources {
     pub github_repos: Vec<String>,
@@ -111,6 +51,7 @@ pub struct RunSources {
     pub linear_team: Option<String>,
     pub linear_workspace: Option<String>,
     pub linear_assignee_id: Option<String>,
+    linear_settings: LinearSettings,
     pub webhook: Option<WebhookDestinationConfig>,
     pub planning: PlanPolicy,
     pub dispatch: Option<DispatchConfig>,
@@ -208,13 +149,15 @@ impl RunSources {
         if sources.github_repos.is_empty()
             && sources.bitbucket_repos.is_empty()
             && !sources.bitbucket_discover
+            && !sources.linear_settings.discover
             && sources.linear_team.is_none()
         {
             return Err(RunError::InvalidConfig {
                 reason: "select --repo, --bitbucket-repo, --bitbucket-discover or --linear-team, or configure sources",
             });
         }
-        if sources.linear_team.is_none()
+        if !sources.linear_settings.discover
+            && sources.linear_team.is_none()
             && (sources.linear_workspace.is_some() || sources.linear_assignee_id.is_some())
         {
             return Err(RunError::InvalidConfig {
@@ -263,6 +206,12 @@ impl RunSources {
                 .as_ref()
                 .map(|linear| linear.targets.clone())
                 .unwrap_or_default(),
+            linear_team_targets: doc
+                .linear
+                .as_ref()
+                .filter(|linear| linear.discover)
+                .map(|linear| linear.team_targets.clone())
+                .unwrap_or_default(),
             wakeup: doc.wakeup,
             webhook_retry: doc.webhook_retry,
         };
@@ -284,6 +233,7 @@ impl RunSources {
             linear_team: doc.linear.as_ref().and_then(|l| l.team.clone()),
             linear_workspace: doc.linear.as_ref().and_then(|l| l.workspace.clone()),
             linear_assignee_id: doc.linear.as_ref().and_then(|l| l.assignee_id.clone()),
+            linear_settings: doc.linear.clone().unwrap_or_default(),
             webhook: doc.webhook.clone(),
             planning,
             dispatch,

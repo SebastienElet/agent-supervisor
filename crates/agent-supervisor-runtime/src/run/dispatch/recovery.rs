@@ -255,7 +255,7 @@ pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
         adapter.tickets().iter().any(|ticket| {
             ticket.key().as_str() == work
                 && !degraded.covers_ticket_pull_requests(ticket)
-                && matches!(ticket.state().as_str(), "open" | "todo" | "in_progress")
+                && ticket.state().is_open_for_work()
                 && !ticket.has_open_pull_request()
                 && ticket.scheduling().linked_pull_requests.is_empty()
         })
@@ -364,10 +364,8 @@ pub(super) fn prune(
                             .flat_map(AdapterResult::tickets)
                             .all(|ticket| {
                                 ticket.key().as_str() != work
-                                    || matches!(
-                                        ticket.state().as_str(),
-                                        "open" | "todo" | "in_progress"
-                                    ) && !ticket.has_open_pull_request()
+                                    || ticket.state().is_open_for_work()
+                                        && !ticket.has_open_pull_request()
                                         && ticket.scheduling().linked_pull_requests.is_empty()
                             })
                 }

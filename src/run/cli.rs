@@ -16,7 +16,7 @@ use agent_supervisor_collect::{
         DEFAULT_GH_TIMEOUT_SECS, DEFAULT_MIN_REMAINING_PERCENT, DigestConfig, GhCliTransport,
         GithubRepo,
     },
-    linear::{LinearCliTransport, LinearConfig},
+    linear::LinearCliTransport,
 };
 use agent_supervisor_domain::{AdapterId, RepositoryId, now_utc_timestamp};
 use agent_supervisor_planning::budget::{
@@ -354,18 +354,7 @@ fn build_adapters(
     sources: &RunSources,
 ) -> Result<Vec<Box<dyn AdapterSource>>, RunError> {
     let mut adapters: Vec<Box<dyn AdapterSource>> = Vec::new();
-    if let Some(team) = &sources.linear_team {
-        let mut config = LinearConfig::new(team.clone()).map_err(RunError::Linear)?;
-        if let Some(workspace) = &sources.linear_workspace {
-            config = config
-                .with_workspace(workspace.clone())
-                .map_err(RunError::Linear)?;
-        }
-        if let Some(assignee) = &sources.linear_assignee_id {
-            config = config
-                .with_assignee_id(assignee.clone())
-                .map_err(RunError::Linear)?;
-        }
+    if let Some(config) = sources.linear_config()? {
         adapters.push(Box::new(LinearAdapterSource::new(
             config,
             LinearCliTransport::new(Duration::from_secs(args.timeout_secs)),

@@ -44,6 +44,9 @@ use agent_supervisor_store::{
 };
 use serde_json::{Value, json};
 
+#[path = "dispatch_bitbucket_linear/discovery.rs"]
+mod discovery;
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 const REPO: &str = "acme-corp/service";

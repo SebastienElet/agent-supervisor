@@ -188,7 +188,7 @@ fn collect_pages(
             let _ = budget.record(&response, &now, true)?;
             return budget.finish(now, Vec::new(), Vec::new());
         }
-        let parsed = parser::parse_page(&response.body)?;
+        let parsed = parser::parse_page(&response.body, config.discovers())?;
         let body_rate_limited = matches!(
             parsed,
             parser::ParsedPage::AdapterError {
@@ -227,7 +227,11 @@ fn collect_pages(
                     }
                 }
                 seen_ids.extend(page_ids);
-                tickets.extend(page_tickets);
+                tickets.extend(
+                    page_tickets
+                        .into_iter()
+                        .filter(|ticket| config.includes(ticket)),
+                );
                 ticket_errors.extend(page_errors);
                 match next_cursor(page, has_next_page, end_cursor, &mut seen_cursors) {
                     CursorDecision::Done => return budget.finish(now, tickets, ticket_errors),

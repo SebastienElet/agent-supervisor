@@ -49,6 +49,7 @@ pub struct PlanPolicy<'a> {
     pub step_scores: StepScores,
     pub workflow_priorities: &'a BTreeMap<RepositoryId, BTreeMap<String, i64>>,
     pub linear_targets: &'a BTreeMap<String, Vec<RepositoryId>>,
+    pub linear_team_targets: &'a BTreeMap<String, RepositoryId>,
     pub wakeup: &'a WakeupPolicy,
 }
 
@@ -62,10 +63,18 @@ impl<'a> PlanPolicy<'a> {
         }
     }
 
-    pub(super) fn linear_target(&self, work_id: &str) -> Option<&'a RepositoryId> {
-        let mut targets = self.linear_targets.get(work_id)?.iter();
-        let first = targets.next()?;
-        targets.all(|target| target == first).then_some(first)
+    #[must_use]
+    pub fn linear_target(&self, work_id: &str) -> Option<&'a RepositoryId> {
+        if let Some(repositories) = self.linear_targets.get(work_id) {
+            let mut targets = repositories.iter();
+            let first = targets.next()?;
+            return targets.all(|target| target == first).then_some(first);
+        }
+        let (team, number) = work_id.rsplit_once('-')?;
+        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        self.linear_team_targets.get(team)
     }
 }
 

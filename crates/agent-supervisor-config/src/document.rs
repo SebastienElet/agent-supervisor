@@ -78,6 +78,16 @@ pub struct LinearSettings {
     pub workspace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee_id: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub discover: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub team_targets: BTreeMap<String, RepositoryId>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude_tickets: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude_labels: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub targets: BTreeMap<String, Vec<RepositoryId>>,
 }

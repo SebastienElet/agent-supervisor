@@ -155,6 +155,7 @@ fn validate_contexts(config: &WorkflowConfig) -> Result<(), ConfigError> {
     }
 
     if let Some(linear) = &document.linear
+        && !linear.discover
         && linear.team.is_none()
         && (linear.workspace.is_some() || linear.assignee_id.is_some())
     {

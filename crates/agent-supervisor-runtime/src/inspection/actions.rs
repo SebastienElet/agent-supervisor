@@ -70,12 +70,8 @@ pub fn write_priority(
         );
     }
     if candidate.kind == CandidateKind::LinearIssue {
-        let targets = sources
-            .planning
-            .linear_targets
-            .get(&candidate.work_id)
-            .ok_or("Arbitrate a unique Linear target first")?;
-        if targets.is_empty() || targets.iter().any(|repo| Some(repo) != repository) {
+        let target = sources.planning.linear_target(&candidate.work_id);
+        if target.is_none() || target != repository {
             return Err("Arbitrate a unique Linear target first".to_owned());
         }
         return writer.set_linear_priority(

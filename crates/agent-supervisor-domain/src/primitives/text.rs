@@ -50,6 +50,11 @@ impl TicketState {
     }
 
     #[must_use]
+    pub fn is_open_for_work(&self) -> bool {
+        matches!(self.as_str(), "open" | "backlog" | "todo" | "in_progress")
+    }
+
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
