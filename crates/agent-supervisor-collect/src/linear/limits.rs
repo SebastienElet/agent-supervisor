@@ -190,6 +190,10 @@ impl PassBudget {
         })
     }
 
+    pub(super) const fn rate_limited(&self) -> bool {
+        self.rate_limited
+    }
+
     pub(super) fn record(
         &mut self,
         response: &LinearResponse,

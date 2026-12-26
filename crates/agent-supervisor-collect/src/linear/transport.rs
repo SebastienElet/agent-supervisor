@@ -1,10 +1,15 @@
 use std::{collections::BTreeMap, path::PathBuf, process::Command, time::Duration};
 
+use agent_supervisor_domain::{Forge, PullRequestKey, PullRequestState};
 use agent_supervisor_process::command::{
     CommandOptions, ProcessError, StreamPolicy, execute_command_raw,
 };
 
-use super::{LinearError, LinearRequest, LinearResponse, LinearTransport};
+use crate::bitbucket::{BktCliTransport, BktTransport};
+
+use super::{
+    LinearError, LinearRequest, LinearResponse, LinearTransport, discovery::parse_pr_state,
+};
 
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -12,6 +17,7 @@ const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 pub struct LinearCliTransport {
     binary: PathBuf,
     timeout: Duration,
+    bitbucket_context: Option<String>,
 }
 
 impl LinearCliTransport {
@@ -22,7 +28,43 @@ impl LinearCliTransport {
 
     #[must_use]
     pub const fn with_binary(binary: PathBuf, timeout: Duration) -> Self {
-        Self { binary, timeout }
+        Self {
+            binary,
+            timeout,
+            bitbucket_context: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_bitbucket_context(mut self, context: Option<String>) -> Self {
+        self.bitbucket_context = context;
+        self
+    }
+
+    fn github_pull_request(&self, key: &PullRequestKey) -> Option<String> {
+        let repo = format!("github.com/{}", key.repository());
+        let mut command = Command::new("gh");
+        command.args([
+            "pr",
+            "view",
+            &key.number().to_string(),
+            "--repo",
+            &repo,
+            "--json",
+            "state",
+        ]);
+        let options = CommandOptions::new(self.timeout)
+            .with_stdout(StreamPolicy::Reject {
+                max_bytes: OUTPUT_LIMIT,
+            })
+            .with_stderr(StreamPolicy::Reject {
+                max_bytes: OUTPUT_LIMIT,
+            });
+        let result = execute_command_raw(&mut command, None, options).ok()?;
+        if result.exit_code != Some(0) {
+            return None;
+        }
+        String::from_utf8(result.stdout).ok()
     }
 }
 
@@ -109,5 +151,21 @@ impl LinearTransport for LinearCliTransport {
             "Linear CLI failed (exit {:?}); authenticate locally with `linear auth login` for exit 4",
             raw.exit_code
         )))
+    }
+
+    fn pull_request_state(&self, key: &PullRequestKey) -> Option<PullRequestState> {
+        let body = match key.forge() {
+            Forge::Github => self.github_pull_request(key)?,
+            Forge::Bitbucket => BktCliTransport::new(self.timeout, self.bitbucket_context.clone())
+                .get(&format!(
+                    "/repositories/{}/pullrequests/{}",
+                    key.repository(),
+                    key.number()
+                ))
+                .ok()?,
+            Forge::Gitlab => return None,
+        };
+        let response: serde_json::Value = serde_json::from_str(&body).ok()?;
+        parse_pr_state(response.get("state")?.as_str()?)
     }
 }

@@ -98,9 +98,17 @@ ticket keys and label names case-insensitively.
 
 An existing Herdr session or an open PR blocks a new start. Link PRs as Linear
 attachments or include the ticket identifier in the title of a collected PR.
+When a GitHub or Bitbucket Cloud attachment has no recognized PR status,
+discovery reads the PR with the existing forge CLI credentials and Bitbucket
+context. Open PRs block a new start. Closed or declined PRs do not. If a
+status cannot be resolved, the ticket stays visible as `NEEDS_TRIAGE`.
 A Linear blocking relation is satisfied when the prerequisite is completed or
-its linked PRs show a merge and none is still open or unresolved. Incomplete
-attachment and relation pages defer the affected ticket.
+its linked PRs show a merge and none is still open or unresolved.
+
+Discovery follows attachment and relation cursors with single-issue queries,
+including attachment pages on prerequisites. It reuses PR status reads within
+a pass and defers unresolved work after the pass limits of 100 forge reads or
+200 continuation requests. Linear rate limits defer the collection pass.
 
 ## Webhook configuration
 
