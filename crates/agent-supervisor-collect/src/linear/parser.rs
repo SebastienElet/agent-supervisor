@@ -3,24 +3,28 @@ use serde_json::Value;
 
 use agent_supervisor_domain::{
     ActorId, AdapterResult, Comment, CoordinatorId, Dependency, DependencyResolution, ErrorCode,
-    ExternalId, NonEmptyText, PartialError, PartialErrorScope, PullRequestNumber, RepositoryId,
-    Ticket, TicketInput, TicketKey, TicketState, Timestamp, Tracker,
+    ExternalId, NonEmptyText, PartialError, PartialErrorScope, PullRequestState, Ticket,
+    TicketInput, TicketKey, TicketState, Timestamp, Tracker,
 };
 
-use super::LinearError;
+use super::{
+    LinearError,
+    discovery::{Attachment, Collection},
+    query::DiscoveryConnection,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Connection<T> {
-    nodes: Vec<T>,
-    page_info: PageInfo,
+pub(super) struct Connection<T> {
+    pub(super) nodes: Vec<T>,
+    pub(super) page_info: PageInfo,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
+pub(super) struct PageInfo {
+    pub(super) has_next_page: bool,
+    pub(super) end_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,12 +48,6 @@ struct WorkflowState {
 }
 
 #[derive(Deserialize)]
-struct Attachment {
-    url: String,
-    metadata: Value,
-}
-
-#[derive(Deserialize)]
 struct Relation {
     r#type: String,
     issue: Prerequisite,
@@ -57,6 +55,7 @@ struct Relation {
 
 #[derive(Deserialize)]
 struct Prerequisite {
+    id: ExternalId,
     identifier: TicketKey,
     state: WorkflowState,
     attachments: Connection<Attachment>,
@@ -107,26 +106,36 @@ pub(super) enum ParsedPage {
     },
 }
 
-pub(super) fn parse_page(body: &str, discover: bool) -> Result<ParsedPage, LinearError> {
-    let raw: Value = serde_json::from_str(body)?;
-    if let Some(errors) = raw.get("errors") {
-        let errors = errors
-            .as_array()
-            .ok_or_else(|| LinearError("errors is not a list".to_owned()))?;
-        if !errors.is_empty() {
-            let rate_limited = errors.iter().any(|error| {
-                error.pointer("/extensions/code").and_then(Value::as_str) == Some("RATELIMITED")
-            });
-            return Ok(ParsedPage::AdapterError {
-                code: if rate_limited {
-                    "rate_limit_low"
-                } else {
-                    "graphql_partial"
-                },
-                message: "Linear returned GraphQL errors; previous tickets must be retained"
-                    .to_owned(),
-            });
-        }
+pub(super) fn graphql_error(raw: &Value) -> Result<Option<&'static str>, LinearError> {
+    let Some(errors) = raw.get("errors") else {
+        return Ok(None);
+    };
+    let errors = errors
+        .as_array()
+        .ok_or_else(|| LinearError::new("errors is not a list"))?;
+    if errors.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        if errors.iter().any(|error| {
+            error.pointer("/extensions/code").and_then(Value::as_str) == Some("RATELIMITED")
+        }) {
+            "rate_limit_low"
+        } else {
+            "graphql_partial"
+        },
+    ))
+}
+
+pub(super) fn parse_page(
+    raw: &Value,
+    mut discovery: Option<&mut Collection<'_>>,
+) -> Result<ParsedPage, LinearError> {
+    if let Some(code) = graphql_error(raw)? {
+        return Ok(ParsedPage::AdapterError {
+            code,
+            message: "Linear returned GraphQL errors; previous tickets must be retained".to_owned(),
+        });
     }
     let issues: Connection<Value> = serde_json::from_value(
         raw.pointer("/data/issues")
@@ -142,7 +151,7 @@ pub(super) fn parse_page(body: &str, discover: bool) -> Result<ParsedPage, Linea
             .cloned()
             .map(serde_json::from_value::<ExternalId>)
             .transpose()?;
-        match parse_issue(node, discover) {
+        match parse_issue(node, discovery.as_deref_mut()) {
             Ok(Some(ticket)) => {
                 if let Some(id) = id {
                     node_ids.push(id);
@@ -187,7 +196,7 @@ pub(super) fn parse_page(body: &str, discover: bool) -> Result<ParsedPage, Linea
 /// # Errors
 /// Returns [`LinearError`] for malformed JSON or invalid normalized state.
 pub fn parse_response(body: &str, now: Timestamp) -> Result<AdapterResult, LinearError> {
-    match parse_page(body, false)? {
+    match parse_page(&serde_json::from_str(body)?, None)? {
         ParsedPage::AdapterError { code, message } => super::result(
             now,
             Vec::new(),
@@ -214,7 +223,10 @@ pub fn parse_response(body: &str, now: Timestamp) -> Result<AdapterResult, Linea
     }
 }
 
-fn parse_issue(node: Value, discover: bool) -> Result<Option<Ticket>, LinearError> {
+fn parse_issue(
+    node: Value,
+    discovery: Option<&mut Collection<'_>>,
+) -> Result<Option<Ticket>, LinearError> {
     let mut scheduling = crate::metadata::linear_metadata(&node);
     let raw: Issue = serde_json::from_value(node)?;
     if raw.labels.page_info.has_next_page || raw.comments.page_info.has_next_page {
@@ -243,7 +255,7 @@ fn parse_issue(node: Value, discover: bool) -> Result<Option<Ticket>, LinearErro
     {
         return Ok(None);
     }
-    if discover {
+    if let Some(discovery) = discovery {
         if raw
             .state
             .name
@@ -252,12 +264,14 @@ fn parse_issue(node: Value, discover: bool) -> Result<Option<Ticket>, LinearErro
         {
             return Err(LinearError::new("Linear workflow state name is missing"));
         }
-        scheduling.linked_pull_requests = pull_requests(raw.attachments)?
+        let requests = discovery.pull_requests(&raw.id, raw.attachments)?;
+        scheduling.complete &= requests.iter().all(|(_, status)| status.is_some());
+        scheduling.linked_pull_requests = requests
             .into_iter()
-            .filter(|(_, status)| *status == PullRequestStatus::Pending)
-            .map(|(key, _)| key)
+            .filter(|(_, status)| *status == Some(PullRequestState::Open))
+            .map(|(key, _)| key.to_string())
             .collect();
-        scheduling.dependencies = dependencies(raw.inverse_relations)?;
+        scheduling.dependencies = dependencies(discovery, &raw.id, raw.inverse_relations)?;
     }
     let has_open_pull_request = !scheduling.linked_pull_requests.is_empty();
     let state = match raw.state.r#type.as_str() {
@@ -310,79 +324,37 @@ fn parse_issue(node: Value, discover: bool) -> Result<Option<Ticket>, LinearErro
     })?))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PullRequestStatus {
-    Pending,
-    Closed,
-    Merged,
-}
-
-fn pull_requests(
-    attachments: Option<Connection<Attachment>>,
-) -> Result<Vec<(String, PullRequestStatus)>, LinearError> {
-    let attachments = attachments
-        .filter(|items| !items.page_info.has_next_page)
-        .ok_or_else(|| LinearError::new("Linear pull request attachments are incomplete"))?;
-    Ok(attachments
-        .nodes
-        .into_iter()
-        .filter_map(|attachment| {
-            let url = attachment
-                .url
-                .split(['?', '#'])
-                .next()?
-                .trim_end_matches('/');
-            let (forge, path, separator) =
-                if let Some(path) = url.strip_prefix("https://github.com/") {
-                    ("github", path, "/pull/")
-                } else {
-                    (
-                        "bitbucket",
-                        url.strip_prefix("https://bitbucket.org/")?,
-                        "/pull-requests/",
-                    )
-                };
-            let (repo, number) = path.split_once(separator)?;
-            let repo = RepositoryId::parse(repo).ok()?;
-            let number = PullRequestNumber::new(number.parse().ok()?).ok()?;
-            let status = match attachment
-                .metadata
-                .get("status")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("merged") => PullRequestStatus::Merged,
-                Some("closed" | "declined" | "superseded") => PullRequestStatus::Closed,
-                _ => PullRequestStatus::Pending,
-            };
-            Some((format!("{forge}:{repo}#{number}"), status))
-        })
-        .collect())
-}
-
-fn dependencies(relations: Option<Connection<Relation>>) -> Result<Vec<Dependency>, LinearError> {
-    let relations = relations
-        .filter(|items| !items.page_info.has_next_page)
-        .ok_or_else(|| LinearError::new("Linear prerequisite relations are incomplete"))?;
-    relations
-        .nodes
+fn dependencies(
+    discovery: &mut Collection<'_>,
+    id: &ExternalId,
+    relations: Option<Connection<Relation>>,
+) -> Result<Vec<Dependency>, LinearError> {
+    discovery
+        .complete(id, DiscoveryConnection::Relations, relations)?
         .into_iter()
         .filter(|relation| relation.r#type == "blocks")
         .map(|relation| {
             let issue = relation.issue;
-            let requests = pull_requests(Some(issue.attachments))?;
-            let merged = requests
-                .iter()
-                .any(|(_, status)| *status == PullRequestStatus::Merged)
-                && requests
-                    .iter()
-                    .all(|(_, status)| *status != PullRequestStatus::Pending);
             let resolution = match issue.state.r#type.as_str() {
                 "completed" => DependencyResolution::Completed,
                 "canceled" | "duplicate" => DependencyResolution::NotPlanned,
-                _ if merged => DependencyResolution::Completed,
-                "triage" | "backlog" | "unstarted" | "started" => DependencyResolution::Open,
+                "triage" | "backlog" | "unstarted" | "started" => {
+                    let requests = discovery.pull_requests(&issue.id, Some(issue.attachments))?;
+                    let merged = requests
+                        .iter()
+                        .any(|(_, status)| *status == Some(PullRequestState::Merged));
+                    if requests.iter().any(|(_, status)| status.is_none()) {
+                        DependencyResolution::Unknown
+                    } else if merged
+                        && requests
+                            .iter()
+                            .all(|(_, status)| *status != Some(PullRequestState::Open))
+                    {
+                        DependencyResolution::Completed
+                    } else {
+                        DependencyResolution::Open
+                    }
+                }
                 _ => DependencyResolution::Unknown,
             };
             Ok(Dependency {

@@ -1,3 +1,4 @@
+mod discovery;
 mod limits;
 mod parser;
 mod query;
@@ -14,7 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialError,
-    PartialErrorScope, SCHEMA_VERSION, Ticket, Timestamp, ValidationError, add_duration,
+    PartialErrorScope, PullRequestKey, PullRequestState, SCHEMA_VERSION, Ticket, Timestamp,
+    ValidationError, add_duration,
 };
 
 use crate::polling::{POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, is_rate_limit_skipped};
@@ -83,6 +85,10 @@ pub trait LinearTransport {
     /// # Errors
     /// Returns [`LinearError`] when CLI execution fails.
     fn execute(&self, request: &LinearRequest) -> Result<LinearResponse, LinearError>;
+
+    fn pull_request_state(&self, _key: &PullRequestKey) -> Option<PullRequestState> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,36 +178,24 @@ fn collect_pages(
     now: Timestamp,
     transport: &impl LinearTransport,
 ) -> Result<LinearPass, LinearError> {
-    let mut budget = limits::PassBudget::new(&now)?;
+    let mut collection = discovery::Collection::new(config, &now, transport)?;
     let mut tickets = Vec::new();
     let mut ticket_errors = Vec::new();
     let mut seen_ids = BTreeSet::new();
     let mut seen_cursors = BTreeSet::new();
     let mut after: Option<String> = None;
-    let mut page: usize = 0;
 
-    loop {
-        page += 1;
-        let response = transport.execute(&config.request_page(after.as_deref()))?;
-        limits::check_status(&response)?;
-        if response.status_code == 429 {
-            let _ = budget.record(&response, &now, true)?;
-            return budget.finish(now, Vec::new(), Vec::new());
-        }
-        let parsed = parser::parse_page(&response.body, config.discovers())?;
-        let body_rate_limited = matches!(
-            parsed,
-            parser::ParsedPage::AdapterError {
-                code: RATE_LIMIT_LOW_CODE,
-                ..
-            }
-        );
-        if budget.record(&response, &now, body_rate_limited)? {
-            return budget.finish(now, Vec::new(), Vec::new());
+    for page in 1..=MAX_ISSUE_PAGES {
+        let Some(raw) = collection.read(&config.request_page(after.as_deref()))? else {
+            break;
+        };
+        let parsed = parser::parse_page(&raw, config.discovers().then_some(&mut collection))?;
+        if collection.budget.rate_limited() {
+            break;
         }
         match parsed {
             parser::ParsedPage::AdapterError { code, message } => {
-                return finish_adapter_error(budget, now, code, &message);
+                return finish_adapter_error(collection.budget, now, code, &message);
             }
             parser::ParsedPage::Issues {
                 node_ids,
@@ -219,7 +213,7 @@ fn collect_pages(
                     }
                     if seen_ids.contains(&id) {
                         return finish_adapter_error(
-                            budget,
+                            collection.budget,
                             now,
                             "graphql_truncated",
                             "Linear pagination returned duplicate issue; previous tickets must be retained",
@@ -234,15 +228,21 @@ fn collect_pages(
                 );
                 ticket_errors.extend(page_errors);
                 match next_cursor(page, has_next_page, end_cursor, &mut seen_cursors) {
-                    CursorDecision::Done => return budget.finish(now, tickets, ticket_errors),
+                    CursorDecision::Done => break,
                     CursorDecision::Continue(cursor) => after = Some(cursor),
                     CursorDecision::Truncated(message) => {
-                        return finish_adapter_error(budget, now, "graphql_truncated", &message);
+                        return finish_adapter_error(
+                            collection.budget,
+                            now,
+                            "graphql_truncated",
+                            &message,
+                        );
                     }
                 }
             }
         }
     }
+    collection.budget.finish(now, tickets, ticket_errors)
 }
 
 /// Collects a Linear pass using the previous [`AdapterResult`] to honor polling and rate-limit

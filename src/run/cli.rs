@@ -357,7 +357,8 @@ fn build_adapters(
     if let Some(config) = sources.linear_config()? {
         adapters.push(Box::new(LinearAdapterSource::new(
             config,
-            LinearCliTransport::new(Duration::from_secs(args.timeout_secs)),
+            LinearCliTransport::new(Duration::from_secs(args.timeout_secs))
+                .with_bitbucket_context(sources.bitbucket.bkt_context.clone()),
         )));
     }
     if !sources.github_repos.is_empty() {

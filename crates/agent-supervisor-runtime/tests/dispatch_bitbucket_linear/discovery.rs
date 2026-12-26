@@ -203,6 +203,7 @@ fn discovery_issue(name: &str, state_type: &str, state_name: &str) -> Value {
         json!([{
             "type": "blocks",
             "issue": {
+                "id": "issue-dependency",
                 "identifier": "WEB-1",
                 "state": {"type": "started"},
                 "attachments": connection(&json!([{

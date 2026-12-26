@@ -114,6 +114,19 @@ impl LinearConfig {
         Ok(self)
     }
 
+    pub(super) fn continuation(
+        &self,
+        connection: DiscoveryConnection,
+        id: &agent_supervisor_domain::ExternalId,
+        after: &str,
+    ) -> LinearRequest {
+        LinearRequest {
+            query: connection.query().to_owned(),
+            variables: json!({"id": id, "after": after}),
+            workspace: self.workspace.clone(),
+        }
+    }
+
     #[must_use]
     pub fn request(&self) -> LinearRequest {
         self.request_page(None)
@@ -159,7 +172,33 @@ impl LinearConfig {
     }
 }
 
-const DISCOVERY_FIELDS: &str = "      attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage } }\n      inverseRelations(first: 5) { nodes { type issue { identifier state { type } attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage } } } } pageInfo { hasNextPage } }\n      labels";
+const DISCOVERY_FIELDS: &str = "      attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } }\n      inverseRelations(first: 5) { nodes { type issue { id identifier state { type } attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } } } } pageInfo { hasNextPage endCursor } }\n      labels";
+
+#[derive(Clone, Copy)]
+pub(super) enum DiscoveryConnection {
+    Attachments,
+    Relations,
+}
+
+impl DiscoveryConnection {
+    pub(super) const fn field(self) -> &'static str {
+        match self {
+            Self::Attachments => "attachments",
+            Self::Relations => "inverseRelations",
+        }
+    }
+
+    pub(super) const fn query(self) -> &'static str {
+        match self {
+            Self::Attachments => {
+                "query SupervisorLinearAttachments($id: String!, $after: String!) { issue(id: $id) { attachments(first: 25, after: $after) { nodes { url metadata } pageInfo { hasNextPage endCursor } } } }"
+            }
+            Self::Relations => {
+                "query SupervisorLinearRelations($id: String!, $after: String!) { issue(id: $id) { inverseRelations(first: 25, after: $after) { nodes { type issue { id identifier state { type } attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } } } } pageInfo { hasNextPage endCursor } } } }"
+            }
+        }
+    }
+}
 
 fn validate_team(team: &str) -> Result<(), LinearError> {
     if team.is_empty()
