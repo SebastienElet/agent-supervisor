@@ -168,6 +168,10 @@ pub fn reconcile_decisions(
         if is_direct_delivery(&decision, state) || decision.status() == DecisionStatus::Claimed {
             continue;
         }
+        if decision.status() == DecisionStatus::AwaitingHuman {
+            summary.exhausted_decisions.push(id);
+            continue;
+        }
         if decision.is_operator_notification()
             && (decision.status() == DecisionStatus::Pending
                 || policy.exhausted(&decision)
@@ -187,9 +191,7 @@ pub fn reconcile_decisions(
             summary.waiting_decisions.push(id);
             continue;
         }
-        if decision.status() == DecisionStatus::AwaitingHuman {
-            summary.exhausted_decisions.push(id);
-        } else if policy.exhausted(&decision) {
+        if policy.exhausted(&decision) {
             state.await_decision_human(
                 &id,
                 now.clone(),
