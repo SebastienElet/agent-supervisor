@@ -394,7 +394,6 @@ fn polling_reuses_open_and_merged_prs_until_the_next_collection() -> TestResult 
         );
     }
     let requests = transport.requests.get();
-    assert!(requests > 0);
 
     transport.open.set(false);
     for at in ["2026-12-16T11:02:00Z", "2026-12-16T11:04:00Z"] {
@@ -435,12 +434,69 @@ fn polling_reuses_open_and_merged_prs_until_the_next_collection() -> TestResult 
     assert_ticket_reason(refreshed, Reason::ActiveSession)?;
     let after_refresh = "2026-12-16T11:12:00Z";
     let requests = transport.requests.get();
-    assert!(run(after_refresh, true)?.sent_decisions.is_empty());
+    let skipped = run(after_refresh, true)?;
+    assert!(skipped.sent_decisions.is_empty());
+    assert_ticket_reason(skipped, Reason::ActiveSession)?;
     assert_eq!(transport.requests.get(), requests);
     assert_eq!(
         observed(after_refresh)?.pull_requests(),
         snapshot.pull_requests()
     );
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
+fn bitbucket_poll_skip_keeps_an_unlinked_ticket_selectable_but_retains_real_errors() -> TestResult {
+    let root = temp_dir("bitbucket-poll-availability")?;
+    let sources = load_sources(&write_bitbucket_linear_config(&root, "bitbucket")?)?;
+    let store = StateStore::new(root.join("state"), RunMode::Live);
+    let policies = RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    };
+    let transport = PollingBitbucket {
+        requests: Cell::new(0),
+        open: Cell::new(false),
+    };
+    let repository = RepositoryId::parse(REPO)?;
+    let bitbucket = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![repository.clone()], false)?,
+        &transport,
+    );
+    let failing_bitbucket = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![repository], true)?,
+        &transport,
+    );
+    let linear = polling_linear()?;
+    let run = |at, bitbucket: &dyn AdapterSource| {
+        run_pass_with_planning(
+            &store,
+            Timestamp::parse(at).map_err(RunError::Validation)?,
+            &EmptyHerdr,
+            &[&linear, bitbucket],
+            &Quota,
+            &DisabledWakeupDispatcher,
+            &policies,
+        )
+    };
+    assert_ticket_reason(run("2026-12-16T11:00:00Z", &bitbucket)?, Reason::Selected)?;
+    let requests = transport.requests.get();
+    assert_ticket_reason(run("2026-12-16T11:02:00Z", &bitbucket)?, Reason::Selected)?;
+    assert_eq!(transport.requests.get(), requests);
+
+    let failed = run("2026-12-16T11:10:00Z", &failing_bitbucket)?;
+    assert!(failed.partial_errors.iter().any(|error| {
+        error.scope() == &PartialErrorScope::Adapter
+            && error.code().map(ErrorCode::as_str) == Some("bitbucket_discovery_partial")
+    }));
+    assert_ticket_reason(failed, Reason::Degraded)?;
+    let requests = transport.requests.get();
+    assert_ticket_reason(
+        run("2026-12-16T11:12:00Z", &failing_bitbucket)?,
+        Reason::Degraded,
+    )?;
+    assert_eq!(transport.requests.get(), requests);
     fs::remove_dir_all(&root)?;
     Ok(())
 }

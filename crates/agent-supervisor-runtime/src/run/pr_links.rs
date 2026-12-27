@@ -196,8 +196,7 @@ fn evidence_in_snapshot(
         return Some(ForgePullRequestEvidence::Open);
     }
     snapshot
-        .partial_errors()
-        .iter()
+        .degrading_partial_errors()
         .any(|error| match error.scope() {
             PartialErrorScope::PullRequest {
                 forge: affected,

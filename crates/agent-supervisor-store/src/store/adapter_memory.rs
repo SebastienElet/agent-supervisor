@@ -4,9 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CommitSha, DegradedScopes,
-    ErrorCode, EventId, Forge, POLL_INTERVAL_CODE, PartialError, PartialErrorScope, PullRequest,
-    PullRequestKey, PullRequestState, SCHEMA_VERSION, TaskState, TicketKey, Timestamp,
-    ValidationError,
+    EventId, Forge, PartialError, PullRequest, PullRequestKey, PullRequestState, SCHEMA_VERSION,
+    TaskState, TicketKey, Timestamp, ValidationError,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,16 +194,7 @@ impl AdapterMemory {
             api_consumption: self.api_consumption.clone(),
             pull_requests: Vec::new(),
             tickets: Vec::new(),
-            partial_errors: self
-                .partial_errors
-                .iter()
-                .filter(|error| {
-                    adapter != AdapterId::Bitbucket
-                        || error.scope() != &PartialErrorScope::Adapter
-                        || error.code().map(ErrorCode::as_str) != Some(POLL_INTERVAL_CODE)
-                })
-                .cloned()
-                .collect(),
+            partial_errors: self.partial_errors.clone(),
         })?;
         let scopes = DegradedScopes::from_adapter_result(&surface);
         AdapterResult::new(AdapterResultInput {

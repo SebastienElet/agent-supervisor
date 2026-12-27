@@ -32,7 +32,7 @@ impl DegradedScopes {
     #[must_use]
     pub fn from_adapter_result(result: &AdapterResult) -> Self {
         let mut degraded = Self::default();
-        for err in result.partial_errors() {
+        for err in result.degrading_partial_errors() {
             match err.scope() {
                 PartialErrorScope::PullRequest {
                     forge,
