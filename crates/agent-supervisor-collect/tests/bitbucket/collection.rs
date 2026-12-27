@@ -25,7 +25,15 @@ fn cloud_comments_and_tasks_preserve_integer_ids_above_javascript_precision()
 
 #[test]
 fn cloud_pipelines_keep_uuid_build_number_and_request_cost() -> Result<(), Box<dyn Error>> {
-    let transport = FixtureTransport::cloud()?;
+    let mut transport = FixtureTransport::cloud()?;
+    transport
+        .first_mut(PRS)?
+        .as_object_mut()
+        .ok_or("PR object")?
+        .insert(
+            "destination".to_owned(),
+            serde_json::json!({"branch": {"name": "develop"}}),
+        );
     let result = collect(&transport)?;
     assert!(!result.is_partial());
     assert_eq!(result.api_consumption().unit(), ConsumptionUnit::Requests);
@@ -40,6 +48,11 @@ fn cloud_pipelines_keep_uuid_build_number_and_request_cost() -> Result<(), Box<d
     );
     let pr = result.pull_requests().first().ok_or("missing PR")?;
     assert_eq!(pr.updated_at().as_str(), "2026-12-16T11:00:00.123456Z");
+    assert_eq!(
+        pr.destination_branch()
+            .map(agent_supervisor_domain::NonEmptyText::as_str),
+        Some("develop")
+    );
     assert!(
         pr.ci_runs()
             .iter()

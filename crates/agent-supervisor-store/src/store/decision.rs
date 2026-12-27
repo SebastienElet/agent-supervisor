@@ -247,7 +247,7 @@ impl DecisionStatus {
                     | Self::Obsolete
             ) | (
                 Self::AwaitingHuman,
-                Self::Claimed | Self::Handled | Self::Obsolete
+                Self::Pending | Self::Claimed | Self::Handled | Self::Obsolete
             ) | (
                 Self::Claimed,
                 Self::Pending | Self::Handled | Self::Obsolete

@@ -209,6 +209,7 @@ fn snapshot(at: &str, comment_ids: &[&str]) -> Result<AdapterResult, Box<dyn Err
         number: PullRequestNumber::new(17)?,
         title: NonEmptyText::parse("Restart fixture")?,
         source_branch: None,
+        destination_branch: None,
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse("a".repeat(40))?,

@@ -181,6 +181,8 @@ pub struct Commands {
     pub start_effective: Cell<bool>,
     pub disconnect: Cell<bool>,
     pub check_head: RefCell<String>,
+    pub check_keys: RefCell<VecDeque<Option<&'static str>>>,
+    pub pr_targets: RefCell<VecDeque<(Option<&'static str>, Option<&'static str>)>>,
     pub pr_head: RefCell<String>,
     pub pr_head_responses: RefCell<VecDeque<String>>,
     pub local_head: RefCell<Result<String, String>>,
@@ -212,6 +214,8 @@ impl Default for Commands {
             start_effective: Cell::new(true),
             disconnect: Cell::new(false),
             check_head: RefCell::new(SHA.to_owned()),
+            check_keys: RefCell::new(VecDeque::new()),
+            pr_targets: RefCell::new(VecDeque::new()),
             pr_head: RefCell::new(SHA.to_owned()),
             pr_head_responses: RefCell::new(VecDeque::new()),
             local_head: RefCell::new(Ok(SHA.to_owned())),
@@ -221,6 +225,27 @@ impl Default for Commands {
             origin_responses: RefCell::new(VecDeque::new()),
             evidence: RefCell::new("test failed: assertion mismatch".to_owned()),
         }
+    }
+}
+impl Commands {
+    fn pull_request(&self, words: &[&str]) -> Value {
+        let head = self
+            .pr_head_responses
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| self.pr_head.borrow().clone());
+        let (destination, author) = if words
+            .last()
+            .is_some_and(|fields| fields.contains("baseRefName"))
+        {
+            self.pr_targets
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or((Some("main"), Some("work-bot")))
+        } else {
+            (None, None)
+        };
+        json!({"headRefOid":head,"headRefName":"issue-1-workflow","number":7,"title":"Implement result","body":"Neutral PR body","url":"https://github.com/acme-corp/service/pull/7","baseRefName":destination,"author":{"login":author}})
     }
 }
 impl agent_supervisor_runtime::run::HerdrSource for Commands {
@@ -322,20 +347,18 @@ impl DispatchCommand for Commands {
                     Ok(json!({"result":{}}))
                 }
             }
-            ("gh", ["api", _]) => Ok(
-                json!({"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","output":{"summary":*self.evidence.borrow()}}),
-            ),
-            ("gh", ["pr", "list", ..]) => Ok(serde_json::json!([])),
-            ("gh", ["pr", "view", ..]) => {
-                let head = self
-                    .pr_head_responses
+            ("gh", ["api", _]) => {
+                let key = self
+                    .check_keys
                     .borrow_mut()
                     .pop_front()
-                    .unwrap_or_else(|| self.pr_head.borrow().clone());
+                    .unwrap_or(Some("test"));
                 Ok(
-                    json!({"headRefOid":head,"headRefName":"issue-1-workflow","number":7,"title":"Implement result","body":"Neutral PR body","url":"https://github.com/acme-corp/service/pull/7","baseRefName":"main","author":{"login":"work-bot"}}),
+                    json!({"name":key,"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","output":{"summary":*self.evidence.borrow()}}),
                 )
             }
+            ("gh", ["pr", "list", ..]) => Ok(serde_json::json!([])),
+            ("gh", ["pr", "view", ..]) => Ok(self.pull_request(&words)),
             ("gh", ["issue", "view", ..]) => Ok(
                 json!({"number":1,"title":"Implement result","body":"Neutral task body","url":"https://github.com/acme-corp/service/issues/1"}),
             ),

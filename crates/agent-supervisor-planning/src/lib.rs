@@ -66,11 +66,12 @@ pub fn plan<P: Clone>(
             CandidateKind::Resume => "resume",
             CandidateKind::Cleanup => continue,
         };
-        if let Some(priority) = candidate
-            .repository
-            .as_ref()
-            .and_then(|repo| policy.workflow_priorities.get(repo))
-            .and_then(|priorities| priorities.get(trigger))
+        if candidate.step_score.is_none()
+            && let Some(priority) = candidate
+                .repository
+                .as_ref()
+                .and_then(|repo| policy.workflow_priorities.get(repo))
+                .and_then(|priorities| priorities.get(trigger))
         {
             candidate.step_score = Some(*priority);
         }

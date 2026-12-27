@@ -180,6 +180,62 @@ configured for collection with a user or an explicit reviewer. The read-only
 adapter uses individual pull request details for reviewers and participants,
 within its request budget. It uses the authenticated account of the selected
 Bitbucket context unless a review reviewer is explicitly configured. On
-GitHub it uses the configured reviewer or repository user and the
-`reviewRequests` connection. Incomplete review evidence defers review
+GitHub it uses the `reviewRequests` connection with the engine reviewer or the
+repository user. A direct review step can also use the configured bot when no
+repository user is set. Incomplete review evidence defers review
 delivery and leaves previously recorded decisions available for reevaluation.
+
+### Direct review agents and pull request scope
+
+To launch a review in Herdr, enable a workflow with an agent step triggered by
+`review_requested` and leave the repository's [review engine](review.md)
+unconfigured. The step can select a Claude or Codex profile.
+
+```toml
+[profiles.reviewer]
+harness = "codex"
+provider_pool = "codex"
+
+[workflows.pull-request-review.steps.review]
+on = ["review_requested"]
+priority = 100
+action = "agent"
+profile = "reviewer"
+prompt = "prompts/review.md"
+variables = ["repo", "pr.head", "pr.description"]
+required_variables = ["pr.head"]
+
+[contexts.work.repositories."example-org/service"]
+forge = "github"
+user = "automation-agent"
+checkout = "/opt/checkouts/service"
+policy = "assigned"
+workflows = ["pull-request-review", "ticket"]
+exclude_destination_branches = ["staging", "main"]
+ci_fix_only_own_pull_requests = true
+exclude_ci_check_keys = ["external-advisory"]
+```
+
+Include the existing `ticket` workflow if the repository also handles tickets
+or CI fixes. A review step at priority 100 is planned ahead of a ticket step at
+60, within the shared `active_agents` limit. A still-current webhook review
+parked without an agent question can resume through Herdr. The supervisor uses
+the PR and head commit to recognize completed reviews.
+
+- `exclude_destination_branches` applies to review and CI-fix dispatch. Branch
+  names are matched exactly. An unavailable destination defers dispatch when
+  the list is nonempty.
+- `ci_fix_only_own_pull_requests` requires the PR author to match the effective
+  forge account (`bot` on the repository or context, then repository `user`).
+  Use a login on GitHub and an account UUID on Bitbucket Cloud. If this option
+  is enabled, missing identity data defers the fix.
+- `exclude_ci_check_keys` matches stable values exactly. Use the GitHub check
+  name, the Bitbucket commit status key or the Bitbucket pipeline step name.
+  The key `pipeline` matches Bitbucket pipeline aggregate results. The list
+  does not use run IDs, attempt numbers or timestamps.
+
+All three options are optional and default to empty lists or `false`. Candidates
+filtered during planning leave the launch slot available. Direct CI dispatch
+rechecks the configured scope against the forge before submitting the prompt.
+A refused correction does not count as an attempt. The review engine retains
+its existing permission checks, including `prohibited`.

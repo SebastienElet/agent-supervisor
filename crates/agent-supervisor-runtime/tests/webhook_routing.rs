@@ -182,6 +182,7 @@ fn make_pr(
         title: NonEmptyText::parse(format!("PR {number}"))?,
         author: ActorId::parse("octocat")?,
         source_branch: None,
+        destination_branch: None,
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?,

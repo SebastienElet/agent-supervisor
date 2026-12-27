@@ -86,6 +86,7 @@ fn add_ready_pr(fixture: &mut Fixture, draft: bool) -> TestResult {
             number: PullRequestNumber::new(2)?,
             title: NonEmptyText::parse("Example PR")?,
             source_branch: Some(NonEmptyText::parse(BRANCH)?),
+            destination_branch: None,
             state: PullRequestState::Open,
             is_draft: draft,
             head_sha: fixture.git.head.clone(),

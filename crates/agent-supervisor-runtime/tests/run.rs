@@ -312,6 +312,7 @@ impl PrBuilder {
             number: PullRequestNumber::new(self.number)?,
             title: NonEmptyText::parse(format!("PR #{}", self.number))?,
             source_branch: None,
+            destination_branch: None,
             state: PullRequestState::Open,
             is_draft: self.is_draft,
             head_sha: CommitSha::parse(std::iter::repeat_n(self.head, 40).collect::<String>())?,

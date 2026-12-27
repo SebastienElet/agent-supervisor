@@ -564,6 +564,7 @@ fn ready_bitbucket_pr_closes_idle_linear_workspace() -> TestResult {
                 number: PullRequestNumber::new(2)?,
                 title: NonEmptyText::parse("Example PR")?,
                 source_branch: Some(NonEmptyText::parse(BRANCH)?),
+                destination_branch: None,
                 state: PullRequestState::Open,
                 is_draft: false,
                 head_sha: fixture.git.head.clone(),

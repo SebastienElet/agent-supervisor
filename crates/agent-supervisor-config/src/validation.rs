@@ -289,6 +289,10 @@ fn validate_settings(
         workflows: config.document.workflows.clone(),
         permissions: Vec::new(),
         review: None,
+        forge_account: None,
+        exclude_destination_branches: Vec::new(),
+        ci_fix_only_own_pull_requests: false,
+        exclude_ci_check_keys: Vec::new(),
     };
     apply(&mut resolved, &mut Vec::new(), settings)?;
     validate_resolved(config, &resolved)

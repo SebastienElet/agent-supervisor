@@ -30,6 +30,7 @@ impl AdapterSource for PrCommentsSource {
             number: PullRequestNumber::new(7).map_err(RunError::Validation)?,
             title: NonEmptyText::parse("Implement result").map_err(RunError::Validation)?,
             source_branch: None,
+            destination_branch: None,
             state: PullRequestState::Open,
             is_draft: false,
             head_sha: CommitSha::parse(SHA).map_err(RunError::Validation)?,

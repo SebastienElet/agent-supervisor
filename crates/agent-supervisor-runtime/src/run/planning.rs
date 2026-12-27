@@ -1,7 +1,7 @@
 mod candidates;
 mod profiles;
 
-use candidates::decision_candidate;
+pub(super) use candidates::decision_candidate;
 pub(super) use candidates::{issue_candidate, pr_work_id};
 pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_dispatch_target};
 
@@ -274,7 +274,7 @@ pub(super) fn evaluate(
         }
     }
     let mut snapshot = snapshot(state, herdr, route, refreshed, policy);
-    for candidate in &snapshot.candidates {
+    for candidate in &mut snapshot.candidates {
         if candidate.kind == CandidateKind::Cleanup {
             continue;
         }
@@ -288,37 +288,46 @@ pub(super) fn evaluate(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == candidate.id);
+        candidate.available &= super::dispatch::planning_allows_pr(
+            &resolution.resolved,
+            candidate.kind,
+            decision,
+            state,
+        );
         match super::dispatch::resolved_step_for_candidate(resolution, candidate, decision, state) {
-            Ok(resolved) => match resolved.action {
-                Some(agent_supervisor_config::Action::Wait) => {
-                    snapshot.non_launching_steps.insert(
-                        candidate.id.clone(),
-                        agent_supervisor_planning::NonLaunchingStep {
-                            action: agent_supervisor_planning::NonLaunchingAction::Wait,
-                            workflow: resolved.workflow,
-                            step: resolved.step,
-                        },
-                    );
-                }
-                Some(agent_supervisor_config::Action::Human) => {
-                    snapshot.non_launching_steps.insert(
-                        candidate.id.clone(),
-                        agent_supervisor_planning::NonLaunchingStep {
-                            action: agent_supervisor_planning::NonLaunchingAction::Human,
-                            workflow: resolved.workflow,
-                            step: resolved.step,
-                        },
-                    );
-                }
-                Some(agent_supervisor_config::Action::Agent) | None => {
-                    if let Some(selection) = resolved.profile_selection {
-                        snapshot.profile_routes.insert(
+            Ok(resolved) => {
+                candidate.step_score = Some(resolved.priority);
+                match resolved.action {
+                    Some(agent_supervisor_config::Action::Wait) => {
+                        snapshot.non_launching_steps.insert(
                             candidate.id.clone(),
-                            resolve_profile_route(route, selection),
+                            agent_supervisor_planning::NonLaunchingStep {
+                                action: agent_supervisor_planning::NonLaunchingAction::Wait,
+                                workflow: resolved.workflow,
+                                step: resolved.step,
+                            },
                         );
                     }
+                    Some(agent_supervisor_config::Action::Human) => {
+                        snapshot.non_launching_steps.insert(
+                            candidate.id.clone(),
+                            agent_supervisor_planning::NonLaunchingStep {
+                                action: agent_supervisor_planning::NonLaunchingAction::Human,
+                                workflow: resolved.workflow,
+                                step: resolved.step,
+                            },
+                        );
+                    }
+                    Some(agent_supervisor_config::Action::Agent) | None => {
+                        if let Some(selection) = resolved.profile_selection {
+                            snapshot.profile_routes.insert(
+                                candidate.id.clone(),
+                                resolve_profile_route(route, selection),
+                            );
+                        }
+                    }
                 }
-            },
+            }
             Err(event) => {
                 snapshot
                     .unresolved_workflow_events

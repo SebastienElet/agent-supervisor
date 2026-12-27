@@ -33,6 +33,7 @@ pub struct DispatchIssue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRunEvidence {
+    pub key: Option<String>,
     pub head_sha: Option<String>,
     pub status: Option<String>,
     pub conclusion: Option<String>,

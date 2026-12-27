@@ -226,6 +226,13 @@ pub(super) fn pull_request(
         number,
         title,
         source_branch: pull_request_branch(value, edition),
+        destination_branch: value
+            .pointer(match edition {
+                BitbucketEdition::Cloud => "/destination/branch/name",
+                BitbucketEdition::DataCenter => "/toRef/displayId",
+            })
+            .and_then(Value::as_str)
+            .and_then(|name| NonEmptyText::parse(name).ok()),
         state,
         is_draft,
         head_sha,

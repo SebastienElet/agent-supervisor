@@ -1013,6 +1013,7 @@ fn ci_failures_never_trip_provider_circuits() -> Result<(), Box<dyn Error>> {
         title: NonEmptyText::parse("Fix feature")?,
         author: ActorId::parse("work-bot")?,
         source_branch: None,
+        destination_branch: None,
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?,

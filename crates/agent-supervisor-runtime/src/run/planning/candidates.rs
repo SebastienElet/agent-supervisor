@@ -47,7 +47,7 @@ pub(in crate::run) fn issue_candidate(
     }
 }
 
-pub(super) fn decision_candidate(
+pub(in crate::run) fn decision_candidate(
     decision: &DecisionRecord,
     state: &MachineState,
     herdr: &HerdrSnapshot,

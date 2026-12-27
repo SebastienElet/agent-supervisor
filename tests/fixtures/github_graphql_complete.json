@@ -19,6 +19,7 @@
             "state": "OPEN",
             "isDraft": false,
             "headRefOid": "1111111111111111111111111111111111111111",
+            "baseRefName": "develop",
             "updatedAt": "2026-12-15T14:00:00Z",
             "author": {
               "login": "alice"

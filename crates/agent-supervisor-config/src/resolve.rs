@@ -51,6 +51,14 @@ impl WorkflowConfig {
             workflows: self.document.workflows.clone(),
             permissions: Vec::new(),
             review: None,
+            forge_account: bot
+                .or(repo.bot.as_deref())
+                .or(context.bot.as_deref())
+                .or(repo.user.as_deref())
+                .map(str::to_owned),
+            exclude_destination_branches: repo.exclude_destination_branches.clone(),
+            ci_fix_only_own_pull_requests: repo.ci_fix_only_own_pull_requests,
+            exclude_ci_check_keys: repo.exclude_ci_check_keys.clone(),
         };
         let mut fields = super::provenance::initial(
             &resolved,

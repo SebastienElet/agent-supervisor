@@ -164,6 +164,11 @@ fn complete_recorded_response_normalizes_prs_ci_reviews_threads_issues_and_rate_
 fn assert_complete_prs(result: &AdapterResult) -> Result<(), Box<dyn Error>> {
     assert_eq!(result.pull_requests().len(), 3);
     let pr41 = result.pull_requests().first().ok_or("missing PR #41")?;
+    assert_eq!(
+        pr41.destination_branch()
+            .map(agent_supervisor_domain::NonEmptyText::as_str),
+        Some("develop")
+    );
     assert_eq!(pr41.forge(), Forge::Github);
     assert_eq!(pr41.repository().as_str(), "acme/service");
     assert_eq!(pr41.number().get(), 41);

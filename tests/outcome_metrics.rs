@@ -188,6 +188,7 @@ fn make_pr(
         number: PullRequestNumber::new(number)?,
         title: NonEmptyText::parse(format!("PR {number}"))?,
         source_branch: None,
+        destination_branch: None,
         state,
         is_draft: false,
         head_sha: CommitSha::parse(head_sha)?,

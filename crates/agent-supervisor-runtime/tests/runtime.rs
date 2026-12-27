@@ -129,6 +129,7 @@ fn github_result(
         title: NonEmptyText::parse("Stabilize runtime boundary")?,
         author: ActorId::parse("octocat")?,
         source_branch: None,
+        destination_branch: None,
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?,

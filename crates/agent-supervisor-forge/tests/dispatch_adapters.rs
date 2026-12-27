@@ -140,6 +140,7 @@ fn bitbucket_adapter_reads_status_pipeline_step_and_step_logs_and_rejects_bad_in
         FULL_SHA,
         "status/tests%3Aunit/FAILED/2026-12-16T11%3A02%3A00Z",
     )?;
+    assert_eq!(status.key.as_deref(), Some("tests:unit"));
     assert_eq!(status.head_sha.as_deref(), Some(FULL_SHA));
     assert_eq!(status.status.as_deref(), Some("completed"));
     assert_eq!(status.conclusion.as_deref(), Some("failure"));
@@ -151,9 +152,13 @@ fn bitbucket_adapter_reads_status_pipeline_step_and_step_logs_and_rejects_bad_in
         "status/absent/FAILED/2026-12-16T11%3A02%3A00Z",
     )?;
     assert!(missing_status.status.is_none());
+    assert!(missing_status.key.is_none());
+    let pipeline = adapter.view_check_run(&repo, FULL_SHA, "pipeline/%7Bpipe-1%7D/v1")?;
+    assert_eq!(pipeline.key.as_deref(), Some("pipeline"));
 
     let step_id = "step/%7Bpipe-1%7D/%7Bstep-1%7D/2026-12-16T11%3A00%3A00Z";
     let step = adapter.view_check_run(&repo, FULL_SHA, step_id)?;
+    assert_eq!(step.key.as_deref(), Some("Clippy"));
     assert_eq!(step.head_sha.as_deref(), Some(FULL_SHA));
     assert_eq!(step.status.as_deref(), Some("completed"));
     assert_eq!(step.conclusion.as_deref(), Some("failure"));

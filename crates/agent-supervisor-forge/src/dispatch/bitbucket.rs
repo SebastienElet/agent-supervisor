@@ -79,6 +79,7 @@ impl BitbucketDispatchAdapter<'_> {
             .find(|item| item.get("key").and_then(Value::as_str) == Some(key.as_str()))
         else {
             return Ok(CheckRunEvidence {
+                key: None,
                 head_sha: Some(commit.as_str().to_owned()),
                 status: None,
                 conclusion: None,
@@ -102,6 +103,7 @@ impl BitbucketDispatchAdapter<'_> {
             .collect::<Vec<_>>()
             .join("\n");
         Ok(CheckRunEvidence {
+            key: Some(key),
             head_sha: Some(resolved_head),
             status: Some(status.to_owned()),
             conclusion: conclusion.map(str::to_owned),
@@ -140,6 +142,14 @@ impl BitbucketDispatchAdapter<'_> {
             .and_then(Value::as_str)
             .map(str::to_owned);
         Ok(CheckRunEvidence {
+            key: if step_uuid.is_some() {
+                target
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            } else {
+                Some("pipeline".to_owned())
+            },
             head_sha: Some(head_sha),
             status: Some(status.to_owned()),
             conclusion: conclusion.map(str::to_owned),

@@ -414,7 +414,7 @@ pub(super) fn record_launch(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "submit readiness checks unverified submissions and optional CI checkout revision"
+    reason = "submit readiness checks unverified submissions and optional pull request checkout revision"
 )]
 pub(super) fn verify_ready_for_submit(
     herdr_port: &dyn HerdrControlPort,
@@ -425,22 +425,16 @@ pub(super) fn verify_ready_for_submit(
     forge: Forge,
     repo: &str,
     branch: &str,
-    ci: Option<&super::ci::CiFixContext>,
+    expected_head: Option<&agent_supervisor_domain::CommitSha>,
 ) -> Option<Session> {
     if super::recovery::has_unverified_submission(state, candidate, &session.terminal_id)
         && !candidate.resume_authorized
     {
         return None;
     }
-    match ci {
-        Some(ci_fix) => super::ci::verify_local_checkout(
-            herdr_port,
-            git_port,
-            &session,
-            forge,
-            repo,
-            branch,
-            &ci_fix.expected_head,
+    match expected_head {
+        Some(head) => super::ci::verify_local_checkout(
+            herdr_port, git_port, &session, forge, repo, branch, head,
         ),
         None => Some(session),
     }
