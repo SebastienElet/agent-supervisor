@@ -1752,3 +1752,163 @@ fn bitbucket_reads_pending_reviewers_for_the_selected_account() -> TestResult {
     assert_eq!(reviewer.as_str(), "{reader}");
     Ok(())
 }
+
+#[test]
+fn linear_ticket_prompt_instructs_concluding_superseded_tickets_without_question() -> TestResult {
+    let root = temp_dir("linear-superseded-prompt")?;
+    let config_path = write_bitbucket_linear_config(&root, "bitbucket")?;
+    let sources = load_sources(&config_path)?;
+    let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
+    let store = StateStore::new(root.join("state"), RunMode::Live);
+    let dispatcher = WorkflowDispatcher {
+        config: dispatch,
+        commands: DispatchFixtureCommands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let policies = RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    };
+
+    linear_pass(&store, "2026-12-16T11:00:00Z", 0, &dispatcher, &policies)?;
+    assert_eq!(
+        linear_pass(&store, "2026-12-16T11:02:00Z", 0, &dispatcher, &policies)?
+            .sent_decisions
+            .len(),
+        1
+    );
+    let start_prompt = dispatcher
+        .commands
+        .calls
+        .borrow()
+        .iter()
+        .find_map(|(program, args)| {
+            (program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt"))
+                .then(|| args.get(3).cloned())
+                .flatten()
+        })
+        .ok_or("Linear start prompt")?;
+
+    dispatcher.commands.calls.borrow_mut().clear();
+    "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    assert_eq!(
+        linear_pass(&store, "2026-12-16T11:15:00Z", 1, &dispatcher, &policies)?
+            .sent_decisions
+            .len(),
+        1
+    );
+    let resume_prompt = dispatcher
+        .commands
+        .calls
+        .borrow()
+        .iter()
+        .find_map(|(program, args)| {
+            (program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt"))
+                .then(|| args.get(3).cloned())
+                .flatten()
+        })
+        .ok_or("Linear resume prompt")?;
+
+    for prompt in [&start_prompt, &resume_prompt] {
+        assert!(
+            prompt.contains("later active ADR or operator-approved merged PR"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("do not implement anything contrary to it"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("add a factual comment stating that the ticket is superseded"),
+            "{prompt}"
+        );
+        assert!(
+            prompt
+                .contains("citing the superseding ADR or PR and the obsolete acceptance criteria"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("move the ticket to Done without asking a human question"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "ask a human question only if two accepted decisions contradict each other without a clear order or if you propose reversing an active ADR"
+            ),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Never cancel a ticket."), "{prompt}");
+        assert!(
+            prompt.contains("agent-supervisor events reserve-linear-update"),
+            "{prompt}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn pull_request_review_prompt_omits_ticket_supersession_rules() -> TestResult {
+    let root = temp_dir("pr-review-no-ticket-rule")?;
+    let config_path = write_bitbucket_linear_config(&root, "bitbucket")?;
+    let sources = load_sources(&config_path)?;
+    let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
+    let store = StateStore::new(root.join("state"), RunMode::Live);
+    let mut state = agent_supervisor_store::store::MachineState::empty(
+        RunMode::Live,
+        ts("2026-12-16T11:00:00Z")?,
+    );
+    state.upsert_adapter(bitbucket_snapshot(
+        "SUCCESSFUL",
+        "SUCCESSFUL",
+        1,
+        ts("2026-12-16T11:00:00Z")?,
+    )?);
+    let (review_decision, review_candidate) = review_pr_fixture()?;
+    state.insert_pending_decision(review_decision.clone())?;
+    let batch = WakeupBatch {
+        evaluated_at: ts("2026-12-16T11:00:00Z")?,
+        route: agent_supervisor_process::route::route_with_runner(&Quota),
+        decisions: vec![review_decision],
+    };
+    let dispatcher = WorkflowDispatcher {
+        config: dispatch,
+        commands: DispatchFixtureCommands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    dispatcher.commands.exists.set(true);
+    dispatcher.commands.has_agent.set(true);
+    let lock = acquire_lock(&store)?;
+    dispatcher.dispatch_planned(
+        &lock,
+        &mut state,
+        &batch,
+        std::slice::from_ref(&review_candidate),
+        &sources.planning,
+    )?;
+    lock.release()?;
+
+    let prompt = dispatcher
+        .commands
+        .calls
+        .borrow()
+        .iter()
+        .find_map(|(program, args)| {
+            (program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt"))
+                .then(|| args.get(3).cloned())
+                .flatten()
+        })
+        .ok_or("PR review prompt")?;
+    assert!(
+        prompt.contains("agent-supervisor events question"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("later active ADR"), "{prompt}");
+    assert!(
+        !prompt.contains("agent-supervisor events reserve-linear-update"),
+        "{prompt}"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}

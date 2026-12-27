@@ -355,3 +355,66 @@ fn existing_checkout_collision_opens_the_path_and_preserves_it_on_start_failure(
     );
     Ok(())
 }
+
+#[test]
+fn github_issue_prompt_includes_superseded_ticket_rule_and_ci_fix_omits_it() -> TestResult {
+    let issue_commands = create_session("issue-superseded-1", WORK)?;
+    let issue_prompt = issue_commands
+        .calls
+        .borrow()
+        .iter()
+        .find_map(|(program, args)| {
+            (program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt"))
+                .then(|| args.get(3).cloned())
+                .flatten()
+        })
+        .ok_or("GitHub issue prompt")?;
+    assert!(
+        issue_prompt.contains("later active ADR or operator-approved merged PR"),
+        "{issue_prompt}"
+    );
+    assert!(
+        issue_prompt.contains("do not implement anything contrary to it"),
+        "{issue_prompt}"
+    );
+    assert!(
+        issue_prompt.contains("add a factual comment stating that the ticket is superseded"),
+        "{issue_prompt}"
+    );
+    assert!(
+        issue_prompt.contains("close the issue as completed without asking a human question"),
+        "{issue_prompt}"
+    );
+    assert!(
+        issue_prompt.contains(
+            "ask a human question only if two accepted decisions contradict each other without a clear order or if you propose reversing an active ADR"
+        ),
+        "{issue_prompt}"
+    );
+    assert!(
+        !issue_prompt.contains("agent-supervisor events reserve-linear-update"),
+        "{issue_prompt}"
+    );
+    assert!(
+        !issue_prompt.contains("Never cancel a ticket."),
+        "{issue_prompt}"
+    );
+
+    let ci_commands = create_session("ci-fix-1", "pr:github:acme-corp/service#7")?;
+    let ci_prompt = ci_commands
+        .calls
+        .borrow()
+        .iter()
+        .find_map(|(program, args)| {
+            (program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt"))
+                .then(|| args.get(3).cloned())
+                .flatten()
+        })
+        .ok_or("GitHub CI fix prompt")?;
+    assert!(
+        ci_prompt.contains("agent-supervisor events question"),
+        "{ci_prompt}"
+    );
+    assert!(!ci_prompt.contains("later active ADR"), "{ci_prompt}");
+    Ok(())
+}
