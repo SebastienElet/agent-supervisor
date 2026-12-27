@@ -19,7 +19,10 @@ use serde::{Deserialize, Serialize};
 pub use agent_supervisor_process::herdr::HerdrSource;
 
 use super::RunError;
-use crate::{plan::PlanPolicy, webhook::WebhookRouteTarget};
+use crate::{
+    plan::PlanPolicy,
+    webhook::{WebhookRouteTarget, WebhookRoutingConfig},
+};
 
 pub trait AdapterSource {
     fn github_scope(&self) -> Option<(&[GithubRepo], bool)> {
@@ -411,6 +414,10 @@ pub trait WakeupDispatcher {
         batch: &WakeupBatch,
     ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
         self.dispatch(batch).map(|outcome| (outcome, None))
+    }
+
+    fn webhook_routing(&self) -> Option<&WebhookRoutingConfig> {
+        None
     }
 
     /// Resolves which webhook destination should receive `decision`.

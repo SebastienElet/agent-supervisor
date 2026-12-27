@@ -1,7 +1,9 @@
 mod actions;
+mod events;
 mod scope;
 
 pub use actions::{check_start_candidate, is_writable, join_session, write_priority};
+use events::collect_events;
 
 use agent_supervisor_domain::{AdapterResult, Timestamp, current_build, now_utc_timestamp};
 use agent_supervisor_planning::CandidateKind;
@@ -20,9 +22,8 @@ use crate::{
     control,
     observations::{Observations, SelfUpdateObservation},
     plan::{Plan, PlanPolicy, PlanSnapshot, plan},
-    projection::{DecisionRow, decision_rows, history_rows},
+    projection::{DecisionRow, decision_rows},
     run::{DEFAULT_POLL_INTERVAL_SECS, extract_wakeup_timestamps},
-    self_update::{SelfUpdateReport, SelfUpdateStatus},
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +38,13 @@ pub struct RecordedDelivery {
     pub decisions: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordedBlockedWebhook {
+    pub at: Timestamp,
+    pub decision_id: String,
+    pub reason: String,
+}
+
 pub struct InspectionSnapshot {
     pub state: Option<MachineState>,
     pub observations: Observations,
@@ -44,6 +52,7 @@ pub struct InspectionSnapshot {
     pub status: Value,
     pub decisions: Vec<DecisionRow>,
     pub deliveries: Vec<RecordedDelivery>,
+    pub blocked_webhooks: Vec<RecordedBlockedWebhook>,
     pub events: Vec<String>,
     pub planned: Plan,
     pub agents: Vec<AgentSnapshot>,
@@ -94,10 +103,12 @@ pub fn read_snapshot_at(
     let (events, cleanup_events) = collect_events(state.as_ref(), &observations, store)?;
 
     let deliveries = recorded_deliveries(&observations);
+    let blocked_webhooks = recorded_blocked_webhooks(&observations);
     let status = json!({
         "build": current_build(),
         "decisions": decisions,
         "deliveries": deliveries,
+        "blocked_webhooks": blocked_webhooks,
         "incidents": state.as_ref().map(|state| &state.planning().incidents),
         "session_events": state.as_ref().map(|state| &state.planning().session_events),
         "plan": planned,
@@ -140,6 +151,7 @@ pub fn read_snapshot_at(
         status,
         decisions,
         deliveries,
+        blocked_webhooks,
         events,
         planned,
         agents,
@@ -319,152 +331,20 @@ fn recorded_deliveries(observations: &Observations) -> Vec<RecordedDelivery> {
         .collect()
 }
 
-fn collect_events(
-    state: Option<&MachineState>,
-    observations: &Observations,
-    store: &StateStore,
-) -> Result<(Vec<String>, Vec<Value>), String> {
-    let mut events: Vec<String> = observations
+fn recorded_blocked_webhooks(observations: &Observations) -> Vec<RecordedBlockedWebhook> {
+    observations
         .passes
         .iter()
-        .rev()
-        .map(|pass| format!("{} {} {}", pass.at, pass.outcome, pass.errors.join(", ")))
-        .collect();
-    if let Some(state) = state {
-        events.extend(
-            history_rows(state, store)?
-                .into_iter()
-                .map(|row| format!("{} {} {}", row.at, row.event, row.decision_id)),
-        );
-        append_session_events(state, &mut events);
-    }
-    events.extend(observations.passes.iter().flat_map(|pass| {
-        pass.events
-            .iter()
-            .map(move |event| format!("{} detected {event}", pass.at))
-    }));
-    let cleanups = cleanup_events(state, &mut events);
-    append_loop_warnings(observations, &mut events);
-    events.extend(
-        observations
-            .last_self_update
-            .as_ref()
-            .map(self_update_event_line),
-    );
-    events.sort_by(|a, b| b.cmp(a));
-    events.truncate(100);
-    Ok((events, cleanups))
-}
-
-fn append_session_events(state: &MachineState, events: &mut Vec<String>) {
-    events.extend(
-        state
-            .planning()
-            .session_events
-            .recent_events
-            .iter()
-            .map(|event| {
-                format!(
-                    "{} session {} {} attempt={} {} error={} [{}]",
-                    event.timestamp,
-                    event.source,
-                    event.session,
-                    event.attempt,
-                    event.kind,
-                    event.error_class,
-                    event.reconciliation.as_str()
-                )
-            }),
-    );
-}
-
-fn append_loop_warnings(observations: &Observations, events: &mut Vec<String>) {
-    let Some(report) = observations
-        .loop_warnings
-        .as_ref()
-        .filter(|report| report.enabled)
-    else {
-        return;
-    };
-    events.extend(report.active_warnings.iter().map(|warning| {
-        let target = warning
-            .task
-            .as_deref()
-            .unwrap_or(warning.subject_key.as_str());
-        let detail = warning.error_class.map_or_else(
-            || format!("cycles={}/{}", warning.count, warning.threshold),
-            |class| {
-                format!(
-                    "error={} count={}/{}",
-                    class, warning.count, warning.threshold
-                )
-            },
-        );
-        format!(
-            "{} loop_warning {} attempt={} {} {}",
-            warning.last_seen,
-            target,
-            warning.attempt,
-            warning.kind.as_str(),
-            detail
-        )
-    }));
-}
-
-fn self_update_event_line(update: &SelfUpdateObservation) -> String {
-    format!(
-        "{} self_update {} {}",
-        update.at,
-        update.report.status,
-        self_update_summary(&update.report)
-    )
-}
-
-fn self_update_summary(report: &SelfUpdateReport) -> String {
-    match report.status {
-        SelfUpdateStatus::UpToDate => "up_to_date".to_owned(),
-        SelfUpdateStatus::Updated => "rebuilt release binary".to_owned(),
-        SelfUpdateStatus::Skipped | SelfUpdateStatus::Failed => {
-            let reason = report.reason.as_deref().unwrap_or("unknown");
-            let detail = report.detail.as_deref().unwrap_or_default();
-            if detail.is_empty() {
-                reason.to_owned()
-            } else {
-                format!("{reason}: {detail}")
-            }
-        }
-    }
-}
-
-fn cleanup_events(state: Option<&MachineState>, events: &mut Vec<String>) -> Vec<Value> {
-    let mut rows = Vec::new();
-    for record in state.into_iter().flat_map(MachineState::cleanups) {
-        for event in &record.events {
-            events.push(format!(
-                "{} cleanup {}#{} {}",
-                event.at, record.repository, record.number, event.outcome
-            ));
-            rows.push(json!({"at": event.at, "repository": record.repository, "number": record.number, "outcome": event.outcome}));
-        }
-    }
-    if let Some(state) = state {
-        for (terminal, record) in &state.planning().session_cleanups {
-            for event in &record.events {
-                events.push(format!(
-                    "{} cleanup {} {}",
-                    event.at, record.work_id, event.outcome
-                ));
-                rows.push(json!({
-                    "at": event.at,
-                    "work_id": record.work_id,
-                    "terminal": terminal,
-                    "workspace": record.launch.as_ref().map(|launch| &launch.workspace),
-                    "outcome": event.outcome
-                }));
-            }
-        }
-    }
-    rows
+        .flat_map(|pass| {
+            pass.blocked_webhooks
+                .iter()
+                .map(|blocked| RecordedBlockedWebhook {
+                    at: pass.at.clone(),
+                    decision_id: blocked.decision_id.to_string(),
+                    reason: blocked.reason.clone(),
+                })
+        })
+        .collect()
 }
 
 fn decision_counts(decisions: &[DecisionRow]) -> serde_json::Map<String, Value> {

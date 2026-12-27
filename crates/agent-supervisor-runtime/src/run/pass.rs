@@ -2,8 +2,12 @@ use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, RunCounters, RunError, RunPassOptions,
     RunReport, RunStatus, WakeupDispatcher,
     advisories::{evaluate_advisories, evaluate_worktree_overlaps},
-    blocked, classify_pending_decisions, collect_inputs, dispatch_deliveries, locked_busy_report,
-    pending_decision_ids, personal, planning, prepare_pass, queue_new_decisions,
+    blocked, collect_inputs,
+    delivery::{
+        classify_and_stamp_pending, dispatch_and_record_human_steps, stamp_decision_contexts,
+    },
+    locked_busy_report, pending_decision_ids, personal, planning, prepare_pass,
+    queue_new_decisions,
 };
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_process::route::CodexbarRunner;
@@ -97,7 +101,7 @@ pub(super) fn execute_locked_pass(
     )?;
 
     let mut report = match previous_state {
-        None => initialize_baseline_pass(lock, pass_inputs, options)?,
+        None => initialize_baseline_pass(lock, pass_inputs, dispatcher, options)?,
         Some(state) => evaluate_diff_pass(
             lock,
             state,
@@ -122,6 +126,7 @@ pub(super) fn execute_locked_pass(
 pub(super) fn initialize_baseline_pass(
     lock: &RunLock,
     inputs: PassInputs,
+    dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = inputs.rate_limit_skipped();
@@ -186,6 +191,7 @@ pub(super) fn initialize_baseline_pass(
         &prepared_session_events.consumed,
         &blocked_baseline,
         &inputs,
+        dispatcher,
         options,
     )?;
     let scoped_terminals = inputs.scoped_terminals(inputs.herdr_snapshot.agents(), &baseline);
@@ -261,13 +267,8 @@ pub(super) fn evaluate_diff_pass(
         prepared.session_events_report.as_ref(),
         !partial_errors.is_empty(),
     )?;
-    let (justified_pending, deferred_count) = classify_pending_decisions(
-        &state,
-        lock.paths(),
-        &inputs.degraded,
-        &inputs.herdr_snapshot,
-        options.planning,
-    )?;
+    let (justified_pending, deferred_count) =
+        classify_and_stamp_pending(&mut state, lock, &inputs, dispatcher, options)?;
     persist_diff_pass(lock, &state, &prepared, options)?;
     let dispatch = dispatch_and_record_human_steps(
         lock,
@@ -279,6 +280,7 @@ pub(super) fn evaluate_diff_pass(
         dispatcher,
         options,
     )?;
+    let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
     prepared
         .obsoleted_decisions
         .extend(dispatch.obsoleted_decisions);
@@ -289,7 +291,6 @@ pub(super) fn evaluate_diff_pass(
         dispatch.wakeups,
     );
     let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
-    let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
     super::inputs::merge_herdr_partial_errors(&mut partial_errors, dispatch.herdr.as_ref());
     let scoped_terminals = inputs.scoped_terminals(observed_herdr.agents(), &state);
     Ok(RunReport {
@@ -316,6 +317,7 @@ pub(super) fn evaluate_diff_pass(
         scoped_terminals,
         scoped_repositories: Some(inputs.blocked_scope.repositories),
         webhook_deliveries: dispatch.webhook_deliveries,
+        blocked_webhooks: dispatch.blocked_webhooks,
         eligible_decisions: justified_pending.iter().map(|r| r.id().clone()).collect(),
         delivery_skipped: dispatch.skipped,
         event_reasons: prepared.event_reasons,
@@ -327,57 +329,6 @@ pub(super) fn evaluate_diff_pass(
         loop_warnings,
         outcome_metrics,
     })
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "delegates pass delivery and records non-launching human steps from the effective plan"
-)]
-fn dispatch_and_record_human_steps(
-    lock: &RunLock,
-    state: &mut MachineState,
-    inputs: &PassInputs,
-    prepared_plan: &crate::plan::Plan,
-    justified_pending: &[agent_supervisor_store::store::DecisionRecord],
-    sources: DispatchSources<'_>,
-    dispatcher: &dyn WakeupDispatcher,
-    options: RunPassOptions<'_>,
-) -> Result<super::DispatchResult, RunError> {
-    let dispatch = dispatch_deliveries(
-        lock,
-        state,
-        inputs,
-        justified_pending,
-        sources,
-        dispatcher,
-        options,
-    )?;
-    if inputs.mode == RunMode::Live
-        && !crate::control::is_paused(lock.paths()).map_err(RunError::Store)?
-    {
-        dispatcher.record_human_steps(
-            lock,
-            state,
-            dispatch.plan.as_ref().unwrap_or(prepared_plan),
-            justified_pending,
-            options.planning,
-            &inputs.now,
-        )?;
-    }
-    if let Some(cleanup) = options.cleanup {
-        crate::cleanup::run(
-            lock,
-            state,
-            cleanup,
-            &crate::cleanup::CleanupInputs {
-                policy: options.planning,
-                snapshot: dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot),
-                adapters: &inputs.adapter_results,
-                sources: sources.adapters,
-            },
-        )?;
-    }
-    Ok(dispatch)
 }
 
 const fn diff_counters(
@@ -452,8 +403,15 @@ fn persist_baseline(
     consumed_session_events: &[std::path::PathBuf],
     blocked_baseline: &blocked::BlockedTrackerState,
     inputs: &PassInputs,
+    dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<Option<WorktreeOverlapReport>, RunError> {
+    stamp_decision_contexts(
+        baseline,
+        &inputs.herdr_snapshot,
+        &inputs.active_worktrees,
+        dispatcher,
+    )?;
     lock.save_state(baseline).map_err(RunError::Store)?;
     super::session_events::acknowledge_after_commit(
         lock.paths(),

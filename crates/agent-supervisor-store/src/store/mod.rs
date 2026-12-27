@@ -8,6 +8,7 @@ pub use adapter_memory::AdapterMemory;
 pub use decision::{
     DecisionId, DecisionKind, DecisionRecord, DecisionRecordInput, DecisionStatus,
     DecisionTransition, DeliveryChannel, HandledRecord, HumanDecisionContext,
+    PersistedWebhookRoute,
 };
 pub use error::StoreError;
 pub use fs::{

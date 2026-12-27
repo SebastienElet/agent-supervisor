@@ -1,6 +1,6 @@
 use super::*;
 use agent_supervisor_domain::Permission;
-use agent_supervisor_store::store::DeliveryChannel;
+use agent_supervisor_store::store::{DeliveryChannel, PersistedWebhookRoute};
 
 const FIXTURE_V0_3_0: &str = include_str!("../fixtures/state_v0_3_0.json");
 const FIXTURE_V0_4_1_PR_FIXES: &str = include_str!("../fixtures/state_v0_4_1_pr_fixes.json");
@@ -12,6 +12,8 @@ const FIXTURE_V0_5_0_INCIDENT_GAPS: &str =
     include_str!("../fixtures/state_v0_5_0_incident_gaps.json");
 const FIXTURE_V0_5_0_COMPLETION_CONFIRM: &str =
     include_str!("../fixtures/state_v0_5_0_completion_confirm.json");
+const FIXTURE_V0_5_0_WEBHOOK_ROUTE: &str =
+    include_str!("../fixtures/state_v0_5_0_webhook_route.json");
 const FIXTURE_BITBUCKET_OPEN_PR: &str = include_str!("../fixtures/state_bitbucket_open_pr.json");
 
 #[test]
@@ -358,6 +360,71 @@ fn completion_confirmation_fixture_loads_round_trips_and_rejects_inconsistent_fi
             "expected invalid persisted execution to be rejected: {label}"
         );
     }
+
+    Ok(())
+}
+
+#[test]
+fn webhook_route_fixture_loads_round_trips_and_rejects_inconsistent_metadata()
+-> Result<(), Box<dyn Error>> {
+    let state: MachineState = serde_json::from_str(FIXTURE_V0_5_0_WEBHOOK_ROUTE)?;
+    let work = state
+        .active_decision(&DecisionId::parse("dec-work-routed")?)
+        .ok_or("work decision")?;
+    assert_eq!(
+        work.origin_context().map(NonEmptyText::as_str),
+        Some("work")
+    );
+    assert_eq!(
+        work.webhook_route(),
+        Some(&PersistedWebhookRoute::Named {
+            context: NonEmptyText::parse("work")?,
+            destination: NonEmptyText::parse("work_bot")?,
+        })
+    );
+    let personal = state
+        .active_decision(&DecisionId::parse("dec-personal-legacy")?)
+        .ok_or("personal decision")?;
+    assert_eq!(
+        personal.origin_context().map(NonEmptyText::as_str),
+        Some("personal")
+    );
+    assert_eq!(
+        personal.webhook_route(),
+        Some(&PersistedWebhookRoute::Legacy {
+            context: Some(NonEmptyText::parse("personal")?),
+        })
+    );
+
+    let round_tripped: MachineState = serde_json::from_str(&serde_json::to_string_pretty(&state)?)?;
+    assert_eq!(round_tripped, state);
+
+    let mut conflicting_context: Value = serde_json::from_str(FIXTURE_V0_5_0_WEBHOOK_ROUTE)?;
+    if let Some(slot) = conflicting_context.pointer_mut("/decisions/0/origin_context") {
+        *slot = json!("personal");
+    }
+    assert!(serde_json::from_value::<MachineState>(conflicting_context).is_err());
+
+    let mut direct_with_webhook_route: Value = serde_json::from_str(FIXTURE_V0_5_0_WEBHOOK_ROUTE)?;
+    if let Some(slot) = direct_with_webhook_route.pointer_mut("/decisions/0/delivery_channel") {
+        *slot = json!("direct");
+    }
+    assert!(serde_json::from_value::<MachineState>(direct_with_webhook_route).is_err());
+
+    let mut pending_routed = personal.clone();
+    let t1 = Timestamp::parse("2026-12-15T14:21:00Z")?;
+    assert!(
+        pending_routed
+            .mark_sent_via(t1.clone(), DeliveryChannel::Direct)
+            .is_err()
+    );
+    assert!(pending_routed.record_direct_submission().is_err());
+    assert!(pending_routed.verify_direct_submission().is_err());
+    assert!(
+        pending_routed
+            .mark_direct_completed(t1, NonEmptyText::parse("Completed")?)
+            .is_err()
+    );
 
     Ok(())
 }

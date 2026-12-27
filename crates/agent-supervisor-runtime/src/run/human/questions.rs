@@ -66,18 +66,21 @@ pub(in crate::run) fn surface_questions(
         }
         let id = DecisionId::parse(id).map_err(RunError::Store)?;
         if state.find_decision(&id).is_none() {
-            pending.push((
-                DecisionRecord::new_pending(
-                    id,
-                    DecisionKind::parse(AGENT_QUESTION).map_err(RunError::Store)?,
-                    origin.event_ids().to_vec(),
-                    NonEmptyText::parse("Agent requested an operator decision")
-                        .map_err(RunError::Validation)?,
-                    inputs.now.clone(),
-                )
-                .map_err(RunError::Store)?,
-                context.clone(),
-            ));
+            let mut decision = DecisionRecord::new_pending(
+                id,
+                DecisionKind::parse(AGENT_QUESTION).map_err(RunError::Store)?,
+                origin.event_ids().to_vec(),
+                NonEmptyText::parse("Agent requested an operator decision")
+                    .map_err(RunError::Validation)?,
+                inputs.now.clone(),
+            )
+            .map_err(RunError::Store)?;
+            if let Some(origin_context) = origin.origin_context() {
+                decision
+                    .set_origin_context(origin_context.clone())
+                    .map_err(RunError::Store)?;
+            }
+            pending.push((decision, context.clone()));
         }
     }
     let mut ids = Vec::new();

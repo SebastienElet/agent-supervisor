@@ -1,7 +1,9 @@
 mod steps;
 mod submissions;
 pub(super) use steps::{record_human_steps, silence_waits};
-pub(super) use submissions::{has_unverified_submission, record_submission, verify_submission};
+pub(super) use submissions::{
+    has_unverified_submission, record_submission, stamp_launch_origin_context, verify_submission,
+};
 
 use std::{collections::BTreeSet, num::NonZeroU32};
 
@@ -49,7 +51,7 @@ pub(super) fn alert(
     let kind = DecisionKind::parse(kind).map_err(RunError::Store)?;
     let id = derive_decision_id(&kind, &events).map_err(RunError::Store)?;
     if state.find_decision(&id).is_none() {
-        let decision = DecisionRecord::new_pending(
+        let mut decision = DecisionRecord::new_pending(
             id,
             kind,
             events,
@@ -57,6 +59,22 @@ pub(super) fn alert(
             now.clone(),
         )
         .map_err(RunError::Store)?;
+        let contexts: BTreeSet<_> = decisions
+            .iter()
+            .filter_map(DecisionRecord::origin_context)
+            .cloned()
+            .collect();
+        if !decisions.is_empty()
+            && decisions
+                .iter()
+                .all(|decision| decision.origin_context().is_some())
+            && contexts.len() == 1
+            && let Some(origin_context) = contexts.into_iter().next()
+        {
+            decision
+                .set_origin_context(origin_context)
+                .map_err(RunError::Store)?;
+        }
         state
             .insert_pending_decision(decision)
             .map_err(RunError::Store)?;

@@ -48,3 +48,21 @@ pub(in crate::run::dispatch) fn verify_submission(
     }
     Ok(())
 }
+
+pub(in crate::run::dispatch) fn stamp_launch_origin_context(
+    state: &mut MachineState,
+    candidate: &agent_supervisor_planning::Candidate,
+    entry: &crate::run::dispatch::DispatchRepository,
+) -> Result<(), RunError> {
+    if let Ok(origin_id) = DecisionId::parse(&candidate.id)
+        && state
+            .active_decision(&origin_id)
+            .is_some_and(|decision| decision.origin_context().is_none())
+        && let Ok(context) = agent_supervisor_domain::NonEmptyText::parse(entry.context.as_str())
+    {
+        state
+            .set_decision_origin_context(&origin_id, context)
+            .map_err(RunError::Store)?;
+    }
+    Ok(())
+}

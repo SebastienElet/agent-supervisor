@@ -81,6 +81,16 @@ pub(super) fn format_human_summary(report: &RunReport) -> String {
             }
         }
     }
+    append_webhook_summary(&mut summary, report);
+    if let Some(update) = &report.self_update {
+        let _ = write!(summary, "\nself_update: {}", format_self_update(update));
+    }
+    append_worktree_overlaps(&mut summary, report);
+    append_loop_warnings(&mut summary, report);
+    summary
+}
+
+fn append_webhook_summary(summary: &mut String, report: &RunReport) {
     for delivery in &report.webhook_deliveries {
         let _ = write!(
             summary,
@@ -98,12 +108,13 @@ pub(super) fn format_human_summary(report: &RunReport) -> String {
             delivery.decisions.len()
         );
     }
-    if let Some(update) = &report.self_update {
-        let _ = write!(summary, "\nself_update: {}", format_self_update(update));
+    for blocked in &report.blocked_webhooks {
+        let _ = write!(
+            summary,
+            "\nwebhook_blocked: decision={} reason={}",
+            blocked.decision_id, blocked.reason
+        );
     }
-    append_worktree_overlaps(&mut summary, report);
-    append_loop_warnings(&mut summary, report);
-    summary
 }
 
 fn append_worktree_overlaps(summary: &mut String, report: &RunReport) {

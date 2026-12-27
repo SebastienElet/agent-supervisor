@@ -225,6 +225,11 @@ fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
     if overlaps > 0 {
         alerts.push(format!("{overlaps} worktree overlap(s)"));
     }
+    append_advisory_alerts(&mut alerts, snapshot);
+    alerts
+}
+
+fn append_advisory_alerts(alerts: &mut Vec<String>, snapshot: &Snapshot) {
     let review_wait = snapshot
         .status
         .pointer("/metrics/review_wait")
@@ -239,6 +244,10 @@ fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
     if review_wait > 0 {
         alerts.push(format!("review wait {}", human_duration(review_wait)));
     }
+    alerts.extend(super::pipeline_webhooks::status_blocked_alert(
+        &snapshot.blocked_webhooks,
+        &snapshot.decisions,
+    ));
     if let Some(update) = &snapshot.self_update
         && matches!(
             update.report.status,
@@ -251,7 +260,6 @@ fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
             self_update::summary(&update.report)
         ));
     }
-    alerts
 }
 
 fn render_items_table(out: &mut String, snapshot: &Snapshot) {
@@ -435,6 +443,13 @@ fn append_delivery_and_advisory_sections(
         sections.push((
             "Webhooks".to_owned(),
             super::pipeline_webhooks::status_delivery_summary(&snapshot.deliveries),
+        ));
+    }
+
+    if !snapshot.blocked_webhooks.is_empty() {
+        sections.push((
+            "Blocked".to_owned(),
+            super::pipeline_webhooks::status_blocked_summary(&snapshot.blocked_webhooks),
         ));
     }
 

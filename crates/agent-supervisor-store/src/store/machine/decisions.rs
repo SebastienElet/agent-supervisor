@@ -3,7 +3,9 @@ use std::num::NonZeroU64;
 use agent_supervisor_domain::{NonEmptyText, Timestamp};
 
 use super::MachineState;
-use crate::store::{DecisionId, DeliveryChannel, HumanDecisionContext, StoreError};
+use crate::store::{
+    DecisionId, DeliveryChannel, HumanDecisionContext, PersistedWebhookRoute, StoreError,
+};
 
 impl MachineState {
     fn active_decision_index(&self, id: &DecisionId) -> Result<usize, StoreError> {
@@ -27,6 +29,39 @@ impl MachineState {
             .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })?;
         decision.set_human_context(context);
         Ok(())
+    }
+
+    /// Records the resolved origin context on an active decision.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is absent or already has a conflicting context.
+    pub fn set_decision_origin_context(
+        &mut self,
+        id: &DecisionId,
+        context: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.set_origin_context(context)
+    }
+
+    /// Records the persisted webhook route on an active decision.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is absent or the route conflicts with existing
+    /// delivery metadata.
+    pub fn record_decision_webhook_route(
+        &mut self,
+        id: &DecisionId,
+        route: PersistedWebhookRoute,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.record_webhook_route(route)
     }
 
     /// # Errors

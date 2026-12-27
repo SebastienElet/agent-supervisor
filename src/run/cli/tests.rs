@@ -214,3 +214,24 @@ fn human_summary_reports_effective_new_starts_per_pass_and_origin()
     );
     Ok(())
 }
+
+#[test]
+fn human_summary_reports_blocked_webhooks() -> Result<(), Box<dyn std::error::Error>> {
+    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let mut report = locked_busy_report(RunMode::Live, at, "state.json".to_owned());
+    report.status = RunStatus::Evaluated;
+    report
+        .blocked_webhooks
+        .push(agent_supervisor_runtime::run::BlockedWebhookDelivery {
+            decision_id: agent_supervisor_store::store::DecisionId::parse("dec-blocked-1")?,
+            reason: "Webhook delivery blocked: cannot reliably establish origin context".to_owned(),
+        });
+    let summary = format_human_summary(&report);
+    assert!(
+        summary.contains(
+            "webhook_blocked: decision=dec-blocked-1 reason=Webhook delivery blocked: cannot reliably establish origin context"
+        ),
+        "{summary}"
+    );
+    Ok(())
+}

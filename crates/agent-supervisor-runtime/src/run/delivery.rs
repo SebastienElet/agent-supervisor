@@ -1,12 +1,12 @@
 use super::{
-    DegradedScopes, DispatchResult, DispatchSources, PassInputs, RunError, RunPassOptions,
-    WakeupBatch, WakeupDispatcher, WakeupOutcome, debounce, extract_wakeup_timestamps, planning,
+    BlockedWebhookDelivery, DegradedScopes, DispatchResult, DispatchSources, PassInputs, RunError,
+    RunPassOptions, WakeupBatch, WakeupDispatcher, WakeupOutcome, debounce,
+    extract_wakeup_timestamps, planning,
 };
 use crate::{
     budget::evaluate_state_budget_gate,
     plan::{Plan, PlanPolicy},
     route::route_for_policy,
-    webhook::DecisionRetryPolicy,
 };
 use agent_supervisor_collect::polling::POLL_INTERVAL_CODE;
 use agent_supervisor_domain::{
@@ -21,15 +21,75 @@ use agent_supervisor_process::{
     herdr::HerdrSnapshot,
     route::{Agent, CodexbarRunner, RouteDecision},
 };
-use agent_supervisor_store::{
-    claims::add_duration,
-    store::{DecisionRecord, DeliveryChannel, MachineState, RunLock, RunMode, StatePaths},
+use agent_supervisor_store::store::{
+    DecisionRecord, DeliveryChannel, MachineState, RunLock, RunMode, StatePaths,
 };
 use std::collections::BTreeMap;
 
 mod direct;
 #[cfg(test)]
 mod tests;
+mod webhooks;
+use webhooks::dispatch_routed_webhooks;
+pub(in crate::run) use webhooks::{
+    block_unresolved_webhook_decision, classify_and_stamp_pending, record_webhook_routes,
+    stamp_decision_contexts,
+};
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "delegates pass delivery and records non-launching human steps from the effective plan"
+)]
+pub(in crate::run) fn dispatch_and_record_human_steps(
+    lock: &RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    prepared_plan: &Plan,
+    justified_pending: &[DecisionRecord],
+    sources: DispatchSources<'_>,
+    dispatcher: &dyn WakeupDispatcher,
+    options: RunPassOptions<'_>,
+) -> Result<DispatchResult, RunError> {
+    let dispatch = dispatch_deliveries(
+        lock,
+        state,
+        inputs,
+        justified_pending,
+        sources,
+        dispatcher,
+        options,
+    )?;
+    if inputs.mode == RunMode::Live
+        && !crate::control::is_paused(lock.paths()).map_err(RunError::Store)?
+    {
+        dispatcher.record_human_steps(
+            lock,
+            state,
+            dispatch.plan.as_ref().unwrap_or(prepared_plan),
+            justified_pending,
+            options.planning,
+            &inputs.now,
+        )?;
+    }
+    let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
+    if stamp_decision_contexts(state, observed_herdr, &inputs.active_worktrees, dispatcher)? {
+        lock.save_state(state).map_err(RunError::Store)?;
+    }
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::run(
+            lock,
+            state,
+            cleanup,
+            &crate::cleanup::CleanupInputs {
+                policy: options.planning,
+                snapshot: observed_herdr,
+                adapters: &inputs.adapter_results,
+                sources: sources.adapters,
+            },
+        )?;
+    }
+    Ok(dispatch)
+}
 
 pub(super) fn dispatch_deliveries(
     lock: &RunLock,
@@ -81,6 +141,10 @@ pub(super) fn dispatch_deliveries(
         .webhook_deliveries
         .extend(result.webhook_deliveries);
     result.webhook_deliveries = notifications.webhook_deliveries;
+    notifications
+        .blocked_webhooks
+        .extend(result.blocked_webhooks);
+    result.blocked_webhooks = notifications.blocked_webhooks;
     result.budget_deferral = budget_deferral;
     Ok(result)
 }
@@ -208,91 +272,6 @@ fn select_dispatch_batch(
         })
         .collect();
     (selected_items, selected, decisions)
-}
-
-fn dispatch_routed_webhooks(
-    lock: &RunLock,
-    state: &mut MachineState,
-    herdr: &HerdrSnapshot,
-    template: &WakeupBatch,
-    retry_policy: DecisionRetryPolicy,
-    dispatcher: &dyn WakeupDispatcher,
-    result: &mut DispatchResult,
-) -> Result<(), RunError> {
-    let now = &template.evaluated_at;
-    let route = &template.route;
-    let mut grouped = BTreeMap::new();
-    for decision in &template.decisions {
-        let target = dispatcher.resolve_webhook_target(decision, state, herdr)?;
-        grouped
-            .entry(target)
-            .or_insert_with(Vec::new)
-            .push(decision.clone());
-    }
-    for (target, group_decisions) in grouped {
-        let previous = state.clone();
-        record_delivery_attempt(lock, state, &group_decisions, now, retry_policy)?;
-        let batch = WakeupBatch {
-            evaluated_at: now.clone(),
-            route: route.clone(),
-            decisions: group_decisions.clone(),
-        };
-        let (outcome, receipt) = match dispatcher.dispatch_to_target(&target, &batch) {
-            Ok(delivery) => delivery,
-            Err(error) => {
-                if matches!(
-                    error,
-                    RunError::WebhookRejected {
-                        status_code: 300..=599
-                    }
-                ) {
-                    *state = previous;
-                    lock.save_state(state).map_err(RunError::Store)?;
-                }
-                return Err(error);
-            }
-        };
-        if outcome == WakeupOutcome::Skipped {
-            *state = previous;
-        }
-        if let Some(receipt) = receipt {
-            result.webhook_deliveries.push(receipt);
-        }
-        finalize_delivery(
-            lock,
-            state,
-            &group_decisions,
-            &[],
-            now,
-            DeliveryChannel::Webhook,
-            outcome,
-            result,
-        )?;
-    }
-    Ok(())
-}
-
-fn record_delivery_attempt(
-    lock: &RunLock,
-    state: &mut MachineState,
-    decisions: &[DecisionRecord],
-    now: &Timestamp,
-    policy: DecisionRetryPolicy,
-) -> Result<(), RunError> {
-    let deadline = add_duration(
-        now,
-        std::time::Duration::from_secs(u64::from(policy.ack_timeout_secs.get())),
-    )
-    .map_err(|error| RunError::WakeupDispatch {
-        message: error.to_string(),
-    })?;
-    for decision in decisions {
-        state
-            .planning_mut()
-            .retry_after
-            .insert(decision.id().to_string(), deadline.clone());
-    }
-    lock.save_state(state).map_err(RunError::Store)
 }
 
 fn unsubmitted(state: &MachineState, candidate: &Candidate) -> bool {

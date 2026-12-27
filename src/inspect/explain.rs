@@ -95,6 +95,7 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
         return serde_json::to_string_pretty(&json!({
             "plan": snapshot.planned,
             "deliveries": snapshot.deliveries,
+            "blocked_webhooks": snapshot.blocked_webhooks,
             "resolution": resolution,
             "planning_inputs_available": snapshot.status.get("planning_inputs_available"),
         }))
@@ -144,6 +145,15 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
                 delivery.status_code,
                 delivery.delivery_id,
                 delivery.decisions.join(",")
+            ));
+        }
+    }
+    if !snapshot.blocked_webhooks.is_empty() {
+        lines.push("Blocked webhooks:".to_owned());
+        for blocked in &snapshot.blocked_webhooks {
+            lines.push(format!(
+                "  {}: decision={} reason={}",
+                blocked.at, blocked.decision_id, blocked.reason
             ));
         }
     }

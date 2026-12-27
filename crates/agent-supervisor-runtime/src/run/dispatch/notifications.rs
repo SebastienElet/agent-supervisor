@@ -11,9 +11,14 @@ use agent_supervisor_webhook::WebhookDelivery;
 use crate::{
     plan::PlanPolicy,
     run::{
-        CiInterventionAction, FinishedWithoutPrAction, HerdrSource, KIND_CI_INTERVENTION,
-        KIND_FINISHED_WITHOUT_PR, ReevaluationOutcome, RunError, WakeupBatch, WakeupDispatcher,
-        WakeupOutcome, evaluate::evaluate_ci_failure_events, evaluate_state_wakeup_gate,
+        BlockedWebhookDelivery, CiInterventionAction, FinishedWithoutPrAction, HerdrSource,
+        KIND_CI_INTERVENTION, KIND_FINISHED_WITHOUT_PR, ReevaluationOutcome, RunError, WakeupBatch,
+        WakeupDispatcher, WakeupOutcome,
+        delivery::{
+            block_unresolved_webhook_decision, record_webhook_routes, stamp_decision_contexts,
+        },
+        evaluate::evaluate_ci_failure_events,
+        evaluate_state_wakeup_gate,
     },
 };
 
@@ -22,6 +27,7 @@ pub(in crate::run) struct NotificationDispatch {
     pub sent_decisions: Vec<DecisionId>,
     pub obsoleted_decisions: Vec<DecisionId>,
     pub webhook_deliveries: Vec<WebhookDelivery>,
+    pub blocked_webhooks: Vec<BlockedWebhookDelivery>,
     pub wakeups: usize,
     pub state_changed: bool,
 }
@@ -89,29 +95,86 @@ pub(in crate::run) fn notify(
         return Ok(summary);
     }
 
-    let mut grouped = BTreeMap::new();
-    for decision in decisions {
-        let target = dispatcher.resolve_webhook_target(&decision, state, herdr)?;
-        grouped
-            .entry(target)
-            .or_insert_with(Vec::new)
-            .push(decision);
-    }
+    let grouped =
+        group_notification_targets(lock, state, herdr, now, dispatcher, decisions, &mut summary)?;
+    deliver_notification_groups(lock, state, now, route, dispatcher, grouped, &mut summary)?;
+    Ok(summary)
+}
 
+fn group_notification_targets(
+    lock: &RunLock,
+    state: &mut MachineState,
+    herdr: &agent_supervisor_process::herdr::HerdrSnapshot,
+    now: &agent_supervisor_domain::Timestamp,
+    dispatcher: &dyn WakeupDispatcher,
+    decisions: Vec<DecisionRecord>,
+    summary: &mut NotificationDispatch,
+) -> Result<BTreeMap<crate::webhook::WebhookRouteTarget, Vec<DecisionRecord>>, RunError> {
+    stamp_decision_contexts(state, herdr, &[], dispatcher)?;
+    let mut grouped = BTreeMap::new();
+    let mut blocked_any = false;
+    for decision in decisions {
+        let current = state
+            .active_decision(decision.id())
+            .cloned()
+            .unwrap_or(decision);
+        match dispatcher.resolve_webhook_target(&current, state, herdr) {
+            Ok(target) => {
+                grouped.entry(target).or_insert_with(Vec::new).push(current);
+            }
+            Err(RunError::WebhookOriginUnresolved {
+                decision_id,
+                message,
+            }) => {
+                block_unresolved_webhook_decision(
+                    state,
+                    &decision_id,
+                    now,
+                    &message,
+                    &mut summary.blocked_webhooks,
+                )?;
+                blocked_any = true;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if blocked_any {
+        lock.save_state(state).map_err(RunError::Store)?;
+    }
+    Ok(grouped)
+}
+
+fn deliver_notification_groups(
+    lock: &RunLock,
+    state: &mut MachineState,
+    now: &agent_supervisor_domain::Timestamp,
+    route: &agent_supervisor_process::route::RouteDecision,
+    dispatcher: &dyn WakeupDispatcher,
+    grouped: BTreeMap<crate::webhook::WebhookRouteTarget, Vec<DecisionRecord>>,
+    summary: &mut NotificationDispatch,
+) -> Result<(), RunError> {
     for (target, group_decisions) in grouped {
-        let batch = WakeupBatch {
-            evaluated_at: now.clone(),
-            route: route.clone(),
-            decisions: group_decisions,
-        };
-        let (sent, receipt) = if state.mode() == RunMode::DryRun {
-            (true, None)
+        let (sent, receipt, batch_decisions) = if state.mode() == RunMode::DryRun {
+            (true, None, group_decisions)
         } else {
+            let before_route = state.clone();
+            let routed_decisions =
+                record_webhook_routes(state, &group_decisions, &target, dispatcher)?;
+            lock.save_state(state).map_err(RunError::Store)?;
+            let batch = WakeupBatch {
+                evaluated_at: now.clone(),
+                route: route.clone(),
+                decisions: routed_decisions.clone(),
+            };
             let (outcome, receipt) = dispatcher.dispatch_to_target(&target, &batch)?;
-            (outcome == WakeupOutcome::Sent, receipt)
+            if outcome == WakeupOutcome::Skipped {
+                *state = before_route;
+                lock.save_state(state).map_err(RunError::Store)?;
+            }
+            (outcome == WakeupOutcome::Sent, receipt, routed_decisions)
         };
         if sent {
-            for decision in &batch.decisions {
+            for decision in &batch_decisions {
                 state
                     .mark_decision_sent_via(decision.id(), now.clone(), DeliveryChannel::Webhook)
                     .map_err(RunError::Store)?;
@@ -124,7 +187,7 @@ pub(in crate::run) fn notify(
             }
         }
     }
-    Ok(summary)
+    Ok(())
 }
 
 #[expect(

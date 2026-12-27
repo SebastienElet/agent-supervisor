@@ -97,7 +97,7 @@ pub(super) fn alert_unverified_start(
     let id = start_unverified_alert_id(state, work, execution)?;
     if state.find_decision(&id).is_none() {
         let kind = DecisionKind::parse(START_UNVERIFIED_KIND).map_err(RunError::Store)?;
-        let decision = DecisionRecord::new_pending(
+        let mut decision = DecisionRecord::new_pending(
             id,
             kind,
             origin.event_ids().to_vec(),
@@ -108,6 +108,11 @@ pub(super) fn alert_unverified_start(
             now.clone(),
         )
         .map_err(RunError::Store)?;
+        if let Some(origin_context) = origin.origin_context() {
+            decision
+                .set_origin_context(origin_context.clone())
+                .map_err(RunError::Store)?;
+        }
         state
             .insert_pending_decision(decision)
             .map_err(RunError::Store)?;
