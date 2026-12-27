@@ -1,3 +1,4 @@
+mod decisions;
 mod legacy;
 mod publication;
 
@@ -243,15 +244,8 @@ fn prepare(
     };
     let checkout = verify_checkout(ports.git, inputs.policy, workspace, record, legacy_name)?;
     let head = ports.git.head(&checkout)?;
-    let request = publication::completion(
-        state,
-        inputs,
-        ports.github,
-        record,
-        terminal,
-        ignored,
-        &head,
-    )?;
+    let request =
+        publication::completion(state, inputs, ports.github, record, agent, ignored, &head)?;
     if ports.git.head(&checkout)? != head {
         return Err("checkout_head_changed".to_owned());
     }

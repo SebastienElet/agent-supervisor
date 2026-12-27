@@ -327,11 +327,31 @@ A non-draft open PR or a merged PR can qualify on GitHub and Bitbucket Cloud.
 The repository, source branch, author and checkout HEAD must match. A GitHub
 issue closed as completed, or a Linear ticket in **In Review** or **Done**, can
 also qualify. The supervisor uses current assignment and exclusion rules. It
-keeps workspaces open when the work belongs to someone else or a related human
-decision is still pending. Tracked and untracked changes keep the workspace
-open. Git must find HEAD in a local remote-tracking ref or the forge must
-confirm that exact HEAD as the merged PR's source commit. The supervisor uses
-the local remote-tracking refs as observed and does not fetch or update them.
+keeps workspaces open when the work belongs to someone else. Tracked and
+untracked changes also keep the workspace open. Git must find HEAD in a local
+remote-tracking ref or the forge must confirm that exact HEAD as the merged
+PR's source commit. The supervisor uses the local remote-tracking refs as
+observed and does not fetch or update them.
+
+Related human decisions normally keep the workspace open. Cleanup recognizes
+two exceptions for decisions awaiting a human, on the same work item and with
+a recorded completion sequence matching the bound agent's latest completion:
+
+- An `agent_question` recorded strictly before that completion can be bypassed
+  when a non-draft open PR, a merged PR, or a completed ticket independently
+  qualifies the work for closure. A question recorded at or after the latest
+  completion keeps the workspace open.
+- A `finished_without_pr` report from the current completion can qualify with
+  the ticket still in post-merge validation. The stored text must affirm that
+  the work is already delivered or implemented and refer to merged PRs.
+  Question marks and English or French request phrases (including requests to
+  decide, confirm, choose, or arbitrate) keep the workspace open. Missing text
+  or a report without explicit delivery evidence also keeps it open.
+  A report-based closure without a qualifying PR or completed ticket is
+  recorded as `delivered_without_pr`.
+
+Cleanup leaves the decision records and their stored text available for later
+consultation or response. It leaves ticket status unchanged.
 
 The supervisor saves the workspace, terminal and checkout binding when it
 opens the workspace. For older executions, it can recover the binding when the
