@@ -1,11 +1,62 @@
 use agent_supervisor_domain::{Forge, RepositoryId};
-use agent_supervisor_process::herdr::WorkspaceSummary;
-use agent_supervisor_store::{cleanup::SessionCleanup, store::MachineState};
+use agent_supervisor_process::herdr::{AgentSnapshot, WorkspaceSummary};
+use agent_supervisor_store::{
+    cleanup::{SessionCleanup, WorkspaceLaunch},
+    store::MachineState,
+};
 
 use crate::{
     plan::PlanPolicy,
     run::dispatch::{agent_name, workspace_label},
 };
+
+pub(super) fn reused_launch<'a>(
+    state: &'a MachineState,
+    record: &SessionCleanup,
+    agent: &AgentSnapshot,
+    workspace: &WorkspaceSummary,
+) -> Option<&'a WorkspaceLaunch> {
+    if record.launch.is_some() || !record.legacy_recovery_blocked {
+        return None;
+    }
+    let planning = state.planning();
+    let terminal = agent.terminal_id().as_str();
+    let execution = planning.executions.get(&record.work_id)?;
+    if execution.terminal_id != terminal
+        || !execution.completion.as_ref().is_some_and(|completion| {
+            completion.confirmed && Some(completion.completion_seq) == agent.completion_seq()
+        })
+    {
+        return None;
+    }
+    let mut verified = None;
+    for (prior_terminal, prior) in &planning.session_cleanups {
+        let Some(launch) = prior
+            .launch
+            .as_ref()
+            .filter(|launch| launch.workspace == workspace.id)
+        else {
+            continue;
+        };
+        if prior_terminal == terminal
+            || prior.work_id != record.work_id
+            || prior.closed
+            || prior.request.is_some()
+            || launch.legacy_agent_name.is_some()
+            || workspace.pane_id.as_ref() != Some(&launch.root_pane)
+            || verified.is_some_and(|previous| previous != launch)
+            || planning.executions.iter().any(|(work, execution)| {
+                work != &record.work_id
+                    && (execution.terminal_id == terminal
+                        || execution.terminal_id == *prior_terminal)
+            })
+        {
+            return None;
+        }
+        verified = Some(launch);
+    }
+    verified
+}
 
 pub(super) fn verify_identity(
     state: &MachineState,
