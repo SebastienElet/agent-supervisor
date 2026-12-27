@@ -371,7 +371,8 @@ pub(super) fn verify_dispatch(
     let mut results = Vec::new();
     for source in sources.adapters {
         let previous = state.adapter(source.adapter_id());
-        let collected = source.collect_with_previous(previous, now.clone())?;
+        let collected =
+            super::inputs::collect_for_dispatch(*source, state, &fresh_herdr, policy, now)?;
         if collected.adapter() != source.adapter_id() {
             return Err(RunError::AdapterMismatch {
                 expected: source.adapter_id(),

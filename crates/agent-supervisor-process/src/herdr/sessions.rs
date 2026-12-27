@@ -35,7 +35,6 @@ pub struct ActiveWorktree {
 pub(super) struct WorkspaceIdentity {
     pub repository: RepositoryId,
     pub issue: Option<TicketKey>,
-    pub active: bool,
 }
 
 pub(super) struct GitReadOptions<'a> {
@@ -108,8 +107,7 @@ pub(super) fn read(
                 repository,
                 issue,
             } => {
-                let active = status != AgentStatus::Done;
-                if active {
+                if status != AgentStatus::Done {
                     active_worktrees.push(ActiveWorktree {
                         workspace_id: id.clone(),
                         checkout_path,
@@ -120,14 +118,7 @@ pub(super) fn read(
                     });
                 }
                 if let Some(repository) = repository {
-                    identities.insert(
-                        id,
-                        WorkspaceIdentity {
-                            repository,
-                            issue,
-                            active,
-                        },
-                    );
+                    identities.insert(id, WorkspaceIdentity { repository, issue });
                 }
             }
             WorkspaceResolution::Unresolved {

@@ -58,13 +58,17 @@ pub(super) fn enqueue_open_issues(
             };
             candidate.repository = Some(repo.clone());
         }
+        super::pr_links::apply_ticket_publication(&mut candidate, state, policy, degraded);
         if crate::plan::eligibility(&candidate, policy).is_some() {
             continue;
         }
         let work = ticket.key().as_str();
         let execution = state.planning().executions.get(work);
-        if state.planning().ticket_start_already_closed(work)
-            || sessions.contains(ticket.key())
+        if state.planning().session_cleanups.values().any(|record| {
+            record.work_id == work
+                && record.blocks_ticket_start()
+                && !record.requires_publication_check()
+        }) || sessions.contains(ticket.key())
             || execution.is_some_and(|execution| {
                 !execution.verified
                     || !execution
@@ -72,7 +76,6 @@ pub(super) fn enqueue_open_issues(
                         .as_ref()
                         .is_some_and(|completion| completion.confirmed)
             })
-            || super::pr_links::work_is_published(state, work, policy)
             || candidate.dependencies.iter().any(|dependency| {
                 dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
             })
@@ -340,4 +343,59 @@ pub fn has_active_session(
         | EventId::Task { .. }
         | EventId::Herdr { .. } => false,
     })
+}
+
+pub(super) fn preserve_uncertain_ticket_submissions(
+    state: &mut MachineState,
+    inputs: &super::PassInputs,
+) -> Result<(), RunError> {
+    let decisions: Vec<_> = state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| execution.submitted && !execution.verified)
+        .filter(|(_, execution)| {
+            inputs.herdr_snapshot.agents().iter().all(|agent| {
+                agent.terminal_id().as_str() != execution.terminal_id || agent.agent().is_none()
+            })
+        })
+        .filter(|(work, execution)| {
+            let launch = state
+                .planning()
+                .session_cleanups
+                .get(&execution.terminal_id)
+                .and_then(|record| record.launch.as_ref());
+            inputs.active_worktrees.iter().any(|worktree| {
+                launch.map_or_else(
+                    || {
+                        worktree
+                            .issue_key
+                            .as_ref()
+                            .is_some_and(|ticket| ticket.as_str() == *work)
+                    },
+                    |launch| worktree.workspace_id == launch.workspace,
+                )
+            })
+        })
+        .filter_map(|(_, execution)| DecisionId::parse(&execution.decision_id).ok())
+        .collect();
+    for id in decisions {
+        if state.active_decision(&id).is_some_and(|decision| {
+            decision.status() == DecisionStatus::Pending
+                && matches!(
+                    decision.kind().as_str(),
+                    KIND_ISSUE_START | super::evaluate::KIND_TICKET_UPDATE
+                )
+        }) {
+            state
+                .await_decision_human(
+                    &id,
+                    inputs.now.clone(),
+                    NonEmptyText::parse("The worktree survived an unverified submission. Inspect it before relaunch.")
+                        .map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
+        }
+    }
+    Ok(())
 }

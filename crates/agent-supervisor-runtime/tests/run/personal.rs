@@ -1,6 +1,269 @@
 use super::*;
 
 #[test]
+fn ready_cleanup_releases_open_ticket_after_publication_stops_covering_it()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_planning::Reason;
+
+    let tmp = TempDir::new("ready-cleanup-publication")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let at = "2026-12-15T14:00:00Z";
+    let ticket = ticket("11", "open", at)?;
+    let dispatcher = DisabledWakeupDispatcher;
+    let quota = StubCodexbar::all_unavailable();
+    seed_ready_cleanup(&store, &ticket, at)?;
+
+    let repository = RepositoryId::parse("acme/service")?;
+    for (at, publication, scope, expected_reason) in [
+        (
+            "2026-12-15T14:02:00Z",
+            Some("open"),
+            None,
+            Some(Reason::LinkedPr),
+        ),
+        (
+            "2026-12-15T14:04:00Z",
+            Some("merged"),
+            None,
+            Some(Reason::LinkedPr),
+        ),
+        (
+            "2026-12-15T14:06:00Z",
+            None,
+            Some(PartialErrorScope::GithubPullRequests {
+                repository: repository.clone(),
+            }),
+            Some(Reason::Degraded),
+        ),
+        (
+            "2026-12-15T14:08:00Z",
+            None,
+            Some(PartialErrorScope::PullRequest {
+                forge: Forge::Github,
+                repository,
+                number: PullRequestNumber::new(42)?,
+            }),
+            Some(Reason::Degraded),
+        ),
+        ("2026-12-15T14:10:00Z", None, None, None),
+    ] {
+        let prs = publication
+            .map(|publication| -> Result<_, Box<dyn Error>> {
+                let mut pr = serde_json::to_value(PrBuilder::open(42, 'a', at).build()?)?;
+                let fields = pr.as_object_mut().ok_or("pull request fields")?;
+                fields.insert(
+                    "source_branch".to_owned(),
+                    serde_json::json!("publication-branch"),
+                );
+                fields.insert("state".to_owned(), serde_json::json!(publication));
+                Ok(serde_json::from_value::<PullRequest>(pr)?)
+            })
+            .transpose()?
+            .into_iter()
+            .collect();
+        let error_message = NonEmptyText::parse("Could not read pull requests")?;
+        let errors = scope
+            .into_iter()
+            .map(|scope| PartialError::new(scope, None, error_message.clone()))
+            .collect();
+        let report = run_with_result(
+            &store,
+            at,
+            adapter_result(at, prs, vec![ticket.clone()], errors)?,
+            &quota,
+            &dispatcher,
+        )?;
+        assert_eq!(
+            report.created_decisions.len(),
+            usize::from(expected_reason.is_none()),
+            "{publication:?}"
+        );
+        let plan = report.plan.ok_or("plan")?;
+        let item = plan
+            .items
+            .iter()
+            .find(|item| item.candidate.is_ticket_start())
+            .ok_or("ticket start")?;
+        if let Some(reason) = expected_reason {
+            assert_eq!(item.reason, reason);
+        } else {
+            assert_ne!(item.reason, Reason::Handled);
+        }
+    }
+    Ok(())
+}
+
+fn seed_ready_cleanup(store: &StateStore, ticket: &Ticket, at: &str) -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_store::cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch};
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("lock".into());
+    };
+    let mut machine = agent_supervisor_store::store::MachineState::empty(RunMode::Live, ts(at)?);
+    machine.upsert_adapter(adapter_result(
+        at,
+        Vec::new(),
+        vec![ticket.clone()],
+        Vec::new(),
+    )?);
+    let mut cleanup = SessionCleanup::new(
+        ticket.key().to_string(),
+        Some(WorkspaceLaunch {
+            workspace: agent_supervisor_domain::HerdrId::parse("closed-workspace")?,
+            root_pane: agent_supervisor_domain::HerdrId::parse("closed-pane")?,
+            checkout: store.paths().root().join("checkout"),
+            legacy_agent_name: None,
+            repository: RepositoryId::parse("acme/service")?,
+            forge: Forge::Github,
+            branch: "publication-branch".to_owned(),
+        }),
+    );
+    cleanup.request = Some(CloseRequest {
+        reason: "pull_request_ready".to_owned(),
+        merged_pull_request: None,
+    });
+    cleanup.closed = true;
+    machine
+        .planning_mut()
+        .session_cleanups
+        .insert("closed-terminal".to_owned(), cleanup);
+    lock.save_state(&machine)?;
+    lock.release()?;
+    Ok(())
+}
+
+struct ShellWorktree {
+    worktree: agent_supervisor_process::herdr::ActiveWorktree,
+    has_shell_row: bool,
+}
+impl HerdrSource for ShellWorktree {
+    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
+        use serde_json::{Value, json};
+        let mut raw: Value =
+            serde_json::from_str(HERDR_EMPTY_FIXTURE).map_err(HerdrError::InvalidJson)?;
+        if self.has_shell_row {
+            let agents = raw.pointer_mut("/result/snapshot/agents").ok_or_else(|| {
+                HerdrError::InvalidSnapshot {
+                    reason: "Missing fixture agent list".to_owned(),
+                }
+            })?;
+            *agents = json!([{
+                "workspace_id": "w1", "tab_id": "w1:t1", "pane_id": "w1:p1",
+                "terminal_id": "term_shell_1", "agent": null,
+                "agent_status": "unknown", "focused": true, "revision": 1,
+            }]);
+        }
+        parse_snapshot_str(&raw.to_string())
+    }
+
+    fn read_snapshot_with_worktrees(
+        &self,
+    ) -> Result<
+        (
+            HerdrSnapshot,
+            Vec<agent_supervisor_process::herdr::ActiveWorktree>,
+        ),
+        HerdrError,
+    > {
+        Ok((self.read_snapshot()?, vec![self.worktree.clone()]))
+    }
+}
+
+#[test]
+fn surviving_shell_releases_verified_ticket_work_but_preserves_operator_waits()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_process::herdr::{ActiveWorktree, AgentStatus, HerdrId};
+    use agent_supervisor_store::{planning::Execution, store::MachineState};
+
+    for (verified, waiting_human, has_shell_row) in [
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let tmp = TempDir::new("surviving-shell-restart")?;
+        let store = StateStore::new(tmp.path(), RunMode::Live);
+        let at = "2026-12-15T14:00:00Z";
+        let now = ts(at)?;
+        let ticket = ticket("11", "open", at)?;
+        let id = DecisionId::parse("prior-issue-start")?;
+        let mut machine = MachineState::empty(RunMode::Live, now.clone());
+        let adapter = adapter_result(at, Vec::new(), vec![ticket.clone()], Vec::new())?;
+        machine.upsert_adapter(adapter.clone());
+        machine.insert_pending_decision(DecisionRecord::new_pending(
+            id.clone(),
+            DecisionKind::parse("issue_start")?,
+            vec![ticket.event_id()],
+            NonEmptyText::parse("Start ticket work")?,
+            now.clone(),
+        )?)?;
+        machine.record_direct_submission(&id)?;
+        if waiting_human {
+            machine.await_decision_human(&id, now, NonEmptyText::parse("Choose the outcome")?)?;
+        } else if verified {
+            machine.mark_decision_sent_via(
+                &id,
+                now,
+                agent_supervisor_store::store::DeliveryChannel::Direct,
+            )?;
+        }
+        machine.planning_mut().executions.insert(
+            ticket.key().to_string(),
+            Execution {
+                profile: None,
+                decision_id: id.to_string(),
+                workflow: "default".to_owned(),
+                step: "start".to_owned(),
+                terminal_id: "term_shell_1".to_owned(),
+                before_seq: 0,
+                before_completion: None,
+                submitted: true,
+                verified,
+                expects_pr: true,
+                completion: None,
+            },
+        );
+        let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+            return Err("lock".into());
+        };
+        lock.save_state(&machine)?;
+        lock.release()?;
+        let report = run_pass(
+            &store,
+            ts("2026-12-15T14:10:00Z")?,
+            &ShellWorktree {
+                worktree: ActiveWorktree {
+                    workspace_id: HerdrId::parse("shell-workspace")?,
+                    checkout_path: tmp.path().join("checkout"),
+                    repo_root: None,
+                    agent_status: AgentStatus::Unknown,
+                    repository: Some(RepositoryId::parse("acme/service")?),
+                    issue_key: Some(ticket.key().clone()),
+                },
+                has_shell_row,
+            },
+            &StubAdapter::ok(adapter),
+            &StubCodexbar::all_unavailable(),
+            &DisabledWakeupDispatcher,
+        )?;
+        assert!(report.active_issue_sessions.is_empty());
+        let state = store.load_state()?.ok_or("state")?;
+        assert!(state.planning().executions.is_empty());
+        if verified && !waiting_human {
+            assert_eq!(report.created_decisions.len(), 1);
+            assert_eq!(report.obsoleted_decisions, [id]);
+        } else {
+            assert!(report.created_decisions.is_empty());
+            assert_eq!(
+                state.active_decision(&id).ok_or("operator wait")?.status(),
+                DecisionStatus::AwaitingHuman
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn multiple_sources_observe_work_and_dispatch_only_personal_decisions() -> Result<(), Box<dyn Error>>
 {
     use agent_supervisor_runtime::run::{RunPolicies, run_pass_with_sources};

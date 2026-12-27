@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{plan::PlanPolicy, route::route_for_policy};
 use agent_supervisor_collect::github::is_rate_limit_skipped;
-use agent_supervisor_domain::{EventId, PartialError, Timestamp};
+use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, Forge, PartialError, Timestamp};
 use agent_supervisor_process::{
     herdr::{AgentSnapshot, HerdrId, HerdrSnapshot},
     route::CodexbarRunner,
@@ -54,11 +54,11 @@ pub(super) fn collect_inputs(
     let (linear, other): (Vec<_>, Vec<_>) = adapters
         .iter()
         .copied()
-        .partition(|adapter| adapter.adapter_id() == agent_supervisor_domain::AdapterId::Linear);
+        .partition(|adapter| adapter.adapter_id() == AdapterId::Linear);
     for adapter in linear.into_iter().chain(other) {
         let expected = adapter.adapter_id();
         let memory = previous_state.and_then(|state| state.adapter_memory(expected));
-        let merge_targets = if expected == agent_supervisor_domain::AdapterId::Bitbucket {
+        let merge_targets = if expected == AdapterId::Bitbucket {
             let mut targets = super::pr_links::merge_targets(&adapter_results, policy);
             if let Some(state) = previous_state.filter(|_| mode == RunMode::Live) {
                 add_workspace_merge_targets(&mut targets, state, &herdr_snapshot, policy);
@@ -103,6 +103,31 @@ pub(super) fn collect_inputs(
     })
 }
 
+pub(super) fn collect_for_dispatch(
+    source: &dyn AdapterSource,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    policy: &PlanPolicy,
+    now: &Timestamp,
+) -> Result<AdapterResult, RunError> {
+    let adapter = source.adapter_id();
+    if adapter == AdapterId::Bitbucket
+        && state.planning().session_cleanups.values().any(|record| {
+            record.requires_publication_check()
+                && record
+                    .launch
+                    .as_ref()
+                    .is_some_and(|launch| launch.forge == Forge::Bitbucket)
+        })
+    {
+        let mut targets = BTreeMap::new();
+        add_workspace_merge_targets(&mut targets, state, herdr, policy);
+        source.collect_for_pass(state.adapter_memory(adapter), now.clone(), &targets)
+    } else {
+        source.collect_with_previous(state.adapter(adapter), now.clone())
+    }
+}
+
 fn add_workspace_merge_targets(
     targets: &mut BTreeMap<agent_supervisor_domain::RepositoryId, BTreeSet<String>>,
     state: &MachineState,
@@ -111,7 +136,7 @@ fn add_workspace_merge_targets(
 ) {
     for (terminal, record) in &state.planning().session_cleanups {
         let Some(launch) = record.launch.as_ref().filter(|launch| {
-            launch.forge == agent_supervisor_domain::Forge::Bitbucket
+            launch.forge == Forge::Bitbucket
                 && policy
                     .repositories
                     .get(&launch.repository)
@@ -125,7 +150,7 @@ fn add_workspace_merge_targets(
             agent.terminal_id().as_str() == terminal
                 && agent.status() == agent_supervisor_domain::AgentStatus::Working
         });
-        if !running && !record.blocks_ticket_start() {
+        if !running && (!record.blocks_ticket_start() || record.requires_publication_check()) {
             targets
                 .entry(launch.repository.clone())
                 .or_default()

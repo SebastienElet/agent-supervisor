@@ -95,6 +95,16 @@ impl SessionCleanup {
     }
 
     #[must_use]
+    pub fn requires_publication_check(&self) -> bool {
+        self.closed
+            && !self.work_id.starts_with("pr:")
+            && self
+                .request
+                .as_ref()
+                .is_some_and(|request| request.reason == "pull_request_ready")
+    }
+
+    #[must_use]
     pub const fn new(work_id: String, launch: Option<WorkspaceLaunch>) -> Self {
         Self {
             work_id,

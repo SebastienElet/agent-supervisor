@@ -1,6 +1,90 @@
 use super::*;
 
 #[test]
+fn surviving_worktree_requires_a_present_agent_to_count_as_an_active_issue_session()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("surviving-worktree")?;
+    let checkout = tmp.path().join("checkout");
+    fs::create_dir(&checkout)?;
+    for args in [
+        vec!["init", "--quiet", "--initial-branch", "issue-11-status"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme-corp/service.git",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(&checkout)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let fixture = tmp.path().join("snapshot.json");
+    let program = write_executable(
+        tmp.path(),
+        "herdr",
+        &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
+    )?;
+    let reader = HerdrSnapshotReader::with_program(program);
+    for (has_agent_row, agent, status, expected) in [
+        (false, None, "unknown", false),
+        (true, None, "unknown", false),
+        (true, Some("codex"), "idle", true),
+        (true, Some("codex"), "working", true),
+        (true, Some("codex"), "blocked", true),
+        (true, Some("codex"), "unknown", true),
+        (true, Some("codex"), "done", false),
+    ] {
+        let mut raw = parse_fixture_json(NO_AGENTS_FIXTURE)?;
+        set_snapshot_item_field(
+            &mut raw,
+            "workspaces",
+            0,
+            "worktree",
+            json!({
+                "checkout_path": checkout,
+            }),
+        )?;
+        if has_agent_row {
+            let pane = raw.pointer("/result/snapshot/panes/0").ok_or("pane")?;
+            let agents = json!([{
+                "workspace_id": pane["workspace_id"], "tab_id": pane["tab_id"],
+                "terminal_id": pane["terminal_id"], "pane_id": pane["pane_id"],
+                "focused": pane["focused"], "revision": pane["revision"],
+                "agent": agent, "agent_status": status, "state_change_seq": 1,
+            }]);
+            set_snapshot_field(&mut raw, "agents", agents)?;
+            set_snapshot_item_field(&mut raw, "panes", 0, "agent", json!(agent))?;
+            set_snapshot_item_field(&mut raw, "panes", 0, "agent_status", json!(status))?;
+        }
+        fs::write(&fixture, serde_json::to_vec(&raw)?)?;
+        let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
+        assert!(snapshot.partial_errors().is_empty());
+        assert_eq!(
+            snapshot
+                .active_issue_sessions()
+                .contains(&agent_supervisor_domain::TicketKey::parse(
+                    "acme-corp/service#11"
+                )?),
+            expected,
+            "{agent:?} {status}"
+        );
+        assert_eq!(snapshot.agents().len(), usize::from(has_agent_row));
+        if agent.is_none() {
+            assert_eq!(worktrees.len(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_paths()
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("issue-sessions")?;

@@ -47,8 +47,7 @@ pub(super) fn snapshot(
                             ) == super::ReevaluationOutcome::Justified
                         }));
             if candidate.issue {
-                candidate.linked_pr |=
-                    super::pr_links::work_is_published(state, &candidate.work_id, policy);
+                super::pr_links::apply_ticket_publication(&mut candidate, state, policy, refreshed);
                 let terminal = state
                     .planning()
                     .executions
@@ -128,8 +127,7 @@ fn add_unrepresented_tickets(
                     herdr.active_issue_sessions(),
                     state.updated_at(),
                 );
-                candidate.linked_pr |=
-                    super::pr_links::work_is_published(state, &candidate.work_id, policy);
+                super::pr_links::apply_ticket_publication(&mut candidate, state, policy, refreshed);
                 candidate.active_session |= state
                     .planning()
                     .executions
@@ -248,6 +246,9 @@ pub(super) fn evaluate(
     paths: &StatePaths,
 ) -> Result<Plan, RunError> {
     let mut planning = state.planning().clone();
+    planning
+        .session_cleanups
+        .retain(|_, record| !record.requires_publication_check());
     planning.wakeups = super::extract_wakeup_timestamps(state)?;
     let claims = ClaimStore::new(paths.clone());
     for decision in state.decisions() {
