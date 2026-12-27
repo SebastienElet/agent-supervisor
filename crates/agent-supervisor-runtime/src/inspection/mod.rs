@@ -447,6 +447,23 @@ fn cleanup_events(state: Option<&MachineState>, events: &mut Vec<String>) -> Vec
             rows.push(json!({"at": event.at, "repository": record.repository, "number": record.number, "outcome": event.outcome}));
         }
     }
+    if let Some(state) = state {
+        for (terminal, record) in &state.planning().session_cleanups {
+            for event in &record.events {
+                events.push(format!(
+                    "{} cleanup {} {}",
+                    event.at, record.work_id, event.outcome
+                ));
+                rows.push(json!({
+                    "at": event.at,
+                    "work_id": record.work_id,
+                    "terminal": terminal,
+                    "workspace": record.launch.as_ref().map(|launch| &launch.workspace),
+                    "outcome": event.outcome
+                }));
+            }
+        }
+    }
     rows
 }
 

@@ -10,28 +10,22 @@ use serde_json::Value;
 
 use crate::command::{JsonCommandRunner, RunnerError, execute_command};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceSummary {
     #[serde(rename = "workspace_id")]
     pub id: HerdrId,
     pub agent_status: AgentStatus,
     pub worktree: Option<WorkspaceWorktree>,
+    pub tab_count: usize,
+    pub pane_count: usize,
+    #[serde(skip)]
+    pub terminal_id: Option<HerdrId>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceWorktree {
     pub checkout_path: PathBuf,
     pub is_linked_worktree: bool,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceResponse {
-    result: WorkspaceList,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceList {
-    workspaces: Vec<WorkspaceSummary>,
 }
 
 pub trait HerdrWorkspacePort {
@@ -40,8 +34,8 @@ pub trait HerdrWorkspacePort {
     fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String>;
 
     /// # Errors
-    /// Returns a machine-readable reason if removing the Herdr worktree is unconfirmed.
-    fn remove_worktree(&self, workspace_id: &str) -> Result<(), String>;
+    /// Returns a machine-readable reason if closing the Herdr workspace fails.
+    fn close_workspace(&self, workspace_id: &HerdrId) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -65,34 +59,46 @@ impl SystemHerdrWorkspaceAdapter {
 
 impl HerdrWorkspacePort for SystemHerdrWorkspaceAdapter {
     fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String> {
-        let output = self.execute(Command::new("herdr").args(["workspace", "list"]))?;
+        let output = self.execute(Command::new("herdr").args(["api", "snapshot"]))?;
         if output.exit_code != Some(0) || !output.stderr.is_empty() {
-            return Err("command_failed".to_owned());
+            return Err("workspace_snapshot_failed".to_owned());
         }
-        let response: WorkspaceResponse =
-            serde_json::from_str(&output.stdout).map_err(|_| "invalid_workspace_list")?;
-        Ok(response.result.workspaces)
+        let snapshot =
+            super::parse_snapshot_str(&output.stdout).map_err(|_| "invalid_workspace_snapshot")?;
+        let raw: Value =
+            serde_json::from_str(&output.stdout).map_err(|_| "invalid_workspace_snapshot")?;
+        let mut workspaces: Vec<WorkspaceSummary> = serde_json::from_value(
+            raw.pointer("/result/snapshot/workspaces")
+                .ok_or("invalid_workspace_snapshot")?
+                .clone(),
+        )
+        .map_err(|_| "invalid_workspace_snapshot")?;
+        for workspace in &mut workspaces {
+            if workspace.pane_count == 1
+                && workspace.tab_count == 1
+                && let Some(agent) = snapshot
+                    .agents()
+                    .iter()
+                    .find(|agent| agent.workspace_id() == &workspace.id)
+            {
+                workspace.terminal_id = Some(agent.terminal_id().clone());
+                workspace.agent_status = agent.status();
+            }
+        }
+        Ok(workspaces)
     }
 
-    fn remove_worktree(&self, workspace_id: &str) -> Result<(), String> {
+    fn close_workspace(&self, workspace_id: &HerdrId) -> Result<(), String> {
         let output = self.execute(Command::new("herdr").args([
-            "worktree",
-            "remove",
-            "--workspace",
-            workspace_id,
-        ]));
-        match output {
-            Ok(output)
-                if output.exit_code == Some(0)
-                    && serde_json::from_str::<Value>(&output.stdout).is_ok_and(|value| {
-                        value.pointer("/result/type").and_then(Value::as_str)
-                            == Some("worktree_removed")
-                    }) =>
-            {
-                Ok(())
-            }
-            _ => Err("worktree_removal_failed".to_owned()),
+            "workspace",
+            "close",
+            "--",
+            workspace_id.as_str(),
+        ]))?;
+        if output.exit_code != Some(0) || !output.stderr.is_empty() {
+            return Err("workspace_close_failed".to_owned());
         }
+        Ok(())
     }
 }
 

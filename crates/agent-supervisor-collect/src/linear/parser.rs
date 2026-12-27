@@ -223,7 +223,7 @@ pub fn parse_response(body: &str, now: Timestamp) -> Result<AdapterResult, Linea
     }
 }
 
-fn parse_issue(
+pub(super) fn parse_issue(
     node: Value,
     discovery: Option<&mut Collection<'_>>,
 ) -> Result<Option<Ticket>, LinearError> {

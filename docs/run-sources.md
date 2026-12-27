@@ -314,29 +314,38 @@ count, next deadline and the awaiting-human state. This waiting state remains
 active until acknowledged or obsolete; reaching the delivery limit does not
 assert that the underlying work is complete.
 
-## Merged GitHub PR cleanup
+## Finished Herdr sessions
 
-For GitHub repositories declared in `config.toml`, live passes check previously
-tracked PRs that leave the open-PR snapshot and also discover linked Herdr
-worktrees whose checked-out branch matches an already-merged PR (including PRs
-opened and merged between two passes). A confirmed merge must target `main`, and
-its merge commit must be reachable from freshly fetched `origin/main`. Fork PRs
-and ambiguous workspace matches are skipped.
+On live passes, the supervisor can close a Herdr workspace it opened through
+direct dispatch. The bound agent must report `done`, and the workspace must
+still contain only the original agent pane and tab. The checkout must be a
+linked Git worktree on the launch branch. Herdr closes the workspace through
+`herdr workspace close`. The checkout and all local and remote branches remain
+available.
 
-The supervisor matches the PR branch and repository to a linked Herdr checkout.
-Before closing anything, it checks for tracked or untracked changes, worktree
-locks and a `working` agent. It delegates closure and checkout removal to
-`herdr worktree remove --workspace ID`, without `--force`. Local branch deletion
-requires the branch tip to match the merged PR head commit while the merge commit
-is reachable from `origin/main`, including squash merges. Remote deletion follows local deletion and uses the PR head SHA as
-a lease, preserving a branch that has since changed.
+A non-draft open PR or a merged PR can qualify on GitHub and Bitbucket Cloud.
+The repository, source branch, author and checkout HEAD must match. A GitHub
+issue closed as completed, or a Linear ticket in **In Review** or **Done**, can
+also qualify. The supervisor uses current assignment and exclusion rules. It
+keeps workspaces open when the work belongs to someone else or a related human
+decision is still pending. Tracked and untracked changes keep the workspace
+open. Git must find HEAD in a local remote-tracking ref or the forge must
+confirm that exact HEAD as the merged PR's source commit. The supervisor uses
+the local remote-tracking refs as observed and does not fetch or update them.
 
-Progress and distinct skip reasons persist in `state.json`; `status --json`
-exposes `cleanup_events`, also shown in `top`. Partial failures are retried and
-completed cleanups emit no duplicate events. Existing state files need no migration.
-CLI-only repositories, Bitbucket and Linear do not enable cleanup. `--dry-run`
-and pause prevent cleanup; `--observation-only` disables wake-ups while retaining
-live cleanup. Herdr and Git subprocesses use the configured command timeout.
+The supervisor saves the workspace, terminal and checkout binding when it
+opens the workspace. Older execution records still load. Those records can
+also describe prompts sent in pre-existing workspaces, so a legacy execution
+without workspace provenance is reported as `workspace_ownership_unverified`
+and stays open. Workspaces opened manually or by another tool stay open.
+
+`status --json` exposes the closure or skip reason in `cleanup_events`.
+Each distinct outcome is recorded once per session. A pending close is
+reconciled against Herdr after an interruption. Closed sessions no longer
+consume agent capacity and their work items do not get a new automatic ticket
+start merely because the tab disappeared. Open PRs continue to count as open
+tasks. `--dry-run` and pause prevent closure. `--observation-only` suppresses
+dispatch while allowing eligible session closure.
 
 ## Planning policies
 

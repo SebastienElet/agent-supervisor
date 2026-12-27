@@ -30,6 +30,25 @@ pub trait AdapterSource {
         Vec::new()
     }
 
+    /// Reads the actor for the forge credentials used by this source.
+    ///
+    /// # Errors
+    /// Returns an error when the authenticated actor cannot be verified.
+    fn cleanup_actor(&self) -> Result<Option<agent_supervisor_domain::ActorId>, RunError> {
+        Ok(None)
+    }
+
+    /// Reads an individual ticket outside an active-only collection window.
+    ///
+    /// # Errors
+    /// Returns an error if the source cannot verify the ticket.
+    fn cleanup_ticket(
+        &self,
+        _work: &str,
+    ) -> Result<Option<agent_supervisor_domain::Ticket>, RunError> {
+        Ok(None)
+    }
+
     fn adapter_id(&self) -> AdapterId;
 
     /// # Errors
@@ -143,6 +162,24 @@ impl<T: BktTransport> BitbucketAdapterSource<T> {
 }
 
 impl<T: BktTransport> AdapterSource for BitbucketAdapterSource<T> {
+    fn cleanup_actor(&self) -> Result<Option<agent_supervisor_domain::ActorId>, RunError> {
+        let invalid = || {
+            agent_supervisor_collect::bitbucket::BitbucketError::InvalidResponse(
+                "Bitbucket user response omitted the actor UUID".to_owned(),
+            )
+        };
+        let response = self.transport.get("/user").map_err(RunError::Bitbucket)?;
+        let user: serde_json::Value =
+            serde_json::from_str(&response).map_err(|_| RunError::Bitbucket(invalid()))?;
+        let uuid = user
+            .get("uuid")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| RunError::Bitbucket(invalid()))?;
+        agent_supervisor_domain::ActorId::parse(uuid)
+            .map(Some)
+            .map_err(RunError::Validation)
+    }
+
     fn configured_repositories(&self) -> Vec<RepositoryId> {
         self.config.repositories().to_vec()
     }
@@ -223,6 +260,14 @@ impl<T: LinearTransport> LinearAdapterSource<T> {
 impl<T: LinearTransport> AdapterSource for LinearAdapterSource<T> {
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Linear
+    }
+
+    fn cleanup_ticket(
+        &self,
+        work: &str,
+    ) -> Result<Option<agent_supervisor_domain::Ticket>, RunError> {
+        agent_supervisor_collect::linear::read_cleanup_issue(&self.config, work, &self.transport)
+            .map_err(RunError::Linear)
     }
 
     fn collect_with_previous(

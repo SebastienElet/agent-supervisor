@@ -43,6 +43,8 @@ pub struct PlanState {
     #[serde(alias = "pr_fixes")]
     pub reviews: BTreeMap<String, Progress>,
     pub executions: BTreeMap<String, Execution>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_cleanups: BTreeMap<String, crate::cleanup::SessionCleanup>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub profiled_work: BTreeSet<String>,
     pub ci_attempts: BTreeMap<String, u8>,
@@ -73,6 +75,7 @@ impl PlanState {
             outcome_metrics: crate::outcome_metrics::OutcomeMetricsState::empty(),
             reviews: BTreeMap::new(),
             executions: BTreeMap::new(),
+            session_cleanups: BTreeMap::new(),
             profiled_work: BTreeSet::new(),
             ci_attempts: BTreeMap::new(),
             ci_failures: BTreeSet::new(),
@@ -88,6 +91,13 @@ impl PlanState {
             wakeups: Vec::new(),
             linear_status_reservations: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn ticket_start_already_closed(&self, work_id: &str) -> bool {
+        self.session_cleanups
+            .values()
+            .any(|record| record.work_id == work_id && (record.closed || record.request.is_some()))
     }
 }
 

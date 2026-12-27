@@ -113,7 +113,8 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "launch executes resolved checkout, forge/tracker ports, state and lock together"
+        clippy::too_many_lines,
+        reason = "launch validates checkout, workflow, provider and session before direct submission"
     )]
     fn launch_with_ports(
         &self,
@@ -185,7 +186,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         {
             lock.save_state(state).map_err(RunError::Store)?;
         }
-        let session = herdr::prepare_session(
+        let (session, created_workspace) = herdr::prepare_session(
             ports.herdr,
             ports.git,
             candidate,
@@ -210,12 +211,16 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         ) else {
             return Ok(WakeupOutcome::Skipped);
         };
-        let (execution, prompt) =
-            launch.into_execution(candidate, batch, &session.terminal_id, lock.paths().root());
-        state
-            .planning_mut()
-            .executions
-            .insert(candidate.work_id.clone(), execution);
+        let prompt = herdr::record_launch(
+            lock,
+            state,
+            candidate,
+            batch,
+            &snapshot,
+            &session,
+            launch,
+            created_workspace,
+        );
 
         Self::submit(
             ports.herdr,

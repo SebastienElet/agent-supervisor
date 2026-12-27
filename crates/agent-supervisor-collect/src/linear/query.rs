@@ -90,6 +90,34 @@ impl LinearConfig {
                 }))
     }
 
+    pub(super) fn cleanup_issue_request(&self, identifier: &str) -> Option<LinearRequest> {
+        let (team, _) = identifier.rsplit_once('-')?;
+        if !self.teams.is_empty() && !self.teams.iter().any(|key| key.eq_ignore_ascii_case(team))
+            || self
+                .exclude_tickets
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(identifier))
+        {
+            return None;
+        }
+        Some(LinearRequest {
+            query: "query SupervisorLinearCleanupIssue($id: String!) { issue(id: $id) { id identifier title updatedAt createdAt priority creator { id } assignee { id } state { type name } labels(first: 20) { nodes { name } pageInfo { hasNextPage } } comments(first: 100) { nodes { id user { id } createdAt updatedAt } pageInfo { hasNextPage } } } }".to_owned(),
+            variables: json!({"id": identifier}),
+            workspace: self.workspace.clone(),
+        })
+    }
+
+    pub(super) fn includes_cleanup_issue(&self, ticket: &agent_supervisor_domain::Ticket) -> bool {
+        self.includes(ticket)
+            && self.assignee_id.as_ref().is_none_or(|assignee| {
+                ticket
+                    .scheduling()
+                    .assignees
+                    .iter()
+                    .any(|id| id == assignee.as_str())
+            })
+    }
+
     /// Selects an existing CLI workspace credential without reading it.
     ///
     /// # Errors

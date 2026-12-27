@@ -59,7 +59,10 @@ pub(super) fn enqueue_open_issues(
         if crate::plan::eligibility(&candidate, policy).is_some() {
             continue;
         }
-        if sessions.contains(ticket.key())
+        if state
+            .planning()
+            .ticket_start_already_closed(ticket.key().as_str())
+            || sessions.contains(ticket.key())
             || state
                 .planning()
                 .executions

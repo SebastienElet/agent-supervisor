@@ -310,6 +310,18 @@ fn record_merges(observations: &mut Observations, state: &MachineState) {
             observations.reviewed_then_merged.insert(key);
         }
     }
+    for key in state
+        .planning()
+        .session_cleanups
+        .values()
+        .filter(|record| record.closed)
+        .filter_map(|record| record.request.as_ref()?.merged_pull_request.as_ref())
+    {
+        let key = key.to_string();
+        if observations.reviewed_pull_requests.contains(&key) {
+            observations.reviewed_then_merged.insert(key);
+        }
+    }
     for pr in state
         .adapters()
         .values()

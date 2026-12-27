@@ -3,7 +3,7 @@
 A local, deterministic supervisor for coding agents. It reads forge activity
 (`gh`, `bkt`, `linear`), Herdr sessions, and quotas (`codexbar`), plans work
 with `plan(snapshot, policy, state, now)`, and coordinates direct Herdr
-dispatch, webhooks, merged GitHub PR cleanup, PR reviews, and blocked
+dispatch, webhooks, finished Herdr session closure, PR reviews, and blocked
 incidents.
 
 ![Operator console pipeline showing a blocked agent and an accepted webhook using synthetic data](docs/operator-console.png)
@@ -19,7 +19,7 @@ flowchart TD
     plan --> dry["run --dry-run: isolated dry-run/ state"]
     plan --> obs["run --observation-only: live state + eligible cleanup"]
     plan --> live["run: dispatch · webhooks · cleanup · incidents"]
-    live --> herdr["Herdr agent start / worktree cleanup"]
+    live --> herdr["Herdr agent start / workspace close"]
     live --> hook["Signed webhook (optional)"]
     live --> state
     obs --> state
@@ -74,10 +74,10 @@ agent-supervisor top                    # interactive console over saved state
 | --- | --- |
 | `tick --dry-run` | Reads current sources and previews against live state with no persistence, lock, dispatch, or cleanup (`--dry-run` is required). |
 | `run --dry-run` | Keeps simulated state in `<state-dir>/dry-run/`; no webhooks, Herdr mutations, cleanup, or incident publication. |
-| `run --observation-only` | Persists live state and suppresses wake-ups, direct agent launches, and incident publication; live merged GitHub PR cleanup remains active for eligible `config.toml` GitHub repositories. |
+| `run --observation-only` | Persists live state and suppresses wake-ups, direct agent launches, and incident publication; finished sessions can still close for eligible configured repositories. |
 
 - **`observe` repo policy** (default per repo in `config.toml`, unless set to
-  `assigned` or `trusted`): blocks dispatch, merged PR cleanup, and forge
+  `assigned` or `trusted`): blocks dispatch, finished session closure, and forge
   writes for that repo (and vetoes `[incidents].target` writes when set on the
   target).
 - **`--observation-only` flag** (pass-wide on `run`): suppresses wake-ups,

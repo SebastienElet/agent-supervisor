@@ -3,33 +3,26 @@ use std::{
     error::Error,
     fs,
     num::NonZeroU32,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
 };
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CommitSha, ConsumptionUnit,
-    ErrorCode, ExternalId, HerdrId, NonEmptyText, PartialError, PartialErrorScope,
-    PullRequestNumber, RepositoryId, SCHEMA_VERSION, SchedulingMetadata, Ticket, TicketInput,
-    TicketKey, TicketState, Timestamp, Tracker,
-};
-use agent_supervisor_forge::cleanup::{
-    CleanupForgePort, CleanupPullRequest, CleanupPullRequestSummary, MergeCommit,
+    AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, ErrorCode,
+    ExternalId, HerdrId, NonEmptyText, PartialError, PartialErrorScope, RepositoryId,
+    SCHEMA_VERSION, SchedulingMetadata, Ticket, TicketInput, TicketKey, TicketState, Timestamp,
+    Tracker,
 };
 use agent_supervisor_planning::{Reason, RepositoryPolicy, RepositoryRule};
 use agent_supervisor_process::{
     command::{CommandOutput, RunnerError},
-    git::{GitRepositoryPort, GitWorktree},
     herdr::{
         ActiveWorktree, AgentSnapshot, AgentSnapshotInput, AgentStatus, HerdrError, HerdrSnapshot,
-        HerdrSnapshotInput, HerdrWorkspacePort, SnapshotCounters, WorkspaceSummary,
-        WorkspaceWorktree,
+        HerdrSnapshotInput, SnapshotCounters,
     },
     route::{CodexbarRunner, GuardWindow, Provider},
 };
 use agent_supervisor_runtime::{
-    cleanup::{CleanupConfig, run_with_ports_and_unresolved},
     plan::PlanPolicy,
     run::{
         AdapterSource, BlockedConfig, BlockedScope, HerdrSource, KIND_DECLARED_BLOCKED,
@@ -499,259 +492,6 @@ fn unresolved_workspace_does_not_trigger_closure_or_dispatch() -> Result<(), Box
             .find_decision(&finished_id)
             .map(DecisionRecord::status),
         Some(DecisionStatus::Pending)
-    );
-    Ok(())
-}
-
-struct StubCleanupForge {
-    pr: CleanupPullRequest,
-}
-
-impl CleanupForgePort for StubCleanupForge {
-    fn view_pull_request(
-        &self,
-        _repository: &RepositoryId,
-        _number: u64,
-    ) -> Result<CleanupPullRequest, String> {
-        Ok(self.pr.clone())
-    }
-
-    fn list_pull_requests_for_branch(
-        &self,
-        _repository: &RepositoryId,
-        _branch: &str,
-    ) -> Result<Vec<CleanupPullRequestSummary>, String> {
-        Ok(vec![CleanupPullRequestSummary {
-            number: PullRequestNumber::new(41).map_err(|err| err.to_string())?,
-            pull_request: self.pr.clone(),
-        }])
-    }
-}
-
-struct StubCleanupHerdr {
-    workspaces: Vec<WorkspaceSummary>,
-    removed: Cell<usize>,
-}
-
-impl HerdrWorkspacePort for StubCleanupHerdr {
-    fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String> {
-        Ok(self.workspaces.clone())
-    }
-
-    fn remove_worktree(&self, _workspace_id: &str) -> Result<(), String> {
-        self.removed.set(self.removed.get() + 1);
-        Ok(())
-    }
-}
-
-struct StubCleanupGit {
-    root: PathBuf,
-    checkout: PathBuf,
-    head: CommitSha,
-    deleted_local: Cell<usize>,
-    deleted_remote: Cell<usize>,
-}
-
-impl GitRepositoryPort for StubCleanupGit {
-    fn origin_url(&self, _root: &Path) -> Result<String, String> {
-        Ok("https://github.com/acme-corp/service.git".to_owned())
-    }
-
-    fn worktrees(&self, _root: &Path) -> Result<Vec<GitWorktree>, String> {
-        Ok(vec![
-            GitWorktree {
-                path: self.root.clone(),
-                branch: Some("main".to_owned()),
-                locked: false,
-            },
-            GitWorktree {
-                path: self.checkout.clone(),
-                branch: Some("issue-41-feature".to_owned()),
-                locked: false,
-            },
-        ])
-    }
-
-    fn fetch_origin_main(&self, _root: &Path) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn origin_main_commit(&self, _root: &Path) -> Result<String, String> {
-        Ok(self.head.as_str().to_owned())
-    }
-
-    fn is_ancestor(&self, _root: &Path, _commit: &str, _target: &str) -> Result<bool, String> {
-        Ok(true)
-    }
-
-    fn branch_tip(&self, _root: &Path, _branch: &str) -> Result<Option<String>, String> {
-        Ok(Some(self.head.as_str().to_owned()))
-    }
-
-    fn git_common_dir(&self, _path: &Path) -> Result<String, String> {
-        Ok(self.root.join(".git").display().to_string())
-    }
-
-    fn is_worktree_clean(&self, _path: &Path) -> Result<bool, String> {
-        Ok(true)
-    }
-
-    fn delete_local_branch(&self, _root: &Path, _branch: &str) -> Result<(), String> {
-        self.deleted_local.set(self.deleted_local.get() + 1);
-        Ok(())
-    }
-
-    fn remote_branch_ls(&self, _root: &Path, _branch: &str) -> Result<String, String> {
-        Ok(format!("{}\trefs/heads/issue-41-feature", self.head))
-    }
-
-    fn delete_remote_branch(
-        &self,
-        _root: &Path,
-        _remote: &str,
-        _branch: &str,
-        _expected_head: &str,
-    ) -> Result<(), String> {
-        self.deleted_remote.set(self.deleted_remote.get() + 1);
-        Ok(())
-    }
-}
-
-#[test]
-fn unresolved_and_unknown_workspaces_never_trigger_cleanup() -> Result<(), Box<dyn Error>> {
-    assert_cleanup_skips_workspace("unresolved_in_snapshot", AgentStatus::Done, true)?;
-    assert_cleanup_skips_workspace("unknown_agent_status", AgentStatus::Unknown, false)?;
-    Ok(())
-}
-
-fn cleanup_fixture_state(
-    repo_root: &Path,
-    checkout: &Path,
-    head: &CommitSha,
-    merge: &CommitSha,
-) -> Result<MachineState, Box<dyn Error>> {
-    let mut state = MachineState::empty(RunMode::Live, Timestamp::parse("2026-12-20T10:00:00Z")?);
-    state
-        .cleanups_mut()
-        .push(agent_supervisor_store::cleanup::CleanupRecord {
-            repository: RepositoryId::parse("acme-corp/service")?,
-            number: PullRequestNumber::new(41)?,
-            target: Some(agent_supervisor_store::cleanup::Target {
-                root: repo_root.to_path_buf(),
-                remote: "https://github.com/acme-corp/service.git".to_owned(),
-                checkout: checkout.to_path_buf(),
-                workspace: "w2".to_owned(),
-                branch: "issue-41-feature".to_owned(),
-                head: head.clone(),
-                merge: merge.clone(),
-            }),
-            complete: false,
-            events: Vec::new(),
-        });
-    Ok(state)
-}
-
-fn assert_cleanup_skips_workspace(
-    label: &str,
-    status: AgentStatus,
-    unresolved: bool,
-) -> Result<(), Box<dyn Error>> {
-    let dir = TempDir::new(label)?;
-    let repo_root = dir.path.join("repo");
-    let checkout = dir.path.join("checkout");
-    fs::create_dir(&repo_root)?;
-    fs::create_dir(&checkout)?;
-    let repo_root = repo_root.canonicalize()?;
-    let checkout = checkout.canonicalize()?;
-
-    let store = StateStore::new(dir.path.join("state"), RunMode::Live);
-    let head = CommitSha::parse("0123456789abcdef0123456789abcdef01234567")?;
-    let merge = CommitSha::parse("fedcba9876543210fedcba9876543210fedcba98")?;
-    let mut state = cleanup_fixture_state(&repo_root, &checkout, &head, &merge)?;
-
-    let forge = StubCleanupForge {
-        pr: CleanupPullRequest {
-            state: "MERGED".to_owned(),
-            base_ref_name: "main".to_owned(),
-            head_ref_name: "issue-41-feature".to_owned(),
-            head_ref_oid: head.clone(),
-            is_cross_repository: false,
-            merge_commit: Some(MergeCommit { oid: merge }),
-        },
-    };
-    let w2_id = HerdrId::parse("w2")?;
-    let herdr = StubCleanupHerdr {
-        workspaces: vec![WorkspaceSummary {
-            id: w2_id.clone(),
-            agent_status: status,
-            worktree: Some(WorkspaceWorktree {
-                checkout_path: checkout.clone(),
-                is_linked_worktree: true,
-            }),
-        }],
-        removed: Cell::new(0),
-    };
-    let git = StubCleanupGit {
-        root: repo_root,
-        checkout,
-        head,
-        deleted_local: Cell::new(0),
-        deleted_remote: Cell::new(0),
-    };
-    let config = CleanupConfig {
-        repositories: vec!["acme-corp/service".to_owned()],
-        timeout: Duration::from_secs(5),
-    };
-    let unresolved_ids = if unresolved { vec![w2_id] } else { Vec::new() };
-
-    let lock = match store.try_acquire_run_lock()? {
-        agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) => lock,
-        agent_supervisor_store::store::RunLockAcquisition::Busy => {
-            return Err("lock unexpectedly busy".into());
-        }
-    };
-    run_with_ports_and_unresolved(
-        &lock,
-        &mut state,
-        &config,
-        &forge,
-        &herdr,
-        &git,
-        &unresolved_ids,
-    )?;
-    let mut discovery_state =
-        MachineState::empty(RunMode::Live, Timestamp::parse("2026-12-20T10:05:00Z")?);
-    run_with_ports_and_unresolved(
-        &lock,
-        &mut discovery_state,
-        &config,
-        &forge,
-        &herdr,
-        &git,
-        &unresolved_ids,
-    )?;
-    lock.release()?;
-
-    assert_eq!(herdr.removed.get(), 0, "{label}: worktree removed");
-    assert_eq!(git.deleted_local.get(), 0, "{label}: local branch deleted");
-    assert_eq!(
-        git.deleted_remote.get(),
-        0,
-        "{label}: remote branch deleted"
-    );
-    let record = state.cleanups().first().ok_or("cleanup record")?;
-    assert!(!record.complete, "{label}: cleanup must not complete");
-    assert!(
-        record
-            .events
-            .iter()
-            .any(|event| event.outcome == "skipped:workspace_unknown"),
-        "{label}: expected skipped:workspace_unknown, got {:?}",
-        record.events
-    );
-    assert!(
-        discovery_state.cleanups().is_empty(),
-        "{label}: untracked discovery must skip unknown workspace"
     );
     Ok(())
 }

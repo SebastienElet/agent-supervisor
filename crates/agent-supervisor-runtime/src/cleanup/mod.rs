@@ -1,413 +1,326 @@
-mod discover;
+mod publication;
 
-use std::{ops::Range, time::Duration};
+use std::time::Duration;
 
-use agent_supervisor_domain::{AdapterId, Forge, HerdrId, PullRequestState, Timestamp};
+use agent_supervisor_domain::{AdapterResult, AgentStatus, HerdrId};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, GithubCleanupAdapter};
 use agent_supervisor_process::{
-    git::{GitRepositoryPort, SystemGitAdapter, github_repository},
-    herdr::{AgentStatus, HerdrWorkspacePort, SystemHerdrWorkspaceAdapter, WorkspaceSummary},
+    git::{GitRepositoryPort, SystemGitAdapter, bitbucket_repository, github_repository},
+    herdr::{HerdrSnapshot, HerdrWorkspacePort, SystemHerdrWorkspaceAdapter, WorkspaceSummary},
 };
 use agent_supervisor_store::{
-    cleanup::{CleanupRecord, Target},
-    store::{AdapterMemory, MachineState, RunLock, RunMode},
+    cleanup::{CloseRequest, SessionCleanup},
+    store::{MachineState, RunLock, RunMode},
 };
 
+use crate::{plan::PlanPolicy, run::RunError};
+
 pub struct CleanupConfig {
-    pub repositories: Vec<String>,
     pub timeout: Duration,
 }
 
-pub fn track(state: &mut MachineState, config: &CleanupConfig) {
-    let keys: Vec<_> = state
-        .adapter_memory(AdapterId::Github)
-        .into_iter()
-        .flat_map(AdapterMemory::pull_requests)
-        .filter(|pr| {
-            pr.forge() == Forge::Github
-                && config
-                    .repositories
-                    .iter()
-                    .any(|repo| repo.eq_ignore_ascii_case(pr.repository().as_str()))
-        })
-        .map(|pr| (pr.repository().clone(), pr.number()))
-        .collect();
-    for (repository, number) in keys {
-        if !state
-            .cleanups()
-            .iter()
-            .any(|record| record.repository == repository && record.number == number)
-        {
-            state.cleanups_mut().push(CleanupRecord {
-                repository,
-                number,
-                target: None,
-                complete: false,
-                events: Vec::new(),
-            });
-        }
-    }
+pub struct CleanupPorts<'a> {
+    pub github: &'a dyn CleanupForgePort,
+    pub herdr: &'a dyn HerdrWorkspacePort,
+    pub git: &'a dyn GitRepositoryPort,
 }
 
-/// Executes safe worktree and branch cleanup for tracked merged pull requests.
+pub struct CleanupInputs<'a> {
+    pub policy: &'a PlanPolicy,
+    pub snapshot: &'a HerdrSnapshot,
+    pub adapters: &'a [AdapterResult],
+    pub sources: &'a [&'a dyn crate::run::AdapterSource],
+}
+
+/// Closes eligible supervisor workspaces and saves the observed result.
 ///
 /// # Errors
-/// Returns [`crate::run::RunError`] if persisting updated cleanup records fails.
+/// Returns an error if the cleanup state or operator controls cannot be read or saved.
 pub fn run(
     lock: &RunLock,
     state: &mut MachineState,
     config: &CleanupConfig,
-) -> Result<(), crate::run::RunError> {
-    run_with_unresolved(lock, state, config, &[])
-}
-
-/// Executes safe worktree and branch cleanup while skipping workspaces with unresolved metadata.
-///
-/// # Errors
-/// Returns [`crate::run::RunError`] if persisting updated cleanup records fails.
-pub fn run_with_unresolved(
-    lock: &RunLock,
-    state: &mut MachineState,
-    config: &CleanupConfig,
-    unresolved_workspaces: &[HerdrId],
-) -> Result<(), crate::run::RunError> {
-    let forge = GithubCleanupAdapter {
-        timeout: config.timeout,
-    };
-    let herdr = SystemHerdrWorkspaceAdapter {
-        timeout: config.timeout,
-    };
-    let git = SystemGitAdapter {
-        timeout: config.timeout,
-    };
-    run_with_ports_and_unresolved(
+    inputs: &CleanupInputs<'_>,
+) -> Result<(), RunError> {
+    run_with_ports(
         lock,
         state,
-        config,
-        &forge,
-        &herdr,
-        &git,
-        unresolved_workspaces,
+        inputs,
+        &CleanupPorts {
+            github: &GithubCleanupAdapter {
+                timeout: config.timeout,
+            },
+            herdr: &SystemHerdrWorkspaceAdapter {
+                timeout: config.timeout,
+            },
+            git: &SystemGitAdapter {
+                timeout: config.timeout,
+            },
+        },
     )
 }
 
-/// Executes safe worktree and branch cleanup using explicit forge, Herdr, and Git adapters.
+/// Runs workspace closure with explicit adapters.
 ///
 /// # Errors
-/// Returns [`crate::run::RunError`] if persisting updated cleanup records fails.
+/// Returns an error if the cleanup state or operator controls cannot be read or saved.
 pub fn run_with_ports(
     lock: &RunLock,
     state: &mut MachineState,
-    config: &CleanupConfig,
-    forge: &dyn CleanupForgePort,
-    herdr: &dyn HerdrWorkspacePort,
-    git: &dyn GitRepositoryPort,
-) -> Result<(), crate::run::RunError> {
-    run_with_ports_and_unresolved(lock, state, config, forge, herdr, git, &[])
-}
-
-/// Executes safe worktree and branch cleanup using explicit adapters while skipping unresolved
-/// workspaces.
-///
-/// # Errors
-/// Returns [`crate::run::RunError`] if persisting updated cleanup records fails.
-pub fn run_with_ports_and_unresolved(
-    lock: &RunLock,
-    state: &mut MachineState,
-    config: &CleanupConfig,
-    forge: &dyn CleanupForgePort,
-    herdr: &dyn HerdrWorkspacePort,
-    git: &dyn GitRepositoryPort,
-    unresolved_workspaces: &[HerdrId],
-) -> Result<(), crate::run::RunError> {
-    if state.mode() == RunMode::DryRun || config.repositories.is_empty() {
+    inputs: &CleanupInputs<'_>,
+    ports: &CleanupPorts<'_>,
+) -> Result<(), RunError> {
+    if lock.mode() == RunMode::DryRun
+        || crate::control::is_paused(lock.paths()).map_err(RunError::Store)?
+    {
         return Ok(());
     }
-    let ports = CleanupPorts {
-        forge,
-        herdr,
-        git,
-        unresolved_workspaces,
-    };
-    let initial_len = state.cleanups().len();
-    process_records(lock, state, config, &ports, 0..initial_len)?;
-    discover::discover_untracked_worktrees(state, config, &ports);
-    let total_len = state.cleanups().len();
-    if total_len > initial_len {
-        process_records(lock, state, config, &ports, initial_len..total_len)?;
+
+    let executions: Vec<_> = state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| execution.submitted && execution.verified)
+        .map(|(work, execution)| (work.clone(), execution.terminal_id.clone()))
+        .collect();
+    for (work, terminal) in &executions {
+        state
+            .planning_mut()
+            .session_cleanups
+            .entry(terminal.clone())
+            .or_insert_with(|| SessionCleanup::new(work.clone(), None));
     }
-    Ok(())
+    let pending: Vec<_> = state
+        .planning()
+        .session_cleanups
+        .iter()
+        .filter(|(_, record)| !record.closed && record.request.is_some())
+        .map(|(terminal, _)| terminal.clone())
+        .collect();
+    if executions.is_empty() && pending.is_empty() {
+        return Ok(());
+    }
+    for terminal in pending {
+        recover_close(lock, state, ports, &terminal, None)?;
+    }
+    for (work, terminal) in executions {
+        let Some(mut record) = state.planning().session_cleanups.get(&terminal).cloned() else {
+            continue;
+        };
+        if record.closed || record.request.is_some() {
+            continue;
+        }
+        let ignored = crate::control::ignored(lock.paths()).map_err(RunError::Store)?;
+        let result = prepare(state, inputs, ports, &work, &terminal, &record, &ignored);
+        let (workspace, request) = match result {
+            Ok(ready) => ready,
+            Err(reason) => {
+                record.event(state.updated_at(), format!("skipped:{reason}"));
+                state
+                    .planning_mut()
+                    .session_cleanups
+                    .insert(terminal, record);
+                continue;
+            }
+        };
+        if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
+            record.event(state.updated_at(), "skipped:paused".to_owned());
+            state
+                .planning_mut()
+                .session_cleanups
+                .insert(terminal, record);
+            break;
+        }
+        record.request = Some(request);
+        state
+            .planning_mut()
+            .session_cleanups
+            .insert(terminal.clone(), record);
+        lock.save_state(state).map_err(RunError::Store)?;
+
+        if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
+            let at = state.updated_at().clone();
+            if let Some(record) = state.planning_mut().session_cleanups.get_mut(&terminal) {
+                record.request = None;
+                record.event(&at, "skipped:paused".to_owned());
+            }
+            break;
+        }
+        let result = ports.herdr.close_workspace(&workspace);
+        recover_close(lock, state, ports, &terminal, result.err().as_deref())?;
+    }
+    lock.save_state(state).map_err(RunError::Store)
 }
 
-fn process_records(
+fn recover_close(
     lock: &RunLock,
     state: &mut MachineState,
-    config: &CleanupConfig,
     ports: &CleanupPorts<'_>,
-    indices: Range<usize>,
-) -> Result<(), crate::run::RunError> {
-    for index in indices {
-        let Some(mut record) = state.cleanups().get(index).cloned() else {
-            continue;
-        };
-        if record.complete
-            || !config
-                .repositories
-                .iter()
-                .any(|repo| repo.eq_ignore_ascii_case(record.repository.as_str()))
-        {
-            continue;
-        }
-        if state.adapter(AdapterId::Github).is_some_and(|adapter| {
-            adapter.pull_requests().iter().any(|pr| {
-                pr.repository() == &record.repository
-                    && pr.number() == record.number
-                    && pr.state() == PullRequestState::Open
-            })
-        }) {
-            continue;
-        }
-        let now = state.updated_at().clone();
-        let mut persist =
-            |record: &CleanupRecord| {
-                let slot = state.cleanups_mut().get_mut(index).ok_or(
-                    crate::run::RunError::InvalidConfig {
-                        reason: "cleanup record disappeared",
-                    },
-                )?;
-                slot.clone_from(record);
-                lock.save_state(state).map_err(crate::run::RunError::Store)
-            };
-        if let Err(reason) = attempt(ports, &mut record, &now, &mut persist)? {
-            record.event(&now, &format!("skipped:{reason}"));
-        }
-        persist(&record)?;
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct CleanupPorts<'a> {
-    pub(super) forge: &'a dyn CleanupForgePort,
-    pub(super) herdr: &'a dyn HerdrWorkspacePort,
-    pub(super) git: &'a dyn GitRepositoryPort,
-    pub(super) unresolved_workspaces: &'a [HerdrId],
-}
-
-pub(super) fn is_workspace_unknown(ports: &CleanupPorts<'_>, workspace: &WorkspaceSummary) -> bool {
-    workspace.agent_status == AgentStatus::Unknown
-        || ports
-            .unresolved_workspaces
-            .iter()
-            .any(|id| id == &workspace.id)
-}
-
-fn discover(ports: &CleanupPorts<'_>, record: &CleanupRecord) -> Result<Option<Target>, String> {
-    let pr = ports
-        .forge
-        .view_pull_request(&record.repository, record.number.get())?;
-    match pr.state.as_str() {
-        "MERGED" => {}
-        "OPEN" | "CLOSED" => return Ok(None),
-        _ => return Err("invalid_pull_request".to_owned()),
-    }
-    if pr.base_ref_name != "main" || pr.is_cross_repository || pr.head_ref_name == "main" {
-        return Err("unsupported_pull_request".to_owned());
-    }
-    let merge = pr.merge_commit.ok_or("missing_merge_commit")?.oid;
-    let mut matches = Vec::new();
-    for workspace in ports.herdr.list_workspaces()? {
-        if is_workspace_unknown(ports, &workspace) {
-            continue;
-        }
-        let Some(worktree) = workspace.worktree else {
-            continue;
-        };
-        if !worktree.is_linked_worktree || !worktree.checkout_path.is_absolute() {
-            continue;
-        }
-        let path = worktree
-            .checkout_path
-            .canonicalize()
-            .map_err(|_| "checkout_unavailable")?;
-        let remote = ports.git.origin_url(&path)?;
-        if !github_repository(&remote)
-            .is_some_and(|repo| repo.eq_ignore_ascii_case(record.repository.as_str()))
-        {
-            continue;
-        }
-        let trees = ports.git.worktrees(&path)?;
-        let Some(tree) = trees.iter().find(|tree| {
-            tree.path.canonicalize().ok().as_ref() == Some(&path)
-                && tree.branch.as_deref() == Some(&pr.head_ref_name)
-        }) else {
-            continue;
-        };
-        let root = trees
-            .first()
-            .ok_or("missing_primary_checkout")?
-            .path
-            .canonicalize()
-            .map_err(|_| "primary_checkout_unavailable")?;
-        if root == path {
-            return Err("primary_checkout".to_owned());
-        }
-        matches.push(Target {
-            root,
-            remote: remote.trim().to_owned(),
-            checkout: tree.path.clone(),
-            workspace: workspace.id.to_string(),
-            branch: pr.head_ref_name.clone(),
-            head: pr.head_ref_oid.clone(),
-            merge: merge.clone(),
-        });
-    }
-    match matches.len() {
-        1 => Ok(matches.pop()),
-        0 => Err("workspace_not_found".to_owned()),
-        _ => Err("ambiguous_workspace".to_owned()),
-    }
-}
-
-fn attempt(
-    ports: &CleanupPorts<'_>,
-    record: &mut CleanupRecord,
-    now: &Timestamp,
-    persist: &mut impl FnMut(&CleanupRecord) -> Result<(), crate::run::RunError>,
-) -> Result<Result<(), String>, crate::run::RunError> {
-    if record.target.is_none() {
-        match discover(ports, record) {
-            Ok(Some(target)) => {
-                record.target = Some(target);
-                persist(record)?;
-            }
-            Ok(None) => return Ok(Ok(())),
-            Err(reason) => return Ok(Err(reason)),
-        }
-    }
-    let Some(target) = record.target.clone() else {
-        return Ok(Err("missing_target".to_owned()));
+    terminal: &str,
+    failure: Option<&str>,
+) -> Result<(), RunError> {
+    let at = state.updated_at().clone();
+    let Some(record) = state.planning_mut().session_cleanups.get_mut(terminal) else {
+        return Ok(());
     };
-    if let Err(reason) = prepare(ports, record, &target) {
-        return Ok(Err(reason));
-    }
-    if target.checkout.exists()
-        && let Err(reason) = ports.herdr.remove_worktree(&target.workspace)
-    {
-        return Ok(Err(reason));
-    }
-    match ports.git.worktrees(&target.root) {
-        Ok(trees)
-            if !target.checkout.exists()
-                && !trees.iter().any(|tree| tree.path == target.checkout) => {}
-        _ => return Ok(Err("worktree_removal_unconfirmed".to_owned())),
-    }
-    record.event(now, "workspace_worktree_removed");
-    persist(record)?;
-    match ports.git.branch_tip(&target.root, &target.branch) {
-        Ok(Some(tip)) => {
-            if tip != target.head.as_str() {
-                return Ok(Err("branch_changed".to_owned()));
-            }
-            if let Err(reason) = ports.git.delete_local_branch(&target.root, &target.branch) {
-                return Ok(Err(reason));
-            }
+    let (Some(launch), Some(request)) = (&record.launch, &record.request) else {
+        return Ok(());
+    };
+    match ports.herdr.list_workspaces() {
+        Ok(workspaces)
+            if workspaces
+                .iter()
+                .all(|workspace| workspace.id != launch.workspace) =>
+        {
+            record.closed = true;
+            record.event(&at, format!("closed:{}", request.reason));
         }
-        Ok(None) => {}
-        Err(reason) => return Ok(Err(reason)),
+        Ok(_) => {
+            record.request = None;
+            let reason = failure.unwrap_or("workspace_close_unconfirmed");
+            record.event(&at, format!("skipped:{reason}"));
+        }
+        Err(reason) => record.event(&at, format!("skipped:{reason}")),
     }
-    record.event(now, "local_branch_deleted");
-    persist(record)?;
-    if let Err(reason) = delete_remote(ports.git, &target) {
-        return Ok(Err(reason));
-    }
-    record.event(now, "remote_branch_deleted");
-    record.complete = true;
-    Ok(Ok(()))
+    lock.save_state(state).map_err(RunError::Store)
 }
 
 fn prepare(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
     ports: &CleanupPorts<'_>,
-    record: &CleanupRecord,
-    target: &Target,
-) -> Result<(), String> {
-    let remote = ports.git.origin_url(&target.root)?;
-    if remote.trim() != target.remote
-        || !github_repository(&remote)
-            .is_some_and(|repo| repo.eq_ignore_ascii_case(record.repository.as_str()))
+    work: &str,
+    terminal: &str,
+    record: &SessionCleanup,
+    ignored: &std::collections::BTreeSet<String>,
+) -> Result<(HerdrId, CloseRequest), String> {
+    let launch = record
+        .launch
+        .as_ref()
+        .filter(|_| record.work_id == work)
+        .ok_or("workspace_ownership_unverified")?;
+    let Some(agent) = inputs
+        .snapshot
+        .agents()
+        .iter()
+        .find(|agent| agent.terminal_id().as_str() == terminal)
+    else {
+        return Err("agent_unknown".to_owned());
+    };
+    if agent.workspace_id() != &launch.workspace
+        || agent.pane_id() != &launch.root_pane
+        || inputs.snapshot.is_workspace_unresolved(&launch.workspace)
     {
+        return Err("workspace_unknown".to_owned());
+    }
+    require_done(agent.status())?;
+    if agent.issue_key().is_some_and(|key| key.as_str() != work) && !work.starts_with("pr:") {
+        return Err("work_item_changed".to_owned());
+    }
+    let workspaces = ports.herdr.list_workspaces()?;
+    let workspace = eligible_workspace(&workspaces, &launch.workspace, terminal)?;
+    let checkout = &workspace
+        .worktree
+        .as_ref()
+        .ok_or("not_linked_worktree")?
+        .checkout_path;
+    if checkout != &launch.checkout {
+        return Err("checkout_changed".to_owned());
+    }
+    let checkout = checkout
+        .canonicalize()
+        .map_err(|_| "checkout_unavailable")?;
+    let trees = ports.git.worktrees(&checkout)?;
+    let linked: Vec<_> = trees
+        .iter()
+        .skip(1)
+        .filter(|tree| tree.path.canonicalize().ok().as_ref() == Some(&checkout))
+        .collect();
+    let [tree] = linked.as_slice() else {
+        return Err("not_linked_worktree".to_owned());
+    };
+    if tree.locked || tree.branch.as_deref() != Some(&launch.branch) {
+        return Err("locked_or_changed_worktree".to_owned());
+    }
+    let origin = ports.git.origin_url(&checkout)?;
+    let repository = match launch.forge {
+        agent_supervisor_domain::Forge::Github => github_repository(&origin),
+        agent_supervisor_domain::Forge::Bitbucket => bitbucket_repository(&origin),
+        agent_supervisor_domain::Forge::Gitlab => None,
+    };
+    if !repository.is_some_and(|repo| repo.eq_ignore_ascii_case(launch.repository.as_str())) {
         return Err("repository_changed".to_owned());
     }
-    ports.git.fetch_origin_main(&target.root)?;
-    let main = ports.git.origin_main_commit(&target.root)?;
-    if !ports
-        .git
-        .is_ancestor(&target.root, target.merge.as_str(), &main)?
-    {
-        return Err("merge_not_on_main".to_owned());
+    let head = ports.git.head(&checkout)?;
+    let request = publication::completion(
+        state,
+        inputs,
+        ports.github,
+        record,
+        terminal,
+        ignored,
+        &head,
+    )?;
+    if ports.git.head(&checkout)? != head {
+        return Err("checkout_head_changed".to_owned());
     }
-    if let Some(tip) = ports.git.branch_tip(&target.root, &target.branch)?
-        && tip != target.head.as_str()
-    {
-        return Err("branch_changed".to_owned());
+    if !ports.git.is_worktree_clean(&checkout)? {
+        return Err("dirty_worktree".to_owned());
     }
-    let trees = ports.git.worktrees(&target.root)?;
-    if let Some(tree) = trees.iter().find(|tree| tree.path == target.checkout) {
-        if tree.locked {
-            return Err("worktree_locked".to_owned());
-        }
-        if tree.branch.as_deref() != Some(&target.branch) {
-            return Err("checkout_branch_changed".to_owned());
-        }
-        let checkout = target
-            .checkout
-            .canonicalize()
-            .map_err(|_| "checkout_unavailable")?;
-        if ports.git.git_common_dir(&target.checkout)? != ports.git.git_common_dir(&target.root)? {
-            return Err("foreign_checkout".to_owned());
-        }
-        if !ports.git.is_worktree_clean(&target.checkout)? {
-            return Err("dirty_worktree".to_owned());
-        }
-        let matches: Vec<_> = ports
-            .herdr
-            .list_workspaces()?
-            .into_iter()
-            .filter(|workspace| {
-                workspace.worktree.as_ref().is_some_and(|tree| {
-                    tree.checkout_path.canonicalize().ok().as_ref() == Some(&checkout)
-                })
-            })
-            .collect();
-        let workspace = match matches.as_slice() {
-            [workspace] if workspace.id.as_str() == target.workspace => workspace,
-            _ => return Err("workspace_changed".to_owned()),
-        };
-        if is_workspace_unknown(ports, workspace) {
-            return Err("workspace_unknown".to_owned());
-        }
-        if workspace.agent_status == AgentStatus::Working {
-            return Err("agent_working".to_owned());
-        }
-    } else if target.checkout.exists() {
-        return Err("foreign_checkout".to_owned());
+    if request.merged_pull_request.is_none() && !ports.git.remote_contains(&checkout, &head)? {
+        return Err("unpushed_commits".to_owned());
     }
-    Ok(())
+    let fresh = ports.herdr.list_workspaces()?;
+    if eligible_workspace(&fresh, &launch.workspace, terminal)? != workspace {
+        return Err("workspace_changed".to_owned());
+    }
+    Ok((launch.workspace.clone(), request))
 }
 
-fn delete_remote(git: &dyn GitRepositoryPort, target: &Target) -> Result<(), String> {
-    let reference = format!("refs/heads/{}", target.branch);
-    let raw = git.remote_branch_ls(&target.root, &target.branch)?;
-    if raw.is_empty() {
-        return Ok(());
+fn eligible_workspace<'a>(
+    workspaces: &'a [WorkspaceSummary],
+    id: &HerdrId,
+    terminal: &str,
+) -> Result<&'a WorkspaceSummary, String> {
+    let mut matching = workspaces.iter().filter(|workspace| &workspace.id == id);
+    let Some(workspace) = matching.next() else {
+        return Err("workspace_not_found".to_owned());
+    };
+    if matching.next().is_some() || workspace.tab_count != 1 || workspace.pane_count != 1 {
+        return Err("workspace_contains_other_panes".to_owned());
     }
-    if raw.trim() != format!("{}\t{reference}", target.head) {
-        return Err("remote_branch_changed".to_owned());
+    if workspace.terminal_id.as_ref().map(HerdrId::as_str) != Some(terminal) {
+        return Err("workspace_terminal_changed".to_owned());
     }
-    git.delete_remote_branch(
-        &target.root,
-        &target.remote,
-        &target.branch,
-        target.head.as_str(),
-    )
+    require_done(workspace.agent_status)?;
+    let tree = workspace
+        .worktree
+        .as_ref()
+        .filter(|tree| tree.is_linked_worktree && tree.checkout_path.is_absolute())
+        .ok_or("not_linked_worktree")?;
+    if workspaces.iter().any(|other| {
+        other.id != workspace.id
+            && other.worktree.as_ref().is_some_and(|other_tree| {
+                other_tree.checkout_path == tree.checkout_path
+                    || other_tree
+                        .checkout_path
+                        .canonicalize()
+                        .is_ok_and(|other_path| {
+                            tree.checkout_path.canonicalize().ok().as_ref() == Some(&other_path)
+                        })
+            })
+    }) {
+        return Err("checkout_shared_with_workspace".to_owned());
+    }
+    Ok(workspace)
+}
+
+fn require_done(status: AgentStatus) -> Result<(), String> {
+    match status {
+        AgentStatus::Done => Ok(()),
+        AgentStatus::Idle => Err("agent_idle".to_owned()),
+        AgentStatus::Working => Err("agent_working".to_owned()),
+        AgentStatus::Blocked => Err("agent_blocked".to_owned()),
+        AgentStatus::Unknown => Err("agent_unknown".to_owned()),
+    }
 }

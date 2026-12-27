@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use agent_supervisor_config::ResolvedProfile;
-use agent_supervisor_domain::{Forge, sha256};
+use agent_supervisor_domain::{Forge, HerdrId, sha256};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
@@ -13,6 +13,7 @@ use agent_supervisor_process::{
 
 use super::{Session, error};
 use crate::run::{RunError, WakeupBatch};
+use agent_supervisor_store::cleanup::WorkspaceLaunch;
 
 pub(super) fn to_session(session: DispatchSession) -> Session {
     Session {
@@ -88,18 +89,26 @@ pub(super) fn session_status(
     })
 }
 
-pub(super) fn prepared_session(
+fn prepared_session(
     herdr: &dyn HerdrControlPort,
     git: &dyn GitDispatchPort,
     prepared: &PreparedWorktree,
     candidate: &Candidate,
     forge: Forge,
     branch: &str,
-) -> Result<Session, RunError> {
+) -> Result<(Session, Option<PathBuf>), RunError> {
     let snapshot = herdr.snapshot().map_err(error)?;
-    find(git, &snapshot, candidate, forge, branch)?
+    let session = find(git, &snapshot, candidate, forge, branch)?
         .filter(|session| prepared.root_pane_id.as_deref() == Some(session.pane_id.as_str()))
-        .ok_or_else(|| error("prepared worktree has no observable session"))
+        .ok_or_else(|| error("prepared worktree has no observable session"))?;
+    let checkout = snapshot
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id.as_deref() == Some(prepared.workspace_id.as_str()))
+        .and_then(|workspace| workspace.checkout_path.as_deref())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    Ok((session, checkout))
 }
 
 pub(super) fn workspace_label(work_id: &str) -> &str {
@@ -273,7 +282,7 @@ pub(super) fn prepare_session(
     forge: Forge,
     cwd: &Path,
     state: &agent_supervisor_store::store::MachineState,
-) -> Result<Session, RunError> {
+) -> Result<(Session, Option<WorkspaceLaunch>), RunError> {
     if let Some(session) = existing {
         return start_agent(
             herdr_port,
@@ -281,7 +290,8 @@ pub(super) fn prepare_session(
             batch,
             &session,
             launch.profile.as_ref(),
-        );
+        )
+        .map(|session| (session, None));
     }
     let open = git_port
         .worktree_exists(cwd, &launch.branch)
@@ -306,20 +316,31 @@ pub(super) fn prepare_session(
         forge,
         &launch.branch,
     )
-    .and_then(|session| {
+    .and_then(|(session, checkout)| {
         super::recovery::verify_session_profile(
             state,
             candidate,
             Some(&session),
             launch.profile.as_ref(),
         )?;
-        start_agent(
+        let session = start_agent(
             herdr_port,
             candidate,
             batch,
             &session,
             launch.profile.as_ref(),
-        )
+        )?;
+        let created = candidate.repository.as_ref().and_then(|repository| {
+            Some(WorkspaceLaunch {
+                workspace: prepared.workspace_id.clone(),
+                root_pane: HerdrId::parse(&session.pane_id).ok()?,
+                checkout: checkout?,
+                repository: repository.clone(),
+                forge,
+                branch: launch.branch.clone(),
+            })
+        });
+        Ok((session, created))
     });
     if open {
         return session;
@@ -333,6 +354,43 @@ pub(super) fn prepare_session(
             )),
         },
     )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "binds the dispatch intent to the pre-launch topology and resulting terminal"
+)]
+pub(super) fn record_launch(
+    lock: &agent_supervisor_store::store::RunLock,
+    state: &mut agent_supervisor_store::store::MachineState,
+    candidate: &Candidate,
+    batch: &WakeupBatch,
+    snapshot: &DispatchSnapshot,
+    session: &Session,
+    launch: super::workflow::Launch,
+    created_workspace: Option<WorkspaceLaunch>,
+) -> String {
+    if let Some(workspace) = created_workspace.filter(|workspace| {
+        !snapshot
+            .workspaces
+            .iter()
+            .any(|existing| existing.workspace_id.as_deref() == Some(workspace.workspace.as_str()))
+    }) {
+        state.planning_mut().session_cleanups.insert(
+            session.terminal_id.clone(),
+            agent_supervisor_store::cleanup::SessionCleanup::new(
+                candidate.work_id.clone(),
+                Some(workspace),
+            ),
+        );
+    }
+    let (execution, prompt) =
+        launch.into_execution(candidate, batch, &session.terminal_id, lock.paths().root());
+    state
+        .planning_mut()
+        .executions
+        .insert(candidate.work_id.clone(), execution);
+    prompt
 }
 
 #[expect(

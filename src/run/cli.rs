@@ -238,7 +238,6 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     };
     let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
     let cleanup = CleanupConfig {
-        repositories: sources.cleanup_repos,
         timeout: Duration::from_secs(args.timeout_secs),
     };
     let self_update = sources
