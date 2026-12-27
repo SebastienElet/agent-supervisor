@@ -8,7 +8,7 @@ use agent_supervisor_domain::{AgentStatus, HerdrId};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::command::{JsonCommandRunner, RunnerError, execute_command};
+use crate::command::{CommandOutput, JsonCommandRunner, RunnerError, execute_command};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceSummary {
@@ -49,7 +49,7 @@ pub struct SystemHerdrWorkspaceAdapter {
 }
 
 impl SystemHerdrWorkspaceAdapter {
-    fn execute(&self, command: &mut Command) -> Result<crate::command::CommandOutput, String> {
+    fn execute(&self, command: &mut Command) -> Result<CommandOutput, String> {
         execute_command(command, self.timeout).map_err(|error| {
             match error {
                 RunnerError::TimedOut { .. } => "command_timeout",
@@ -59,6 +59,18 @@ impl SystemHerdrWorkspaceAdapter {
             }
             .to_owned()
         })
+    }
+
+    fn close_workspace_with(
+        workspace_id: &HerdrId,
+        execute: impl FnOnce(&mut Command) -> Result<CommandOutput, String>,
+    ) -> Result<(), String> {
+        let output =
+            execute(Command::new("herdr").args(["workspace", "close", workspace_id.as_str()]))?;
+        if output.exit_code != Some(0) || !output.stderr.is_empty() {
+            return Err("workspace_close_failed".to_owned());
+        }
+        Ok(())
     }
 }
 
@@ -72,16 +84,7 @@ impl HerdrWorkspacePort for SystemHerdrWorkspaceAdapter {
     }
 
     fn close_workspace(&self, workspace_id: &HerdrId) -> Result<(), String> {
-        let output = self.execute(Command::new("herdr").args([
-            "workspace",
-            "close",
-            "--",
-            workspace_id.as_str(),
-        ]))?;
-        if output.exit_code != Some(0) || !output.stderr.is_empty() {
-            return Err("workspace_close_failed".to_owned());
-        }
-        Ok(())
+        Self::close_workspace_with(workspace_id, |command| self.execute(command))
     }
 }
 
@@ -423,6 +426,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn workspace_close_accepts_herdr_success_with_exact_arguments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let id = HerdrId::parse("w266")?;
+        SystemHerdrWorkspaceAdapter::close_workspace_with(&id, |command| {
+            assert_eq!(command.get_program(), "herdr");
+            assert!(command.get_args().eq(["workspace", "close", "w266"]));
+            Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: json!({"id": "cli:workspace:close", "result": {"type": "ok"}}).to_string(),
+                stderr: String::new(),
+            })
+        })?;
+        Ok(())
+    }
 
     #[test]
     fn workspace_summary_reads_live_name_from_agent_snapshot()

@@ -33,6 +33,7 @@ pub(super) fn completion(
         .get(&record.work_id)
         .and_then(|execution| DecisionId::parse(&execution.decision_id).ok())
         .and_then(|id| state.find_decision(&id))
+        .filter(|decision| decision.status().is_active())
         .and_then(agent_supervisor_store::store::DecisionRecord::human_context)
         .is_some_and(|context| context.question.is_some())
     {
