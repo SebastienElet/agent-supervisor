@@ -162,6 +162,19 @@ fn completed_linear_ticket_looks_up_merged_pr_by_ticket_on_a_different_branch() 
             assert!(report.plan.ok_or("plan")?.items.iter().any(|item| {
                 item.candidate.work_id == "ACME-42" && item.reason == Reason::LinkedPr
             }));
+            commands.has_agent.set(false);
+            let report = h.pass_with_source(24, Some(&forge))?;
+            assert!(report.sent_decisions.is_empty());
+            assert!(
+                report
+                    .plan
+                    .ok_or("plan after terminal loss")?
+                    .items
+                    .iter()
+                    .any(|item| {
+                        item.candidate.work_id == "ACME-42" && item.reason == Reason::LinkedPr
+                    })
+            );
         }
     }
     Ok(())

@@ -255,11 +255,17 @@ pub(super) fn work_is_published(
     }) {
         return true;
     }
+    let known_linear_merges = ticket
+        .filter(|ticket| ticket.tracker() == agent_supervisor_domain::Tracker::Linear)
+        .and_then(|_| state.adapter_memory(AdapterId::Bitbucket))
+        .into_iter()
+        .flat_map(|memory| &memory.merged_pull_requests);
     let repo = super::parse_work_repository(work);
     state
         .adapters()
         .values()
         .flat_map(AdapterResult::pull_requests)
+        .chain(known_linear_merges)
         .any(|pr| {
             if !matches!(
                 pr.state(),
