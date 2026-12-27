@@ -903,3 +903,162 @@ fn unfinished_ticket_resumes_after_closed_sessions_with_a_persisted_start_limit(
     );
     Ok(())
 }
+
+fn save_origin_question(
+    store: &agent_supervisor_store::store::StateStore,
+    work: &str,
+    question: &str,
+) -> TestResult {
+    let mut state = store.load_state()?.ok_or("state")?;
+    let origin_id = state
+        .planning()
+        .executions
+        .get(work)
+        .ok_or("execution")?
+        .decision_id
+        .clone();
+    state.record_agent_question(
+        &DecisionId::parse(&origin_id)?,
+        NonEmptyText::parse(question)?,
+    )?;
+    let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
+        store.try_acquire_run_lock()?
+    else {
+        return Err("busy".into());
+    };
+    lock.save_state(&state)?;
+    lock.release()?;
+    Ok(())
+}
+
+#[test]
+fn prerequisite_wait_question_on_blocked_ticket_auto_resolves_and_resumes_when_unblocked()
+-> TestResult {
+    let h = Harness::new(false)?;
+    let initial = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
+    let set_dependency = |state: &str| -> Result<AdapterResult, Box<dyn std::error::Error>> {
+        let mut raw = serde_json::to_value(&initial)?;
+        *raw.pointer_mut("/tickets/0/scheduling/dependencies")
+            .ok_or("dependencies")? = json!([
+            {"key": "acme-corp/service#2", "resolution": state, "forge_lookup": false}
+        ]);
+        Ok(serde_json::from_value(raw)?)
+    };
+    let source = StaticSource(RefCell::new(initial.clone()));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(SpyNotifications(Rc::clone(&sent))),
+    };
+
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:00:00Z")?;
+    assert_eq!(
+        pass_at(&h, &source, &dispatcher, "2026-12-15T14:02:00Z")?
+            .sent_decisions
+            .len(),
+        1
+    );
+
+    *source.0.borrow_mut() = set_dependency("open")?;
+    save_origin_question(
+        &h.store,
+        WORK,
+        "Prerequisite acme-corp/service#2 is still Todo; should I wait for #2 or deliver it in the same PR?",
+    )?;
+
+    dispatcher.commands.completion.set(Some(1));
+    dispatcher.commands.seq.set(3);
+    "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    dispatcher.commands.pane_output.set(Some(
+        "• Prerequisite acme-corp/service#2 is not on main yet. Should I wait for #2 or deliver it in the same PR?",
+    ));
+
+    let blocked_pass = pass_at(&h, &source, &dispatcher, "2026-12-15T14:15:00Z")?;
+    assert!(
+        sent.borrow().is_empty(),
+        "sent notifications: {:?}",
+        sent.borrow()
+    );
+    assert!(blocked_pass.sent_decisions.is_empty());
+    let plan = blocked_pass.plan.ok_or("plan")?;
+    let item = plan
+        .items
+        .iter()
+        .find(|item| item.candidate.work_id == WORK)
+        .ok_or("planned item")?;
+    assert_eq!(item.reason.as_str(), "WAIT_DEPENDENCY");
+    assert!(item.explanation.contains("acme-corp/service#2"));
+
+    let confirmed = pass_at(&h, &source, &dispatcher, "2026-12-15T14:26:00Z")?;
+    assert!(
+        sent.borrow().is_empty(),
+        "sent notifications: {:?}",
+        sent.borrow()
+    );
+    assert!(confirmed.sent_decisions.is_empty());
+    let persisted = h.store.load_state()?.ok_or("persisted state")?;
+    assert!(
+        persisted
+            .decisions()
+            .iter()
+            .all(|d| !matches!(d.kind().as_str(), "agent_question" | "finished_without_pr")),
+        "unexpected alerts: {:?}",
+        persisted.decisions()
+    );
+    assert!(persisted.planning().incidents.active.is_empty());
+
+    *source.0.borrow_mut() = set_dependency("completed")?;
+    let unblocked = pass_at(&h, &source, &dispatcher, "2026-12-15T14:30:00Z")?;
+    assert!(
+        sent.borrow().is_empty(),
+        "sent notifications: {:?}",
+        sent.borrow()
+    );
+    assert_eq!(unblocked.sent_decisions.len(), 1);
+    assert_eq!(
+        dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn unrelated_question_on_blocked_ticket_is_still_sent_to_the_operator() -> TestResult {
+    let h = Harness::new(false)?;
+    let initial = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
+    let mut raw = serde_json::to_value(&initial)?;
+    *raw.pointer_mut("/tickets/0/scheduling/dependencies")
+        .ok_or("dependencies")? = json!([
+        {"key": "acme-corp/service#2", "resolution": "open", "forge_lookup": false}
+    ]);
+    let blocked: AdapterResult = serde_json::from_value(raw)?;
+    let source = StaticSource(RefCell::new(initial));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(SpyNotifications(Rc::clone(&sent))),
+    };
+
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:00:00Z")?;
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:02:00Z")?;
+
+    *source.0.borrow_mut() = blocked;
+    dispatcher.commands.completion.set(Some(1));
+    dispatcher.commands.seq.set(3);
+    "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    dispatcher.commands.pane_output.set(Some(
+        "• Should we drop the legacy v1 endpoint or keep it deprecated?",
+    ));
+
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:15:00Z")?;
+    assert_eq!(*sent.borrow(), vec!["agent_question"]);
+    Ok(())
+}

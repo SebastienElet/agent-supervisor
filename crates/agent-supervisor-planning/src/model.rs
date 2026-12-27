@@ -247,7 +247,8 @@ pub enum Reason {
     Closed,
     LinkedPr,
     ActiveSession,
-    DependencyOpen,
+    #[serde(alias = "DEPENDENCY_OPEN")]
+    WaitDependency,
     DependencyConfirmation,
     RunningDependencyConflict,
     Degraded,
@@ -291,7 +292,7 @@ impl Reason {
             Self::Closed => "CLOSED",
             Self::LinkedPr => "LINKED_PR",
             Self::ActiveSession => "ACTIVE_SESSION",
-            Self::DependencyOpen => "DEPENDENCY_OPEN",
+            Self::WaitDependency => "WAIT_DEPENDENCY",
             Self::DependencyConfirmation => "DEPENDENCY_CONFIRMATION",
             Self::RunningDependencyConflict => "RUNNING_DEPENDENCY_CONFLICT",
             Self::Degraded => "DEGRADED",

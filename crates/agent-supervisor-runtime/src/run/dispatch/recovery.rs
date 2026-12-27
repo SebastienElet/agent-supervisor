@@ -285,6 +285,9 @@ pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
                 && !ticket.forge_pull_requests_unavailable()
                 && ticket.scheduling().unresolved_pull_requests.is_empty()
                 && ticket.scheduling().linked_pull_requests.is_empty()
+                && ticket.scheduling().dependencies.iter().all(|dep| {
+                    dep.resolution == agent_supervisor_domain::DependencyResolution::Completed
+                })
         })
     })
 }

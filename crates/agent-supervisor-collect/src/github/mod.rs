@@ -4,11 +4,16 @@ mod parser;
 mod query;
 mod transport;
 
-use std::{collections::BTreeSet, error::Error, fmt, num::NonZeroU64};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+    num::NonZeroU64,
+};
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit,
-    PartialErrorScope, SCHEMA_VERSION, Timestamp, ValidationError,
+    PartialErrorScope, RepositoryId, SCHEMA_VERSION, Timestamp, ValidationError,
 };
 
 pub use crate::polling::{
@@ -195,6 +200,27 @@ pub fn digest_github(
     collected_at: Timestamp,
     transport: &impl GraphqlTransport,
 ) -> Result<AdapterResult, DigestError> {
+    digest_github_with_merge_targets(
+        config,
+        previous_consumption,
+        &BTreeMap::new(),
+        collected_at,
+        transport,
+    )
+}
+
+/// Executes a single GitHub digest pass with optional per-repository merged-PR lookup keys
+/// for unresolved dependency checks.
+///
+/// # Errors
+/// Returns [`DigestError`] on configuration, transport, protocol, or validation failure.
+pub fn digest_github_with_merge_targets(
+    config: &DigestConfig,
+    previous_consumption: Option<&ApiConsumption>,
+    merge_targets: &BTreeMap<RepositoryId, BTreeSet<String>>,
+    collected_at: Timestamp,
+    transport: &impl GraphqlTransport,
+) -> Result<AdapterResult, DigestError> {
     if let Some(previous) = previous_consumption {
         if let Some(retry_at) = previous.next_poll_at().filter(|next| collected_at < **next) {
             return build_skipped_result(
@@ -216,7 +242,7 @@ pub fn digest_github(
             );
         }
     }
-    collect::collect(config, collected_at, transport)
+    collect::collect(config, merge_targets, collected_at, transport)
 }
 
 fn build_skipped_result(

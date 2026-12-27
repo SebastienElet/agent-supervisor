@@ -76,7 +76,7 @@ fn blocked_p0_and_observed_human_requests_never_bypass_readiness_or_policy()
             .first()
             .ok_or("p0")?
             .reason,
-        Reason::DependencyOpen
+        Reason::WaitDependency
     );
     policy
         .repositories

@@ -19,6 +19,16 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<PipelineRow>, plan: &Plan) {
                 row.repository = item.candidate.repository.as_ref().map(ToString::to_string);
             }
             row.priority_label = priority_label;
+            if row.status == "PENDING"
+                && matches!(
+                    item.reason,
+                    Reason::WaitDependency
+                        | Reason::DependencyConfirmation
+                        | Reason::RunningDependencyConflict
+                )
+            {
+                item.reason.as_str().clone_into(&mut row.status);
+            }
             row.observation |= item.excluded();
             row.delivery.clone_from(&item.explanation);
             row.detail.push_str("\nPlanning      ");

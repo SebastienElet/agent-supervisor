@@ -222,5 +222,28 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
     ] {
         assert_eq!(status.pointer(pointer), Some(&expected), "{pointer}");
     }
+    assert_wait_dependency_status(&h, &status)?;
+    Ok(())
+}
+
+fn assert_wait_dependency_status(h: &Harness, status: &Value) -> Result<(), Box<dyn Error>> {
+    let human_status = inspect(h, &["status"])?;
+    assert!(
+        human_status.contains("WAIT_DEP") && human_status.contains("acme-corp/docs#7"),
+        "expected WAIT_DEP with blocker id in status output:\n{human_status}"
+    );
+    assert!(
+        status
+            .pointer("/planned_queue")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|item| {
+                item.get("reason") == Some(&json!("WAIT_DEPENDENCY"))
+                    && item
+                        .get("explanation")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| text.contains("acme-corp/docs#7"))
+            })),
+        "expected WAIT_DEPENDENCY in status --json"
+    );
     Ok(())
 }

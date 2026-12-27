@@ -1,5 +1,5 @@
 pub(super) use issues::parse_issue_nodes;
-pub(super) use pull_request::parse_pr_nodes;
+pub(super) use pull_request::{parse_merged_pr_node, parse_pr_nodes};
 mod errors;
 use errors::classify_errors;
 mod pull_request;

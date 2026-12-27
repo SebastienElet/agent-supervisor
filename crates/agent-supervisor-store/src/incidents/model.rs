@@ -65,6 +65,7 @@ pub enum Classification {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
     Ci,
+    Dependency,
     Quota,
     Review,
 }

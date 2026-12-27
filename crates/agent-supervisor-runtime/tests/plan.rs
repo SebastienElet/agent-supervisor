@@ -245,7 +245,7 @@ fn github_and_linear_metadata_are_read_without_trusting_incomplete_connections()
 fn dependencies_wait_for_completion_and_surface_running_conflicts() -> Result<(), Box<dyn Error>> {
     use agent_supervisor_planning::{Dependency, DependencyResolution};
     for (resolution, expected) in [
-        (DependencyResolution::Open, Reason::DependencyOpen),
+        (DependencyResolution::Open, Reason::WaitDependency),
         (DependencyResolution::Completed, Reason::Selected),
         (
             DependencyResolution::NotPlanned,
@@ -256,6 +256,10 @@ fn dependencies_wait_for_completion_and_surface_running_conflicts() -> Result<()
             Reason::DependencyConfirmation,
         ),
     ] {
+        assert_eq!(
+            serde_json::from_str::<Reason>("\"DEPENDENCY_OPEN\"")?,
+            Reason::WaitDependency
+        );
         let mut item = candidate("1")?;
         item.priority = Priority::P0;
         item.dependencies = vec![Dependency {
@@ -278,6 +282,29 @@ fn dependencies_wait_for_completion_and_surface_running_conflicts() -> Result<()
             }
         );
     }
+    let mut blocked = candidate("1")?;
+    blocked.priority = Priority::P0;
+    blocked.dependencies = vec![Dependency {
+        key: "acme-corp/service#2".into(),
+        resolution: DependencyResolution::Open,
+        forge_lookup: false,
+    }];
+    let ready = candidate("3")?;
+    let plan_result = plan(
+        &snapshot(vec![blocked, ready]),
+        &policy()?,
+        &PlanState::default(),
+        &now()?,
+    )?;
+    assert_eq!(plan_result.items[0].reason, Reason::WaitDependency);
+    assert!(
+        plan_result.items[0]
+            .explanation
+            .contains("acme-corp/service#2")
+    );
+    assert_eq!(plan_result.items[1].reason, Reason::Selected);
+    assert_eq!(plan_result.capacity.active.used, 0);
+    assert_eq!(plan_result.capacity.open.used, 0);
     Ok(())
 }
 

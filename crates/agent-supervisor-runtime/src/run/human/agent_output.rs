@@ -59,7 +59,13 @@ pub(in crate::run) fn backfill_questions(
             let output = herdr.read_recent_agent_output(agent)?;
             extract_message(kind, &output).filter(|question| asks_for_input(question.as_str()))
         });
-        if let Some(question) = question.as_ref() {
+        if let Some(question) = question.as_ref().filter(|question| {
+            !super::is_known_prerequisite_wait_question(
+                state,
+                context.work_id.as_str(),
+                question.as_str(),
+            )
+        }) {
             let mut context = context.clone();
             context.question = Some(question.clone());
             updates.push((decision.id().clone(), context));
@@ -155,13 +161,17 @@ pub(in crate::run) fn observe_questions(
     let questions: Vec<_> = state
         .planning()
         .executions
-        .values()
-        .filter_map(|execution| {
+        .iter()
+        .filter_map(|(work, execution)| {
             if !execution.verified || !execution.submitted {
                 return None;
             }
             let id = DecisionId::parse(&execution.decision_id).ok()?;
-            if state.find_decision(&id)?.human_context().is_some() {
+            if state
+                .find_decision(&id)?
+                .human_context()
+                .is_some_and(|context| context.question.is_some())
+            {
                 return None;
             }
             let agent = inputs.herdr_snapshot.agents().iter().find(|agent| {
@@ -175,7 +185,9 @@ pub(in crate::run) fn observe_questions(
             })?;
             let kind = AgentKind::from_name(agent.agent()?.as_str())?;
             let question = extract_message(kind, &herdr.read_recent_agent_output(agent)?)?;
-            asks_for_input(question.as_str()).then_some((id, question))
+            (asks_for_input(question.as_str())
+                && !super::is_known_prerequisite_wait_question(state, work, question.as_str()))
+            .then_some((id, question))
         })
         .collect();
     for (id, question) in questions {
@@ -205,12 +217,29 @@ pub(in crate::run) fn can_resume_stopped_agent(
     }) else {
         return true;
     };
+    let resolved_blockers: Vec<String> = if candidate.dependencies.is_empty()
+        || candidate
+            .dependencies
+            .iter()
+            .any(|dep| dep.resolution != agent_supervisor_domain::DependencyResolution::Completed)
+    {
+        Vec::new()
+    } else {
+        candidate
+            .dependencies
+            .iter()
+            .map(|dep| dep.key.clone())
+            .collect()
+    };
     matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
         && agent
             .agent()
             .and_then(|kind| AgentKind::from_name(kind.as_str()))
             .and_then(|kind| extract_message(kind, &source.read_recent_agent_output(agent)?))
-            .is_some_and(|message| !asks_for_input(message.as_str()))
+            .is_some_and(|message| {
+                !asks_for_input(message.as_str())
+                    || super::is_prerequisite_wait_question(message.as_str(), &resolved_blockers)
+            })
 }
 
 fn asks_for_input(message: &str) -> bool {

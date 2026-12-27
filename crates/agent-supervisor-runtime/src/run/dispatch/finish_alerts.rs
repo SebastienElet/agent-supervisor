@@ -84,11 +84,12 @@ pub(super) fn alert_finished_without_pr(
     origin: &DecisionRecord,
     now: &Timestamp,
 ) -> Result<(), RunError> {
-    if state
-        .decisions()
-        .iter()
-        .any(|decision| matches_finished_without_pr_alert(state, work, execution, decision))
-    {
+    if state.decisions().iter().any(|decision| {
+        matches_finished_without_pr_alert(state, work, execution, decision)
+            || decision.status() == agent_supervisor_store::store::DecisionStatus::Pending
+                && decision.kind().as_str() == crate::run::evaluate::KIND_ISSUE_START
+                && decision.event_ids() == origin.event_ids()
+    }) {
         return Ok(());
     }
     let id = finished_without_pr_alert_id(state, work, execution)?;

@@ -223,7 +223,7 @@ fn collect_pages(
         let Some(raw) = collection.read(&config.request_page(after.as_deref()))? else {
             break;
         };
-        let parsed = parser::parse_page(&raw, config.discovers().then_some(&mut collection))?;
+        let parsed = parser::parse_page(&raw, Some(&mut collection))?;
         if collection.budget.rate_limited() {
             break;
         }

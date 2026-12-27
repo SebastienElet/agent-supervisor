@@ -353,7 +353,7 @@ fn native_dependencies_re_evaluate_on_the_next_pass() -> Result<(), Box<dyn Erro
             .ok_or("plan")?
             .items
             .iter()
-            .all(|item| item.reason == Reason::DependencyOpen)
+            .all(|item| item.reason == Reason::WaitDependency)
     );
     h.pass(2, &source, &dispatcher)?;
     assert_eq!(dispatcher.calls.get(), 0);
@@ -368,6 +368,58 @@ fn native_dependencies_re_evaluate_on_the_next_pass() -> Result<(), Box<dyn Erro
     );
     source.edit("blockedBy",json!({"nodes":[{"number":2,"state":"CLOSED","stateReason":"COMPLETED","repository":{"nameWithOwner":"acme-corp/service"}}],"pageInfo":{"hasNextPage":false}}))?;
     assert_eq!(h.pass(6, &source, &dispatcher)?.sent_decisions.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn open_github_blocker_unblocks_as_soon_as_its_pr_merges_into_integration_branch()
+-> Result<(), Box<dyn Error>> {
+    let h = Harness::new()?;
+    let source = Source::new();
+    let dispatcher = Dispatcher {
+        store: &h.store,
+        calls: Cell::new(0),
+        outcome: Some(WakeupOutcome::Sent),
+    };
+    let set_blocker_prs = |prs: Value| -> Result<(), Box<dyn Error>> {
+        source.edit(
+            "blockedBy",
+            json!({
+                "nodes": [{
+                    "number": 2,
+                    "state": "OPEN",
+                    "stateReason": null,
+                    "repository": {
+                        "nameWithOwner": "acme-corp/service",
+                        "defaultBranchRef": { "name": "main" }
+                    },
+                    "closedByPullRequestsReferences": {
+                        "pageInfo": { "hasNextPage": false },
+                        "nodes": prs
+                    }
+                }],
+                "pageInfo": { "hasNextPage": false }
+            }),
+        )
+    };
+
+    set_blocker_prs(json!([{"state": "MERGED", "baseRefName": "feature/staging"}]))?;
+    let baseline = h.pass(0, &source, &dispatcher)?;
+    let plan = baseline.plan.ok_or("plan")?;
+    assert_eq!(plan.capacity.active.used, 0);
+    assert_eq!(plan.capacity.open.used, 0);
+    assert!(plan.items.iter().all(|item| {
+        item.reason == Reason::WaitDependency
+            && item.explanation.contains("acme-corp/service#2")
+            && item.explanation.contains("WAIT_DEPENDENCY")
+    }));
+
+    h.pass(2, &source, &dispatcher)?;
+    assert_eq!(dispatcher.calls.get(), 0);
+
+    set_blocker_prs(json!([{"state": "MERGED", "baseRefName": "main"}]))?;
+    let unblocked = h.pass(4, &source, &dispatcher)?;
+    assert_eq!(unblocked.sent_decisions.len(), 1);
     Ok(())
 }
 

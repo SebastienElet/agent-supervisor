@@ -204,6 +204,7 @@ pub(super) fn collect(
     session: &mut Session<'_, impl GraphqlTransport>,
     repo: &GithubRepo,
     include_issues: bool,
+    merge_targets: &BTreeSet<String>,
 ) -> Result<(), Failure> {
     let mut initial = session.read(repo, &Page::Initial { include_issues })?;
     for list in [List::PullRequests, List::Issues] {
@@ -219,7 +220,76 @@ pub(super) fn collect(
             Err(error) => return Err(error),
         }
     }
+    if !merge_targets.is_empty() {
+        collect_merged_pull_requests(session, repo, merge_targets);
+    }
     Ok(())
+}
+
+fn collect_merged_pull_requests(
+    session: &mut Session<'_, impl GraphqlTransport>,
+    repo: &GithubRepo,
+    targets: &BTreeSet<String>,
+) {
+    let Ok(mut response) = session.read(repo, &Page::MergedPullRequests) else {
+        return;
+    };
+    let Some(repo_obj) = response.data.get_mut("r0").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let default_branch = repo_obj
+        .get("defaultBranchRef")
+        .and_then(|branch| branch.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let Some(nodes) = repo_obj
+        .get_mut("pullRequests")
+        .and_then(|prs| prs.get_mut("nodes"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut existing: BTreeSet<_> = session
+        .result
+        .pull_requests
+        .iter()
+        .map(agent_supervisor_domain::PullRequest::key)
+        .collect();
+    for node in std::mem::take(nodes) {
+        let Some(pr) = parser::parse_merged_pr_node(repo.repository_id(), node) else {
+            continue;
+        };
+        let into_integration = default_branch.as_deref().is_none_or(|default| {
+            pr.destination_branch()
+                .is_none_or(|base| base.as_str() == default)
+        });
+        if into_integration
+            && targets.iter().any(|target| pr_matches_target(&pr, target))
+            && existing.insert(pr.key())
+        {
+            session.result.pull_requests.push(pr);
+        }
+    }
+}
+
+fn pr_matches_target(pr: &agent_supervisor_domain::PullRequest, target: &str) -> bool {
+    if agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), target)
+        || pr.source_branch().is_some_and(|branch| {
+            agent_supervisor_domain::mentions_ticket_key(branch.as_str(), target)
+        })
+    {
+        return true;
+    }
+    target.rsplit_once('#').is_some_and(|(_, number)| {
+        let hash = format!("#{number}");
+        agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), &hash)
+            || pr.source_branch().is_some_and(|branch| {
+                let branch = branch.as_str();
+                branch.starts_with(&format!("issue-{number}-"))
+                    || branch == format!("issue/{number}")
+                    || branch.starts_with(&format!("issue/{number}/"))
+            })
+    })
 }
 
 fn refresh_threads(

@@ -22,6 +22,20 @@ pub(super) struct Attachment {
     metadata: Value,
 }
 
+impl Attachment {
+    pub(super) fn pull_request_inline_status(
+        &self,
+    ) -> Option<(PullRequestKey, Option<PullRequestState>)> {
+        let key = attachment_key(&self.url)?;
+        let status = self
+            .metadata
+            .get("status")
+            .and_then(Value::as_str)
+            .and_then(parse_pr_state);
+        Some((key, status))
+    }
+}
+
 pub(super) struct Collection<'a> {
     pub(super) budget: PassBudget,
     config: &'a LinearConfig,
@@ -45,6 +59,10 @@ impl<'a> Collection<'a> {
             statuses: BTreeMap::new(),
             remaining_continuations: MAX_CONTINUATIONS,
         })
+    }
+
+    pub(super) const fn is_strict(&self) -> bool {
+        self.config.discovers()
     }
 
     pub(super) fn read(&mut self, request: &LinearRequest) -> Result<Option<Value>, LinearError> {

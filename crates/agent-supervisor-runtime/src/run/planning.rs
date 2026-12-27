@@ -128,15 +128,26 @@ fn add_unrepresented_tickets(
                     state.updated_at(),
                 );
                 super::pr_links::apply_ticket_publication(&mut candidate, state, policy, refreshed);
+                let has_unresolved_dependency = candidate.dependencies.iter().any(|dependency| {
+                    dependency.resolution
+                        != agent_supervisor_domain::DependencyResolution::Completed
+                });
                 candidate.active_session |= state
                     .planning()
                     .executions
                     .get(&candidate.work_id)
                     .is_some_and(|execution| {
-                        herdr
-                            .agents()
-                            .iter()
-                            .any(|agent| agent.terminal_id().as_str() == execution.terminal_id)
+                        herdr.agents().iter().any(|agent| {
+                            agent.terminal_id().as_str() == execution.terminal_id
+                                && (!has_unresolved_dependency
+                                    || !execution.verified
+                                    || matches!(
+                                        agent.status(),
+                                        AgentStatus::Working
+                                            | AgentStatus::Blocked
+                                            | AgentStatus::Unknown
+                                    ))
+                        })
                     });
                 candidate.available &= !herdr.has_unresolved_workspaces()
                     && refreshed.get(&adapter.adapter()).is_some_and(|degraded| {
@@ -195,6 +206,22 @@ fn live_workload(
             },
             |(work, _)| work.clone(),
         );
+        if !active
+            && managed
+            && state
+                .adapters()
+                .values()
+                .flat_map(AdapterResult::tickets)
+                .any(|ticket| {
+                    ticket.key().as_str() == work_id
+                        && ticket.scheduling().dependencies.iter().any(|dependency| {
+                            dependency.resolution
+                                != agent_supervisor_domain::DependencyResolution::Completed
+                        })
+                })
+        {
+            continue;
+        }
         let repository = agent
             .repository()
             .cloned()
@@ -383,6 +410,11 @@ pub(super) fn discard_ineligible_pending(
             let mut candidate = decision_candidate(decision, state, herdr)?;
             if candidate.repository.is_none() {
                 candidate.repository = policy.candidate_repository(&candidate).cloned();
+            }
+            if candidate.dependencies.iter().any(|dependency| {
+                dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
+            }) {
+                return Some((decision.id().clone(), Reason::WaitDependency));
             }
             let reason = crate::plan::eligibility(&candidate, policy)?;
             matches!(

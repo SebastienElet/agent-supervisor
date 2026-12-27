@@ -190,7 +190,7 @@ fn base_explanation<P>(
                 |event| format!("EXCLUDED no resolved workflow step for {event}"),
             ),
         Reason::WorkflowWait | Reason::WorkflowHuman => non_launching_explanation(item, snapshot),
-        Reason::DependencyOpen
+        Reason::WaitDependency
         | Reason::DependencyConfirmation
         | Reason::RunningDependencyConflict => {
             let dependencies = item

@@ -140,6 +140,7 @@ pub(super) fn recover_live_pass(
     let recovery = dispatcher.recover(lock, state, &inputs.now);
     super::human::observe_questions(state, inputs, herdr)?;
     super::human::backfill_questions(state, inputs, herdr)?;
+    super::human::auto_resolve_dependency_wait_questions(state, &inputs.now)?;
     super::human::surface_questions(state, inputs, lock.paths(), policy)?;
     recovery?;
     reconcile_circuits(state, &inputs.herdr_snapshot, policy, &inputs.now, &[])?;

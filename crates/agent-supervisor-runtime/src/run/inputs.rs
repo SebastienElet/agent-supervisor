@@ -58,14 +58,19 @@ pub(super) fn collect_inputs(
     for adapter in linear.into_iter().chain(other) {
         let expected = adapter.adapter_id();
         let memory = previous_state.and_then(|state| state.adapter_memory(expected));
-        let merge_targets = if expected == AdapterId::Bitbucket {
-            let mut targets = super::pr_links::merge_targets(&adapter_results, policy);
-            if let Some(state) = previous_state.filter(|_| mode == RunMode::Live) {
-                add_workspace_merge_targets(&mut targets, state, &herdr_snapshot, policy);
+        let merge_targets = match expected {
+            AdapterId::Bitbucket => {
+                let mut targets =
+                    super::pr_links::merge_targets(&adapter_results, policy, Forge::Bitbucket);
+                if let Some(state) = previous_state.filter(|_| mode == RunMode::Live) {
+                    add_workspace_merge_targets(&mut targets, state, &herdr_snapshot, policy);
+                }
+                targets
             }
-            targets
-        } else {
-            BTreeMap::new()
+            AdapterId::Github => {
+                super::pr_links::merge_targets(&adapter_results, policy, Forge::Github)
+            }
+            AdapterId::Linear | AdapterId::Gitlab => BTreeMap::new(),
         };
         let result = adapter.collect_for_pass(memory, now.clone(), &merge_targets)?;
         if result.adapter() != expected {
@@ -111,21 +116,28 @@ pub(super) fn collect_for_dispatch(
     now: &Timestamp,
 ) -> Result<AdapterResult, RunError> {
     let adapter = source.adapter_id();
-    if adapter == AdapterId::Bitbucket
-        && state.planning().session_cleanups.values().any(|record| {
+    let results: Vec<_> = state.adapters().values().cloned().collect();
+    if adapter == AdapterId::Bitbucket {
+        let mut targets = super::pr_links::merge_targets(&results, policy, Forge::Bitbucket);
+        if state.planning().session_cleanups.values().any(|record| {
             record.requires_publication_check()
                 && record
                     .launch
                     .as_ref()
                     .is_some_and(|launch| launch.forge == Forge::Bitbucket)
-        })
-    {
-        let mut targets = BTreeMap::new();
-        add_workspace_merge_targets(&mut targets, state, herdr, policy);
-        source.collect_for_pass(state.adapter_memory(adapter), now.clone(), &targets)
-    } else {
-        source.collect_with_previous(state.adapter(adapter), now.clone())
+        }) {
+            add_workspace_merge_targets(&mut targets, state, herdr, policy);
+        }
+        if !targets.is_empty() {
+            return source.collect_for_pass(state.adapter_memory(adapter), now.clone(), &targets);
+        }
+    } else if adapter == AdapterId::Github {
+        let targets = super::pr_links::merge_targets(&results, policy, Forge::Github);
+        if !targets.is_empty() {
+            return source.collect_for_pass(state.adapter_memory(adapter), now.clone(), &targets);
+        }
     }
+    source.collect_with_previous(state.adapter(adapter), now.clone())
 }
 
 fn add_workspace_merge_targets(

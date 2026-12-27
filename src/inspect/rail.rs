@@ -70,6 +70,7 @@ pub(super) fn classify_row(row: &PipelineRow) -> Section {
         | "SENT"
         | "CLAIMED"
         | "WAITING_FOR_CI"
+        | "WAIT_DEPENDENCY"
         | "DEPENDENCY_OPEN"
         | "DEPENDENCY_CONFIRMATION"
         | "RUNNING_DEPENDENCY_CONFLICT"

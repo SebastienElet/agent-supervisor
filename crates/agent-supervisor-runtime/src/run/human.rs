@@ -2,7 +2,10 @@ mod agent_output;
 
 mod questions;
 
-pub(super) use questions::surface_questions;
+pub(super) use questions::{
+    auto_resolve_dependency_wait_questions, is_known_prerequisite_wait_question,
+    is_prerequisite_wait_question, should_auto_resolve_wait_question, surface_questions,
+};
 
 pub(super) use agent_output::{
     backfill_questions, can_resume_stopped_agent, linked_agent, observe_questions,
@@ -242,12 +245,14 @@ pub(super) fn reconcile(
             .set_decision_human_context(&id, context)
             .map_err(RunError::Store)?;
     }
-    let mut ids = Vec::new();
+    let mut ids = questions::auto_resolve_dependency_wait_questions(state, &inputs.now)?;
     for (id, reason) in obsolete {
-        state
-            .mark_decision_obsolete(&id, inputs.now.clone(), reason)
-            .map_err(RunError::Store)?;
-        ids.push(id);
+        if state.active_decision(&id).is_some() {
+            state
+                .mark_decision_obsolete(&id, inputs.now.clone(), reason)
+                .map_err(RunError::Store)?;
+            ids.push(id);
+        }
     }
     Ok(ids)
 }
