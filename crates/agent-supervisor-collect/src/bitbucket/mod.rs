@@ -307,6 +307,11 @@ fn collect_details<T: BktTransport>(
 }
 
 fn pr_mentions(pr: &PullRequest, key: &str) -> bool {
+    if let Some(branch) = key.strip_prefix("branch:") {
+        return pr
+            .source_branch()
+            .is_some_and(|source| source.as_str() == branch);
+    }
     agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), key)
         || pr.source_branch().is_some_and(|branch| {
             agent_supervisor_domain::mentions_ticket_key(branch.as_str(), key)

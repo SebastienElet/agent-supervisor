@@ -76,6 +76,7 @@ fn blocked_priority_preserves_capacity_and_diagnostics() -> Result<(), Box<dyn s
         provider_circuits: &BTreeMap::new(),
         paused_repositories: &BTreeSet::new(),
         handled_events: &BTreeSet::new(),
+        closed_ticket_starts: &BTreeSet::new(),
         ignored_work: &BTreeSet::new(),
         wakeups: &[],
     };
@@ -195,6 +196,7 @@ fn manual_sessions_are_reported_separately_and_never_reduce_supervisor_capacity(
         provider_circuits: &BTreeMap::new(),
         paused_repositories: &BTreeSet::new(),
         handled_events: &BTreeSet::new(),
+        closed_ticket_starts: &BTreeSet::new(),
         ignored_work: &BTreeSet::new(),
         wakeups: &[],
     };
@@ -278,6 +280,7 @@ const fn empty_state_with<'a>(
         provider_circuits: circuits,
         paused_repositories: empty_repos,
         handled_events: empty_str,
+        closed_ticket_starts: empty_str,
         ignored_work: empty_str,
         wakeups: &[],
     }
@@ -448,6 +451,7 @@ fn running_session_and_reservation_for_same_work_are_counted_once()
         provider_circuits: &BTreeMap::new(),
         paused_repositories: &BTreeSet::new(),
         handled_events: &BTreeSet::new(),
+        closed_ticket_starts: &BTreeSet::new(),
         ignored_work: &BTreeSet::new(),
         wakeups: &[],
     };
@@ -640,6 +644,7 @@ fn ordered_fallback_skips_tripped_pool_with_next_retry_and_selects_healthy_provi
         provider_circuits: &circuits,
         paused_repositories: &BTreeSet::new(),
         handled_events: &BTreeSet::new(),
+        closed_ticket_starts: &BTreeSet::new(),
         ignored_work: &BTreeSet::new(),
         wakeups: &[],
     };
@@ -817,6 +822,7 @@ fn non_launching_workflow_steps_stay_visible_without_consuming_slots()
         provider_circuits: &empty_circuits,
         paused_repositories: &empty_repos,
         handled_events: &empty_strings,
+        closed_ticket_starts: &BTreeSet::new(),
         ignored_work: &empty_strings,
         wakeups: &[],
     };
@@ -951,6 +957,7 @@ fn static_exclusions_and_handled_state_take_precedence_over_degraded_availabilit
         provider_circuits: &empty_circuits,
         paused_repositories: &empty_repos,
         handled_events: &handled_events,
+        closed_ticket_starts: &BTreeSet::new(),
         ignored_work: &ignored_work,
         wakeups: &[],
     };

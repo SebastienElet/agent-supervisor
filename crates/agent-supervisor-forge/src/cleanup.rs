@@ -1,6 +1,6 @@
 use std::{process::Command, time::Duration};
 
-use agent_supervisor_domain::{CommitSha, PullRequestNumber, RepositoryId};
+use agent_supervisor_domain::{ActorId, CommitSha, ExternalId, PullRequestNumber, RepositoryId};
 use agent_supervisor_process::command::{RunnerError, execute_command};
 use serde::Deserialize;
 
@@ -10,11 +10,11 @@ use crate::Result;
 #[serde(rename_all = "camelCase")]
 pub struct CleanupPullRequest {
     pub state: String,
-    pub base_ref_name: String,
+    pub is_draft: bool,
+    pub author: CleanupAuthor,
     pub head_ref_name: String,
     pub head_ref_oid: CommitSha,
     pub is_cross_repository: bool,
-    pub merge_commit: Option<MergeCommit>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -26,18 +26,39 @@ pub struct CleanupPullRequestSummary {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct MergeCommit {
-    pub oid: CommitSha,
+pub struct CleanupAuthor {
+    pub login: ActorId,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupIssue {
+    pub id: ExternalId,
+    pub number: PullRequestNumber,
+    pub state: String,
+    pub state_reason: String,
+    pub author: CleanupAuthor,
+    pub assignees: Vec<CleanupAuthor>,
+    pub labels: Vec<CleanupLabel>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CleanupLabel {
+    pub name: String,
 }
 
 pub trait CleanupForgePort {
     /// # Errors
-    /// Returns a machine-readable reason if pull request lookup fails or returns malformed data.
-    fn view_pull_request(
+    /// Returns a machine-readable reason if the authenticated GitHub actor is unavailable.
+    fn authenticated_actor(&self) -> Result<ActorId>;
+
+    /// # Errors
+    /// Returns a machine-readable reason if issue lookup fails or returns malformed data.
+    fn view_issue(
         &self,
         repository: &RepositoryId,
-        number: u64,
-    ) -> Result<CleanupPullRequest>;
+        number: PullRequestNumber,
+    ) -> Result<CleanupIssue>;
 
     /// # Errors
     /// Returns a machine-readable reason if listing pull requests for `branch` fails or returns
@@ -74,22 +95,30 @@ impl GithubCleanupAdapter {
 }
 
 impl CleanupForgePort for GithubCleanupAdapter {
-    fn view_pull_request(
+    fn authenticated_actor(&self) -> Result<ActorId> {
+        let login = self.run_gh(&["api", "--hostname", "github.com", "user", "--jq", ".login"])?;
+        ActorId::parse(login.trim()).map_err(|_| "invalid_forge_actor".to_owned())
+    }
+
+    fn view_issue(
         &self,
         repository: &RepositoryId,
-        number: u64,
-    ) -> Result<CleanupPullRequest> {
-        let number = number.to_string();
+        number: PullRequestNumber,
+    ) -> Result<CleanupIssue> {
         let stdout = self.run_gh(&[
-            "pr",
+            "issue",
             "view",
-            &number,
+            &number.to_string(),
             "--repo",
             repository.as_str(),
             "--json",
-            "state,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit",
+            "id,number,state,stateReason,author,assignees,labels",
         ])?;
-        serde_json::from_str(&stdout).map_err(|_| "invalid_pull_request".to_owned())
+        let issue: CleanupIssue = serde_json::from_str(&stdout).map_err(|_| "invalid_issue")?;
+        if issue.number != number || issue.assignees.len() >= 100 || issue.labels.len() >= 100 {
+            return Err("invalid_issue".to_owned());
+        }
+        Ok(issue)
     }
 
     fn list_pull_requests_for_branch(
@@ -110,7 +139,7 @@ impl CleanupForgePort for GithubCleanupAdapter {
             "--head",
             branch,
             "--json",
-            "number,state,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit",
+            "number,state,isDraft,author,headRefName,headRefOid,isCrossRepository",
         ])?;
         serde_json::from_str(&stdout).map_err(|_| "invalid_pull_request".to_owned())
     }
@@ -141,9 +170,8 @@ mod tests {
     #[test]
     fn cleanup_pull_request_summary_deserializes_gh_pr_list_shape() -> Result<()> {
         let sha = "a".repeat(40);
-        let merge = "b".repeat(40);
         let raw = format!(
-            r#"[{{"number":223,"state":"MERGED","baseRefName":"main","headRefName":"issue-221-workflow","headRefOid":"{sha}","isCrossRepository":false,"mergeCommit":{{"oid":"{merge}"}}}}]"#
+            r#"[{{"number":223,"state":"MERGED","headRefName":"issue-221-workflow","headRefOid":"{sha}","isCrossRepository":false,"isDraft":false,"author":{{"login":"work-bot"}}}}]"#
         );
         let parsed: Vec<CleanupPullRequestSummary> =
             serde_json::from_str(&raw).map_err(|err| err.to_string())?;
@@ -153,14 +181,7 @@ mod tests {
         assert_eq!(first.pull_request.state, "MERGED");
         assert_eq!(first.pull_request.head_ref_name, "issue-221-workflow");
         assert_eq!(first.pull_request.head_ref_oid.as_str(), sha);
-        assert_eq!(
-            first
-                .pull_request
-                .merge_commit
-                .as_ref()
-                .map(|commit| commit.oid.as_str()),
-            Some(merge.as_str())
-        );
+        assert_eq!(first.pull_request.author.login.as_str(), "work-bot");
         Ok(())
     }
 }

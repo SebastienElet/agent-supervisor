@@ -61,7 +61,6 @@ pub struct RunSources {
     pub loop_detection: Option<LoopDetectionConfig>,
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub contexts: SourceContexts,
-    pub cleanup_repos: Vec<String>,
     pub config_dir: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
     pub webhook_routing: WebhookRoutingConfig,
@@ -120,7 +119,6 @@ impl RunSources {
             }
         };
 
-        sources.cleanup_repos.clone_from(&sources.github_repos);
         sources.github_repos.extend(overrides.repos.iter().cloned());
         sources
             .bitbucket_repos
@@ -167,13 +165,6 @@ impl RunSources {
 
         sources.webhook_routing.default_webhook = sources.webhook.clone();
         sources.webhook_routing.config_dir = sources.config_dir.clone();
-        sources.cleanup_repos.retain(|repo| {
-            sources
-                .planning
-                .repositories
-                .iter()
-                .any(|(id, rule)| id.as_str() == repo && rule.policy != RepositoryPolicy::Observe)
-        });
         Ok(sources)
     }
 
@@ -244,7 +235,6 @@ impl RunSources {
             loop_detection: doc.loop_detection,
             outcome_metrics: doc.outcome_metrics,
             contexts: loaded.source_contexts().clone(),
-            cleanup_repos: Vec::new(),
             config_dir: Some(config_dir),
             config_path: Some(config_path),
             webhook_routing,

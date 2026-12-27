@@ -62,46 +62,16 @@ pub trait GitRepositoryPort {
     fn worktrees(&self, root: &Path) -> Result<Vec<GitWorktree>, String>;
 
     /// # Errors
-    /// Returns a machine-readable reason if fetching `origin/main` fails.
-    fn fetch_origin_main(&self, root: &Path) -> Result<(), String>;
+    /// Returns a machine-readable reason if reading the checkout HEAD fails.
+    fn head(&self, path: &Path) -> Result<CommitSha, String>;
 
     /// # Errors
-    /// Returns a machine-readable reason if resolving `refs/remotes/origin/main` fails.
-    fn origin_main_commit(&self, root: &Path) -> Result<String, String>;
-
-    /// # Errors
-    /// Returns a machine-readable reason if checking ancestry fails.
-    fn is_ancestor(&self, root: &Path, commit: &str, target: &str) -> Result<bool, String>;
-
-    /// # Errors
-    /// Returns a machine-readable reason if reading the local branch ref fails.
-    fn branch_tip(&self, root: &Path, branch: &str) -> Result<Option<String>, String>;
-
-    /// # Errors
-    /// Returns a machine-readable reason if resolving `--git-common-dir` fails.
-    fn git_common_dir(&self, path: &Path) -> Result<String, String>;
+    /// Returns a machine-readable reason if reading remote-tracking refs fails.
+    fn remote_contains(&self, path: &Path, head: &CommitSha) -> Result<bool, String>;
 
     /// # Errors
     /// Returns a machine-readable reason if checking worktree cleanliness fails.
     fn is_worktree_clean(&self, path: &Path) -> Result<bool, String>;
-
-    /// # Errors
-    /// Returns a machine-readable reason if deleting the local branch fails.
-    fn delete_local_branch(&self, root: &Path, branch: &str) -> Result<(), String>;
-
-    /// # Errors
-    /// Returns a machine-readable reason if inspecting the remote branch ref fails.
-    fn remote_branch_ls(&self, root: &Path, branch: &str) -> Result<String, String>;
-
-    /// # Errors
-    /// Returns a machine-readable reason if deleting the remote branch fails.
-    fn delete_remote_branch(
-        &self,
-        root: &Path,
-        remote: &str,
-        branch: &str,
-        expected_head: &str,
-    ) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -147,13 +117,6 @@ impl SystemGitAdapter {
         }
         Ok(result.stdout)
     }
-
-    fn write(&self, root: &Path, args: &[&str]) -> Result<(), String> {
-        if self.git(root, args)?.exit_code != Some(0) {
-            return Err("git_mutation_failed".to_owned());
-        }
-        Ok(())
-    }
 }
 
 impl GitRepositoryPort for SystemGitAdapter {
@@ -191,56 +154,23 @@ impl GitRepositoryPort for SystemGitAdapter {
         Ok(worktrees)
     }
 
-    fn fetch_origin_main(&self, root: &Path) -> Result<(), String> {
-        self.write(
-            root,
-            &[
-                "fetch",
-                "--no-tags",
-                "origin",
-                "+refs/heads/main:refs/remotes/origin/main",
-            ],
-        )
+    fn head(&self, path: &Path) -> Result<CommitSha, String> {
+        let head = self.read(path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        CommitSha::parse(head.trim()).map_err(|_| "invalid_checkout_head".to_owned())
     }
 
-    fn origin_main_commit(&self, root: &Path) -> Result<String, String> {
-        self.read(
-            root,
-            &["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"],
-        )
-        .map(|commit| commit.trim().to_owned())
-    }
-
-    fn is_ancestor(&self, root: &Path, commit: &str, target: &str) -> Result<bool, String> {
-        let result = self.git(root, &["merge-base", "--is-ancestor", commit, target])?;
-        match result.exit_code {
-            Some(0) => Ok(true),
-            Some(1) if result.stderr.is_empty() => Ok(false),
-            _ => Err("git_ancestry_failed".to_owned()),
-        }
-    }
-
-    fn branch_tip(&self, root: &Path, branch: &str) -> Result<Option<String>, String> {
-        let reference = format!("refs/heads/{branch}");
-        let output = self.read(
-            root,
+    fn remote_contains(&self, path: &Path, head: &CommitSha) -> Result<bool, String> {
+        let refs = self.read(
+            path,
             &[
                 "for-each-ref",
-                "--format=%(refname) %(objectname)",
-                &reference,
+                "--format=%(symref) %(refname)",
+                "--contains",
+                head.as_str(),
+                "refs/remotes/",
             ],
         )?;
-        Ok(output.lines().find_map(|line| {
-            line.strip_prefix(&format!("{reference} "))
-                .map(str::to_owned)
-        }))
-    }
-
-    fn git_common_dir(&self, path: &Path) -> Result<String, String> {
-        self.read(
-            path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
+        Ok(refs.lines().any(|line| line.starts_with(" refs/remotes/")))
     }
 
     fn is_worktree_clean(&self, path: &Path) -> Result<bool, String> {
@@ -255,34 +185,6 @@ impl GitRepositoryPort for SystemGitAdapter {
             ],
         )?;
         Ok(status.is_empty())
-    }
-
-    fn delete_local_branch(&self, root: &Path, branch: &str) -> Result<(), String> {
-        self.write(root, &["branch", "-D", "--", branch])
-    }
-
-    fn remote_branch_ls(&self, root: &Path, branch: &str) -> Result<String, String> {
-        let reference = format!("refs/heads/{branch}");
-        self.read(root, &["ls-remote", "--heads", "origin", &reference])
-    }
-
-    fn delete_remote_branch(
-        &self,
-        root: &Path,
-        remote: &str,
-        branch: &str,
-        expected_head: &str,
-    ) -> Result<(), String> {
-        let reference = format!("refs/heads/{branch}");
-        self.write(
-            root,
-            &[
-                "push",
-                &format!("--force-with-lease={reference}:{expected_head}"),
-                remote,
-                &format!(":{reference}"),
-            ],
-        )
     }
 }
 

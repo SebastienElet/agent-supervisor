@@ -132,7 +132,6 @@ pub(super) fn initialize_baseline_pass(
         baseline.upsert_adapter(result.clone());
     }
     baseline.set_live_adapters(&inputs.adapter_results);
-    track_cleanup(&mut baseline, options.cleanup);
     let blocked_ctx = inputs.blocked_context();
     let mut created_decisions = personal::enqueue_open_issues(
         &mut baseline,
@@ -233,7 +232,6 @@ pub(super) fn evaluate_diff_pass(
     let rate_limit_skipped = inputs.rate_limit_skipped();
     let mut partial_errors = inputs.partial_errors();
     let herdr_counters = inputs.herdr_snapshot.counters();
-    track_cleanup(&mut state, options.cleanup);
     state
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
@@ -244,7 +242,6 @@ pub(super) fn evaluate_diff_pass(
         options.planning,
         options.session_events,
     )?;
-    track_cleanup(&mut state, options.cleanup);
     if inputs.mode == RunMode::Live {
         prepared.planned = super::provider_circuits::recover_live_pass(
             lock,
@@ -271,7 +268,7 @@ pub(super) fn evaluate_diff_pass(
         &inputs.herdr_snapshot,
         options.planning,
     )?;
-    persist_diff_pass(lock, &mut state, &prepared, &inputs, options)?;
+    persist_diff_pass(lock, &state, &prepared, options)?;
     let dispatch = dispatch_and_record_human_steps(
         lock,
         &mut state,
@@ -367,13 +364,20 @@ fn dispatch_and_record_human_steps(
             &inputs.now,
         )?;
     }
-    Ok(dispatch)
-}
-
-fn track_cleanup(state: &mut MachineState, cleanup: Option<&crate::cleanup::CleanupConfig>) {
-    if let Some(cleanup) = cleanup {
-        crate::cleanup::track(state, cleanup);
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::run(
+            lock,
+            state,
+            cleanup,
+            &crate::cleanup::CleanupInputs {
+                policy: options.planning,
+                snapshot: dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot),
+                adapters: &inputs.adapter_results,
+                sources: sources.adapters,
+            },
+        )?;
     }
+    Ok(dispatch)
 }
 
 const fn diff_counters(
@@ -463,9 +467,8 @@ fn persist_baseline(
 
 fn persist_diff_pass(
     lock: &RunLock,
-    state: &mut MachineState,
+    state: &MachineState,
     prepared: &super::PreparedPass,
-    inputs: &PassInputs,
     options: RunPassOptions<'_>,
 ) -> Result<(), RunError> {
     for record in &prepared.recovered_handled {
@@ -480,13 +483,5 @@ fn persist_diff_pass(
         options.session_events,
     )?;
     blocked::save_blocked_state(lock, &prepared.blocked_state)?;
-    if let Some(cleanup) = options.cleanup {
-        crate::cleanup::run_with_unresolved(
-            lock,
-            state,
-            cleanup,
-            inputs.herdr_snapshot.unresolved_workspaces(),
-        )?;
-    }
     Ok(())
 }

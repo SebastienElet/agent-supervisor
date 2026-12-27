@@ -77,6 +77,9 @@ pub fn pre_provider_reason<P>(
     state: &PlanState,
     now: &Timestamp,
 ) -> Option<Reason> {
+    if candidate.is_ticket_start() && state.closed_ticket_starts.contains(&candidate.work_id) {
+        return Some(Reason::Handled);
+    }
     let unresolved = candidate
         .dependencies
         .iter()
