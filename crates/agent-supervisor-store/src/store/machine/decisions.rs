@@ -89,11 +89,6 @@ impl MachineState {
             .chain(self.history.iter_mut())
             .find(|decision| decision.id() == id)
             .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })?;
-        if origin.is_operator_notification() {
-            return Err(StoreError::InvalidCombination {
-                reason: "question must refer to the agent's launch decision",
-            });
-        }
         origin.set_human_context(HumanDecisionContext {
             work_id,
             question: Some(question),
