@@ -15,6 +15,13 @@ pub(super) const NEWER_TURN_REASON: &str =
     "Bound Herdr session completed a newer turn; reconfirming completion";
 pub(super) const SESSION_INACTIVE_REASON: &str = "Workflow session is no longer active";
 
+pub(super) fn holds_operator_question(decision: &DecisionRecord) -> bool {
+    decision.kind().as_str() == FINISHED_WITHOUT_PR_KIND
+        && decision
+            .human_context()
+            .is_some_and(|context| context.question.is_some())
+}
+
 fn finished_without_pr_alert_id(
     state: &MachineState,
     work: &str,

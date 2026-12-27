@@ -400,7 +400,7 @@ pub(super) fn prune(
                 _ => false,
             }
         });
-        if !live {
+        if !live && !super::finish_alerts::holds_operator_question(decision) {
             retired.push((decision.id().clone(), SESSION_INACTIVE_REASON));
         }
     }

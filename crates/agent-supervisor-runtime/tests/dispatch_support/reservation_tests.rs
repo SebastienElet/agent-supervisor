@@ -67,7 +67,8 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
             .ok_or("plan")?
             .items
             .iter()
-            .any(|item| item.reason == agent_supervisor_planning::Reason::ActiveSession)
+            .any(|item| item.candidate.work_id == WORK
+                && item.reason == agent_supervisor_planning::Reason::Blocked)
     );
     assert!(report.sent_decisions.is_empty());
 

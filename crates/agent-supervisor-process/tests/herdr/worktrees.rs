@@ -33,14 +33,15 @@ fn surviving_worktree_requires_a_present_agent_to_count_as_an_active_issue_sessi
         &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
     )?;
     let reader = HerdrSnapshotReader::with_program(program);
-    for (has_agent_row, agent, status, expected) in [
-        (false, None, "unknown", false),
-        (true, None, "unknown", false),
-        (true, Some("codex"), "idle", true),
-        (true, Some("codex"), "working", true),
-        (true, Some("codex"), "blocked", true),
-        (true, Some("codex"), "unknown", true),
-        (true, Some("codex"), "done", false),
+    for (has_agent_row, agent, status, completion_seq, expected) in [
+        (false, None, "unknown", None, false),
+        (true, None, "unknown", None, false),
+        (true, Some("codex"), "idle", None, true),
+        (true, Some("codex"), "idle", Some(1), false),
+        (true, Some("codex"), "working", Some(1), true),
+        (true, Some("codex"), "blocked", None, true),
+        (true, Some("codex"), "unknown", None, true),
+        (true, Some("codex"), "done", Some(1), false),
     ] {
         let mut raw = parse_fixture_json(NO_AGENTS_FIXTURE)?;
         set_snapshot_item_field(
@@ -58,7 +59,8 @@ fn surviving_worktree_requires_a_present_agent_to_count_as_an_active_issue_sessi
                 "workspace_id": pane["workspace_id"], "tab_id": pane["tab_id"],
                 "terminal_id": pane["terminal_id"], "pane_id": pane["pane_id"],
                 "focused": pane["focused"], "revision": pane["revision"],
-                "agent": agent, "agent_status": status, "state_change_seq": 1,
+                "agent": agent, "agent_status": status, "state_change_seq": 2,
+                "completion_seq": completion_seq,
             }]);
             set_snapshot_field(&mut raw, "agents", agents)?;
             set_snapshot_item_field(&mut raw, "panes", 0, "agent", json!(agent))?;

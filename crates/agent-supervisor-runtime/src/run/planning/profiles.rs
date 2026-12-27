@@ -22,6 +22,7 @@ pub(in crate::run) fn quota(route: &RouteDecision) -> Option<f64> {
 pub(in crate::run) fn resolve_profile_route(
     route: &RouteDecision,
     selection: StepProfileSelection,
+    policy: &PlanPolicy,
 ) -> ProfileRoute {
     match selection {
         StepProfileSelection::Single(profile) => {
@@ -45,21 +46,18 @@ pub(in crate::run) fn resolve_profile_route(
             let mut max_exceeded: Option<f64> = None;
             let mut any_unknown = false;
             for option in &options {
+                if pool_quota_allowed(&option.provider_pool, option.quota_used_percent, policy) {
+                    return ProfileRoute {
+                        selected_name: Some(option.name.clone()),
+                        provider_pool: Some(option.provider_pool.clone()),
+                        profile: Some(option.profile.clone()),
+                        quota_used_percent: option.quota_used_percent,
+                        skipped,
+                        options,
+                        ordered_fallback: true,
+                    };
+                }
                 match option.quota_used_percent {
-                    Some(used)
-                        if used.is_finite()
-                            && (0.0..PLANNING_MAX_QUOTA_USED_EXCLUSIVE).contains(&used) =>
-                    {
-                        return ProfileRoute {
-                            selected_name: Some(option.name.clone()),
-                            provider_pool: Some(option.provider_pool.clone()),
-                            profile: Some(option.profile.clone()),
-                            quota_used_percent: Some(used),
-                            skipped,
-                            options,
-                            ordered_fallback: true,
-                        };
-                    }
                     Some(used)
                         if used.is_finite()
                             && (PLANNING_MAX_QUOTA_USED_EXCLUSIVE..=100.0).contains(&used) =>
