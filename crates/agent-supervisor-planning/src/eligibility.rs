@@ -60,7 +60,7 @@ pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason>
         if !(assigned || rule.policy == RepositoryPolicy::Trusted && authored) {
             return Some(Reason::NotAssigned);
         }
-        if candidate.is_ticket_start() && candidate.linked_pr {
+        if candidate.linked_pr {
             return Some(Reason::LinkedPr);
         }
     }

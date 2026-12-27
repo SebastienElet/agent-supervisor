@@ -273,6 +273,7 @@ impl DispatchCommand for DispatchFixtureCommands {
                 Ok(json!({"result": {}}))
             }
             ("bkt", ["api", path, ..]) => self.handle_bkt_json(path),
+            ("gh", ["pr", "list", ..]) => Ok(json!([])),
             ("linear", ["api", ..]) => {
                 if self.linear_error.get() {
                     return Ok(json!({"errors": [{"message": "forbidden"}]}));

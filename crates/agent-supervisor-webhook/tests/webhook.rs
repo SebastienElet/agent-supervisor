@@ -40,6 +40,8 @@ fn sample_decision(at: &Timestamp) -> WebhookDecisionMeta {
         event_count: 1,
         attempt: 1,
         last_claim_number: None,
+        work_id: None,
+        question: None,
     }
 }
 

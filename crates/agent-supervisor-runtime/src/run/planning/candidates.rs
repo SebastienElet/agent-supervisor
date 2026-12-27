@@ -52,7 +52,8 @@ pub(super) fn decision_candidate(
     state: &MachineState,
     herdr: &HerdrSnapshot,
 ) -> Option<Candidate> {
-    if crate::run::dispatch::is_notification(decision)
+    if (crate::run::dispatch::is_notification(decision)
+        && decision.kind().as_str() != crate::run::human::REVIEW_REQUESTED)
         || crate::run::human::is_inactive_pr_decision(decision)
     {
         return None;
@@ -81,29 +82,7 @@ pub(super) fn decision_candidate(
             if !matches!(pr.forge(), Forge::Github | Forge::Bitbucket) {
                 return None;
             }
-            Candidate {
-                id: decision.id().to_string(),
-                work_id: pr_work_id(&pr.to_string(), state),
-                repository: Some(pr.repository().clone()),
-                human_request: None,
-                trigger: StepTrigger::Automatic,
-                readiness: Readiness::Ready,
-                step_score: None,
-                kind: CandidateKind::Resume,
-                issue: false,
-                resume_authorized: false,
-                priority: Priority::P2,
-                queued_at: decision.created_at().clone(),
-                author: None,
-                assignees: Vec::new(),
-                labels: Vec::new(),
-                open: true,
-                linked_pr: true,
-                active_session: false,
-                metadata_complete: true,
-                dependencies: Vec::new(),
-                available: true,
-            }
+            pull_request_candidate(decision, pr, state)
         }
         EventId::Herdr { .. } => return None,
     };
@@ -111,7 +90,17 @@ pub(super) fn decision_candidate(
         return Some(candidate);
     }
     inherit_ticket_metadata(&mut candidate, state, herdr);
-    if decision.id().as_str().starts_with("relaunch-") {
+    if decision.kind().as_str() == crate::run::human::REVIEW_REQUESTED {
+        candidate.kind = CandidateKind::Review;
+        if let EventId::PullRequestHead { pr, .. } = event {
+            candidate.trigger = StepTrigger::ReviewRequested {
+                request: agent_supervisor_planning::ForgeRequest {
+                    forge: pr.forge(),
+                    id: agent_supervisor_domain::ExternalId::parse(pr.number().to_string()).ok()?,
+                },
+            };
+        }
+    } else if decision.id().as_str().starts_with("relaunch-") {
         candidate.kind = CandidateKind::Resume;
         candidate.resume_authorized = true;
         let sessions: Vec<_> = herdr
@@ -150,6 +139,36 @@ pub(super) fn decision_candidate(
         candidate.kind = CandidateKind::Resume;
     }
     Some(candidate)
+}
+
+fn pull_request_candidate(
+    decision: &DecisionRecord,
+    pr: &agent_supervisor_domain::PullRequestKey,
+    state: &MachineState,
+) -> Candidate {
+    Candidate {
+        id: decision.id().to_string(),
+        work_id: pr_work_id(&pr.to_string(), state),
+        repository: Some(pr.repository().clone()),
+        human_request: None,
+        trigger: StepTrigger::Automatic,
+        readiness: Readiness::Ready,
+        step_score: None,
+        kind: CandidateKind::Resume,
+        issue: false,
+        resume_authorized: false,
+        priority: Priority::P2,
+        queued_at: decision.created_at().clone(),
+        author: None,
+        assignees: Vec::new(),
+        labels: Vec::new(),
+        open: true,
+        linked_pr: true,
+        active_session: false,
+        metadata_complete: true,
+        dependencies: Vec::new(),
+        available: true,
+    }
 }
 
 pub(in crate::run) fn pr_work_id(key: &str, state: &MachineState) -> String {

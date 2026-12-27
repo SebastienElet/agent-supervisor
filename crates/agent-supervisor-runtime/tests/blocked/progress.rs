@@ -76,19 +76,6 @@ fn default_threshold_is_three_hours_and_config_is_adjustable_with_strict_validat
     Ok(())
 }
 
-fn claim_sent_decisions(
-    store: &StateStore,
-    decision_ids: &[agent_supervisor_store::store::DecisionId],
-    clock: &ManualClock,
-) -> Result<(), Box<dyn Error>> {
-    let claims = ClaimStore::from_store(store);
-    let exec_id = ExecutionId::parse("blocked-test-routine")?;
-    for decision_id in decision_ids {
-        let _ = claims.try_acquire(decision_id, ClaimNumber::first(), &exec_id, clock)?;
-    }
-    Ok(())
-}
-
 #[test]
 fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_unchanged()
 -> Result<(), Box<dyn Error>> {
@@ -141,14 +128,12 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
         &codexbar,
         &dispatcher,
     )?;
-    assert_eq!(p2.counters.events_detected, 0);
     assert_eq!(p2.counters.decisions_created, 1);
     assert_eq!(p2.counters.decisions_needed, 1);
-    assert_eq!(p2.counters.wakeups, 1);
-    assert_eq!(p2.sent_decisions.len(), 1);
-    assert_eq!(p2.pending_decisions.len(), 0);
-    assert_eq!(dispatcher.batches().len(), 1);
-    claim_sent_decisions(&store, &p2.sent_decisions, &clock)?;
+    assert_eq!(p2.counters.wakeups, 0);
+    assert!(p2.sent_decisions.is_empty());
+    assert_eq!(p2.pending_decisions.len(), 1);
+    assert!(dispatcher.batches().is_empty());
 
     let t_later = clock.advance(Duration::from_hours(3))?;
     let p3 = run_pass(
@@ -160,26 +145,30 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
         &dispatcher,
     )?;
     assert_eq!(p3.counters.decisions_created, 0);
-    assert_eq!(p3.counters.decisions_needed, 0);
+    assert_eq!(p3.counters.decisions_needed, 1);
     assert_eq!(p3.counters.wakeups, 0);
 
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("expected live lock".into());
     };
     let mut state = lock.load_state()?.ok_or("expected state")?;
-    let handled_at = clock.advance(Duration::from_mins(1))?;
-    for decision_id in &p2.sent_decisions {
-        state.mark_decision_handled(decision_id, handled_at.clone(), None, None)?;
+    let dismissed_at = clock.advance(Duration::from_mins(1))?;
+    for decision_id in &p2.pending_decisions {
+        state.mark_decision_obsolete(
+            decision_id,
+            dismissed_at.clone(),
+            NonEmptyText::parse("Operator dismissed the inactivity report")?,
+        )?;
     }
     lock.save_state(&state)?;
     lock.release()?;
 
-    let t_after_handled = clock.advance(Duration::from_hours(4))?;
+    let t_after_dismissed = clock.advance(Duration::from_hours(4))?;
     let p4 = run_pass(
         &store,
-        t_after_handled.clone(),
+        t_after_dismissed.clone(),
         &StubHerdr::new(herdr),
-        &StubAdapter::new(adapter_result(t_after_handled, vec![pr], Vec::new())?),
+        &StubAdapter::new(adapter_result(t_after_dismissed, vec![pr], Vec::new())?),
         &codexbar,
         &dispatcher,
     )?;
@@ -194,7 +183,7 @@ fn declares_blocked_at_exact_three_hour_boundary_and_emits_only_once_while_uncha
         persisted
             .history()
             .iter()
-            .all(|d| d.status() == DecisionStatus::Handled)
+            .all(|d| d.status() == DecisionStatus::Obsolete)
     );
     Ok(())
 }
@@ -441,8 +430,8 @@ fn operator_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>>
     };
     pass()?;
     clock.advance(DEFAULT_BLOCKED_THRESHOLD)?;
-    let sent = pass()?.sent_decisions;
-    let id = sent.first().ok_or("missing stall notification")?;
+    let pending = pass()?.pending_decisions;
+    let id = pending.first().ok_or("missing stall notification")?;
     let state = store.load_state()?.ok_or("state")?;
     assert_eq!(
         state.find_decision(id).ok_or("decision")?.kind().as_str(),
@@ -451,7 +440,6 @@ fn operator_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>>
     assert!(state.planning().reservations.is_empty());
     clock.advance(Duration::from_mins(1))?;
     assert_eq!(pass()?.plan.ok_or("plan")?.capacity.active.used, 0);
-    claim_sent_decisions(&store, &sent, &clock)?;
     clock.advance(Duration::from_mins(1))?;
     assert_eq!(pass()?.plan.ok_or("plan")?.capacity.active.used, 0);
 
@@ -483,6 +471,6 @@ fn operator_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>>
             .values()
             .all(|reservation| !reservation.active)
     );
-    assert_eq!(dispatcher.batches().len(), 1);
+    assert!(dispatcher.batches().is_empty());
     Ok(())
 }

@@ -1,3 +1,10 @@
+#[path = "../../../tests/support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "this suite uses only the planned dispatcher fixture"
+)]
+mod scheduling;
+
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -382,7 +389,7 @@ fn routes_two_contexts_to_two_distinct_destinations_and_records_each_delivery() 
             make_pr("acme/work-api", 2, &t0, None)?,
         ],
         &policy,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )?;
 
     let t1 = Timestamp::parse("2026-12-15T14:05:00Z")?;
@@ -394,7 +401,7 @@ fn routes_two_contexts_to_two_distinct_destinations_and_records_each_delivery() 
             make_pr("acme/work-api", 2, &t1, Some(CiConclusion::Failure))?,
         ],
         &policy,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )?;
 
     assert_eq!(report.counters.wakeups, 2);
@@ -455,7 +462,7 @@ fn missing_bound_destination_env_fails_closed_without_falling_back_to_legacy() -
         t0.clone(),
         vec![make_pr("acme/work-api", 2, &t0, None)?],
         &policy,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )?;
 
     let t1 = Timestamp::parse("2026-12-15T14:05:00Z")?;
@@ -469,7 +476,7 @@ fn missing_bound_destination_env_fails_closed_without_falling_back_to_legacy() -
             Some(CiConclusion::Failure),
         )?],
         &policy,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )
     .err()
     .ok_or("expected fail-closed error")?;
@@ -526,7 +533,7 @@ fn ambiguous_repository_across_two_destinations_fails_closed_before_sending() ->
             make_pr("acme/work-api", 2, &t0, None)?,
         ],
         &policy,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )?;
 
     let t1 = Timestamp::parse("2026-12-15T14:05:00Z")?;
@@ -538,7 +545,7 @@ fn ambiguous_repository_across_two_destinations_fails_closed_before_sending() ->
             make_pr("acme/work-api", 2, &t1, Some(CiConclusion::Failure))?,
         ],
         &policy,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )
     .err()
     .ok_or("expected ambiguity error")?;
@@ -585,7 +592,7 @@ fn partial_failure_preserves_first_accepted_delivery_and_rolls_back_second() -> 
             make_pr("acme/work-api", 2, &t0, None)?,
         ],
         &policy,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )?;
 
     let t1 = Timestamp::parse("2026-12-15T14:05:00Z")?;
@@ -597,7 +604,7 @@ fn partial_failure_preserves_first_accepted_delivery_and_rolls_back_second() -> 
             make_pr("acme/work-api", 2, &t1, Some(CiConclusion::Failure))?,
         ],
         &policy,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )
     .err()
     .ok_or("expected work_bot rejection")?;

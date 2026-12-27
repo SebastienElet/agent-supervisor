@@ -324,3 +324,34 @@ fn opened_worktree_is_preserved_if_start_fails() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn existing_checkout_collision_opens_the_path_and_preserves_it_on_start_failure() -> TestResult {
+    let h = Harness::new(false)?;
+    let checkout = h.root.join("linked checkout");
+    fs::create_dir(&checkout)?;
+    let commands = Commands {
+        create_rejection: Some(format!(
+            "worktree_create_failed: fatal: '{}' already exists",
+            checkout.display()
+        )),
+        creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
+        ..Commands::default()
+    };
+    commands.exists.set(false);
+    commands.reject_start.set(true);
+    let (commands, error) = failed_launch(commands)?;
+    assert!(error.contains("start rejected"));
+    assert!(checkout.is_dir());
+    let calls = commands.calls.borrow();
+    assert!(calls.iter().any(|(_, args)| {
+        args.starts_with(&["worktree".to_owned(), "open".to_owned()])
+            && args.windows(2).any(|pair| matches!(pair, [flag, path] if flag == "--path" && path == &checkout.to_string_lossy()))
+    }));
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "remove"))
+    );
+    Ok(())
+}

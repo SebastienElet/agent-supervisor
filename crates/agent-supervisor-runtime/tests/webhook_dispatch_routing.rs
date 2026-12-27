@@ -71,6 +71,15 @@ impl HerdrSource for StaticHerdr {
     fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
         Ok(self.0.clone())
     }
+
+    fn read_recent_agent_output(&self, agent: &AgentSnapshot) -> Option<String> {
+        let question = match agent.terminal_id().as_str() {
+            "term_personal" => "Which option should I use?",
+            "term_work" => "Which validation should I run?",
+            _ => return None,
+        };
+        Some(format!("• {question}"))
+    }
 }
 
 struct StaticAdapter(AdapterResult);

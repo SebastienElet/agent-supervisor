@@ -15,6 +15,60 @@ pub enum Outcome {
     Done,
 }
 
+/// Advances a configured review under the current supervisor lock.
+///
+/// # Errors
+/// Returns configuration, evidence or durable checkpoint failures before further effects.
+pub fn advance_locked(
+    config: &WorkflowConfig,
+    target: &Target,
+    forge: &dyn ForgePort,
+    coding: &dyn CodingAgent,
+    lock: &agent_supervisor_store::store::RunLock,
+    state: &mut agent_supervisor_store::store::MachineState,
+) -> Result<Outcome> {
+    if state
+        .planning()
+        .incidents
+        .fix_work
+        .contains_key(&format!("{}#{}", target.repository, target.number))
+    {
+        return Ok(Outcome::Human(
+            "Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled".into(),
+        ));
+    }
+    let key = format!(
+        "{}/{:?}/{}/{}#{}",
+        target.context, target.forge, target.bot, target.repository, target.number
+    );
+    let mut progress = state
+        .planning()
+        .reviews
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    for _ in 0..3 {
+        let outcome = advance(
+            config,
+            target,
+            forge,
+            coding,
+            &mut progress,
+            &mut |progress| {
+                state
+                    .planning_mut()
+                    .reviews
+                    .insert(key.clone(), progress.clone());
+                lock.save_state(state).map_err(|error| error.to_string())
+            },
+        )?;
+        if outcome != Outcome::Reverify {
+            return Ok(outcome);
+        }
+    }
+    Ok(Outcome::Reverify)
+}
+
 /// # Errors
 /// Returns configuration, evidence or durable checkpoint failures before further effects.
 pub fn advance(

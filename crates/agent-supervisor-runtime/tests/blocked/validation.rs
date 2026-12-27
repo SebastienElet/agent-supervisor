@@ -170,8 +170,8 @@ fn reported_blocked_creates_one_decision_immediately_and_resets_on_progress()
 }
 
 #[test]
-fn reported_blocked_wakes_without_quota_and_respects_the_usual_debounce()
--> Result<(), Box<dyn Error>> {
+fn reported_blocked_without_a_question_is_recorded_without_a_wakeup() -> Result<(), Box<dyn Error>>
+{
     let tmp = TempDir::new("reported-blocked-debounce")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
     let dispatcher = RecordingDispatcher::accepting();
@@ -204,11 +204,11 @@ fn reported_blocked_wakes_without_quota_and_respects_the_usual_debounce()
     spec.state_change_seq = 2;
     let immediate = pass(1, &spec)?;
     assert_eq!(immediate.counters.decisions_created, 1);
-    assert_eq!(immediate.counters.wakeups, 1);
+    assert_eq!(immediate.counters.wakeups, 0);
     spec.state_change_seq = 3;
     assert_eq!(pass(2, &spec)?.counters.wakeups, 0);
-    assert_eq!(pass(11, &spec)?.counters.wakeups, 1);
-    assert_eq!(dispatcher.batches().len(), 2);
+    assert_eq!(pass(11, &spec)?.counters.wakeups, 0);
+    assert!(dispatcher.batches().is_empty());
     let persisted = store.load_state()?.ok_or("state")?;
     assert_eq!(persisted.planning().incidents.incidents.len(), 1);
     let incident = persisted

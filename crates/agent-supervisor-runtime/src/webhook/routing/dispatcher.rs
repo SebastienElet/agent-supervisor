@@ -120,6 +120,32 @@ fn configured_worktrees(routing: &WebhookRoutingConfig) -> Vec<PathBuf> {
 }
 
 impl<T: WebhookTransport> WakeupDispatcher for RoutedWebhookDispatcher<T> {
+    fn accepts_planned_dispatch(&self) -> bool {
+        false
+    }
+
+    fn dispatch_supervisor_failure(
+        &self,
+        now: &agent_supervisor_domain::Timestamp,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        let named = self.routing.active_context.as_ref().and_then(|context| {
+            self.routing
+                .context_destinations
+                .get(context)
+                .map(|name| (context, name))
+        });
+        let Some(dispatcher) = named.map_or(self.legacy.as_ref(), |(_, name)| {
+            self.destinations.get(name)
+        }) else {
+            return Ok(None);
+        };
+        let receipt = super::super::send_supervisor_failure(dispatcher, now)?;
+        Ok(Some(match named {
+            Some((context, name)) => receipt.with_route(context, name),
+            None => receipt,
+        }))
+    }
+
     fn webhook_routing(&self) -> Option<&WebhookRoutingConfig> {
         Some(&self.routing)
     }

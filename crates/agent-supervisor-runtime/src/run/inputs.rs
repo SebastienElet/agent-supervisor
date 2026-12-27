@@ -109,15 +109,7 @@ fn add_workspace_merge_targets(
     herdr_snapshot: &HerdrSnapshot,
     policy: &PlanPolicy,
 ) {
-    for (work, execution) in &state.planning().executions {
-        let Some(record) = state
-            .planning()
-            .session_cleanups
-            .get(&execution.terminal_id)
-            .filter(|record| !record.closed && record.work_id == *work)
-        else {
-            continue;
-        };
+    for (terminal, record) in &state.planning().session_cleanups {
         let Some(launch) = record.launch.as_ref().filter(|launch| {
             launch.forge == agent_supervisor_domain::Forge::Bitbucket
                 && policy
@@ -129,13 +121,11 @@ fn add_workspace_merge_targets(
         }) else {
             continue;
         };
-        if execution.verified
-            && herdr_snapshot.agents().iter().any(|agent| {
-                agent.terminal_id().as_str() == execution.terminal_id
-                    && agent.workspace_id() == &launch.workspace
-                    && agent.status() == agent_supervisor_domain::AgentStatus::Done
-            })
-        {
+        let running = herdr_snapshot.agents().iter().any(|agent| {
+            agent.terminal_id().as_str() == terminal
+                && agent.status() == agent_supervisor_domain::AgentStatus::Working
+        });
+        if !running && !record.blocks_ticket_start() {
             targets
                 .entry(launch.repository.clone())
                 .or_default()

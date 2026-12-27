@@ -76,8 +76,7 @@ fn local_dispatch_succeeds_while_webhook_budget_defers_notifications() -> TestRe
 }
 
 #[test]
-fn absent_grok_bot_limit_delivers_local_dispatch_and_notifications_on_high_or_unknown_usage()
--> TestResult {
+fn absent_grok_bot_limit_allows_local_dispatch_without_workflow_wait_webhooks() -> TestResult {
     for usage in [Some(94.7), Some(100.0), None] {
         let h = Harness::new(false)?;
         let notifications = Rc::new(RefCell::new(Vec::new()));
@@ -126,11 +125,11 @@ fn absent_grok_bot_limit_delivers_local_dispatch_and_notifications_on_high_or_un
         lock.release()?;
         let report = run(2)?;
         assert!(report.budget_deferral.is_none(), "{report:?}");
-        assert_eq!(report.sent_decisions, vec![notification_id]);
-        assert_eq!(notifications.borrow().len(), 1);
-        let launch_report = run(14)?;
-        assert!(launch_report.budget_deferral.is_none(), "{launch_report:?}");
-        assert_eq!(launch_report.sent_decisions.len(), 1);
+        assert_eq!(report.sent_decisions.len(), 1);
+        assert!(notifications.borrow().is_empty());
+        let next = run(14)?;
+        assert!(next.sent_decisions.is_empty());
+        assert!(next.pending_decisions.contains(&notification_id));
         let state = h.store.load_state()?.ok_or("state")?;
         assert!(
             state
@@ -234,8 +233,9 @@ fn assert_local_dispatch(
     if with_notification {
         let delivered = run(26, Some(42.0))?;
         assert!(delivered.budget_deferral.is_none());
-        assert_eq!(delivered.sent_decisions, vec![notification_id]);
-        assert_eq!(notifications.borrow().len(), 1);
+        assert!(delivered.sent_decisions.is_empty());
+        assert!(delivered.pending_decisions.contains(&notification_id));
+        assert!(notifications.borrow().is_empty());
     }
     Ok(())
 }

@@ -2,7 +2,7 @@ use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::now_utc_timestamp;
 use agent_supervisor_forge::{Bitbucket, CodexAgent, ForgePort, Github, Result, Target};
 use agent_supervisor_process::command::SystemJsonCommandRunner;
-use agent_supervisor_runtime::review::{Outcome, advance};
+use agent_supervisor_runtime::review::{Outcome, advance_locked};
 use agent_supervisor_store::store::{
     MachineState, RunLockAcquisition, RunMode, StateStore, default_state_root,
 };
@@ -66,14 +66,6 @@ fn run(args: &ReviewArgs) -> Result<Outcome> {
         .load_state()
         .map_err(|e| e.to_string())?
         .unwrap_or_else(|| MachineState::empty(RunMode::Live, now));
-    if state
-        .planning()
-        .incidents
-        .fix_work
-        .contains_key(&format!("{}#{}", args.repo, args.pr))
-    {
-        return Ok(Outcome::Human("Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled".into()));
-    }
     let target = Target {
         context: args.context.clone(),
         forge: args.forge,
@@ -81,16 +73,6 @@ fn run(args: &ReviewArgs) -> Result<Outcome> {
         number: args.pr,
         bot: args.bot.clone(),
     };
-    let key = format!(
-        "{}/{:?}/{}/{}#{}",
-        target.context, target.forge, target.bot, target.repository, target.number
-    );
-    let mut progress = state
-        .planning()
-        .reviews
-        .get(&key)
-        .cloned()
-        .unwrap_or_default();
     let commands = SystemJsonCommandRunner {
         timeout: Duration::from_secs(30),
     };
@@ -108,27 +90,8 @@ fn run(args: &ReviewArgs) -> Result<Outcome> {
     let coding = CodexAgent {
         timeout: Duration::from_secs(args.timeout_secs),
     };
-    for _ in 0..3 {
-        let config = WorkflowConfig::load(&args.config_dir).map_err(|e| e.to_string())?;
-        let outcome = advance(
-            &config,
-            &target,
-            forge,
-            &coding,
-            &mut progress,
-            &mut |progress| {
-                state
-                    .planning_mut()
-                    .reviews
-                    .insert(key.clone(), progress.clone());
-                lock.save_state(&state).map_err(|e| e.to_string())
-            },
-        )?;
-        if outcome != Outcome::Reverify {
-            return Ok(outcome);
-        }
-    }
-    Ok(Outcome::Reverify)
+    let config = WorkflowConfig::load(&args.config_dir).map_err(|error| error.to_string())?;
+    advance_locked(&config, &target, forge, &coding, &lock, &mut state)
 }
 
 #[must_use]

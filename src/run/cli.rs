@@ -18,7 +18,7 @@ use agent_supervisor_collect::{
     },
     linear::LinearCliTransport,
 };
-use agent_supervisor_domain::{AdapterId, RepositoryId, now_utc_timestamp};
+use agent_supervisor_domain::{RepositoryId, now_utc_timestamp};
 use agent_supervisor_planning::budget::{
     BudgetPolicy, DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT, PLAN_WAKEUP_COST_HIGH_PERCENT,
 };
@@ -224,7 +224,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     let now = now_utc_timestamp().map_err(RunError::Validation)?;
     let herdr = HerdrSnapshotReader::new();
     let codexbar = SystemCodexbarRunner::new();
-    let dispatcher = build_dispatcher(args, &sources, &adapters, mode, preview)?;
+    let dispatcher = build_dispatcher(args, &sources, mode, preview)?;
     let blocked_scope = sources.blocked_scope();
     let policies = RunPolicies {
         planning: sources.planning.clone(),
@@ -295,17 +295,10 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
 fn build_dispatcher(
     args: &RunArgs,
     sources: &RunSources,
-    adapters: &[Box<dyn AdapterSource>],
     mode: RunMode,
     preview: bool,
 ) -> Result<Box<dyn WakeupDispatcher>, RunError> {
-    let base: Box<dyn WakeupDispatcher> = if preview
-        || args.delivery.observation_only
-        || (sources.dispatch.is_none()
-            && !adapters
-                .iter()
-                .any(|adapter| adapter.adapter_id() == AdapterId::Github))
-    {
+    let base: Box<dyn WakeupDispatcher> = if preview || args.delivery.observation_only {
         Box::new(DisabledWakeupDispatcher)
     } else {
         Box::new(

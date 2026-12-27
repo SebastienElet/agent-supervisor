@@ -352,7 +352,7 @@ fn recent_agent_output_reads_raw_text_for_the_bound_pane() -> Result<(), Box<dyn
             dir.path(),
             name,
             &format!(
-                "#!/bin/sh\n[ \"$*\" = 'pane read w1:p1 --source recent-unwrapped --lines 120 --format text' ] || exit 3\ncat <<'TEXT'\n{output}TEXT\nexit {exit_status}\n"
+                "#!/bin/sh\n[ \"$*\" = 'pane read w1:p1 --source recent-unwrapped --lines 500 --format text' ] || exit 3\ncat <<'TEXT'\n{output}TEXT\nexit {exit_status}\n"
             ),
         )?;
         let reader = HerdrSnapshotReader::with_program(program);

@@ -295,7 +295,7 @@ pub(super) fn prepare_session(
     }
     let open = git_port
         .worktree_exists(cwd, &launch.branch)
-        .map_err(error)?;
+        .unwrap_or(true);
     let base = super::ci::pull_request(batch, state)
         .map(|pr| pr.head_sha().as_str())
         .filter(|_| !open);
@@ -330,20 +330,24 @@ pub(super) fn prepare_session(
             &session,
             launch.profile.as_ref(),
         )?;
-        let created = candidate.repository.as_ref().and_then(|repository| {
-            Some(WorkspaceLaunch {
-                workspace: prepared.workspace_id.clone(),
-                root_pane: HerdrId::parse(&session.pane_id).ok()?,
-                checkout: checkout?,
-                legacy_agent_name: None,
-                repository: repository.clone(),
-                forge,
-                branch: launch.branch.clone(),
-            })
-        });
+        let created = candidate
+            .repository
+            .as_ref()
+            .filter(|_| !prepared.already_open)
+            .and_then(|repository| {
+                Some(WorkspaceLaunch {
+                    workspace: prepared.workspace_id.clone(),
+                    root_pane: HerdrId::parse(&session.pane_id).ok()?,
+                    checkout: checkout?,
+                    legacy_agent_name: None,
+                    repository: repository.clone(),
+                    forge,
+                    branch: launch.branch.clone(),
+                })
+            });
         Ok((session, created))
     });
-    if open {
+    if !prepared.created_checkout {
         return session;
     }
     session.map_err(

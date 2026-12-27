@@ -170,6 +170,8 @@ impl DispatchSnapshot {
 pub struct PreparedWorktree {
     pub workspace_id: HerdrId,
     pub root_pane_id: Option<String>,
+    pub created_checkout: bool,
+    pub already_open: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -216,6 +218,17 @@ pub trait HerdrControlPort {
 
 pub struct HerdrCliAdapter<'a> {
     pub commands: &'a dyn JsonCommandRunner,
+}
+
+fn existing_checkout_path(failure: &str) -> Option<&str> {
+    let path = if let Some((_, rest)) = failure.split_once("already checked out at '") {
+        rest.rsplit_once('\'')?.0
+    } else {
+        let (before, _) = failure.split_once("' already exists")?;
+        before.rsplit_once("fatal: '")?.1
+    };
+    let checkout = Path::new(path);
+    (checkout.is_absolute() && checkout.is_dir()).then_some(path)
 }
 
 impl HerdrControlPort for HerdrCliAdapter<'_> {
@@ -304,21 +317,33 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
         label: &str,
         base: Option<&str>,
     ) -> Result<PreparedWorktree, String> {
-        let mut operation = vec![
-            "worktree".to_owned(),
-            if open { "open" } else { "create" }.to_owned(),
-            "--cwd".to_owned(),
-            cwd.to_string_lossy().into_owned(),
-            "--branch".to_owned(),
-            branch.to_owned(),
-            "--label".to_owned(),
-            label.to_owned(),
-            "--no-focus".to_owned(),
-        ];
-        if let Some(base) = base.filter(|_| !open) {
-            operation.extend(["--base".to_owned(), base.to_owned()]);
-        }
-        let created = self.commands.run("herdr", &operation)?;
+        let run = |open, path: Option<&str>| {
+            let mut args = vec![
+                "worktree".to_owned(),
+                if open { "open" } else { "create" }.to_owned(),
+                "--cwd".to_owned(),
+                cwd.to_string_lossy().into_owned(),
+                if path.is_some() { "--path" } else { "--branch" }.to_owned(),
+                path.unwrap_or(branch).to_owned(),
+                "--label".to_owned(),
+                label.to_owned(),
+                "--no-focus".to_owned(),
+            ];
+            if let Some(base) = base.filter(|_| !open) {
+                args.extend(["--base".to_owned(), base.to_owned()]);
+            }
+            self.commands.run("herdr", &args)
+        };
+        let (created, open) = match run(open, None) {
+            Err(failure)
+                if !open
+                    && (failure.contains("already exists")
+                        || failure.contains("already checked out at")) =>
+            {
+                (run(true, existing_checkout_path(&failure))?, true)
+            }
+            result => (result?, open),
+        };
         let expected = if open {
             "worktree_opened"
         } else {
@@ -340,6 +365,11 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
         Ok(PreparedWorktree {
             workspace_id,
             root_pane_id,
+            created_checkout: !open,
+            already_open: created
+                .pointer("/result/already_open")
+                .and_then(Value::as_bool)
+                == Some(true),
         })
     }
 
@@ -422,58 +452,4 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn workspace_close_accepts_herdr_success_with_exact_arguments()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let id = HerdrId::parse("w266")?;
-        SystemHerdrWorkspaceAdapter::close_workspace_with(&id, |command| {
-            assert_eq!(command.get_program(), "herdr");
-            assert!(command.get_args().eq(["workspace", "close", "w266"]));
-            Ok(CommandOutput {
-                exit_code: Some(0),
-                stdout: json!({"id": "cli:workspace:close", "result": {"type": "ok"}}).to_string(),
-                stderr: String::new(),
-            })
-        })?;
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_summary_reads_live_name_from_agent_snapshot()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut raw: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/herdr/snapshot_no_agents.json"
-        ))?;
-        let snapshot = raw.pointer_mut("/result/snapshot").ok_or("snapshot")?;
-        *snapshot
-            .pointer_mut("/panes/0/agent_status")
-            .ok_or("pane status")? = json!("done");
-        let agents = snapshot.get_mut("agents").ok_or("agents")?;
-        *agents = json!([{
-            "name": "work-bot-example",
-            "agent": "codex",
-            "agent_status": "done",
-            "workspace_id": "w1",
-            "tab_id": "w1:t1",
-            "pane_id": "w1:p1",
-            "terminal_id": "term_shell_1",
-            "revision": 1,
-            "focused": true
-        }]);
-        let summaries = workspace_summaries(&raw.to_string())?;
-        let workspace = summaries.first().ok_or("workspace summary")?;
-        assert_eq!(workspace.agent_name.as_deref(), Some("work-bot-example"));
-        assert_eq!(workspace.label.as_deref(), Some("shell-only"));
-        assert_eq!(
-            workspace.pane_id.as_ref().map(HerdrId::as_str),
-            Some("w1:p1")
-        );
-        assert_eq!(workspace.agent_status, AgentStatus::Done);
-        Ok(())
-    }
-}
+mod tests;

@@ -65,48 +65,37 @@ impl<'a> CompletionDecisions<'a> {
         &self,
         keys: &BTreeSet<String>,
         publication_verified: bool,
-    ) -> Result<bool, String> {
-        let mut delivered_report = false;
+    ) -> Result<Vec<agent_supervisor_store::store::DecisionId>, String> {
+        let mut stale = Vec::new();
         for decision in self
             .state
             .decisions()
             .iter()
             .filter(|decision| blocks_cleanup(decision, keys))
         {
-            let Some((completion, text)) = self.completion_and_text(decision) else {
+            let from_this_launch = self.launch.is_none_or(|launch| {
+                launch.created_at() <= decision.created_at()
+                    && launch.event_ids() == decision.event_ids()
+            });
+            let superseded_question = decision.human_context().is_some_and(|context| {
+                context.work_id.as_str() == self.work
+                    && from_this_launch
+                    && self
+                        .completion
+                        .is_some_and(|completion| decision.created_at() < &completion.observed_at)
+            });
+            let administrative_wait = matches!(
+                decision.kind().as_str(),
+                "finished_without_pr" | "workflow_human" | "dispatch_start_unverified"
+            ) && decision
+                .human_context()
+                .is_none_or(|context| context.question.is_none());
+            if !publication_verified || !(superseded_question || administrative_wait) {
                 return Err("pending_human_decision".to_owned());
-            };
-            match decision.kind().as_str() {
-                "agent_question"
-                    if publication_verified && decision.created_at() < &completion.observed_at => {}
-                crate::run::KIND_FINISHED_WITHOUT_PR
-                    if decision.created_at() >= &completion.observed_at
-                        && reports_merged_delivery(text) =>
-                {
-                    delivered_report = true;
-                }
-                _ => return Err("pending_human_decision".to_owned()),
             }
+            stale.push(decision.id().clone());
         }
-        Ok(delivered_report)
-    }
-
-    fn completion_and_text<'b>(
-        &self,
-        decision: &'b DecisionRecord,
-    ) -> Option<(&'a CompletionConfirmation, &'b str)> {
-        let completion = self.completion?;
-        let context = decision.human_context()?;
-        if decision.status() != DecisionStatus::AwaitingHuman
-            || context.work_id.as_str() != self.work
-            || self.launch.is_some_and(|launch| {
-                launch.created_at() > decision.created_at()
-                    || launch.event_ids() != decision.event_ids()
-            })
-        {
-            return None;
-        }
-        Some((completion, context.question.as_ref()?.as_str()))
+        Ok(stale)
     }
 }
 
@@ -121,102 +110,4 @@ fn blocks_cleanup(decision: &DecisionRecord, keys: &BTreeSet<String>) -> bool {
                 .event_ids()
                 .iter()
                 .any(|event| keys.contains(&work_key(event))))
-}
-
-fn reports_merged_delivery(text: &str) -> bool {
-    if text.contains(['?', '¿', '？']) {
-        return false;
-    }
-    let lower = text.to_lowercase().replace(['’', '‘'], "'");
-    let words: Vec<_> = lower
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|word| !word.is_empty())
-        .collect();
-    let prose = format!(" {} ", words.join(" "));
-    let contains = |phrase: &str| prose.contains(&format!(" {phrase} "));
-    [
-        "est entièrement livré",
-        "est déjà livré",
-        "est déjà entièrement livré",
-        "est entièrement livrée",
-        "est déjà livrée",
-        "est déjà entièrement livrée",
-        "est déjà implémenté",
-        "est déjà implémentée",
-        "is already delivered",
-        "is already fully delivered",
-        "is fully delivered",
-        "was fully delivered",
-        "is already implemented",
-        "was already implemented",
-    ]
-    .into_iter()
-    .any(contains)
-        && (contains("validation post fusion")
-            || words.iter().any(|word| {
-                matches!(
-                    *word,
-                    "merged" | "fusionné" | "fusionnée" | "fusionnés" | "fusionnées"
-                )
-            }))
-        && ["pr", "prs", "pull request", "pull requests"]
-            .into_iter()
-            .any(contains)
-        && ![
-            "décider",
-            "trancher",
-            "arbitrer",
-            "choisir",
-            "confirmer",
-            "veuillez",
-            "pouvez vous",
-            "voulez vous",
-            "précisez",
-            "indiquez",
-            "feu vert",
-            "j'ai besoin de",
-            "confirmez",
-            "validez",
-            "merci de",
-            "votre accord",
-            "votre décision",
-            "votre validation",
-            "j'attends",
-            "à valider",
-            "décision requise",
-            "decide",
-            "choose",
-            "confirm",
-            "approve",
-            "advise",
-            "clarify",
-            "please",
-            "let me know",
-            "your call",
-            "your decision",
-            "your approval",
-            "your confirmation",
-            "can you",
-            "could you",
-            "would you",
-            "awaiting approval",
-            "waiting for",
-            "needs approval",
-            "decision required",
-            "unmerged",
-            "not merged",
-            "not yet merged",
-            "hasn't been merged",
-            "has not been merged",
-            "pas fusionné",
-            "pas fusionnée",
-            "pas encore fusionné",
-            "pas encore fusionnée",
-            "n'a pas été fusionné",
-            "n'a pas été fusionnée",
-            "unpublished work",
-            "travail non livré",
-        ]
-        .into_iter()
-        .any(contains)
 }

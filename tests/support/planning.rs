@@ -131,3 +131,56 @@ pub fn run_pass_with_budget(
         },
     )
 }
+
+pub struct PlannedDispatcher<D>(pub D);
+
+impl<D: std::ops::Deref> std::ops::Deref for PlannedDispatcher<D> {
+    type Target = D::Target;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<D: std::ops::Deref> agent_supervisor_runtime::run::WakeupDispatcher for PlannedDispatcher<D>
+where
+    D::Target: agent_supervisor_runtime::run::WakeupDispatcher,
+{
+    fn dispatch(
+        &self,
+        batch: &agent_supervisor_runtime::run::WakeupBatch,
+    ) -> Result<agent_supervisor_runtime::run::WakeupOutcome, agent_supervisor_runtime::run::RunError>
+    {
+        self.0.dispatch(batch)
+    }
+
+    fn webhook_routing(&self) -> Option<&agent_supervisor_runtime::webhook::WebhookRoutingConfig> {
+        self.0.webhook_routing()
+    }
+
+    fn resolve_webhook_target(
+        &self,
+        decision: &agent_supervisor_store::store::DecisionRecord,
+        state: &agent_supervisor_store::store::MachineState,
+        snapshot: &agent_supervisor_process::herdr::HerdrSnapshot,
+    ) -> Result<
+        agent_supervisor_runtime::webhook::WebhookRouteTarget,
+        agent_supervisor_runtime::run::RunError,
+    > {
+        self.0.resolve_webhook_target(decision, state, snapshot)
+    }
+
+    fn dispatch_to_target(
+        &self,
+        target: &agent_supervisor_runtime::webhook::WebhookRouteTarget,
+        batch: &agent_supervisor_runtime::run::WakeupBatch,
+    ) -> Result<
+        (
+            agent_supervisor_runtime::run::WakeupOutcome,
+            Option<agent_supervisor_webhook::WebhookDelivery>,
+        ),
+        agent_supervisor_runtime::run::RunError,
+    > {
+        self.0.dispatch_to_target(target, batch)
+    }
+}

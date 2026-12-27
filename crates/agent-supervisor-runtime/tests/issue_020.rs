@@ -114,7 +114,7 @@ struct Scenario {
     root: PathBuf,
     clock: ManualClock,
     store: StateStore,
-    dispatcher: WebhookWakeupDispatcher<AcceptingTransport>,
+    dispatcher: scheduling::PlannedDispatcher<Box<WebhookWakeupDispatcher<AcceptingTransport>>>,
 }
 
 impl Scenario {
@@ -129,7 +129,7 @@ impl Scenario {
             store: StateStore::new(&root, RunMode::Live),
             root,
             clock: ManualClock::new(Timestamp::parse("2026-12-15T10:00:00Z")?),
-            dispatcher: WebhookWakeupDispatcher::new(
+            dispatcher: scheduling::PlannedDispatcher(Box::new(WebhookWakeupDispatcher::new(
                 WebhookConfig::new(
                     WebhookUrl::parse("https://webhook.invalid/routine")?,
                     WebhookSecret::parse("issue-020-synthetic-secret")?,
@@ -138,7 +138,7 @@ impl Scenario {
                     status_code,
                     requests: RefCell::new(Vec::new()),
                 },
-            ),
+            ))),
         };
         scenario.pass(Vec::new())?;
         scenario.clock.advance(Duration::from_mins(2))?;

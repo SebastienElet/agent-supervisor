@@ -126,23 +126,30 @@ impl CleanupForgePort for GithubCleanupAdapter {
         repository: &RepositoryId,
         branch: &str,
     ) -> Result<Vec<CleanupPullRequestSummary>> {
-        if branch.is_empty() || branch.starts_with('-') {
-            return Err("invalid_branch".to_owned());
-        }
-        let stdout = self.run_gh(&[
-            "pr",
-            "list",
-            "--repo",
-            repository.as_str(),
-            "--state",
-            "all",
-            "--head",
-            branch,
-            "--json",
-            "number,state,isDraft,author,headRefName,headRefOid,isCrossRepository",
-        ])?;
+        let stdout = self.run_gh(&branch_pull_request_args(repository, branch)?)?;
         serde_json::from_str(&stdout).map_err(|_| "invalid_pull_request".to_owned())
     }
+}
+
+pub(crate) fn branch_pull_request_args<'a>(
+    repository: &'a RepositoryId,
+    branch: &'a str,
+) -> Result<[&'a str; 10]> {
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err("invalid_branch".to_owned());
+    }
+    Ok([
+        "pr",
+        "list",
+        "--repo",
+        repository.as_str(),
+        "--state",
+        "all",
+        "--head",
+        branch,
+        "--json",
+        "number,state,isDraft,author,headRefName,headRefOid,isCrossRepository",
+    ])
 }
 
 #[cfg(test)]

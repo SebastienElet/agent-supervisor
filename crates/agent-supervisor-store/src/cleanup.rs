@@ -85,6 +85,16 @@ pub struct CloseRequest {
 
 impl SessionCleanup {
     #[must_use]
+    pub fn blocks_ticket_start(&self) -> bool {
+        if !self.closed {
+            return self.request.is_some();
+        }
+        self.request
+            .as_ref()
+            .is_none_or(|request| request.reason != "delivered_without_pr")
+    }
+
+    #[must_use]
     pub const fn new(work_id: String, launch: Option<WorkspaceLaunch>) -> Self {
         Self {
             work_id,

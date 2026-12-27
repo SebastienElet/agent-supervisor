@@ -1,5 +1,6 @@
 mod ci;
 mod command;
+mod dispatcher;
 mod finish_alerts;
 mod herdr;
 pub(crate) use herdr::{agent_name, workspace_label};
@@ -33,22 +34,14 @@ use agent_supervisor_forge::dispatch::{
     BitbucketDispatchAdapter, DispatchForgePort, DispatchLinearPort, GithubDispatchAdapter,
     LinearDispatchAdapter,
 };
-use agent_supervisor_planning::{Candidate, RepositoryPolicy};
+use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::{GitDispatchPort, JsonGitAdapter},
-    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrSnapshot},
+    herdr::{HerdrCliAdapter, HerdrControlPort},
 };
-use agent_supervisor_store::store::{DecisionRecord, MachineState, RunLock};
-use agent_supervisor_webhook::WebhookDelivery;
+use agent_supervisor_store::store::{MachineState, RunLock};
 
-use crate::{
-    plan::PlanPolicy,
-    run::{
-        CiInterventionAction, FinishedWithoutPrAction, HerdrSource, RunError, WakeupBatch,
-        WakeupDispatcher, WakeupOutcome,
-    },
-    webhook::{WebhookRouteTarget, WebhookRoutingConfig},
-};
+use crate::run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome};
 
 pub struct WorkflowDispatcher<C> {
     pub config: DispatchConfig,
@@ -110,6 +103,62 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             return Ok(WakeupOutcome::Skipped);
         }
         self.launch_with_ports(ports, repo, entry, lock, state, batch, candidate, planned)
+    }
+
+    fn dispatch_review(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        batch: &WakeupBatch,
+    ) -> Result<WakeupOutcome, RunError> {
+        use agent_supervisor_forge::{Bitbucket, CodexAgent, ForgePort, Github, Target};
+        let Some(pr) = ci::pull_request(batch, state) else {
+            return Ok(WakeupOutcome::Skipped);
+        };
+        let Some(entry) = self.config.entry(pr.repository()) else {
+            return Ok(WakeupOutcome::Skipped);
+        };
+        let Some(bot) = entry.bot.clone() else {
+            return Ok(WakeupOutcome::Skipped);
+        };
+        if Forge::from(entry.forge) != pr.forge() {
+            return Ok(WakeupOutcome::Skipped);
+        }
+        let target = Target {
+            context: entry.context.clone(),
+            forge: entry.forge,
+            repository: pr.repository().to_string(),
+            number: pr.number().get(),
+            bot,
+        };
+        let commands = CommandRunnerBridge(&self.commands);
+        let github = Github {
+            commands: &commands,
+        };
+        let bitbucket = Bitbucket {
+            commands: &commands,
+            context: self.config.bkt_context.as_deref().unwrap_or(&entry.context),
+        };
+        let forge: &dyn ForgePort = match entry.forge {
+            WorkflowForge::Github => &github,
+            WorkflowForge::Bitbucket => &bitbucket,
+        };
+        let outcome = crate::review::advance_locked(
+            &self.config.load_config()?,
+            &target,
+            forge,
+            &CodexAgent {
+                timeout: std::time::Duration::from_secs(600),
+            },
+            lock,
+            state,
+        )
+        .map_err(error)?;
+        Ok(if outcome == crate::review::Outcome::Done {
+            WakeupOutcome::Sent
+        } else {
+            WakeupOutcome::Skipped
+        })
     }
 
     #[expect(
@@ -177,6 +226,40 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             matches!(session.status.as_str(), "working" | "blocked" | "unknown")
         }) {
             return Ok(WakeupOutcome::Skipped);
+        }
+        if candidate.issue
+            && forge_kind == Forge::Github
+            && !candidate.resume_authorized
+            && batch.decisions.first().is_some_and(|decision| {
+                state.history().iter().any(|previous| {
+                    previous.kind().as_str() == crate::run::evaluate::KIND_ISSUE_START
+                        && previous.event_ids().iter().any(|event| {
+                            decision.event_ids().iter().any(|current| {
+                                crate::control::work_key(event) == crate::control::work_key(current)
+                            })
+                        })
+                })
+            })
+        {
+            let github = GithubDispatchAdapter {
+                commands: &CommandRunnerBridge(&self.commands),
+            };
+            let mut branches = std::collections::BTreeSet::from([launch.branch.as_str()]);
+            branches.extend(
+                state
+                    .planning()
+                    .session_cleanups
+                    .values()
+                    .filter(|record| record.work_id == candidate.work_id)
+                    .filter_map(|record| {
+                        record.launch.as_ref().map(|launch| launch.branch.as_str())
+                    }),
+            );
+            for branch in branches {
+                if github.branch_is_published(repo, branch).map_err(error)? {
+                    return Ok(WakeupOutcome::Skipped);
+                }
+            }
         }
         verify_session_profile(state, candidate, existing.as_ref(), launch.profile.as_ref())?;
         if launch.profile.is_some()
@@ -310,184 +393,5 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         recovery::verify_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
         Ok(WakeupOutcome::Sent)
-    }
-}
-
-impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
-    fn uses_webhook_for_planned_dispatch(&self) -> bool {
-        false
-    }
-
-    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
-        self.notifications.dispatch(batch)
-    }
-    fn dispatch_with_receipt(
-        &self,
-        batch: &WakeupBatch,
-    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
-        self.notifications.dispatch_with_receipt(batch)
-    }
-    fn webhook_routing(&self) -> Option<&WebhookRoutingConfig> {
-        self.notifications.webhook_routing()
-    }
-
-    fn resolve_webhook_target(
-        &self,
-        decision: &DecisionRecord,
-        state: &MachineState,
-        herdr: &HerdrSnapshot,
-    ) -> Result<WebhookRouteTarget, RunError> {
-        self.notifications
-            .resolve_webhook_target(decision, state, herdr)
-    }
-    fn dispatch_to_target(
-        &self,
-        target: &WebhookRouteTarget,
-        batch: &WakeupBatch,
-    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
-        self.notifications.dispatch_to_target(target, batch)
-    }
-
-    fn evaluate_ci_intervention(
-        &self,
-        decision: &DecisionRecord,
-        state: &MachineState,
-        herdr: &HerdrSnapshot,
-        policy: &PlanPolicy,
-        eligible: &[DecisionRecord],
-    ) -> Result<CiInterventionAction, RunError> {
-        let bridge = CommandRunnerBridge(&self.commands);
-        let github_port = GithubDispatchAdapter { commands: &bridge };
-        let bitbucket_port = BitbucketDispatchAdapter {
-            commands: &bridge,
-            context: self.config.bkt_context.as_deref(),
-        };
-        let forge_port: &dyn DispatchForgePort = if ci::decision_pull_request(decision, state)
-            .is_some_and(|pr| pr.forge() == Forge::Bitbucket)
-        {
-            &bitbucket_port
-        } else {
-            &github_port
-        };
-        ci::evaluate_intervention(
-            &self.config,
-            forge_port,
-            decision,
-            state,
-            herdr,
-            policy,
-            eligible,
-        )
-    }
-
-    fn recheck_finished_without_pr(
-        &self,
-        decision: &DecisionRecord,
-        state: &MachineState,
-        _herdr: &dyn HerdrSource,
-    ) -> Result<FinishedWithoutPrAction, RunError> {
-        let bridge = CommandRunnerBridge(&self.commands);
-        let herdr_port = HerdrCliAdapter { commands: &bridge };
-        let snapshot = herdr_port.snapshot().map_err(error)?;
-        Ok(finish_alerts::recheck_from_dispatch_snapshot(
-            decision, state, &snapshot,
-        ))
-    }
-
-    fn recover(
-        &self,
-        lock: &RunLock,
-        state: &mut MachineState,
-        now: &Timestamp,
-    ) -> Result<(), RunError> {
-        let bridge = CommandRunnerBridge(&self.commands);
-        let herdr_port = HerdrCliAdapter { commands: &bridge };
-        recovery::recover(
-            &herdr_port,
-            lock,
-            state,
-            now,
-            self.config.completion_confirm_secs,
-        )?;
-        recovery::silence_waits(&self.config, state, now)
-    }
-
-    fn record_human_steps(
-        &self,
-        lock: &RunLock,
-        state: &mut MachineState,
-        planned: &crate::plan::Plan,
-        justified_pending: &[DecisionRecord],
-        policy: &PlanPolicy,
-        now: &Timestamp,
-    ) -> Result<(), RunError> {
-        recovery::record_human_steps(
-            &self.config,
-            lock,
-            state,
-            planned,
-            justified_pending,
-            policy,
-            now,
-        )
-    }
-
-    fn dispatch_planned(
-        &self,
-        lock: &RunLock,
-        state: &mut MachineState,
-        batch: &WakeupBatch,
-        selected: &[Candidate],
-        policy: &PlanPolicy,
-    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
-        let [candidate] = selected else {
-            return Err(error("direct dispatch requires one selected step"));
-        };
-        let mut candidate = candidate.clone();
-        if candidate.repository.is_none() {
-            candidate.repository = policy.candidate_repository(&candidate).cloned();
-        }
-        if candidate
-            .repository
-            .as_ref()
-            .and_then(|repo| policy.repositories.get(repo))
-            .is_none_or(|rule| rule.policy == RepositoryPolicy::Observe)
-        {
-            return Ok((WakeupOutcome::Skipped, None));
-        }
-        let selection = candidate
-            .repository
-            .as_ref()
-            .and_then(|repo| policy.workflow_resolutions.get(repo))
-            .map(|resolution| {
-                resolved_step_for_candidate(resolution, &candidate, batch.decisions.first(), state)
-                    .map(|resolved| resolved.profile_selection)
-            })
-            .transpose()
-            .map_err(|event| error(format!("no resolved workflow step for {event}")))?
-            .flatten();
-        let super::planning::DispatchTarget::Launch(planned) =
-            super::planning::select_dispatch_target(
-                &batch.route,
-                selection,
-                policy,
-                state,
-                &candidate,
-                &batch.evaluated_at,
-            )
-        else {
-            return Ok((WakeupOutcome::Skipped, None));
-        };
-        if let Some(execution) = state
-            .planning()
-            .executions
-            .get(&candidate.work_id)
-            .filter(|execution| execution.decision_id == candidate.id)
-            && execution.profile.as_ref() != planned.as_ref()
-        {
-            return Err(error("reserved profile changed; human review required"));
-        }
-        self.launch(lock, state, batch, &candidate, planned.as_ref())
-            .map(|outcome| (outcome, None))
     }
 }

@@ -212,7 +212,7 @@ fn degraded_pr_reads_preserve_active_alerts_until_a_complete_refresh() -> Result
 }
 
 #[test]
-fn old_pr_stalls_are_retired_while_current_review_requests_notify_once()
+fn old_pr_stalls_are_retired_and_unconfigured_review_requests_stay_local()
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("needed-review")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
@@ -249,14 +249,14 @@ fn old_pr_stalls_are_retired_while_current_review_requests_notify_once()
             &herdr,
             &[&StubAdapter::ok(adapter)],
             &StubCodexbar::codex_eligible(),
-            &dispatcher,
+            &*dispatcher,
             &policies,
         )?)
     };
     let report = run("2026-12-15T14:12:00Z", current.clone())?;
-    assert_eq!(report.sent_decisions.len(), 1);
+    assert!(report.sent_decisions.is_empty());
     assert!(old.iter().all(|id| report.obsoleted_decisions.contains(id)));
-    let id = report.sent_decisions.first().ok_or("review id")?;
+    let id = report.created_decisions.first().ok_or("review id")?;
     let persisted = store.load_state()?.ok_or("state")?;
     let review = persisted.active_decision(id).ok_or("review decision")?;
     assert_eq!(review.kind().as_str(), "review_requested");
@@ -268,14 +268,14 @@ fn old_pr_stalls_are_retired_while_current_review_requests_notify_once()
     assert!(later.sent_decisions.is_empty());
     let persisted = store.load_state()?.ok_or("state")?;
     let awaiting = persisted.active_decision(id).ok_or("awaiting review")?;
-    assert_eq!(awaiting.status(), DecisionStatus::AwaitingHuman);
+    assert_eq!(awaiting.status(), DecisionStatus::Pending);
 
     let next = run("2026-12-15T14:46:00Z", current)?;
     assert!(next.sent_decisions.is_empty());
     assert!(next.created_decisions.is_empty());
     let reloaded = store.load_state()?.ok_or("state after next pass")?;
     assert_eq!(reloaded.active_decision(id), Some(awaiting));
-    assert_eq!(server.requests().len(), 1);
+    assert_eq!(server.requests().len(), 0);
 
     *snapshot
         .pointer_mut("/pull_requests/0/requested_reviewers")

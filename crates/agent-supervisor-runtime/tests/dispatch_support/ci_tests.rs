@@ -1108,8 +1108,8 @@ fn local_fix_ci_handles_code_failures_without_webhook_and_escalates_at_retry_lim
             &dispatcher,
             &policies,
         )?;
-        assert_eq!(notifications.borrow().len(), 1);
-        assert_eq!(escalated.counters.wakeups, 1);
+        assert!(notifications.borrow().is_empty());
+        assert_eq!(escalated.counters.wakeups, 0);
     }
     let prompts = dispatcher
         .commands
@@ -1274,18 +1274,17 @@ fn assert_intervention_escalation_mode(mode: &str, expect_webhook: bool) -> Test
 }
 
 #[test]
-fn pending_ci_intervention_suppresses_when_local_fix_ci_can_handle_and_escalates_when_blocked()
--> TestResult {
+fn pending_ci_intervention_without_an_agent_question_never_wakes() -> TestResult {
     for (mode, expect_webhook) in [
         ("local_code_fix_available", false),
         ("local_fix_with_active_execution", false),
         ("pending_local_ci_failure_same_pr", false),
-        ("infrastructure_outage", true),
-        ("unknown_failure", true),
-        ("retry_limit_reached", true),
-        ("max_visits_reached", true),
-        ("no_local_ci_failed_agent_step", true),
-        ("observe_only_repo", true),
+        ("infrastructure_outage", false),
+        ("unknown_failure", false),
+        ("retry_limit_reached", false),
+        ("max_visits_reached", false),
+        ("no_local_ci_failed_agent_step", false),
+        ("observe_only_repo", false),
     ] {
         assert_intervention_escalation_mode(mode, expect_webhook)?;
     }

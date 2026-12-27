@@ -1,7 +1,6 @@
 use agent_supervisor_domain::{AgentStatus, EventId, NonEmptyText, Timestamp, find_ticket, sha256};
 use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrSnapshot};
 use agent_supervisor_store::{
-    incidents::Evidence,
     planning::Execution,
     store::{DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState},
 };
@@ -114,7 +113,9 @@ pub(super) fn alert_finished_without_pr(
             .map_err(RunError::Store)?;
         let context = HumanDecisionContext {
             work_id: NonEmptyText::parse(work).map_err(RunError::Validation)?,
-            question: state.take_agent_question(origin.id()),
+            question: origin
+                .human_context()
+                .and_then(|context| context.question.clone()),
         };
         state
             .set_decision_human_context(&id, context)
@@ -146,19 +147,6 @@ pub(super) fn retire_finished_without_pr_alerts(
             .map_err(RunError::Store)?;
     }
     Ok(matching)
-}
-
-pub(super) fn resolve_missing_pr_incident(state: &mut MachineState, work: &str, now: &Timestamp) {
-    let is_missing_pr = state
-        .planning()
-        .incidents
-        .active
-        .get(work)
-        .and_then(|id| state.planning().incidents.incidents.get(id))
-        .is_some_and(|incident| incident.evidence == Evidence::MissingPullRequest);
-    if is_missing_pr {
-        state.planning_mut().incidents.resolve(work, now);
-    }
 }
 
 pub(in crate::run) fn bound_session_status(

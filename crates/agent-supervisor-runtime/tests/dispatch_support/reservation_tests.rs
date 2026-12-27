@@ -76,6 +76,10 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
         .pointer_mut("/tickets/0/updated_at")
         .ok_or("timestamp")? = serde_json::json!("2026-12-15T14:15:00Z");
     *source.0.borrow_mut() = serde_json::from_value(updated)?;
+    dispatcher
+        .commands
+        .pane_output
+        .set(Some("• The previous task finished."));
     assert_eq!(pass(&h, &source, &dispatcher, 16)?.sent_decisions.len(), 1);
     dispatcher.commands.completion.set(Some(2));
     "done".clone_into(&mut dispatcher.commands.status.borrow_mut());

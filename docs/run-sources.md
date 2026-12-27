@@ -282,76 +282,37 @@ complete scopes and other adapters can still progress. A new adapter's first rea
 establishes its baseline without emitting historical events. Wake-ups remain grouped
 across sources under the existing lock and delivery policies.
 
-## Webhook decision retries
+## Wakeups and unfinished tickets
 
-Configure acknowledgement timing and the delivery limit in `config.toml`:
+A live webhook reports a stopped agent that needs intervention or a supervisor
+failure incident. A blocked-agent wakeup requires a work ID and the agent's
+question with its surrounding response. The supervisor redacts
+credential patterns and sends the question only to its resolved context.
+Review requests go to configured review workflows. Routine PR activity and
+active sessions do not trigger webhooks.
 
-```toml
-[webhook_retry]
-ack_timeout_secs = 1800
-max_attempts = 3
-```
+After three consecutive failed passes, the supervisor attempts one
+`supervisor_pass_failure` alert. Its payload contains no source diagnostics.
+A clean pass resets the streak. A paused or locked pass leaves it alone.
 
-Both values must be positive integers fitting in `u32`. Omitted values use the
-shown defaults. `max_attempts` counts accepted deliveries, including the first;
-existing `sent` transitions count toward the limit after an upgrade. Failed or
-skipped deliveries retain their existing pending behavior. A decision without a
-claim or handled record may retry after `ack_timeout_secs`, subject to all normal
-planning, budget and wake-up guards. At the limit it becomes `awaiting_human`
-and receives no further automatic deliveries. Late claims and handled records
-remain valid, including handled records written while a decision is pending.
-Handled filenames are `handled/<decision-id>`, without a `.json` extension.
-
-Every pass archives PR-scoped decisions as `obsolete` when a complete source
-refresh shows their PR merged, closed or absent from the open snapshot. This
-applies to pending, sent, claimed and awaiting-human decisions, independent of
-the alert kind. Compute capacity counts observed supervisor-launched Herdr sessions.
-Incomplete reads preserve affected decisions until a complete refresh.
-
-`status --json` exposes decision status, `sent_count`, `retry_limit` and
-`next_retry_at` (null when no automatic retry is scheduled). `top` shows the retry
-count, next deadline and the awaiting-human state. This waiting state remains
-active until acknowledged or obsolete; reaching the delivery limit does not
-assert that the underlying work is complete.
+The supervisor can start an unfinished ticket up to three times, including
+the original start. It checks dependencies, publication, ownership and
+exclusions before dispatch, and reuses an existing linked checkout when
+Herdr can open it. An unresolved human decision prevents automatic resume.
+Existing `[webhook_retry]` settings remain valid for reconciling earlier
+deliveries.
 
 ## Finished Herdr sessions
 
-On live passes, the supervisor can close a Herdr workspace it opened through
-direct dispatch. The bound agent must report `done`, and the workspace must
-still contain only the original agent pane and tab. The checkout must be a
-linked Git worktree on the launch branch. Herdr closes the workspace through
-`herdr workspace close`. The checkout and all local and remote branches remain
-available.
+The supervisor closes a managed workspace when its sole bound agent is
+`idle` or `done`, the linked checkout is clean and pushed, and independent
+ticket or forge evidence confirms delivery. A non-draft published PR
+qualifies when the repository, branch, author and HEAD match. The checkout
+and branches remain available.
 
-A non-draft open PR or a merged PR can qualify on GitHub and Bitbucket Cloud.
-The repository, source branch, author and checkout HEAD must match. A GitHub
-issue closed as completed, or a Linear ticket in **In Review** or **Done**, can
-also qualify. The supervisor uses current assignment and exclusion rules. It
-keeps workspaces open when the work belongs to someone else. Tracked and
-untracked changes also keep the workspace open. Git must find HEAD in a local
-remote-tracking ref or the forge must confirm that exact HEAD as the merged
-PR's source commit. The supervisor uses the local remote-tracking refs as
-observed and does not fetch or update them.
-
-Related human decisions normally keep the workspace open. Cleanup recognizes
-two exceptions for decisions awaiting a human, on the same work item and with
-a recorded completion sequence matching the bound agent's latest completion:
-
-- An `agent_question` recorded strictly before that completion can be bypassed
-  when a non-draft open PR, a merged PR, or a completed ticket independently
-  qualifies the work for closure. A question recorded at or after the latest
-  completion keeps the workspace open.
-- A `finished_without_pr` report from the current completion can qualify with
-  the ticket still in post-merge validation. The stored text must affirm that
-  the work is already delivered or implemented and refer to merged PRs.
-  Question marks and English or French request phrases (including requests to
-  decide, confirm, choose, or arbitrate) keep the workspace open. Missing text
-  or a report without explicit delivery evidence also keeps it open.
-  A report-based closure without a qualifying PR or completed ticket is
-  recorded as `delivered_without_pr`.
-
-Cleanup leaves the decision records and their stored text available for later
-consultation or response. It leaves ticket status unchanged.
+A newer completion can supersede an earlier human question when publication
+is independently verified. Cleanup archives the superseded decision with its
+question intact. A current question keeps the workspace open.
 
 The supervisor saves the workspace, terminal and checkout binding when it
 opens the workspace. For older executions, it can recover the binding when the

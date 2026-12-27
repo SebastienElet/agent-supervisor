@@ -9,12 +9,14 @@ use agent_supervisor_store::{
     claims::ClaimStore,
     derive_decision_id,
     store::{
-        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, StatePaths,
-        StateStore,
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState,
+        StatePaths, StateStore,
     },
 };
 
 use super::{DegradedScopes, RunError, evaluate::KIND_ISSUE_START};
+
+const MAX_TICKET_STARTS: usize = 3;
 use crate::plan::PlanPolicy;
 
 pub(super) fn enqueue_open_issues(
@@ -30,8 +32,8 @@ pub(super) fn enqueue_open_issues(
     }
     let sessions = herdr.active_issue_sessions();
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
-    let store = StateStore::new(paths.root(), paths.mode());
     let claims = ClaimStore::new(paths.clone());
+    let store = StateStore::new(paths.root(), paths.mode());
     let mut created = Vec::new();
     let tickets: Vec<_> = state
         .adapters()
@@ -59,14 +61,21 @@ pub(super) fn enqueue_open_issues(
         if crate::plan::eligibility(&candidate, policy).is_some() {
             continue;
         }
-        if state
-            .planning()
-            .ticket_start_already_closed(ticket.key().as_str())
+        let work = ticket.key().as_str();
+        let execution = state.planning().executions.get(work);
+        if state.planning().ticket_start_already_closed(work)
             || sessions.contains(ticket.key())
-            || state
-                .planning()
-                .executions
-                .contains_key(ticket.key().as_str())
+            || execution.is_some_and(|execution| {
+                !execution.verified
+                    || !execution
+                        .completion
+                        .as_ref()
+                        .is_some_and(|completion| completion.confirmed)
+            })
+            || super::pr_links::work_is_published(state, work, policy)
+            || candidate.dependencies.iter().any(|dependency| {
+                dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
+            })
         {
             continue;
         }
@@ -84,30 +93,14 @@ pub(super) fn enqueue_open_issues(
         {
             continue;
         }
-        let related: Vec<_> = state
-            .decisions()
-            .iter()
-            .chain(state.history())
-            .filter(|decision| {
-                decision
-                    .event_ids()
-                    .iter()
-                    .any(|event| crate::control::work_key(event) == key)
-            })
-            .collect();
-        if related.iter().any(|decision| {
-            decision.status().is_active() && !super::dispatch::is_notification(decision)
-        }) {
+        let Some(attempt) = next_ticket_start(state, &ticket, execution, &claims, &store, now)?
+        else {
             continue;
-        }
-        if is_completed_or_leased(&related, &event, &claims, &store)? {
-            continue;
-        }
+        };
         let kind = DecisionKind::parse(KIND_ISSUE_START).map_err(RunError::Store)?;
         let base_id =
             derive_decision_id(&kind, std::slice::from_ref(&event)).map_err(RunError::Store)?;
-        let id =
-            DecisionId::parse(format!("{base_id}-{}", related.len())).map_err(RunError::Store)?;
+        let id = DecisionId::parse(format!("{base_id}-{attempt}")).map_err(RunError::Store)?;
         let reason = NonEmptyText::parse(format!(
             "Eligible issue {}; no open pull request or active supervisor session",
             ticket.key()
@@ -124,6 +117,75 @@ pub(super) fn enqueue_open_issues(
     Ok(created)
 }
 
+fn next_ticket_start(
+    state: &MachineState,
+    ticket: &Ticket,
+    execution: Option<&agent_supervisor_store::planning::Execution>,
+    claims: &ClaimStore,
+    store: &StateStore,
+    now: &Timestamp,
+) -> Result<Option<usize>, RunError> {
+    let event = ticket.event_id();
+    let key = crate::control::work_key(&event);
+    let work = ticket.key().as_str();
+    let related: Vec<_> = state
+        .decisions()
+        .iter()
+        .chain(state.history())
+        .filter(|decision| {
+            decision
+                .event_ids()
+                .iter()
+                .any(|event| crate::control::work_key(event) == key)
+        })
+        .collect();
+    if related.iter().any(|decision| {
+        decision.status().is_active() && !super::dispatch::is_notification(decision)
+    }) {
+        return Ok(None);
+    }
+    let terminal = execution.map(|execution| execution.terminal_id.as_str());
+    if state.decisions().iter().any(|decision| {
+        super::human::blocks_ticket_restart(state, decision, work, &event, terminal)
+    }) || related.iter().any(|decision| {
+        decision.kind().as_str() == KIND_ISSUE_START
+            && decision
+                .human_context()
+                .is_some_and(|context| context.question.is_some())
+    }) || related
+        .iter()
+        .filter(|decision| {
+            decision.kind().as_str() == KIND_ISSUE_START
+                && decision.transitions().iter().any(|transition| {
+                    matches!(
+                        transition.to(),
+                        DecisionStatus::Sent | DecisionStatus::Handled
+                    )
+                })
+        })
+        .count()
+        >= MAX_TICKET_STARTS
+        || has_live_lease(&related, claims, now)?
+    {
+        return Ok(None);
+    }
+    for decision in &related {
+        if decision.kind().as_str() == KIND_ISSUE_START
+            && decision.delivery_channel() != Some(DeliveryChannel::Direct)
+            && decision.event_ids().contains(&event)
+            && (decision.last_claim_number().is_some()
+                && decision.status() == DecisionStatus::Handled
+                || store
+                    .read_handled_record(decision.id())
+                    .map_err(RunError::Store)?
+                    .is_some())
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(related.len()))
+}
+
 fn can_start_ticket(ticket: &Ticket) -> bool {
     !ticket.has_open_pull_request()
         && !ticket.forge_pull_requests_unavailable()
@@ -134,11 +196,10 @@ fn can_start_ticket(ticket: &Ticket) -> bool {
         )
 }
 
-fn is_completed_or_leased(
+fn has_live_lease(
     related: &[&DecisionRecord],
-    event: &EventId,
     claims: &ClaimStore,
-    store: &StateStore,
+    now: &Timestamp,
 ) -> Result<bool, RunError> {
     for decision in related {
         if claims
@@ -146,17 +207,7 @@ fn is_completed_or_leased(
             .map_err(|error| RunError::WakeupDispatch {
                 message: error.to_string(),
             })?
-            .is_some()
-        {
-            return Ok(true);
-        }
-        if decision.event_ids().contains(event)
-            && ((decision.status() == DecisionStatus::Handled
-                && decision.last_claim_number().is_some())
-                || store
-                    .read_handled_record(decision.id())
-                    .map_err(RunError::Store)?
-                    .is_some())
+            .is_some_and(|lease| !lease.is_expired_at(now))
         {
             return Ok(true);
         }

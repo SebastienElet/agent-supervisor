@@ -11,8 +11,6 @@ use agent_supervisor_store::{
 
 use crate::run::{HerdrSource, KIND_FINISHED_WITHOUT_PR, PassInputs, RunError};
 
-const MAX_QUESTION_CHARS: usize = 1_500;
-
 pub(in crate::run) fn backfill_questions(
     state: &mut MachineState,
     inputs: &PassInputs,
@@ -36,7 +34,7 @@ pub(in crate::run) fn backfill_questions(
         else {
             continue;
         };
-        let Some(agent) = linked_agent(state, inputs, decision) else {
+        let Some(agent) = linked_agent(state, &inputs.herdr_snapshot, decision) else {
             continue;
         };
         let Some(kind) = agent
@@ -45,11 +43,23 @@ pub(in crate::run) fn backfill_questions(
         else {
             continue;
         };
+        let cached = state
+            .planning()
+            .executions
+            .values()
+            .find(|exec| exec.terminal_id == agent.terminal_id().as_str())
+            .and_then(|exec| DecisionId::parse(&exec.decision_id).ok())
+            .and_then(|id| state.find_decision(&id))
+            .and_then(DecisionRecord::human_context)
+            .and_then(|context| context.question.clone());
         let question = messages.entry(agent.pane_id()).or_insert_with(|| {
+            if cached.is_some() {
+                return cached;
+            }
             let output = herdr.read_recent_agent_output(agent)?;
-            extract_message(kind, &output)
+            extract_message(kind, &output).filter(|question| asks_for_input(question.as_str()))
         });
-        if let Some(question) = question {
+        if let Some(question) = question.as_ref() {
             let mut context = context.clone();
             context.question = Some(question.clone());
             updates.push((decision.id().clone(), context));
@@ -63,18 +73,16 @@ pub(in crate::run) fn backfill_questions(
     Ok(())
 }
 
-fn linked_agent<'a>(
+pub(in crate::run) fn linked_agent<'a>(
     state: &MachineState,
-    inputs: &'a PassInputs,
+    snapshot: &'a agent_supervisor_process::herdr::HerdrSnapshot,
     decision: &DecisionRecord,
 ) -> Option<&'a AgentSnapshot> {
     let matches = |agent: &&AgentSnapshot| {
         matches!(
             agent.status(),
             AgentStatus::Idle | AgentStatus::Done | AgentStatus::Blocked
-        ) && !inputs
-            .herdr_snapshot
-            .is_workspace_unresolved(agent.workspace_id())
+        ) && !snapshot.is_workspace_unresolved(agent.workspace_id())
     };
     let mut anchors = decision.event_ids().iter().filter_map(|event| match event {
         EventId::Herdr {
@@ -90,7 +98,7 @@ fn linked_agent<'a>(
         | EventId::Ticket { .. }
         | EventId::TicketComment { .. } => None,
     });
-    let agents = inputs.herdr_snapshot.agents().iter().filter(matches);
+    let agents = snapshot.agents().iter().filter(matches);
     if let Some((terminal, sequence)) = anchors.next() {
         if anchors.any(|anchor| anchor != (terminal, sequence)) {
             return None;
@@ -137,6 +145,92 @@ fn matches_execution(
                     completion.confirmed && &completion.observed_at <= decision.created_at()
                 }))
     })
+}
+
+pub(in crate::run) fn observe_questions(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    herdr: &dyn HerdrSource,
+) -> Result<(), RunError> {
+    let questions: Vec<_> = state
+        .planning()
+        .executions
+        .values()
+        .filter_map(|execution| {
+            if !execution.verified || !execution.submitted {
+                return None;
+            }
+            let id = DecisionId::parse(&execution.decision_id).ok()?;
+            if state.find_decision(&id)?.human_context().is_some() {
+                return None;
+            }
+            let agent = inputs.herdr_snapshot.agents().iter().find(|agent| {
+                agent.terminal_id().as_str() == execution.terminal_id
+                    && !inputs
+                        .herdr_snapshot
+                        .is_workspace_unresolved(agent.workspace_id())
+                    && (agent.status() == AgentStatus::Blocked
+                        || matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
+                            && agent.completion_seq() > execution.before_completion)
+            })?;
+            let kind = AgentKind::from_name(agent.agent()?.as_str())?;
+            let question = extract_message(kind, &herdr.read_recent_agent_output(agent)?)?;
+            asks_for_input(question.as_str()).then_some((id, question))
+        })
+        .collect();
+    for (id, question) in questions {
+        state
+            .record_agent_question(&id, question)
+            .map_err(RunError::Store)?;
+    }
+    Ok(())
+}
+
+pub(in crate::run) fn can_resume_stopped_agent(
+    state: &MachineState,
+    snapshot: &agent_supervisor_process::herdr::HerdrSnapshot,
+    source: &dyn HerdrSource,
+    candidate: &agent_supervisor_planning::Candidate,
+) -> bool {
+    if !candidate.issue || candidate.resume_authorized {
+        return true;
+    }
+    let execution = state.planning().executions.get(&candidate.work_id);
+    let Some(agent) = snapshot.agents().iter().find(|agent| {
+        execution.is_some_and(|execution| agent.terminal_id().as_str() == execution.terminal_id)
+            || agent
+                .issue_key()
+                .is_some_and(|key| key.as_str() == candidate.work_id)
+                && (agent.completion_seq().is_some() || agent.status() == AgentStatus::Blocked)
+    }) else {
+        return true;
+    };
+    matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
+        && agent
+            .agent()
+            .and_then(|kind| AgentKind::from_name(kind.as_str()))
+            .and_then(|kind| extract_message(kind, &source.read_recent_agent_output(agent)?))
+            .is_some_and(|message| !asks_for_input(message.as_str()))
+}
+
+fn asks_for_input(message: &str) -> bool {
+    message.trim_end().ends_with(['?', '¿', '？'])
+        || [
+            "waiting for your",
+            "need your input",
+            "let me know",
+            "please confirm",
+            "j'attends votre",
+            "j’ai besoin de votre",
+            "pouvez-vous",
+            "merci de confirmer",
+        ]
+        .iter()
+        .any(|phrase| message.to_lowercase().contains(phrase))
+}
+
+pub fn redact_question(question: &str) -> String {
+    redact::message(&question.lines().collect::<Vec<_>>())
 }
 
 #[derive(Clone, Copy)]
@@ -199,12 +293,7 @@ fn extract_message(kind: AgentKind, output: &str) -> Option<NonEmptyText> {
     }) {
         return None;
     }
-    let tail = safe
-        .char_indices()
-        .rev()
-        .nth(MAX_QUESTION_CHARS - 1)
-        .map_or(Some(safe.as_str()), |(index, _)| safe.get(index..))?;
-    NonEmptyText::parse(tail.trim()).ok()
+    NonEmptyText::parse(safe.trim()).ok()
 }
 
 fn interface_line(line: &str) -> bool {
@@ -314,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_the_end_of_a_long_claude_response_after_redaction() {
+    fn preserves_the_full_claude_response_after_redaction() {
         let text = format!(
             "⏺ {}\nAccess token: generic-example-value\nWhich environment should I use?\n✻ Finished in 2s",
             "réponse ".repeat(300)
@@ -323,7 +412,7 @@ mod tests {
         let value = message.as_ref().map_or("", NonEmptyText::as_str);
         assert!(value.ends_with("Which environment should I use?"));
         assert!(!value.contains("generic-example-value"));
-        assert!(value.chars().count() <= MAX_QUESTION_CHARS);
+        assert!(value.starts_with(&"réponse ".repeat(300)));
     }
 
     #[test]

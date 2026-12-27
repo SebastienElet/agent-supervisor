@@ -170,7 +170,7 @@ user = "work-bot"
     Ok(())
 }
 
-fn write_dispatch_stubs(
+pub fn write_dispatch_stubs(
     root: &Path,
     bin_dir: &Path,
     work_checkout: &Path,
@@ -204,7 +204,10 @@ fn write_dispatch_stubs(
 
     write_executable(
         &bin_dir.join("herdr"),
-        &format!("#!/bin/sh\ncat '{}'\n", herdr_fixture_file.display()),
+        &format!(
+            "#!/bin/sh\ncase $3 in\n  ws_work:p1) printf '• The first check needs a decision.\nAuthorization: Bearer fake-credential\nWhich option should I use?\n';;\n  ws_personal:p1) printf '• The second check needs a decision.\nWhere should I continue?\n';;\n  *) cat '{}' ;;\nesac\n",
+            herdr_fixture_file.display()
+        ),
     )?;
     write_executable(
         &bin_dir.join("git"),

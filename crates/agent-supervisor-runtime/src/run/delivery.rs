@@ -50,44 +50,44 @@ pub(in crate::run) fn dispatch_and_record_human_steps(
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<DispatchResult, RunError> {
-    let dispatch = dispatch_deliveries(
+    let delivery: Result<DispatchResult, RunError> = (|| {
+        let dispatch = dispatch_deliveries(
+            lock,
+            state,
+            inputs,
+            justified_pending,
+            sources,
+            dispatcher,
+            options,
+        )?;
+        if inputs.mode == RunMode::Live
+            && !crate::control::is_paused(lock.paths()).map_err(RunError::Store)?
+        {
+            dispatcher.record_human_steps(
+                lock,
+                state,
+                dispatch.plan.as_ref().unwrap_or(prepared_plan),
+                justified_pending,
+                options.planning,
+                &inputs.now,
+            )?;
+        }
+        let observed = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
+        if stamp_decision_contexts(state, observed, &inputs.active_worktrees, dispatcher)? {
+            lock.save_state(state).map_err(RunError::Store)?;
+        }
+        Ok(dispatch)
+    })();
+    let obsoleted = super::pass::cleanup_finished_workspaces(
         lock,
         state,
         inputs,
-        justified_pending,
         sources,
-        dispatcher,
         options,
+        delivery.as_ref().ok(),
     )?;
-    if inputs.mode == RunMode::Live
-        && !crate::control::is_paused(lock.paths()).map_err(RunError::Store)?
-    {
-        dispatcher.record_human_steps(
-            lock,
-            state,
-            dispatch.plan.as_ref().unwrap_or(prepared_plan),
-            justified_pending,
-            options.planning,
-            &inputs.now,
-        )?;
-    }
-    let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
-    if stamp_decision_contexts(state, observed_herdr, &inputs.active_worktrees, dispatcher)? {
-        lock.save_state(state).map_err(RunError::Store)?;
-    }
-    if let Some(cleanup) = options.cleanup {
-        crate::cleanup::run(
-            lock,
-            state,
-            cleanup,
-            &crate::cleanup::CleanupInputs {
-                policy: options.planning,
-                snapshot: observed_herdr,
-                adapters: &inputs.adapter_results,
-                sources: sources.adapters,
-            },
-        )?;
-    }
+    let mut dispatch = delivery?;
+    dispatch.obsoleted_decisions.extend(obsoleted);
     Ok(dispatch)
 }
 
@@ -119,7 +119,8 @@ pub(super) fn dispatch_deliveries(
     } else {
         super::dispatch::NotificationDispatch::default()
     };
-    let mut result = if budget_deferral.is_some() && dispatcher.uses_webhook_for_planned_dispatch()
+    let mut result = if (inputs.mode == RunMode::Live && !dispatcher.accepts_planned_dispatch())
+        || budget_deferral.is_some() && dispatcher.uses_webhook_for_planned_dispatch()
     {
         DispatchResult::default()
     } else {
@@ -169,7 +170,7 @@ fn dispatch_wakeups_if_allowed(
     }
     let mut result = DispatchResult::default();
     let VerifiedDispatch {
-        plan: planned,
+        plan: mut planned,
         route,
         adapters: fresh_adapters,
         herdr: fresh_herdr,
@@ -177,9 +178,31 @@ fn dispatch_wakeups_if_allowed(
     if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
         return Ok(result);
     }
+    if inputs.mode == RunMode::Live {
+        for item in &mut planned.items {
+            if item.reason == agent_supervisor_planning::Reason::Selected
+                && (dispatcher.uses_webhook_for_planned_dispatch()
+                    && item.candidate.kind == agent_supervisor_planning::CandidateKind::Review
+                    || !super::human::can_resume_stopped_agent(
+                        state,
+                        &fresh_herdr,
+                        sources.herdr,
+                        &item.candidate,
+                    ))
+            {
+                item.reason = agent_supervisor_planning::Reason::Blocked;
+                "BLOCKED".clone_into(&mut item.explanation);
+            }
+        }
+    }
     result.plan = Some(planned.clone());
     result.herdr = Some(fresh_herdr.clone());
     result.adapters = Some(fresh_adapters.clone());
+    if dispatcher.uses_webhook_for_planned_dispatch() && inputs.mode == RunMode::Live {
+        planned
+            .items
+            .retain(|item| item.candidate.kind != agent_supervisor_planning::CandidateKind::Review);
+    }
     let (selected_items, selected, decisions) =
         select_dispatch_batch(&planned, justified_pending, dispatcher.batch_limit());
     if decisions.is_empty() {
