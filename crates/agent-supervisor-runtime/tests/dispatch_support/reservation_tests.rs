@@ -1,7 +1,13 @@
 use super::*;
 
-use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
-use agent_supervisor_runtime::run::{AdapterSource, RunError, RunPolicies, run_pass_with_planning};
+use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, NonEmptyText, Timestamp};
+use agent_supervisor_runtime::run::{
+    AdapterSource, RunError, RunPolicies, preview_pass, run_pass_with_planning,
+};
+use agent_supervisor_store::{
+    cleanup::{CloseRequest, SessionCleanup},
+    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus},
+};
 use std::cell::RefCell;
 
 struct Source(RefCell<AdapterResult>);
@@ -55,11 +61,17 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
     assert!(finished.planning().executions.contains_key(WORK));
     assert!(finished.planning().reservations.is_empty());
     assert_eq!(report.plan.as_ref().ok_or("plan")?.capacity.active.used, 0);
+    let alert = finished
+        .decisions()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "finished_without_pr")
+        .ok_or("completion alert")?;
+    assert_eq!(alert.status(), DecisionStatus::Pending);
     assert!(
-        finished
-            .decisions()
-            .iter()
-            .any(|decision| decision.kind().as_str() == "finished_without_pr")
+        alert
+            .human_context()
+            .and_then(|context| context.question.as_ref())
+            .is_none()
     );
     assert!(
         report
@@ -72,16 +84,14 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
     );
     assert!(report.sent_decisions.is_empty());
 
+    assert_completed_revision_stays_in_place(&h, &source, &dispatcher)?;
+
     let mut updated = serde_json::to_value(source.0.borrow().clone())?;
     *updated
         .pointer_mut("/tickets/0/updated_at")
-        .ok_or("timestamp")? = serde_json::json!("2026-12-15T14:15:00Z");
+        .ok_or("timestamp")? = serde_json::json!("2026-12-15T14:17:00Z");
     *source.0.borrow_mut() = serde_json::from_value(updated)?;
-    dispatcher
-        .commands
-        .pane_output
-        .set(Some("• The previous task finished."));
-    assert_eq!(pass(&h, &source, &dispatcher, 16)?.sent_decisions.len(), 1);
+    assert_eq!(pass(&h, &source, &dispatcher, 18)?.sent_decisions.len(), 1);
     dispatcher.commands.completion.set(Some(2));
     "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
     assert!(
@@ -103,6 +113,79 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
             .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
             .count(),
         2
+    );
+    Ok(())
+}
+
+fn assert_completed_revision_stays_in_place(
+    h: &Harness,
+    source: &Source,
+    dispatcher: &WorkflowDispatcher<Commands>,
+) -> TestResult {
+    dispatcher.commands.pane_output.set(Some(
+        "• The changes are already merged. Product acceptance is next.",
+    ));
+    "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    let lock = h.lock()?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    let mut cleanup = SessionCleanup::new(WORK.to_owned(), None);
+    cleanup.closed = true;
+    cleanup.request = Some(CloseRequest {
+        reason: "delivered_without_pr".to_owned(),
+        merged_pull_request: None,
+    });
+    state
+        .planning_mut()
+        .session_cleanups
+        .insert("old-terminal".to_owned(), cleanup);
+    lock.save_state(&state)?;
+    lock.release()?;
+    let preview_at = Timestamp::parse("2026-12-15T14:15:00Z")?;
+    let preview = preview_pass(
+        &h.store,
+        preview_at.clone(),
+        &dispatcher.commands,
+        &[source],
+        &Quota,
+        &RunPolicies {
+            planning: h.policy.clone(),
+            ..RunPolicies::default()
+        },
+    )?;
+    assert!(
+        preview.created_decisions.is_empty(),
+        "{:?}",
+        preview.created_decisions
+    );
+    assert!(preview.plan.ok_or("plan")?.selected().next().is_none());
+
+    let lock = h.lock()?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    let event = source
+        .0
+        .borrow()
+        .tickets()
+        .first()
+        .ok_or("ticket")?
+        .event_id();
+    let queued_start = DecisionId::parse("already-queued-start")?;
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        queued_start.clone(),
+        DecisionKind::parse("issue_start")?,
+        vec![event],
+        NonEmptyText::parse("Start unchanged ticket")?,
+        preview_at,
+    )?)?;
+    lock.save_state(&state)?;
+    lock.release()?;
+    let unchanged = pass(h, source, dispatcher, 16)?;
+    assert!(unchanged.sent_decisions.is_empty());
+    let plan = unchanged.plan.ok_or("plan")?;
+    assert!(
+        plan.items
+            .iter()
+            .any(|item| item.candidate.id == queued_start.as_str()
+                && item.reason == agent_supervisor_planning::Reason::Blocked)
     );
     Ok(())
 }
