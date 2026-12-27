@@ -48,6 +48,8 @@ use serde_json::{Value, json};
 mod discovery;
 #[path = "dispatch_bitbucket_linear/finished_pr.rs"]
 mod finished_pr;
+#[path = "dispatch_bitbucket_linear/poll_retention.rs"]
+mod poll_retention;
 
 type TestResult = Result<(), Box<dyn Error>>;
 

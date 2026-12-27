@@ -6,7 +6,10 @@ use agent_supervisor_store::{
     store::{DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState},
 };
 
-use super::{herdr, recovery::has_confirmed_missing_pr};
+use super::{
+    herdr,
+    recovery::{bitbucket_skipped_for_poll_interval, has_confirmed_missing_pr},
+};
 use crate::run::{FinishedWithoutPrAction, RunError};
 
 pub(super) const FINISHED_WITHOUT_PR_KIND: &str = "finished_without_pr";
@@ -238,6 +241,7 @@ fn evaluate_bound_session(
                     reset_confirmation: false,
                 };
             }
+            let bitbucket_skipped = bitbucket_skipped_for_poll_interval(state.adapters());
             if state
                 .adapters()
                 .values()
@@ -245,6 +249,8 @@ fn evaluate_bound_session(
                 .any(|ticket| {
                     ticket.key().as_str() == work
                         && (ticket.forge_pull_requests_unavailable()
+                            || (ticket.tracker() == agent_supervisor_domain::Tracker::Linear
+                                && bitbucket_skipped)
                             || !ticket.scheduling().unresolved_pull_requests.is_empty())
                 })
             {

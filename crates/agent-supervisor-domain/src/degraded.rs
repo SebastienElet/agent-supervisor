@@ -1,12 +1,13 @@
 use crate::{
-    AdapterId, AdapterResult, ErrorCode, EventId, ExternalId, Forge, PartialErrorScope,
-    PullRequestKey, RepositoryId, Ticket, Tracker,
+    AdapterId, AdapterResult, ErrorCode, EventId, ExternalId, Forge, PartialError,
+    PartialErrorScope, PullRequestKey, RepositoryId, Ticket, Tracker,
 };
 use std::collections::{BTreeMap, BTreeSet};
 pub const GRAPHQL_ISSUES_PARTIAL_CODE: &str = "graphql_issues_partial";
 pub const GRAPHQL_ISSUES_TRUNCATED_CODE: &str = "graphql_issues_truncated";
 pub const BITBUCKET_DISCUSSION_PARTIAL: &str = "bitbucket_discussion_partial";
 pub const BITBUCKET_STEPS_PARTIAL: &str = "bitbucket_steps_partial";
+pub const POLL_INTERVAL_CODE: &str = "poll_interval";
 
 #[must_use]
 pub fn is_bitbucket_pr_detail_error(code: Option<&ErrorCode>) -> bool {
@@ -14,6 +15,12 @@ pub fn is_bitbucket_pr_detail_error(code: Option<&ErrorCode>) -> bool {
         code.map(ErrorCode::as_str),
         Some(BITBUCKET_DISCUSSION_PARTIAL | BITBUCKET_STEPS_PARTIAL)
     )
+}
+
+#[must_use]
+pub fn is_poll_interval_error(error: &PartialError) -> bool {
+    error.scope() == &PartialErrorScope::Adapter
+        && error.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
 }
 
 #[derive(Debug, Default)]
@@ -31,8 +38,23 @@ pub struct DegradedScopes {
 impl DegradedScopes {
     #[must_use]
     pub fn from_adapter_result(result: &AdapterResult) -> Self {
+        Self::from_partial_errors(result.partial_errors())
+    }
+
+    #[must_use]
+    pub fn from_adapter_result_ignoring_poll_interval(result: &AdapterResult) -> Self {
+        Self::from_partial_errors(
+            result
+                .partial_errors()
+                .iter()
+                .filter(|error| !is_poll_interval_error(error)),
+        )
+    }
+
+    #[must_use]
+    pub fn from_partial_errors<'a>(errors: impl IntoIterator<Item = &'a PartialError>) -> Self {
         let mut degraded = Self::default();
-        for err in result.partial_errors() {
+        for err in errors {
             match err.scope() {
                 PartialErrorScope::PullRequest {
                     forge,

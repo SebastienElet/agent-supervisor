@@ -1,0 +1,93 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {},
+      "active": {},
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {}
+    },
+    "reviews": {},
+    "executions": {},
+    "ci_attempts": {},
+    "ci_failures": [],
+    "step_visits": {},
+    "step_results": {},
+    "cooldowns": {},
+    "retry_after": {},
+    "paused_repositories": [],
+    "handled_events": [],
+    "ignored_work": [],
+    "wakeups": []
+  },
+  "cleanups": [],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-16T11:02:00Z",
+  "adapter_memory": {
+    "bitbucket": {
+      "collected_at": "2026-12-16T11:00:00Z",
+      "api_consumption": {
+        "unit": "requests",
+        "consumed": 0,
+        "remaining": null,
+        "limit": 1000,
+        "reset_at": null
+      },
+      "events": {
+        "bitbucket:acme-corp/service#41:head=a1b2c3d4e5f60123456789abcdef0123456789ab": null,
+        "bitbucket:acme-corp/service#42:head=a1b2c3d4e5f60123456789abcdef0123456789ab": null
+      },
+      "partial_errors": [
+        {
+          "scope": {
+            "kind": "adapter"
+          },
+          "code": "poll_interval",
+          "message": "pass skipped until polling interval elapses"
+        }
+      ],
+      "open_pull_requests": [
+        {
+          "forge": "bitbucket",
+          "repository": "acme-corp/service",
+          "number": 42,
+          "title": "Implement ACME-42",
+          "source_branch": "feature/acme-42",
+          "state": "open",
+          "is_draft": false,
+          "head_sha": "a1b2c3d4e5f60123456789abcdef0123456789ab",
+          "author": "{work-bot}",
+          "updated_at": "2026-12-16T10:59:00Z",
+          "ci_runs": [],
+          "reviews": [],
+          "comments": [],
+          "threads": [],
+          "tasks": []
+        }
+      ],
+      "merged_pull_requests": [
+        {
+          "forge": "bitbucket",
+          "repository": "acme-corp/service",
+          "number": 41,
+          "title": "Prerequisite ACME-41",
+          "source_branch": "feature/acme-41",
+          "state": "merged",
+          "is_draft": false,
+          "head_sha": "a1b2c3d4e5f60123456789abcdef0123456789ab",
+          "author": "{work-bot}",
+          "updated_at": "2026-12-16T09:00:00Z",
+          "ci_runs": [],
+          "reviews": [],
+          "comments": [],
+          "threads": [],
+          "tasks": []
+        }
+      ]
+    }
+  },
+  "decisions": [],
+  "history": []
+}

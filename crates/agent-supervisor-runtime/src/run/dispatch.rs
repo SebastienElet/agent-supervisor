@@ -13,6 +13,7 @@ pub(in crate::run) use finish_alerts::{
 };
 pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
+pub(in crate::run) use recovery::bitbucket_skipped_for_poll_interval;
 pub(crate) use recovery::has_confirmed_missing_pr;
 pub(in crate::run) use recovery::prune_bindings;
 use recovery::verify_session_profile;

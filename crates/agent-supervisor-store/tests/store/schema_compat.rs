@@ -12,6 +12,8 @@ const FIXTURE_V0_5_0_INCIDENT_GAPS: &str =
     include_str!("../fixtures/state_v0_5_0_incident_gaps.json");
 const FIXTURE_V0_5_0_COMPLETION_CONFIRM: &str =
     include_str!("../fixtures/state_v0_5_0_completion_confirm.json");
+const FIXTURE_V0_5_0_BITBUCKET_OPEN_PRS: &str =
+    include_str!("../fixtures/state_v0_5_0_bitbucket_open_prs.json");
 
 #[test]
 fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
@@ -319,6 +321,82 @@ fn completion_confirmation_fixture_loads_round_trips_and_rejects_inconsistent_fi
         assert!(
             serde_json::from_value::<MachineState>(raw).is_err(),
             "expected invalid persisted execution to be rejected: {label}"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn bitbucket_open_pull_requests_fixture_loads_round_trips_and_rejects_inconsistent_state()
+-> Result<(), Box<dyn Error>> {
+    type Mutator = fn(&mut Value);
+
+    let loaded: MachineState = serde_json::from_str(FIXTURE_V0_5_0_BITBUCKET_OPEN_PRS)?;
+    let bitbucket = loaded
+        .adapter_memory(AdapterId::Bitbucket)
+        .ok_or("bitbucket adapter memory")?;
+    assert_eq!(bitbucket.open_pull_requests.len(), 1);
+    assert_eq!(bitbucket.merged_pull_requests.len(), 1);
+
+    let rebuilt = bitbucket.polling_result(AdapterId::Bitbucket)?;
+    assert_eq!(rebuilt.pull_requests().len(), 2);
+    assert!(rebuilt.pull_requests().iter().any(|pr| {
+        pr.number().get() == 42 && pr.state() == agent_supervisor_domain::PullRequestState::Open
+    }));
+    assert!(rebuilt.pull_requests().iter().any(|pr| {
+        pr.number().get() == 41 && pr.state() == agent_supervisor_domain::PullRequestState::Merged
+    }));
+
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+
+    let cases: [(&str, Mutator); 5] = [
+        ("merged PR stored in open_pull_requests", |v| {
+            if let Some(slot) =
+                v.pointer_mut("/adapter_memory/bitbucket/open_pull_requests/0/state")
+            {
+                *slot = json!("merged");
+            }
+        }),
+        ("open PR stored in merged_pull_requests", |v| {
+            if let Some(slot) =
+                v.pointer_mut("/adapter_memory/bitbucket/merged_pull_requests/0/state")
+            {
+                *slot = json!("open");
+            }
+        }),
+        ("github PR stored in bitbucket open_pull_requests", |v| {
+            if let Some(slot) =
+                v.pointer_mut("/adapter_memory/bitbucket/open_pull_requests/0/forge")
+            {
+                *slot = json!("github");
+            }
+        }),
+        ("duplicate PR key across open and merged", |v| {
+            if let Some(slot) =
+                v.pointer_mut("/adapter_memory/bitbucket/merged_pull_requests/0/number")
+            {
+                *slot = json!(42);
+            }
+        }),
+        ("unknown field in adapter_memory", |v| {
+            if let Some(obj) = v
+                .pointer_mut("/adapter_memory/bitbucket")
+                .and_then(Value::as_object_mut)
+            {
+                obj.insert("unexpected_field".to_owned(), json!(true));
+            }
+        }),
+    ];
+
+    for (label, mutate) in cases {
+        let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_BITBUCKET_OPEN_PRS)?;
+        mutate(&mut raw);
+        assert!(
+            serde_json::from_value::<MachineState>(raw).is_err(),
+            "expected invalid persisted Bitbucket memory to be rejected: {label}"
         );
     }
 

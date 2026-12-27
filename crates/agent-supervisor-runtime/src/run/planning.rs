@@ -116,11 +116,14 @@ fn live_workload(
 ) -> Vec<Workload> {
     let mut workload = Vec::new();
     for adapter in state.adapters().values() {
+        let retained_scope = (adapter.adapter() == AdapterId::Bitbucket)
+            .then(|| DegradedScopes::from_adapter_result_ignoring_poll_interval(adapter));
+        let scope = retained_scope
+            .as_ref()
+            .or_else(|| refreshed.get(&adapter.adapter()));
         for pr in adapter.pull_requests().iter().filter(|pr| {
             pr.state() == PullRequestState::Open
-                && refreshed
-                    .get(&adapter.adapter())
-                    .is_some_and(|scope| !scope.covers_pr(&pr.key()))
+                && scope.is_some_and(|scope| !scope.covers_pr(&pr.key()))
         }) {
             workload.push(Workload {
                 work_id: pr_work_id(&pr.key().to_string(), state),

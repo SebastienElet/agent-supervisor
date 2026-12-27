@@ -221,6 +221,7 @@ fn evidence_in_snapshot(
                 Some(
                     agent_supervisor_domain::GRAPHQL_ISSUES_PARTIAL_CODE
                         | agent_supervisor_domain::GRAPHQL_ISSUES_TRUNCATED_CODE
+                        | agent_supervisor_domain::POLL_INTERVAL_CODE
                 )
             ),
             PartialErrorScope::Ticket { .. }

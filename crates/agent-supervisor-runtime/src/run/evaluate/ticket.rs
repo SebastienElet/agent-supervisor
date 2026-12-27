@@ -42,6 +42,8 @@ pub(super) fn evaluate_finished_without_pr(
             };
         }
         if ticket.forge_pull_requests_unavailable()
+            || (ticket.tracker() == agent_supervisor_domain::Tracker::Linear
+                && crate::run::dispatch::bitbucket_skipped_for_poll_interval(adapters))
             || !ticket.scheduling().unresolved_pull_requests.is_empty()
         {
             return ReevaluationOutcome::DeferredDegraded;

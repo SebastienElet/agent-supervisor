@@ -8,10 +8,7 @@ use crate::{
     route::route_for_policy,
     webhook::DecisionRetryPolicy,
 };
-use agent_supervisor_collect::polling::POLL_INTERVAL_CODE;
-use agent_supervisor_domain::{
-    AdapterResult, ErrorCode, PartialError, PartialErrorScope, Timestamp,
-};
+use agent_supervisor_domain::{AdapterResult, Timestamp, is_poll_interval_error};
 use agent_supervisor_planning::{
     Candidate,
     budget::{BudgetDeferral, BudgetGate, BudgetPolicy},
@@ -408,11 +405,6 @@ pub(super) fn verify_dispatch(
         adapters: results,
         herdr: fresh_herdr,
     })
-}
-
-fn is_poll_interval_error(error: &PartialError) -> bool {
-    error.scope() == &PartialErrorScope::Adapter
-        && error.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
 }
 
 fn skipped_only_for_poll_interval(collected: &AdapterResult, previous: &AdapterResult) -> bool {

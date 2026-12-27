@@ -249,10 +249,27 @@ fn complete_confirmed_execution(
     Ok(())
 }
 
+pub(in crate::run) fn bitbucket_skipped_for_poll_interval(
+    adapters: &std::collections::BTreeMap<agent_supervisor_domain::AdapterId, AdapterResult>,
+) -> bool {
+    adapters
+        .get(&agent_supervisor_domain::AdapterId::Bitbucket)
+        .is_some_and(|adapter| {
+            adapter
+                .partial_errors()
+                .iter()
+                .any(agent_supervisor_domain::is_poll_interval_error)
+        })
+}
+
 pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
+    let bitbucket_skipped = bitbucket_skipped_for_poll_interval(state.adapters());
     state.adapters().values().any(|adapter| {
         let degraded = DegradedScopes::from_adapter_result(adapter);
         adapter.tickets().iter().any(|ticket| {
+            if ticket.tracker() == agent_supervisor_domain::Tracker::Linear && bitbucket_skipped {
+                return false;
+            }
             ticket.key().as_str() == work
                 && !degraded.covers_ticket_pull_requests(ticket)
                 && ticket.state().is_open_for_work()
