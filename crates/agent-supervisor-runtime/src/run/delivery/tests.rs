@@ -9,7 +9,7 @@ use agent_supervisor_process::{
     herdr::parse_snapshot_str,
     route::{GuardWindow, Provider},
 };
-use agent_supervisor_store::store::StatePaths;
+use agent_supervisor_store::store::{DecisionId, DecisionKind, StatePaths};
 use std::error::Error;
 
 struct Quota(Option<f64>);
@@ -43,6 +43,13 @@ impl CodexbarRunner for Quota {
 fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<(), Box<dyn Error>> {
     let now = Timestamp::parse("2026-12-15T14:00:00Z")?;
     let state = MachineState::empty(RunMode::Live, now.clone());
+    let pending = [DecisionRecord::new_pending(
+        DecisionId::parse("pending-comment")?,
+        DecisionKind::parse("pr_comment")?,
+        vec!["github:example/project#1:comment=1".parse()?],
+        agent_supervisor_domain::NonEmptyText::parse("New comment")?,
+        now.clone(),
+    )?];
     let budget = BudgetPolicy::default().with_max_grok_bot_usage_percent(85.0)?;
     let wakeup = WakeupPolicy::default();
     let planning = crate::plan::PlanPolicy::default();
@@ -80,7 +87,7 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
             delivery_gate(
                 &state,
                 &inputs,
-                true,
+                &pending,
                 &paths,
                 RunPassOptions {
                     planning: &planning,

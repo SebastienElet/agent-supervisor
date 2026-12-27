@@ -388,8 +388,10 @@ unverified submitted supervisor-launched sessions consume active slots as long a
 their terminals exist. Open PRs consume task capacity; cleanup consumes no slots.
 Repository identity comes from the live worktree origin or a live workflow
 binding, and Linear targets resolve through the configured policy. P0 respects the coding-agent 85% quota
-threshold, unknown-quota suspension,
-10-minute debounce, four wake-ups per rolling hour and any configured weekday window.
+threshold, unknown-quota suspension, the rolling hourly wake-up cap and any configured
+weekday window. The minimum wake-up interval applies to notifications and dispatches
+other than queued `issue_start` decisions. Those decisions can fill free slots up to
+`new_starts_per_pass` even during that interval.
 
 Wake-ups and dispatches can run at any hour on any day by default. To restrict
 them to weekdays, set both hours under `[wakeup]` in `config.toml`.

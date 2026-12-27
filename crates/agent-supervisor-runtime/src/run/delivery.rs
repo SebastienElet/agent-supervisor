@@ -13,7 +13,7 @@ use agent_supervisor_domain::{
     AdapterResult, ErrorCode, PartialError, PartialErrorScope, Timestamp,
 };
 use agent_supervisor_planning::{
-    Candidate,
+    Candidate, StepTrigger,
     budget::{BudgetDeferral, BudgetGate, BudgetPolicy},
     wakeup::WakeupGate,
 };
@@ -159,13 +159,7 @@ fn dispatch_wakeups_if_allowed(
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<DispatchResult, RunError> {
-    if let Some(result) = delivery_gate(
-        state,
-        inputs,
-        !justified_pending.is_empty(),
-        lock.paths(),
-        options,
-    )? {
+    if let Some(result) = delivery_gate(state, inputs, justified_pending, lock.paths(), options)? {
         return Ok(result);
     }
     let mut result = DispatchResult::default();
@@ -308,32 +302,39 @@ fn unsubmitted(state: &MachineState, candidate: &Candidate) -> bool {
 pub(super) fn delivery_gate(
     state: &MachineState,
     inputs: &PassInputs,
-    has_pending: bool,
+    pending: &[DecisionRecord],
     paths: &StatePaths,
     options: RunPassOptions<'_>,
 ) -> Result<Option<DispatchResult>, RunError> {
-    let mut result = DispatchResult::default();
     let has_unmeasured_opt_in = options
         .planning
         .provider_pools
         .values()
         .any(|pool| !pool.requires_measured_quota());
-    if !has_pending || (inputs.route_decision.agent == Agent::None && !has_unmeasured_opt_in) {
-        return Ok(Some(result));
-    }
-    if crate::control::is_paused(paths).map_err(RunError::Store)? {
-        return Ok(Some(result));
-    }
-
-    match debounce::evaluate_state_wakeup_gate(state, &inputs.now, options.policy)? {
-        WakeupGate::Allow { .. } => {}
-        WakeupGate::Defer(deferral) => {
-            result.wakeup_deferral = Some(deferral);
-            return Ok(Some(result));
-        }
+    if pending.is_empty()
+        || (inputs.route_decision.agent == Agent::None && !has_unmeasured_opt_in)
+        || crate::control::is_paused(paths).map_err(RunError::Store)?
+    {
+        return Ok(Some(DispatchResult::default()));
     }
 
-    Ok(None)
+    let policy = if pending.iter().any(|decision| {
+        planning::decision_candidate(decision, state, &inputs.herdr_snapshot)
+            .is_some_and(|candidate| candidate.trigger == StepTrigger::IssueStart)
+    }) {
+        options.policy.without_debounce()
+    } else {
+        *options.policy
+    };
+    Ok(
+        match debounce::evaluate_state_wakeup_gate(state, &inputs.now, &policy)? {
+            WakeupGate::Allow { .. } => None,
+            WakeupGate::Defer(deferral) => Some(DispatchResult {
+                wakeup_deferral: Some(deferral),
+                ..DispatchResult::default()
+            }),
+        },
+    )
 }
 
 pub(super) fn webhook_budget_deferral(

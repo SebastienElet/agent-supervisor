@@ -133,9 +133,9 @@ pub(in crate::run) fn decision_candidate(
                     AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown
                 )
         });
-    } else if decision.kind().as_str() != crate::run::evaluate::KIND_ISSUE_START
-        && decision.kind().as_str() != crate::run::KIND_TICKET_UPDATE
-    {
+    } else if decision.kind().as_str() == crate::run::evaluate::KIND_ISSUE_START {
+        candidate.trigger = StepTrigger::IssueStart;
+    } else if decision.kind().as_str() != crate::run::KIND_TICKET_UPDATE {
         candidate.kind = CandidateKind::Resume;
     }
     Some(candidate)

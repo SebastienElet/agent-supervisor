@@ -15,6 +15,7 @@ pub struct ForgeRequest {
 pub enum StepTrigger {
     #[default]
     Automatic,
+    IssueStart,
     ReviewRequested {
         request: ForgeRequest,
     },
