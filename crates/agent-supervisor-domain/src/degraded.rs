@@ -1,6 +1,6 @@
 use crate::{
-    AdapterId, AdapterResult, ErrorCode, EventId, ExternalId, Forge, PartialErrorScope,
-    PullRequestKey, RepositoryId, Ticket, Tracker,
+    AdapterId, AdapterResult, ErrorCode, EventId, ExternalId, Forge, POLL_INTERVAL_CODE,
+    PartialError, PartialErrorScope, PullRequestKey, RepositoryId, Ticket, Tracker,
 };
 use std::collections::{BTreeMap, BTreeSet};
 pub const GRAPHQL_ISSUES_PARTIAL_CODE: &str = "graphql_issues_partial";
@@ -14,6 +14,16 @@ pub fn is_bitbucket_pr_detail_error(code: Option<&ErrorCode>) -> bool {
         code.map(ErrorCode::as_str),
         Some(BITBUCKET_DISCUSSION_PARTIAL | BITBUCKET_STEPS_PARTIAL)
     )
+}
+
+impl AdapterResult {
+    pub fn degrading_partial_errors(&self) -> impl Iterator<Item = &PartialError> {
+        self.partial_errors().iter().filter(|error| {
+            !(self.adapter() == AdapterId::Bitbucket
+                && error.scope() == &PartialErrorScope::Adapter
+                && error.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE))
+        })
+    }
 }
 
 #[derive(Debug, Default)]

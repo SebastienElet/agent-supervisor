@@ -468,14 +468,6 @@ impl AdapterResult {
         &self.partial_errors
     }
 
-    pub fn degrading_partial_errors(&self) -> impl Iterator<Item = &PartialError> {
-        self.partial_errors.iter().filter(|error| {
-            !(self.adapter == AdapterId::Bitbucket
-                && error.scope() == &PartialErrorScope::Adapter
-                && error.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE))
-        })
-    }
-
     #[must_use]
     pub const fn is_partial(&self) -> bool {
         !self.partial_errors.is_empty()
