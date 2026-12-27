@@ -1,6 +1,7 @@
+mod legacy;
 mod publication;
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use agent_supervisor_domain::{AdapterResult, AgentStatus, HerdrId};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, GithubCleanupAdapter};
@@ -9,7 +10,7 @@ use agent_supervisor_process::{
     herdr::{HerdrSnapshot, HerdrWorkspacePort, SystemHerdrWorkspaceAdapter, WorkspaceSummary},
 };
 use agent_supervisor_store::{
-    cleanup::{CloseRequest, SessionCleanup},
+    cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
     store::{MachineState, RunLock, RunMode},
 };
 
@@ -111,7 +112,15 @@ pub fn run_with_ports(
             continue;
         }
         let ignored = crate::control::ignored(lock.paths()).map_err(RunError::Store)?;
-        let result = prepare(state, inputs, ports, &work, &terminal, &record, &ignored);
+        let result = prepare(
+            state,
+            inputs,
+            ports,
+            &work,
+            &terminal,
+            &mut record,
+            &ignored,
+        );
         let (workspace, request) = match result {
             Ok(ready) => ready,
             Err(reason) => {
@@ -191,14 +200,12 @@ fn prepare(
     ports: &CleanupPorts<'_>,
     work: &str,
     terminal: &str,
-    record: &SessionCleanup,
+    record: &mut SessionCleanup,
     ignored: &std::collections::BTreeSet<String>,
 ) -> Result<(HerdrId, CloseRequest), String> {
-    let launch = record
-        .launch
-        .as_ref()
-        .filter(|_| record.work_id == work)
-        .ok_or("workspace_ownership_unverified")?;
+    if record.work_id != work {
+        return Err("workspace_ownership_unverified".to_owned());
+    }
     let Some(agent) = inputs
         .snapshot
         .agents()
@@ -207,9 +214,12 @@ fn prepare(
     else {
         return Err("agent_unknown".to_owned());
     };
-    if agent.workspace_id() != &launch.workspace
-        || agent.pane_id() != &launch.root_pane
-        || inputs.snapshot.is_workspace_unresolved(&launch.workspace)
+    if inputs
+        .snapshot
+        .is_workspace_unresolved(agent.workspace_id())
+        || record.launch.as_ref().is_some_and(|launch| {
+            agent.workspace_id() != &launch.workspace || agent.pane_id() != &launch.root_pane
+        })
     {
         return Err("workspace_unknown".to_owned());
     }
@@ -218,39 +228,20 @@ fn prepare(
         return Err("work_item_changed".to_owned());
     }
     let workspaces = ports.herdr.list_workspaces()?;
-    let workspace = eligible_workspace(&workspaces, &launch.workspace, terminal)?;
-    let checkout = &workspace
-        .worktree
+    let workspace = eligible_workspace(&workspaces, agent.workspace_id(), terminal)?;
+    if workspace.pane_id.as_ref() != Some(agent.pane_id()) {
+        return Err("workspace_unknown".to_owned());
+    }
+    let legacy_name = if record
+        .launch
         .as_ref()
-        .ok_or("not_linked_worktree")?
-        .checkout_path;
-    if checkout != &launch.checkout {
-        return Err("checkout_changed".to_owned());
-    }
-    let checkout = checkout
-        .canonicalize()
-        .map_err(|_| "checkout_unavailable")?;
-    let trees = ports.git.worktrees(&checkout)?;
-    let linked: Vec<_> = trees
-        .iter()
-        .skip(1)
-        .filter(|tree| tree.path.canonicalize().ok().as_ref() == Some(&checkout))
-        .collect();
-    let [tree] = linked.as_slice() else {
-        return Err("not_linked_worktree".to_owned());
+        .is_none_or(|launch| launch.legacy_agent_name.is_some())
+    {
+        Some(legacy::verify_identity(state, record, terminal, workspace)?)
+    } else {
+        None
     };
-    if tree.locked || tree.branch.as_deref() != Some(&launch.branch) {
-        return Err("locked_or_changed_worktree".to_owned());
-    }
-    let origin = ports.git.origin_url(&checkout)?;
-    let repository = match launch.forge {
-        agent_supervisor_domain::Forge::Github => github_repository(&origin),
-        agent_supervisor_domain::Forge::Bitbucket => bitbucket_repository(&origin),
-        agent_supervisor_domain::Forge::Gitlab => None,
-    };
-    if !repository.is_some_and(|repo| repo.eq_ignore_ascii_case(launch.repository.as_str())) {
-        return Err("repository_changed".to_owned());
-    }
+    let checkout = verify_checkout(ports.git, inputs.policy, workspace, record, legacy_name)?;
     let head = ports.git.head(&checkout)?;
     let request = publication::completion(
         state,
@@ -271,10 +262,81 @@ fn prepare(
         return Err("unpushed_commits".to_owned());
     }
     let fresh = ports.herdr.list_workspaces()?;
-    if eligible_workspace(&fresh, &launch.workspace, terminal)? != workspace {
+    if eligible_workspace(&fresh, &workspace.id, terminal)? != workspace {
         return Err("workspace_changed".to_owned());
     }
-    Ok((launch.workspace.clone(), request))
+    Ok((workspace.id.clone(), request))
+}
+
+fn verify_checkout(
+    git: &dyn GitRepositoryPort,
+    policy: &PlanPolicy,
+    workspace: &WorkspaceSummary,
+    record: &mut SessionCleanup,
+    legacy_name: Option<String>,
+) -> Result<PathBuf, String> {
+    let checkout_path = &workspace
+        .worktree
+        .as_ref()
+        .ok_or("not_linked_worktree")?
+        .checkout_path;
+    if record
+        .launch
+        .as_ref()
+        .is_some_and(|launch| &launch.checkout != checkout_path)
+    {
+        return Err("checkout_changed".to_owned());
+    }
+    let checkout = checkout_path
+        .canonicalize()
+        .map_err(|_| "checkout_unavailable")?;
+    let trees = git.worktrees(&checkout)?;
+    let linked: Vec<_> = trees
+        .iter()
+        .skip(1)
+        .filter(|tree| tree.path.canonicalize().ok().as_ref() == Some(&checkout))
+        .collect();
+    let [tree] = linked.as_slice() else {
+        return Err("not_linked_worktree".to_owned());
+    };
+    let branch = tree
+        .branch
+        .as_ref()
+        .filter(|_| !tree.locked)
+        .ok_or("locked_or_changed_worktree")?;
+    let recovered;
+    let launch = if let Some(launch) = &record.launch {
+        launch
+    } else {
+        let (forge, repository) =
+            legacy::target(policy, &record.work_id).ok_or("repository_excluded")?;
+        recovered = WorkspaceLaunch {
+            workspace: workspace.id.clone(),
+            root_pane: workspace.pane_id.clone().ok_or("workspace_unknown")?,
+            checkout: checkout_path.clone(),
+            legacy_agent_name: legacy_name,
+            repository,
+            forge,
+            branch: branch.clone(),
+        };
+        &recovered
+    };
+    if branch != &launch.branch {
+        return Err("locked_or_changed_worktree".to_owned());
+    }
+    let origin = git.origin_url(&checkout)?;
+    let repository = match launch.forge {
+        agent_supervisor_domain::Forge::Github => github_repository(&origin),
+        agent_supervisor_domain::Forge::Bitbucket => bitbucket_repository(&origin),
+        agent_supervisor_domain::Forge::Gitlab => None,
+    };
+    if !repository.is_some_and(|repo| repo.eq_ignore_ascii_case(launch.repository.as_str())) {
+        return Err("repository_changed".to_owned());
+    }
+    if record.launch.is_none() {
+        record.launch = Some(launch.clone());
+    }
+    Ok(checkout)
 }
 
 fn eligible_workspace<'a>(

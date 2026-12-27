@@ -111,7 +111,7 @@ fn prepared_session(
     Ok((session, checkout))
 }
 
-pub(super) fn workspace_label(work_id: &str) -> &str {
+pub fn workspace_label(work_id: &str) -> &str {
     work_id
         .strip_prefix("pr:github:")
         .or_else(|| work_id.strip_prefix("pr:bitbucket:"))
@@ -125,7 +125,7 @@ pub(super) fn workspace_label(work_id: &str) -> &str {
         .unwrap_or("work")
 }
 
-pub(super) fn agent_name(decision_id: &str) -> String {
+pub fn agent_name(decision_id: &str) -> String {
     use std::fmt::Write as _;
 
     let mut name = String::from("work-bot-");
@@ -335,6 +335,7 @@ pub(super) fn prepare_session(
                 workspace: prepared.workspace_id.clone(),
                 root_pane: HerdrId::parse(&session.pane_id).ok()?,
                 checkout: checkout?,
+                legacy_agent_name: None,
                 repository: repository.clone(),
                 forge,
                 branch: launch.branch.clone(),
@@ -383,6 +384,20 @@ pub(super) fn record_launch(
                 Some(workspace),
             ),
         );
+    } else {
+        let record = state
+            .planning_mut()
+            .session_cleanups
+            .entry(session.terminal_id.clone())
+            .or_insert_with(|| {
+                agent_supervisor_store::cleanup::SessionCleanup::new(
+                    candidate.work_id.clone(),
+                    None,
+                )
+            });
+        if record.launch.is_none() {
+            record.legacy_recovery_blocked = true;
+        }
     }
     let (execution, prompt) =
         launch.into_execution(candidate, batch, &session.terminal_id, lock.paths().root());

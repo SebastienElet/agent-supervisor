@@ -334,10 +334,15 @@ confirm that exact HEAD as the merged PR's source commit. The supervisor uses
 the local remote-tracking refs as observed and does not fetch or update them.
 
 The supervisor saves the workspace, terminal and checkout binding when it
-opens the workspace. Older execution records still load. Those records can
-also describe prompts sent in pre-existing workspaces, so a legacy execution
-without workspace provenance is reported as `workspace_ownership_unverified`
-and stays open. Workspaces opened manually or by another tool stay open.
+opens the workspace. For older executions, it can recover the binding when the
+recorded terminal is the workspace's sole pane and tab, the workspace label
+matches the work item, and the live agent still has the exact name derived from
+the execution's decision ID. The checkout must be a linked worktree in the
+expected repository and no other execution may claim the terminal. The
+supervisor records the recovered binding and rechecks the name and label on
+later passes. Renamed agents, changed labels and ambiguous terminal claims keep
+the workspace open with a skip reason in `status --json`. A workspace that
+current dispatch recorded as reused without ownership stays open.
 
 `status --json` exposes the closure or skip reason in `cleanup_events`.
 Each distinct outcome is recorded once per session. A pending close is

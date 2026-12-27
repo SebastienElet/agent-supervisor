@@ -107,6 +107,29 @@ struct Herdr {
     fail: Cell<bool>,
 }
 
+impl Herdr {
+    fn new(workspace: HerdrId, terminal: HerdrId, tree: PathBuf) -> TestResult<Self> {
+        Ok(Self {
+            workspaces: RefCell::new(vec![WorkspaceSummary {
+                id: workspace,
+                label: None,
+                pane_id: Some(HerdrId::parse("w1:p1")?),
+                agent_name: None,
+                terminal_id: Some(terminal),
+                agent_status: AgentStatus::Done,
+                worktree: Some(WorkspaceWorktree {
+                    checkout_path: tree,
+                    is_linked_worktree: true,
+                }),
+                tab_count: 1,
+                pane_count: 1,
+            }]),
+            closed: RefCell::default(),
+            fail: Cell::new(false),
+        })
+    }
+}
+
 impl HerdrWorkspacePort for Herdr {
     fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String> {
         Ok(self.workspaces.borrow().clone())
@@ -273,6 +296,7 @@ impl Fixture {
                     workspace: workspace.clone(),
                     root_pane: HerdrId::parse("w1:p1")?,
                     checkout: tree.clone(),
+                    legacy_agent_name: None,
                     repository: repo.clone(),
                     forge,
                     branch: BRANCH.to_owned(),
@@ -301,21 +325,7 @@ impl Fixture {
             head: CommitSha::parse("a".repeat(40))?,
             linked: true,
         };
-        let herdr = Herdr {
-            workspaces: RefCell::new(vec![WorkspaceSummary {
-                id: workspace,
-                terminal_id: Some(terminal),
-                agent_status: AgentStatus::Done,
-                worktree: Some(WorkspaceWorktree {
-                    checkout_path: tree,
-                    is_linked_worktree: true,
-                }),
-                tab_count: 1,
-                pane_count: 1,
-            }]),
-            closed: RefCell::default(),
-            fail: Cell::new(false),
-        };
+        let herdr = Herdr::new(workspace, terminal, tree)?;
         let source = if forge == Forge::Github {
             AdapterId::Github
         } else {
@@ -368,6 +378,19 @@ impl Fixture {
             has_open_pull_request: false,
             comments: Vec::new(),
         })?)
+    }
+
+    fn make_legacy(&mut self, agent_name: &str, label: &str) -> TestResult {
+        self.state.planning_mut().session_cleanups.clear();
+        let workspace = self
+            .herdr
+            .workspaces
+            .get_mut()
+            .first_mut()
+            .ok_or("workspace")?;
+        workspace.agent_name = Some(agent_name.to_owned());
+        workspace.label = Some(label.to_owned());
+        Ok(())
     }
 
     fn snapshot(status: AgentStatus, unresolved: bool) -> TestResult<HerdrSnapshot> {
@@ -498,16 +521,21 @@ fn ready_and_merged_prs_close_once_and_leave_checkout() -> TestResult {
 
 #[test]
 fn completed_linear_ticket_closes_even_if_no_longer_polled() -> TestResult {
-    let mut fixture = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
-    fixture.adapters.push(adapter(
-        AdapterId::Linear,
-        Timestamp::parse(NOW)?,
-        Vec::new(),
-        Vec::new(),
-    )?);
-    let source = Linear(fixture.linear_ticket("done")?);
-    fixture.pass(AgentStatus::Done, false, &[&source])?;
-    assert_eq!(fixture.outcomes()?, ["closed:ticket_completed"]);
+    for legacy in [false, true] {
+        let mut fixture = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
+        if legacy {
+            fixture.make_legacy(LEGACY_NAME, "DEMO-1")?;
+        }
+        fixture.adapters.push(adapter(
+            AdapterId::Linear,
+            Timestamp::parse(NOW)?,
+            Vec::new(),
+            Vec::new(),
+        )?);
+        let source = Linear(fixture.linear_ticket("done")?);
+        fixture.pass(AgentStatus::Done, false, &[&source])?;
+        assert_eq!(fixture.outcomes()?, ["closed:ticket_completed"]);
+    }
     Ok(())
 }
 
@@ -667,6 +695,111 @@ fn manual_workspaces_and_old_execution_without_workspace_provenance_are_kept() -
     lock.release()?;
     fixture.state = fixture.store.load_state()?.ok_or("old state")?;
     fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["skipped:legacy_agent_name_mismatch"]);
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+const LEGACY_NAME: &str = "work-bot-11fab5852416ab7d60efcf";
+const LEGACY_LABEL: &str = "service#1";
+
+#[test]
+fn matching_legacy_agent_and_label_close_with_persisted_binding() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+    let state = fixture.store.load_state()?.ok_or("state")?;
+    let record = state
+        .planning()
+        .session_cleanups
+        .get("terminal-1")
+        .ok_or("record")?;
+    assert!(record.closed && record.launch.is_some());
+    Ok(())
+}
+
+#[test]
+fn legacy_name_label_and_terminal_claim_must_match() -> TestResult {
+    for (name, label, duplicate, expected) in [
+        (
+            "renamed-bot",
+            LEGACY_LABEL,
+            false,
+            "legacy_agent_name_mismatch",
+        ),
+        (
+            LEGACY_NAME,
+            "another-work-item",
+            false,
+            "legacy_workspace_label_mismatch",
+        ),
+        (
+            LEGACY_NAME,
+            LEGACY_LABEL,
+            true,
+            "legacy_terminal_claim_ambiguous",
+        ),
+    ] {
+        let mut fixture =
+            Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+        fixture.github_pr("OPEN", false, ACTOR)?;
+        fixture.make_legacy(name, label)?;
+        if duplicate {
+            let mut other = fixture
+                .state
+                .planning()
+                .executions
+                .get(&fixture.work)
+                .ok_or("execution")?
+                .clone();
+            other.verified = false;
+            fixture
+                .state
+                .planning_mut()
+                .executions
+                .insert("other-work".to_owned(), other);
+        }
+        fixture.pass_done()?;
+        fixture.pass_done()?;
+        assert_eq!(fixture.outcomes()?, [format!("skipped:{expected}")]);
+        assert!(fixture.herdr.closed.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn working_legacy_agent_keeps_workspace_even_with_a_published_pr() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    fixture
+        .herdr
+        .workspaces
+        .get_mut()
+        .first_mut()
+        .ok_or("workspace")?
+        .agent_status = AgentStatus::Working;
+    fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["skipped:agent_working"]);
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn known_reuse_cannot_turn_into_legacy_ownership() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    let mut record = SessionCleanup::new(fixture.work.clone(), None);
+    record.legacy_recovery_blocked = true;
+    fixture
+        .state
+        .planning_mut()
+        .session_cleanups
+        .insert("terminal-1".to_owned(), record);
+    fixture.pass_done()?;
     assert_eq!(
         fixture.outcomes()?,
         ["skipped:workspace_ownership_unverified"]
@@ -676,9 +809,51 @@ fn manual_workspaces_and_old_execution_without_workspace_provenance_are_kept() -
 }
 
 #[test]
+fn renaming_a_previously_recovered_agent_keeps_workspace() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    fixture.pass_done()?;
+    fixture.state = fixture.store.load_state()?.ok_or("state")?;
+    assert!(
+        fixture
+            .state
+            .planning()
+            .session_cleanups
+            .get("terminal-1")
+            .is_some_and(|record| record.launch.is_some())
+    );
+    fixture
+        .herdr
+        .workspaces
+        .get_mut()
+        .first_mut()
+        .ok_or("workspace")?
+        .agent_name = Some("renamed".to_owned());
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.pass_done()?;
+    assert_eq!(
+        fixture.outcomes()?,
+        [
+            "skipped:work_not_published_or_completed",
+            "skipped:legacy_agent_name_mismatch"
+        ]
+    );
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
 fn pending_human_question_keeps_workspace_and_full_question() -> TestResult {
+    check_pending_human_question(false)?;
+    check_pending_human_question(true)
+}
+
+fn check_pending_human_question(legacy: bool) -> TestResult {
     let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
     fixture.github_pr("OPEN", false, ACTOR)?;
+    if legacy {
+        fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    }
     let id = DecisionId::parse("operator-question")?;
     let time = Timestamp::parse(NOW)?;
     fixture

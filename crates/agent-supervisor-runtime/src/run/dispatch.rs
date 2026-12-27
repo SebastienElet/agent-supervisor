@@ -2,6 +2,7 @@ mod ci;
 mod command;
 mod finish_alerts;
 mod herdr;
+pub(crate) use herdr::{agent_name, workspace_label};
 mod model;
 mod notifications;
 mod policy;

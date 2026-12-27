@@ -57,6 +57,8 @@ pub struct WorkspaceLaunch {
     pub workspace: HerdrId,
     pub root_pane: HerdrId,
     pub checkout: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_agent_name: Option<String>,
     pub repository: RepositoryId,
     pub forge: Forge,
     pub branch: String,
@@ -67,6 +69,8 @@ pub struct WorkspaceLaunch {
 pub struct SessionCleanup {
     pub work_id: String,
     pub launch: Option<WorkspaceLaunch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_recovery_blocked: bool,
     pub request: Option<CloseRequest>,
     pub closed: bool,
     pub events: Vec<CleanupEvent>,
@@ -85,6 +89,7 @@ impl SessionCleanup {
         Self {
             work_id,
             launch,
+            legacy_recovery_blocked: false,
             request: None,
             closed: false,
             events: Vec::new(),
