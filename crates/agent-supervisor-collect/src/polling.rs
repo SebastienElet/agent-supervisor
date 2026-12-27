@@ -10,10 +10,9 @@ use agent_supervisor_domain::{
     PullRequestKey, Ticket, Timestamp, Tracker,
 };
 
-pub use agent_supervisor_domain::DegradedScopes;
+pub use agent_supervisor_domain::{DegradedScopes, POLL_INTERVAL_CODE};
 
 pub const RATE_LIMIT_LOW_CODE: &str = "rate_limit_low";
-pub const POLL_INTERVAL_CODE: &str = "poll_interval";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RateLimitSkip {

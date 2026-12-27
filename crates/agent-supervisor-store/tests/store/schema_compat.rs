@@ -12,6 +12,43 @@ const FIXTURE_V0_5_0_INCIDENT_GAPS: &str =
     include_str!("../fixtures/state_v0_5_0_incident_gaps.json");
 const FIXTURE_V0_5_0_COMPLETION_CONFIRM: &str =
     include_str!("../fixtures/state_v0_5_0_completion_confirm.json");
+const FIXTURE_BITBUCKET_OPEN_PR: &str = include_str!("../fixtures/state_bitbucket_open_pr.json");
+
+#[test]
+fn bitbucket_polling_snapshot_round_trips_and_accepts_older_memory() -> Result<(), Box<dyn Error>> {
+    let temp = TempTestDir::new("schema-compat-bitbucket")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
+    fs::write(store.paths().state_file(), FIXTURE_BITBUCKET_OPEN_PR)?;
+    let state = store.load_state()?.ok_or("state")?;
+    let polling = state
+        .adapter_memory(AdapterId::Bitbucket)
+        .ok_or("Bitbucket memory")?
+        .polling_result(AdapterId::Bitbucket)?;
+    assert_eq!(polling.pull_requests().len(), 1);
+    let reloaded: MachineState = serde_json::from_slice(&serde_json::to_vec(&state)?)?;
+    assert_eq!(reloaded, state);
+
+    let mut raw: Value = serde_json::from_str(FIXTURE_BITBUCKET_OPEN_PR)?;
+    let memory = raw
+        .pointer_mut("/adapter_memory/bitbucket")
+        .and_then(Value::as_object_mut)
+        .ok_or("Bitbucket memory")?;
+    memory.remove("open_pull_requests").ok_or("open snapshot")?;
+    let legacy: MachineState = serde_json::from_value(raw)?;
+    let legacy_polling = legacy
+        .adapter_memory(AdapterId::Bitbucket)
+        .ok_or("legacy Bitbucket memory")?
+        .polling_result(AdapterId::Bitbucket)?;
+    assert!(legacy_polling.pull_requests().is_empty());
+    assert_eq!(legacy_polling.collected_at(), polling.collected_at());
+
+    let mut invalid: Value = serde_json::from_str(FIXTURE_BITBUCKET_OPEN_PR)?;
+    *invalid
+        .pointer_mut("/adapter_memory/bitbucket/open_pull_requests/0/state")
+        .ok_or("open pull request state")? = json!("merged");
+    assert!(serde_json::from_value::<MachineState>(invalid).is_err());
+    Ok(())
+}
 
 #[test]
 fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
