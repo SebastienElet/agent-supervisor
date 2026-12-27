@@ -1,3 +1,7 @@
+mod agent_output;
+
+pub(super) use agent_output::backfill_questions;
+
 use agent_supervisor_domain::{
     AdapterId, EventId, NonEmptyText, PullRequest, PullRequestState, find_ticket,
 };
