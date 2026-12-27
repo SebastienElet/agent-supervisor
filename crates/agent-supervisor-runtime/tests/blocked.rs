@@ -339,6 +339,7 @@ impl PrBuilder {
             repository: RepositoryId::parse("acme/service")?,
             number: PullRequestNumber::new(self.number)?,
             title: NonEmptyText::parse(self.title)?,
+            source_branch: None,
             state: self.state,
             is_draft: false,
             head_sha: sha(self.head)?,

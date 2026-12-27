@@ -170,8 +170,14 @@ local command if the supervisor holds the state lock.
 A human notification's webhook carries its decision ID. Look up that ID in
 `state.json` under `decisions[]`, or under `history[]` once archived.
 `human_context.work_id` identifies the ticket, pull request or unbound session.
-`human_context.question` holds the recorded question. A JSON `null` means the
-question was unavailable. The webhook does not carry the free-form text.
+`human_context.question` holds the recorded question. In a live pass, when a
+relevant operator notification has no explicit question, the supervisor may
+read a bounded tail of its linked Herdr pane. It keeps only the last
+recognizable Codex or Claude response, removes interface lines, masks URLs
+and recognizable credentials, and keeps at most 1,500 characters. This can
+fill in pending, sent, or awaiting-human decisions without changing delivery.
+A JSON `null` means neither source yielded a question. The webhook carries
+the decision ID without the free-form text.
 
 Before each permitted Linear status update, agents use
 `agent-supervisor events reserve-linear-update --decision ID --state-dir PATH`

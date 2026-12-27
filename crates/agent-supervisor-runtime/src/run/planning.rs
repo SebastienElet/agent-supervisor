@@ -76,7 +76,6 @@ pub(super) fn snapshot(
             if !represented.contains(ticket.key().as_str()) {
                 let mut candidate = issue_candidate(
                     ticket,
-                    state,
                     format!("issue:{}", ticket.key()),
                     herdr.active_issue_sessions(),
                     state.updated_at(),

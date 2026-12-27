@@ -1,3 +1,7 @@
+mod agent_output;
+
+pub(super) use agent_output::backfill_questions;
+
 use agent_supervisor_domain::{
     AdapterId, EventId, NonEmptyText, PullRequest, PullRequestState, find_ticket,
 };
@@ -111,18 +115,27 @@ pub(super) fn reconcile(
         } else if decision.kind().as_str() == REVIEW_REQUESTED {
             review_obsolete_reason(decision, inputs, policy)
         } else if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR {
-            inputs.degraded.iter().find_map(|(adapter, degraded)| {
-                match super::evaluate_pending_decision_with_herdr(
-                    decision,
-                    *adapter,
-                    degraded,
-                    state,
-                    &inputs.herdr_snapshot,
-                ) {
-                    ReevaluationOutcome::Obsolete { reason } => Some(reason),
-                    ReevaluationOutcome::Justified | ReevaluationOutcome::DeferredDegraded => None,
-                }
-            })
+            if super::pr_links::finished_work_id(decision).is_some_and(|work_id| {
+                super::pr_links::evidence(work_id, &inputs.adapter_results, policy)
+                    == Some(agent_supervisor_domain::ForgePullRequestEvidence::Open)
+            }) {
+                Some("An open pull request covers the ticket".to_owned())
+            } else {
+                inputs.degraded.iter().find_map(|(adapter, degraded)| {
+                    match super::evaluate_pending_decision_with_herdr(
+                        decision,
+                        *adapter,
+                        degraded,
+                        state,
+                        &inputs.herdr_snapshot,
+                    ) {
+                        ReevaluationOutcome::Obsolete { reason } => Some(reason),
+                        ReevaluationOutcome::Justified | ReevaluationOutcome::DeferredDegraded => {
+                            None
+                        }
+                    }
+                })
+            }
         } else {
             None
         };

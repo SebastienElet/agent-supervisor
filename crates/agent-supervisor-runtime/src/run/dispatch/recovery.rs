@@ -257,6 +257,7 @@ pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
                 && !degraded.covers_ticket_pull_requests(ticket)
                 && ticket.state().is_open_for_work()
                 && !ticket.has_open_pull_request()
+                && !ticket.forge_pull_requests_unavailable()
                 && ticket.scheduling().linked_pull_requests.is_empty()
         })
     })

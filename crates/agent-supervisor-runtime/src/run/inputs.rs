@@ -6,7 +6,7 @@ use crate::{plan::PlanPolicy, route::route_for_policy};
 use agent_supervisor_collect::github::is_rate_limit_skipped;
 use agent_supervisor_domain::{EventId, PartialError, Timestamp};
 use agent_supervisor_process::{
-    herdr::{AgentSnapshot, HerdrId},
+    herdr::{AgentSnapshot, HerdrId, HerdrSnapshot},
     route::CodexbarRunner,
 };
 use agent_supervisor_store::store::{DecisionId, MachineState, RunMode, StatePaths};
@@ -63,6 +63,7 @@ pub(super) fn collect_inputs(
         }
         adapter_results.push(result);
     }
+    super::pr_links::project(&mut adapter_results, policy);
     let degraded = adapter_results
         .iter()
         .map(|result| {
@@ -218,5 +219,16 @@ impl PassInputs {
 
     pub(super) fn rate_limit_skipped(&self) -> bool {
         self.adapter_results.iter().any(is_rate_limit_skipped)
+    }
+}
+
+pub(super) fn merge_herdr_partial_errors(
+    partial_errors: &mut Vec<PartialError>,
+    fresh: Option<&HerdrSnapshot>,
+) {
+    for err in fresh.into_iter().flat_map(HerdrSnapshot::partial_errors) {
+        if !partial_errors.contains(err) {
+            partial_errors.push(err.clone());
+        }
     }
 }

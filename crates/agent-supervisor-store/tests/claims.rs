@@ -102,6 +102,7 @@ fn sample_pr(state: PullRequestState, head_sha: &str) -> Result<PullRequest, Box
         repository: RepositoryId::parse("SebastienElet/agent-supervisor")?,
         number: PullRequestNumber::new(42)?,
         title: text("feat(claims): exclusive leases")?,
+        source_branch: None,
         state,
         is_draft: false,
         head_sha: CommitSha::parse(head_sha)?,

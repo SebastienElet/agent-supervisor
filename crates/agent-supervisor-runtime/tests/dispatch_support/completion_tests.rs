@@ -1,10 +1,14 @@
-use std::{cell::RefCell, num::NonZeroU32, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    num::NonZeroU32,
+    rc::Rc,
+};
 
 use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, NonEmptyText, Timestamp};
 use agent_supervisor_runtime::run::{
-    AdapterSource, DegradedScopes, DisabledWakeupDispatcher, ReevaluationOutcome, RunError,
-    RunPolicies, WakeupBatch, WakeupDispatcher, WakeupOutcome, dispatch::WorkflowDispatcher,
-    evaluate_pending_decision_with_herdr, run_pass_with_planning,
+    AdapterSource, DegradedScopes, DisabledWakeupDispatcher, HerdrSource, ReevaluationOutcome,
+    RunError, RunPolicies, WakeupBatch, WakeupDispatcher, WakeupOutcome,
+    dispatch::WorkflowDispatcher, evaluate_pending_decision_with_herdr, run_pass_with_planning,
 };
 use agent_supervisor_store::{
     incidents::Evidence,
@@ -49,6 +53,54 @@ fn pass_at(
         &h.store,
         Timestamp::parse(timestamp).map_err(RunError::Validation)?,
         &dispatcher.commands,
+        &[source],
+        &Quota,
+        dispatcher,
+        &RunPolicies {
+            planning: h.policy.clone(),
+            ..RunPolicies::default()
+        },
+    )
+}
+
+struct PaneOutput<'a> {
+    commands: &'a Commands,
+    output: Option<&'a str>,
+    reads: Cell<usize>,
+}
+
+impl HerdrSource for PaneOutput<'_> {
+    fn read_snapshot(
+        &self,
+    ) -> Result<
+        agent_supervisor_process::herdr::HerdrSnapshot,
+        agent_supervisor_process::herdr::HerdrError,
+    > {
+        self.commands.read_snapshot()
+    }
+
+    fn read_recent_agent_output(
+        &self,
+        agent: &agent_supervisor_process::herdr::AgentSnapshot,
+    ) -> Option<String> {
+        assert_eq!(agent.pane_id().as_str(), "pane-1");
+        assert_eq!(agent.terminal_id().as_str(), "term-1");
+        self.reads.set(self.reads.get() + 1);
+        self.output.map(str::to_owned)
+    }
+}
+
+fn pass_with_pane(
+    h: &Harness,
+    source: &StaticSource,
+    dispatcher: &WorkflowDispatcher<Commands>,
+    pane: &PaneOutput<'_>,
+    timestamp: &str,
+) -> Result<agent_supervisor_runtime::run::RunReport, RunError> {
+    run_pass_with_planning(
+        &h.store,
+        Timestamp::parse(timestamp).map_err(RunError::Validation)?,
+        pane,
         &[source],
         &Quota,
         dispatcher,
@@ -550,7 +602,13 @@ fn sent_finished_without_pr_becomes_obsolete_on_working_resume_and_re_escalates_
     dispatcher.commands.seq.set(3);
     "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
     pass_at(&h, &source, &dispatcher, "2026-12-15T14:12:00Z")?;
-    pass_at(&h, &source, &dispatcher, "2026-12-15T14:13:00Z")?;
+    let pane = PaneOutput {
+        commands: &dispatcher.commands,
+        output: Some("• A different question from the terminal?"),
+        reads: Cell::new(0),
+    };
+    pass_with_pane(&h, &source, &dispatcher, &pane, "2026-12-15T14:13:00Z")?;
+    assert_eq!(pane.reads.get(), 0);
 
     let sent_state = h.store.load_state()?.ok_or("sent state")?;
     let sent_alert = sent_state
@@ -605,5 +663,162 @@ fn sent_finished_without_pr_becomes_obsolete_on_working_resume_and_re_escalates_
     assert_ne!(second_alert.id(), sent_alert.id());
     assert_eq!(sent_webhooks.borrow().len(), 2);
     assert_eq!(final_state.planning().incidents.active.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn existing_completion_alerts_get_a_question_without_changing_status_or_resending() -> TestResult {
+    for expected in [
+        DecisionStatus::Pending,
+        DecisionStatus::Sent,
+        DecisionStatus::AwaitingHuman,
+    ] {
+        let h = Harness::new(false)?;
+        let source = StaticSource(RefCell::new(
+            h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
+        ));
+        let mut config = h.config()?;
+        config.completion_confirm_secs = NonZeroU32::new(60).ok_or("confirmation period")?;
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let dispatcher = WorkflowDispatcher {
+            config,
+            commands: Commands::default(),
+            notifications: if expected == DecisionStatus::Pending {
+                Box::new(DisabledWakeupDispatcher)
+            } else {
+                Box::new(SpyNotifications(Rc::clone(&sent)))
+            },
+        };
+        pass_at(&h, &source, &dispatcher, "2026-12-15T14:00:00Z")?;
+        assert_eq!(
+            pass_at(&h, &source, &dispatcher, "2026-12-15T14:02:00Z")?
+                .sent_decisions
+                .len(),
+            1
+        );
+        dispatcher.commands.completion.set(Some(1));
+        dispatcher.commands.seq.set(3);
+        "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+        pass_at(&h, &source, &dispatcher, "2026-12-15T14:12:00Z")?;
+        pass_at(&h, &source, &dispatcher, "2026-12-15T14:13:00Z")?;
+
+        let lock = h.lock()?;
+        let mut state = lock.load_state()?.ok_or("state")?;
+        let id = state
+            .decisions()
+            .iter()
+            .find(|decision| decision.kind().as_str() == "finished_without_pr")
+            .ok_or("completion alert")?
+            .id()
+            .clone();
+        if expected == DecisionStatus::AwaitingHuman {
+            state.await_decision_human(
+                &id,
+                Timestamp::parse("2026-12-15T14:13:00Z")?,
+                NonEmptyText::parse("Awaiting the operator")?,
+            )?;
+            lock.save_state(&state)?;
+        }
+        let before = state.active_decision(&id).ok_or("original alert")?;
+        assert_eq!(before.status(), expected);
+        assert!(
+            before
+                .human_context()
+                .ok_or("original context")?
+                .question
+                .is_none()
+        );
+        lock.release()?;
+
+        assert_missing_output_is_harmless(&h, &source, &dispatcher, before)?;
+
+        let pane = PaneOutput {
+            commands: &dispatcher.commands,
+            output: Some(
+                "› User prompt\n• An earlier turn.\n• Which target should I use?\n──\n› Suggested prompt",
+            ),
+            reads: Cell::new(0),
+        };
+        let report = pass_with_pane(&h, &source, &dispatcher, &pane, "2026-12-15T14:15:00Z")?;
+        assert!(report.sent_decisions.is_empty());
+        assert_eq!(pane.reads.get(), 1);
+        let persisted = h.store.load_state()?.ok_or("state after backfill")?;
+        let enriched = persisted.active_decision(&id).ok_or("enriched alert")?;
+        assert_eq!(enriched.status(), before.status());
+        assert_eq!(enriched.transitions(), before.transitions());
+        assert_eq!(enriched.updated_at(), before.updated_at());
+        let context = enriched.human_context().ok_or("enriched context")?;
+        assert_eq!(context.work_id.as_str(), WORK);
+        assert_eq!(
+            context.question.as_ref().map(NonEmptyText::as_str),
+            Some("Which target should I use?")
+        );
+        assert_eq!(
+            sent.borrow().len(),
+            usize::from(expected != DecisionStatus::Pending)
+        );
+
+        let report = pass_with_pane(&h, &source, &dispatcher, &pane, "2026-12-15T14:16:00Z")?;
+        assert!(report.sent_decisions.is_empty());
+        assert_eq!(pane.reads.get(), 1);
+    }
+    Ok(())
+}
+
+fn assert_missing_output_is_harmless(
+    h: &Harness,
+    source: &StaticSource,
+    dispatcher: &WorkflowDispatcher<Commands>,
+    before: &agent_supervisor_store::store::DecisionRecord,
+) -> TestResult {
+    let unavailable = PaneOutput {
+        commands: &dispatcher.commands,
+        output: None,
+        reads: Cell::new(0),
+    };
+    let report = pass_with_pane(h, source, dispatcher, &unavailable, "2026-12-15T14:14:00Z")?;
+    assert!(report.sent_decisions.is_empty());
+    assert_eq!(unavailable.reads.get(), 1);
+    let persisted = h.store.load_state()?.ok_or("state after read failure")?;
+    assert_eq!(persisted.active_decision(before.id()), Some(before));
+    Ok(())
+}
+
+#[test]
+fn blocked_session_notification_can_include_its_last_agent_question() -> TestResult {
+    let h = Harness::new(false)?;
+    let source = StaticSource(RefCell::new(
+        h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
+    ));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(SpyNotifications(Rc::clone(&sent))),
+    };
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:00:00Z")?;
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:02:00Z")?;
+    "blocked".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    dispatcher.commands.seq.set(3);
+    let pane = PaneOutput {
+        commands: &dispatcher.commands,
+        output: Some("• Which validation step is required?"),
+        reads: Cell::new(0),
+    };
+    pass_with_pane(&h, &source, &dispatcher, &pane, "2026-12-15T14:14:00Z")?;
+    let state = h.store.load_state()?.ok_or("state")?;
+    let decision = state
+        .decisions()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "declared_blocked")
+        .ok_or("blocked notification")?;
+    let question = decision
+        .human_context()
+        .and_then(|context| context.question.as_ref());
+    assert_eq!(
+        question.map(NonEmptyText::as_str),
+        Some("Which validation step is required?")
+    );
+    assert_eq!(pane.reads.get(), 1);
     Ok(())
 }

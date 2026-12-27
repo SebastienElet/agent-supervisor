@@ -96,8 +96,13 @@ and checkout. A ticket entry in `linear.targets` takes precedence over its team
 default. Tickets with no unique route stay out of dispatch. Exclusions match
 ticket keys and label names case-insensitively.
 
-An existing Herdr session or an open PR blocks a new start. Link PRs as Linear
-attachments or include the ticket identifier in the title of a collected PR.
+An existing Herdr session or an open PR blocks a new start. The supervisor
+recognizes Linear attachments and open PRs collected from the ticket's
+configured repository and forge. In a collected PR, use the whole ticket
+identifier in the title or source branch. Matching ignores case. The same
+evidence retires a previously queued missing-PR notification. If that forge's
+PR collection is deferred or incomplete, the supervisor defers the
+missing-PR notification until it can check again.
 When a GitHub or Bitbucket Cloud attachment has no recognized PR status,
 discovery reads the PR with the existing forge CLI credentials and Bitbucket
 context. Open PRs block a new start. Closed or declined PRs do not. If a

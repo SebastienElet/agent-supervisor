@@ -29,6 +29,11 @@ pub trait HerdrSource {
     /// Returns [`HerdrError`] if execution or snapshot validation fails.
     fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError>;
 
+    #[must_use]
+    fn read_recent_agent_output(&self, _agent: &AgentSnapshot) -> Option<String> {
+        None
+    }
+
     /// Reads a validated snapshot alongside active worktree checkout descriptors.
     ///
     /// # Errors
@@ -43,6 +48,10 @@ pub trait HerdrSource {
 impl HerdrSource for HerdrSnapshotReader {
     fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
         Self::read_snapshot(self)
+    }
+
+    fn read_recent_agent_output(&self, agent: &AgentSnapshot) -> Option<String> {
+        Self::read_recent_agent_output(self, agent)
     }
 
     fn read_snapshot_with_worktrees(

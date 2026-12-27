@@ -246,6 +246,7 @@ pub(super) fn evaluate_diff_pass(
             &mut state,
             &inputs,
             dispatcher,
+            sources.herdr,
             options.planning,
         )?;
     }
@@ -287,7 +288,7 @@ pub(super) fn evaluate_diff_pass(
     );
     let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
-    merge_herdr_partial_errors(&mut partial_errors, dispatch.herdr.as_ref());
+    super::inputs::merge_herdr_partial_errors(&mut partial_errors, dispatch.herdr.as_ref());
     let scoped_terminals = inputs.scoped_terminals(observed_herdr.agents(), &state);
     Ok(RunReport {
         preview: false,
@@ -367,20 +368,6 @@ fn dispatch_and_record_human_steps(
 fn track_cleanup(state: &mut MachineState, cleanup: Option<&crate::cleanup::CleanupConfig>) {
     if let Some(cleanup) = cleanup {
         crate::cleanup::track(state, cleanup);
-    }
-}
-
-fn merge_herdr_partial_errors(
-    partial_errors: &mut Vec<agent_supervisor_domain::PartialError>,
-    fresh: Option<&agent_supervisor_process::herdr::HerdrSnapshot>,
-) {
-    for err in fresh
-        .into_iter()
-        .flat_map(agent_supervisor_process::herdr::HerdrSnapshot::partial_errors)
-    {
-        if !partial_errors.contains(err) {
-            partial_errors.push(err.clone());
-        }
     }
 }
 

@@ -162,6 +162,7 @@ impl Scenario {
             repository: RepositoryId::parse("acme/service")?,
             number: PullRequestNumber::new(42)?,
             title: NonEmptyText::parse("Review requested")?,
+            source_branch: None,
             state: PullRequestState::Open,
             is_draft: false,
             head_sha: CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?,

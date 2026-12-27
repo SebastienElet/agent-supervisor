@@ -26,6 +26,7 @@ mod evaluate;
 mod personal;
 mod planning;
 mod ports;
+mod pr_links;
 mod preview;
 mod provider_circuits;
 pub mod session_events;

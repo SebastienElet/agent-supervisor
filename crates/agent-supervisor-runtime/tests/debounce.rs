@@ -271,6 +271,7 @@ fn pr_snapshot(
         repository: RepositoryId::parse("acme/service")?,
         number: PullRequestNumber::new(42)?,
         title: NonEmptyText::parse("PR #42")?,
+        source_branch: None,
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse(std::iter::repeat_n('a', 40).collect::<String>())?,

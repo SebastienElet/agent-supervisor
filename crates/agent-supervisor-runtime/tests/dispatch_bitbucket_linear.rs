@@ -46,6 +46,8 @@ use serde_json::{Value, json};
 
 #[path = "dispatch_bitbucket_linear/discovery.rs"]
 mod discovery;
+#[path = "dispatch_bitbucket_linear/finished_pr.rs"]
+mod finished_pr;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -144,6 +146,7 @@ struct DispatchFixtureCommands {
     has_agent: Cell<bool>,
     status: RefCell<String>,
     seq: Cell<u64>,
+    completion: Cell<Option<u64>>,
     pr_head: RefCell<String>,
     status_state: RefCell<String>,
     status_description: RefCell<String>,
@@ -161,6 +164,7 @@ impl Default for DispatchFixtureCommands {
             has_agent: Cell::new(false),
             status: RefCell::new("idle".to_owned()),
             seq: Cell::new(1),
+            completion: Cell::new(None),
             pr_head: RefCell::new(SHORT_SHA.to_owned()),
             status_state: RefCell::new("FAILED".to_owned()),
             status_description: RefCell::new("test failed: assertion mismatch".to_owned()),
@@ -185,7 +189,7 @@ impl HerdrSource for DispatchFixtureCommands {
                 "focused": false,
                 "revision": 1,
                 "state_change_seq": self.seq.get(),
-                "completion_seq": Value::Null,
+                "completion_seq": self.completion.get(),
                 "issue_key": Value::Null,
                 "repository": REPO
             })]
@@ -229,7 +233,7 @@ impl DispatchCommand for DispatchFixtureCommands {
                     "agent": if self.has_agent.get() { json!("codex") } else { Value::Null },
                     "agent_status": *self.status.borrow(),
                     "state_change_seq": self.seq.get(),
-                    "completion_seq": Value::Null
+                    "completion_seq": self.completion.get(),
                 });
                 Ok(json!({
                     "result": {

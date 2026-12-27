@@ -91,6 +91,7 @@ fn github(value: &Value) -> Option<SchedulingMetadata> {
                 ))
             })
             .collect(),
+        forge_pull_request: None,
         legacy_structure: (),
         labels,
         complete: true,
@@ -130,6 +131,7 @@ fn linear(value: &Value) -> Option<SchedulingMetadata> {
         priority: Priority::resolve(native, &labels),
         dependencies: Vec::new(),
         linked_pull_requests: Vec::new(),
+        forge_pull_request: None,
         legacy_structure: (),
         complete: true,
     })
