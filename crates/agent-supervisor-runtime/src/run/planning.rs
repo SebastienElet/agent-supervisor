@@ -29,6 +29,7 @@ pub(super) fn snapshot(
     herdr: &HerdrSnapshot,
     route: &RouteDecision,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
+    policy: &PlanPolicy,
 ) -> PlanSnapshot {
     let mut candidates: Vec<_> = state
         .decisions()
@@ -37,11 +38,38 @@ pub(super) fn snapshot(
         .filter_map(|decision| {
             let mut candidate = decision_candidate(decision, state, herdr)?;
             candidate.available &= !herdr.has_unresolved_workspaces()
-                && refreshed.iter().any(|(adapter, degraded)| {
-                    super::evaluate_pending_decision_with_herdr(
-                        decision, *adapter, degraded, state, herdr,
-                    ) == super::ReevaluationOutcome::Justified
-                });
+                && (decision.kind().as_str() == super::human::REVIEW_REQUESTED
+                    && super::human::review_is_justified(state, refreshed, decision, policy)
+                    || decision.kind().as_str() != super::human::REVIEW_REQUESTED
+                        && refreshed.iter().any(|(adapter, degraded)| {
+                            super::evaluate_pending_decision_with_herdr(
+                                decision, *adapter, degraded, state, herdr,
+                            ) == super::ReevaluationOutcome::Justified
+                        }));
+            if candidate.issue {
+                candidate.linked_pr |=
+                    super::pr_links::work_is_published(state, &candidate.work_id, policy);
+                let terminal = state
+                    .planning()
+                    .executions
+                    .get(&candidate.work_id)
+                    .map(|execution| execution.terminal_id.as_str());
+                if !candidate.resume_authorized
+                    && decision.event_ids().iter().any(|event| {
+                        state.decisions().iter().any(|other| {
+                            super::human::blocks_ticket_restart(
+                                state,
+                                other,
+                                &candidate.work_id,
+                                event,
+                                terminal,
+                            )
+                        })
+                    })
+                {
+                    candidate.readiness = agent_supervisor_planning::Readiness::Blocked;
+                }
+            }
             if decision.has_unverified_direct_submission()
                 || (!candidate.resume_authorized
                     && state
@@ -66,6 +94,26 @@ pub(super) fn snapshot(
             Some(candidate)
         })
         .collect();
+    add_unrepresented_tickets(state, herdr, refreshed, policy, &mut candidates);
+
+    PlanSnapshot {
+        candidates,
+        workload: live_workload(state, herdr, refreshed),
+        quota_used_percent: quota(route),
+        default_provider_pool: route.provider.map(|provider| provider.as_str().to_owned()),
+        profile_routes: BTreeMap::new(),
+        unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
+    }
+}
+
+fn add_unrepresented_tickets(
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
+    policy: &PlanPolicy,
+    candidates: &mut Vec<agent_supervisor_planning::Candidate>,
+) {
     let represented: BTreeSet<_> = candidates
         .iter()
         .filter(|candidate| candidate.is_ticket_start())
@@ -80,6 +128,8 @@ pub(super) fn snapshot(
                     herdr.active_issue_sessions(),
                     state.updated_at(),
                 );
+                candidate.linked_pr |=
+                    super::pr_links::work_is_published(state, &candidate.work_id, policy);
                 candidate.active_session |= state
                     .planning()
                     .executions
@@ -97,15 +147,6 @@ pub(super) fn snapshot(
                 candidates.push(candidate);
             }
         }
-    }
-    PlanSnapshot {
-        candidates,
-        workload: live_workload(state, herdr, refreshed),
-        quota_used_percent: quota(route),
-        default_provider_pool: route.provider.map(|provider| provider.as_str().to_owned()),
-        profile_routes: BTreeMap::new(),
-        unresolved_workflow_events: BTreeMap::new(),
-        non_launching_steps: BTreeMap::new(),
     }
 }
 
@@ -232,7 +273,7 @@ pub(super) fn evaluate(
             }
         }
     }
-    let mut snapshot = snapshot(state, herdr, route, refreshed);
+    let mut snapshot = snapshot(state, herdr, route, refreshed, policy);
     for candidate in &snapshot.candidates {
         if candidate.kind == CandidateKind::Cleanup {
             continue;

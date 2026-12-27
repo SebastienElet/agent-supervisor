@@ -251,7 +251,14 @@ fn complete_confirmed_execution(
             )
             .map_err(RunError::Store)?;
     }
-    if execution.expects_pr && has_confirmed_missing_pr(state, work) {
+    if execution.expects_pr
+        && !crate::run::pr_links::work_is_published(
+            state,
+            work,
+            &crate::plan::PlanPolicy::default(),
+        )
+        && has_confirmed_missing_pr(state, work)
+    {
         let decision = state
             .find_decision(&id)
             .cloned()
@@ -329,6 +336,7 @@ pub(super) fn prune(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == execution.decision_id)
+            && origin.status() != DecisionStatus::AwaitingHuman
             && (origin.status() != DecisionStatus::Pending || execution.submitted)
         {
             retired.push((origin.id().clone(), SESSION_INACTIVE_REASON));

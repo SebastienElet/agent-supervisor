@@ -282,7 +282,22 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
             return Err("invalid Git worktree listing".to_owned());
         }
         let expected = format!("branch refs/heads/{branch}");
-        Ok(listing.split('\0').any(|field| field == expected))
+        for entry in listing.split("\0\0").filter(|entry| !entry.is_empty()) {
+            let mut fields = entry.split('\0');
+            let path = fields
+                .next()
+                .and_then(|field| field.strip_prefix("worktree "))
+                .ok_or("invalid Git worktree entry")?;
+            if fields.any(|field| field == expected)
+                || (Path::new(path).is_dir()
+                    && self
+                        .current_branch(path)
+                        .is_ok_and(|current| current == branch))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn current_branch(&self, path: &str) -> Result<String, String> {

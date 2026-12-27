@@ -4,7 +4,9 @@ mod questions;
 
 pub(super) use questions::surface_questions;
 
-pub(super) use agent_output::backfill_questions;
+pub(super) use agent_output::{
+    backfill_questions, can_resume_stopped_agent, linked_agent, observe_questions,
+};
 
 use agent_supervisor_domain::{
     AdapterId, EventId, NonEmptyText, PullRequest, PullRequestState, find_ticket,
@@ -128,16 +130,22 @@ pub(super) fn reconcile(
     for decision in state.decisions() {
         let reason = if is_inactive_pr_decision(decision) {
             Some("Pull request inactivity does not require a human decision".to_owned())
-        } else if terminal_linear_stall(decision, inputs, policy) {
+        } else if decision.status() != agent_supervisor_store::store::DecisionStatus::AwaitingHuman
+            && terminal_linear_stall(decision, inputs, policy)
+        {
             Some("The Linear ticket is no longer active".to_owned())
         } else if decision.kind().as_str() == REVIEW_REQUESTED {
             review_obsolete_reason(decision, inputs, policy)
-        } else if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR {
-            if super::pr_links::finished_work_id(decision).is_some_and(|work_id| {
-                super::pr_links::evidence(work_id, &inputs.adapter_results, policy)
-                    == Some(agent_supervisor_domain::ForgePullRequestEvidence::Open)
-            }) {
-                Some("An open pull request covers the ticket".to_owned())
+        } else if matches!(
+            decision.kind().as_str(),
+            KIND_FINISHED_WITHOUT_PR | super::KIND_CI_INTERVENTION
+        ) {
+            if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR
+                && decision.human_context().is_some_and(|context| {
+                    super::pr_links::work_is_published(state, context.work_id.as_str(), policy)
+                })
+            {
+                Some("An open or merged pull request covers the work".to_owned())
             } else {
                 inputs.degraded.iter().find_map(|(adapter, degraded)| {
                     match super::evaluate_pending_decision_with_herdr(
@@ -267,14 +275,14 @@ fn context_for(
             ))
         }
     });
-    let question = bound
-        .and_then(|(_, execution)| DecisionId::parse(&execution.decision_id).ok())
-        .and_then(|id| state.find_decision(&id))
-        .and_then(DecisionRecord::human_context)
+    let question = decision
+        .human_context()
         .and_then(|context| context.question.clone())
         .or_else(|| {
-            decision
-                .human_context()
+            bound
+                .and_then(|(_, execution)| DecisionId::parse(&execution.decision_id).ok())
+                .and_then(|id| state.find_decision(&id))
+                .and_then(DecisionRecord::human_context)
                 .and_then(|context| context.question.clone())
         });
     let work_id = decision
@@ -349,6 +357,40 @@ fn work_from_event(state: &MachineState, inputs: &PassInputs, event: &EventId) -
         | EventId::Comment { .. }
         | EventId::Task { .. } => None,
     }
+}
+
+pub use agent_output::redact_question;
+
+pub(super) fn blocks_ticket_restart(
+    state: &MachineState,
+    decision: &DecisionRecord,
+    work: &str,
+    event: &EventId,
+    terminal: Option<&str>,
+) -> bool {
+    use agent_supervisor_store::store::DecisionStatus;
+    let question = decision
+        .human_context()
+        .is_some_and(|context| context.question.is_some());
+    let routine_alert = matches!(
+        decision.kind().as_str(),
+        "finished_without_pr" | "review_requested" | "ci_intervention"
+    );
+    let blocking = decision.status() == DecisionStatus::AwaitingHuman
+        && (!routine_alert || question)
+        || decision.status().is_active()
+            && (question
+                || matches!(
+                    decision.kind().as_str(),
+                    "agent_question" | "declared_blocked"
+                ));
+    blocking && (
+        decision.human_context().is_some_and(|context| context.work_id.as_str() == work)
+        || decision.event_ids().iter().any(|other|
+            crate::control::work_key(other) == crate::control::work_key(event)
+                || matches!(other, EventId::Herdr { terminal_id, .. } if terminal == Some(terminal_id.as_str()))
+                || event_pr(other).is_some_and(|pr| super::planning::pr_work_id(&pr.to_string(), state) == work))
+    )
 }
 
 fn text(message: impl Into<String>) -> Result<NonEmptyText, RunError> {

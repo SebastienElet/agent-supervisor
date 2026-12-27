@@ -10,7 +10,7 @@ use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup},
     control::work_key,
-    store::MachineState,
+    store::{DecisionId, MachineState},
 };
 
 use super::{CleanupInputs, decisions::CompletionDecisions};
@@ -23,7 +23,7 @@ pub(super) fn completion(
     agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
     head: &CommitSha,
-) -> Result<CloseRequest, String> {
+) -> Result<(CloseRequest, Vec<DecisionId>), String> {
     let launch = record
         .launch
         .as_ref()
@@ -87,7 +87,7 @@ pub(super) fn completion(
     }
     decisions.check_exclusions(&keys, ignored)?;
     let publication_verified = merged.is_some() || published.is_some() || ticket_completed;
-    let delivered_report = decisions.check(&keys, publication_verified)?;
+    let superseded = decisions.check(&keys, publication_verified)?;
 
     let reason = if merged.is_some() {
         "pull_request_merged"
@@ -95,15 +95,16 @@ pub(super) fn completion(
         "pull_request_ready"
     } else if ticket_completed {
         "ticket_completed"
-    } else if delivered_report {
-        "delivered_without_pr"
     } else {
         return Err("work_not_published_or_completed".to_owned());
     };
-    Ok(CloseRequest {
-        reason: reason.to_owned(),
-        merged_pull_request: merged,
-    })
+    Ok((
+        CloseRequest {
+            reason: reason.to_owned(),
+            merged_pull_request: merged,
+        },
+        superseded,
+    ))
 }
 
 struct TicketEvidence {
@@ -118,11 +119,9 @@ struct TicketEvidence {
 
 impl TicketEvidence {
     fn verify_owner(&self, policy: RepositoryPolicy, user: &str) -> Result<(), String> {
-        if self
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("no-agent"))
-        {
+        if self.labels.iter().any(|label| {
+            label.eq_ignore_ascii_case("no-agent") || label.eq_ignore_ascii_case("needs-design")
+        }) {
             return Err("ticket_excluded".to_owned());
         }
         if self
@@ -156,7 +155,7 @@ impl From<&Ticket> for TicketEvidence {
             key: work_key(&ticket.event_id()),
             completed: matches!(
                 (ticket.tracker(), ticket.state().as_str()),
-                (Tracker::Linear, "in_review" | "done") | (Tracker::GithubIssues, "closed")
+                (Tracker::Linear, "done" | "completed") | (Tracker::GithubIssues, "closed")
             ),
             author: metadata.author.clone(),
             assignees: metadata.assignees.clone(),

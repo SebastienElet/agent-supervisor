@@ -426,10 +426,15 @@ fn dispatcher_for_server(
     url: &str,
     secret: &str,
     timeout: Duration,
-) -> Result<WebhookWakeupDispatcher<CurlWebhookTransport>, Box<dyn Error>> {
+) -> Result<
+    scheduling::PlannedDispatcher<Box<WebhookWakeupDispatcher<CurlWebhookTransport>>>,
+    Box<dyn Error>,
+> {
     let config = WebhookConfig::new(WebhookUrl::parse(url)?, WebhookSecret::parse(secret)?)
         .with_timeout(timeout)?;
-    Ok(WebhookWakeupDispatcher::with_curl(config)?)
+    Ok(scheduling::PlannedDispatcher(Box::new(
+        WebhookWakeupDispatcher::with_curl(config)?,
+    )))
 }
 
 mod support;
@@ -447,16 +452,3 @@ mod routing;
 
 #[path = "webhook/dispatch_routing.rs"]
 mod dispatch_routing;
-
-fn assert_single_decision_status(
-    store: &StateStore,
-    expected: DecisionStatus,
-) -> Result<(), Box<dyn Error>> {
-    let persisted = store.load_state()?.ok_or("expected state")?;
-    assert_eq!(persisted.decisions().len(), 1);
-    assert_eq!(
-        persisted.decisions().first().map(DecisionRecord::status),
-        Some(expected)
-    );
-    Ok(())
-}

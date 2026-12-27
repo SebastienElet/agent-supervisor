@@ -1,3 +1,10 @@
+#[path = "../../../tests/support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "this suite uses only the planned dispatcher fixture"
+)]
+mod scheduling;
+
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -696,22 +703,35 @@ fn unrecoverable_origin_blocks_delivery_preserves_decision_and_records_local_tra
     initial_state.upsert_adapter(github_adapter(&t0, Vec::new(), Vec::new())?);
     initial_state.insert_pending_decision(DecisionRecord::new_pending(
         orphan_id.clone(),
-        DecisionKind::parse("workflow_human")?,
+        DecisionKind::parse("declared_blocked")?,
         vec!["herdr:status=blocked:seq=1:terminal=term_unknown".parse()?],
         NonEmptyText::parse("Workflow requires human intervention")?,
         t0,
     )?)?;
+    initial_state.set_decision_human_context(
+        &orphan_id,
+        HumanDecisionContext {
+            work_id: NonEmptyText::parse("session:term_unknown")?,
+            question: Some(NonEmptyText::parse("Which option should I use?")?),
+        },
+    )?;
     save_state(&store, &initial_state)?;
 
     let t1 = Timestamp::parse("2026-12-15T14:05:00Z")?;
     let adapter = StaticAdapter(github_adapter(&t1, Vec::new(), Vec::new())?);
+    let scope = BlockedScope::from_repositories([RepositoryId::parse("example/unmapped")?]);
     let report = run_pass_with_adapters(
         &store,
         t1.clone(),
-        empty_herdr()?,
+        herdr_with_agents(vec![blocked_agent(
+            "term_unknown",
+            "ws_unknown",
+            Some("example/unmapped"),
+            None,
+        )?])?,
         &[&adapter],
         &policy,
-        None,
+        Some(&scope),
         &dispatcher,
     )?;
 
@@ -723,7 +743,7 @@ fn unrecoverable_origin_blocks_delivery_preserves_decision_and_records_local_tra
     let blocked = report.blocked_webhooks.first().ok_or("blocked record")?;
     assert_eq!(blocked.decision_id, orphan_id);
     assert!(
-        blocked.reason.contains("origin context"),
+        blocked.reason.contains("outside declared webhook contexts"),
         "{}",
         blocked.reason
     );
@@ -889,7 +909,7 @@ fn build_work_and_legacy_dispatcher(
 }
 
 #[test]
-fn mixed_batch_splits_destinations_and_blocks_unresolved_decisions() -> TestResult {
+fn mixed_batch_splits_destinations_and_retires_absent_agent_notifications() -> TestResult {
     let temp = TempRoot::new("mixed-batch")?;
     let store = StateStore::new(&temp.0, RunMode::Live);
     let policy = two_repo_policy()?;
@@ -918,14 +938,14 @@ fn mixed_batch_splits_destinations_and_blocks_unresolved_decisions() -> TestResu
         &[&baseline_adapter],
         &policy,
         None,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )?;
 
     let orphan_id = DecisionId::parse("dec-mixed-orphan")?;
     let mut seeded = store.load_state()?.ok_or("state")?;
     seeded.insert_pending_decision(DecisionRecord::new_pending(
         orphan_id.clone(),
-        DecisionKind::parse("workflow_human")?,
+        DecisionKind::parse("declared_blocked")?,
         vec!["herdr:status=blocked:seq=9:terminal=term_missing".parse()?],
         NonEmptyText::parse("Orphan alert")?,
         t0,
@@ -948,15 +968,12 @@ fn mixed_batch_splits_destinations_and_blocks_unresolved_decisions() -> TestResu
         &[&diff_adapter],
         &policy,
         None,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )?;
 
     assert_eq!(report.webhook_deliveries.len(), 2);
-    assert_eq!(report.blocked_webhooks.len(), 1);
-    assert_eq!(
-        report.blocked_webhooks.first().map(|b| &b.decision_id),
-        Some(&orphan_id)
-    );
+    assert!(report.blocked_webhooks.is_empty());
+    assert!(report.obsoleted_decisions.contains(&orphan_id));
 
     let l_calls = legacy_calls.lock().map_err(|_| "lock")?.clone();
     let w_calls = work_calls.lock().map_err(|_| "lock")?.clone();
@@ -1079,7 +1096,7 @@ fn retries_after_http_failure_and_unacknowledged_timeout_follow_initial_destinat
         &[&baseline],
         &policy,
         None,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )?;
 
     let t1 = Timestamp::parse("2026-12-15T14:05:00Z")?;
@@ -1100,7 +1117,7 @@ fn retries_after_http_failure_and_unacknowledged_timeout_follow_initial_destinat
         &[&failing_pr],
         &policy,
         None,
-        &dispatcher,
+        &scheduling::PlannedDispatcher(&dispatcher),
     )
     .err()
     .ok_or("expected HTTP 500 rejection")?;
@@ -1129,7 +1146,7 @@ fn retries_after_http_failure_and_unacknowledged_timeout_follow_initial_destinat
             &[&failing_pr],
             &policy,
             None,
-            &dispatcher,
+            &scheduling::PlannedDispatcher(&dispatcher),
         )?;
         assert_eq!(report.sent_decisions.len(), 1);
     }
@@ -1285,8 +1302,8 @@ fn config_without_per_context_destinations_preserves_legacy_behavior() -> TestRe
 }
 
 #[test]
-fn notification_retry_after_http_failure_and_agent_close_follows_initial_destination_and_never_falls_back()
--> TestResult {
+fn rejected_notification_stays_in_its_context_and_is_not_replayed_after_agent_closes() -> TestResult
+{
     let temp = TempRoot::new("notif-retry")?;
     let store = StateStore::new(&temp.0, RunMode::Live);
     let policy = two_repo_policy()?;
@@ -1296,7 +1313,7 @@ fn notification_retry_after_http_failure_and_agent_close_follows_initial_destina
     let work_calls = Arc::new(Mutex::new(Vec::new()));
     let work_status = Arc::new(AtomicU16::new(500));
     let dispatcher = build_work_and_legacy_dispatcher(
-        routing.clone(),
+        routing,
         Arc::clone(&work_status),
         &legacy_calls,
         &work_calls,
@@ -1308,11 +1325,18 @@ fn notification_retry_after_http_failure_and_agent_close_follows_initial_destina
     initial.upsert_adapter(github_adapter(&t0, Vec::new(), Vec::new())?);
     initial.insert_pending_decision(DecisionRecord::new_pending(
         alert_id.clone(),
-        DecisionKind::parse("workflow_human")?,
+        DecisionKind::parse("declared_blocked")?,
         vec!["herdr:status=blocked:seq=1:terminal=term_work_ephemeral".parse()?],
         NonEmptyText::parse("Workflow requires human intervention")?,
         t0,
     )?)?;
+    initial.set_decision_human_context(
+        &alert_id,
+        HumanDecisionContext {
+            work_id: NonEmptyText::parse("session:term_work_ephemeral")?,
+            question: Some(NonEmptyText::parse("Which configuration should I use?")?),
+        },
+    )?;
     save_state(&store, &initial)?;
 
     let t1 = Timestamp::parse("2026-12-15T14:05:00Z")?;
@@ -1352,44 +1376,11 @@ fn notification_retry_after_http_failure_and_agent_close_follows_initial_destina
         None,
         &dispatcher,
     )?;
-    assert_eq!(retry_report.sent_decisions, vec![alert_id]);
-    assert_eq!(work_calls.lock().map_err(|_| "lock")?.len(), 2);
+    assert!(retry_report.sent_decisions.is_empty());
+    assert!(retry_report.obsoleted_decisions.contains(&alert_id));
+    assert_eq!(work_calls.lock().map_err(|_| "lock")?.len(), 1);
     assert!(legacy_calls.lock().map_err(|_| "lock")?.is_empty());
 
-    let unavailable = RoutedWebhookDispatcher::new(
-        routing,
-        Some(recording_dispatcher(
-            "https://legacy.example.invalid/hook",
-            "secret-legacy",
-            ok_status(),
-            &legacy_calls,
-        )?),
-        BTreeMap::new(),
-    );
-    let sent = store
-        .load_state()?
-        .ok_or("persisted")?
-        .decisions()
-        .first()
-        .ok_or("sent decision")?
-        .clone();
-    let retry_batch = WakeupBatch {
-        evaluated_at: Timestamp::parse("2026-12-15T14:15:00Z")?,
-        route: sample_route(),
-        decisions: vec![sent],
-    };
-    assert!(
-        unavailable
-            .dispatch_to_target(
-                &WebhookRouteTarget::Named {
-                    context: "work".to_owned(),
-                    destination: "work_bot".to_owned(),
-                },
-                &retry_batch
-            )
-            .is_err()
-    );
-    assert!(legacy_calls.lock().map_err(|_| "lock")?.is_empty());
     Ok(())
 }
 
@@ -1438,8 +1429,7 @@ fn make_bitbucket_adapter(at: &Timestamp) -> Result<AdapterResult, Box<dyn Error
 }
 
 #[test]
-fn pr_operator_notifications_with_forge_prefixed_human_context_route_without_false_block()
--> TestResult {
+fn pr_operator_notifications_without_an_agent_question_stay_local() -> TestResult {
     let temp = TempRoot::new("pr-notif-human-ctx")?;
     let store = StateStore::new(&temp.0, RunMode::Live);
     let policy = two_repo_policy()?;
@@ -1474,7 +1464,7 @@ fn pr_operator_notifications_with_forge_prefixed_human_context_route_without_fal
     initial.upsert_adapter(gh_adapter.clone());
     initial.upsert_adapter(bb_adapter.clone());
     initial.insert_pending_decision(DecisionRecord::new_pending(
-        gh_id.clone(),
+        gh_id,
         DecisionKind::parse("ci_intervention")?,
         vec!["github:example/work-api#12:ci=check-12:attempt=1:failure".parse()?],
         NonEmptyText::parse("CI intervention on GitHub PR")?,
@@ -1516,8 +1506,8 @@ fn pr_operator_notifications_with_forge_prefixed_human_context_route_without_fal
         "{:?}",
         report.blocked_webhooks
     );
-    assert!(report.sent_decisions.contains(&gh_id));
-    assert_eq!(work_calls.lock().map_err(|_| "lock")?.len(), 1);
+    assert!(report.sent_decisions.is_empty());
+    assert!(work_calls.lock().map_err(|_| "lock")?.is_empty());
     assert!(legacy_calls.lock().map_err(|_| "lock")?.is_empty());
     Ok(())
 }

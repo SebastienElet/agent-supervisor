@@ -42,7 +42,7 @@ pub fn plan(
     let closed_ticket_starts = state
         .session_cleanups
         .values()
-        .filter(|record| record.closed || record.request.is_some())
+        .filter(|record| record.blocks_ticket_start())
         .map(|record| record.work_id.clone())
         .collect();
     let planning_state = agent_supervisor_planning::PlanState {

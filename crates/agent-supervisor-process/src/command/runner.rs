@@ -103,6 +103,16 @@ impl SystemJsonCommandRunner {
         let output = execute_command(Command::new(program).args(args), self.timeout)
             .map_err(|failure| format!("{program} execution failed: {failure:?}"))?;
         if output.exit_code != Some(0) {
+            if program == "herdr"
+                && args.first().is_some_and(|arg| arg == "worktree")
+                && args.get(1).is_some_and(|arg| arg == "create")
+                && let Ok(response) = serde_json::from_str::<Value>(&output.stdout)
+                && response.pointer("/error/code").and_then(Value::as_str)
+                    == Some("worktree_create_failed")
+                && let Some(message) = response.pointer("/error/message").and_then(Value::as_str)
+            {
+                return Err(format!("worktree_create_failed: {message}"));
+            }
             return Err(format!("{program} rejected operation: {}", output.stderr));
         }
         Ok(output)

@@ -62,7 +62,7 @@ pub fn execute_run_pass(
             options,
         )
     };
-    if let Err(error) = crate::observations::record_pass(&lock, store, &now, &result) {
+    if let Err(error) = crate::observations::record_pass(&lock, store, &now, &result, dispatcher) {
         let _ = writeln!(
             std::io::stderr().lock(),
             "run: could not persist inspection observations: {error}"
@@ -249,14 +249,18 @@ pub(super) fn evaluate_diff_pass(
         options.session_events,
     )?;
     if inputs.mode == RunMode::Live {
-        prepared.planned = super::provider_circuits::recover_live_pass(
+        let recovered = super::provider_circuits::recover_live_pass(
             lock,
             &mut state,
             &inputs,
             dispatcher,
             sources.herdr,
             options.planning,
-        )?;
+        );
+        if recovered.is_err() {
+            cleanup_finished_workspaces(lock, &mut state, &inputs, sources, options, None)?;
+        }
+        prepared.planned = recovered?;
     }
     let (loop_warnings, outcome_metrics) = record_incidents(
         lock,
@@ -442,4 +446,32 @@ fn persist_diff_pass(
     )?;
     blocked::save_blocked_state(lock, &prepared.blocked_state)?;
     Ok(())
+}
+
+pub(super) fn cleanup_finished_workspaces(
+    lock: &RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    sources: super::DispatchSources<'_>,
+    options: RunPassOptions<'_>,
+    dispatch: Option<&super::DispatchResult>,
+) -> Result<Vec<agent_supervisor_store::store::DecisionId>, RunError> {
+    let Some(cleanup) = options.cleanup else {
+        return Ok(Vec::new());
+    };
+    crate::cleanup::run(
+        lock,
+        state,
+        cleanup,
+        &crate::cleanup::CleanupInputs {
+            policy: options.planning,
+            snapshot: dispatch
+                .and_then(|result| result.herdr.as_ref())
+                .unwrap_or(&inputs.herdr_snapshot),
+            adapters: dispatch
+                .and_then(|result| result.adapters.as_deref())
+                .unwrap_or(&inputs.adapter_results),
+            sources: sources.adapters,
+        },
+    )
 }

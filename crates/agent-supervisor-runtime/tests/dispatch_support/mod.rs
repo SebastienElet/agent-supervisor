@@ -164,12 +164,14 @@ impl Drop for Harness {
 }
 
 pub struct Commands {
+    pub pane_output: Cell<Option<&'static str>>,
     pub calls: RefCell<Vec<(String, Vec<String>)>>,
     pub exists: Cell<bool>,
     pub has_agent: Cell<bool>,
     pub reject_start: Cell<bool>,
     pub blocked_start: Cell<bool>,
     pub creation: Value,
+    pub create_rejection: Option<String>,
     pub worktrees: String,
     pub removal: Result<Value, &'static str>,
     pub status: RefCell<String>,
@@ -191,11 +193,13 @@ pub struct Commands {
 impl Default for Commands {
     fn default() -> Self {
         Self {
+            pane_output: Cell::new(None),
             calls: RefCell::new(vec![]),
             exists: Cell::new(true),
             has_agent: Cell::new(true),
             reject_start: Cell::new(false),
             blocked_start: Cell::new(false),
+            create_rejection: None,
             creation: json!({"result":{"type":"worktree_created","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
             worktrees: "worktree /tmp/checkout\0HEAD abc\0branch refs/heads/main\0\0".to_owned(),
             removal: Ok(
@@ -238,6 +242,13 @@ impl agent_supervisor_runtime::run::HerdrSource for Commands {
         let active = present && matches!(status.as_str(), "working" | "blocked" | "unknown");
         serde_json::from_value(json!({"schema_version":1,"herdr_version":"0.9.5","protocol":22,"counters":{"workspaces":usize::from(present),"tabs":usize::from(present),"panes":usize::from(present),"agents":usize::from(present),"idle":usize::from(present && *status == "idle"),"working":usize::from(present && *status == "working"),"blocked":usize::from(present && *status == "blocked"),"done":usize::from(present && *status == "done"),"unknown":usize::from(present && *status == "unknown")},"agents":agents,"active_issue_sessions":if active {vec![WORK]} else {vec![]}})).map_err(agent_supervisor_process::herdr::HerdrError::InvalidJson)
     }
+
+    fn read_recent_agent_output(
+        &self,
+        _: &agent_supervisor_process::herdr::AgentSnapshot,
+    ) -> Option<String> {
+        self.pane_output.get().map(str::to_owned)
+    }
 }
 
 impl DispatchCommand for Commands {
@@ -259,6 +270,11 @@ impl DispatchCommand for Commands {
                 Ok(
                     json!({"result":{"snapshot":{"workspaces":if self.exists.get() {json!([workspace])} else {json!([])},"panes":if self.exists.get() {json!([{"workspace_id":"w1","terminal_id":"term-1","pane_id":"pane-1"}])} else {json!([])},"agents":if self.exists.get() {json!([session])} else {json!([])}}}}),
                 )
+            }
+            ("herdr", ["worktree", "create", ..]) if self.create_rejection.is_some() => {
+                Err(RunError::WakeupDispatch {
+                    message: self.create_rejection.clone().unwrap_or_default(),
+                })
             }
             ("herdr", ["worktree", "create" | "open", ..]) => {
                 self.exists.set(true);
@@ -309,6 +325,7 @@ impl DispatchCommand for Commands {
             ("gh", ["api", _]) => Ok(
                 json!({"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","output":{"summary":*self.evidence.borrow()}}),
             ),
+            ("gh", ["pr", "list", ..]) => Ok(serde_json::json!([])),
             ("gh", ["pr", "view", ..]) => {
                 let head = self
                     .pr_head_responses

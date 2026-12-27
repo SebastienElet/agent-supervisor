@@ -119,5 +119,5 @@ no coding process or compute reservation.
 The JSON result is `disabled`, `waiting_for_request`, `waiting_for_ci`,
 `reverify`, `human` with a reason, or `done`. Successful execution of the command
 can report a waiting state; malformed configuration or failed state persistence
-returns a nonzero exit status. Generic `run` dispatch refuses to delegate
-the configured `review.workflow` to a coding agent: its forge effects belong to this engine runner.
+returns a nonzero exit status. A live `run` pass can advance a configured
+review request through the same engine and persisted progress.

@@ -4,7 +4,7 @@ mod publication;
 
 use std::{path::PathBuf, time::Duration};
 
-use agent_supervisor_domain::{AdapterResult, AgentStatus, HerdrId};
+use agent_supervisor_domain::{AdapterResult, AgentStatus, HerdrId, NonEmptyText};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, GithubCleanupAdapter};
 use agent_supervisor_process::{
     git::{GitRepositoryPort, SystemGitAdapter, bitbucket_repository, github_repository},
@@ -12,7 +12,7 @@ use agent_supervisor_process::{
 };
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
-    store::{MachineState, RunLock, RunMode},
+    store::{DecisionId, MachineState, RunLock, RunMode},
 };
 
 use crate::{plan::PlanPolicy, run::RunError};
@@ -43,7 +43,7 @@ pub fn run(
     state: &mut MachineState,
     config: &CleanupConfig,
     inputs: &CleanupInputs<'_>,
-) -> Result<(), RunError> {
+) -> Result<Vec<DecisionId>, RunError> {
     run_with_ports(
         lock,
         state,
@@ -71,11 +71,11 @@ pub fn run_with_ports(
     state: &mut MachineState,
     inputs: &CleanupInputs<'_>,
     ports: &CleanupPorts<'_>,
-) -> Result<(), RunError> {
+) -> Result<Vec<DecisionId>, RunError> {
     if lock.mode() == RunMode::DryRun
         || crate::control::is_paused(lock.paths()).map_err(RunError::Store)?
     {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let executions: Vec<_> = state
@@ -100,8 +100,9 @@ pub fn run_with_ports(
         .map(|(terminal, _)| terminal.clone())
         .collect();
     if executions.is_empty() && pending.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let mut obsoleted = Vec::new();
     for terminal in pending {
         recover_close(lock, state, ports, &terminal, None)?;
     }
@@ -122,7 +123,7 @@ pub fn run_with_ports(
             &mut record,
             &ignored,
         );
-        let (workspace, request) = match result {
+        let (workspace, request, stale_decisions) = match result {
             Ok(ready) => ready,
             Err(reason) => {
                 record.event(state.updated_at(), format!("skipped:{reason}"));
@@ -140,6 +141,18 @@ pub fn run_with_ports(
                 .session_cleanups
                 .insert(terminal, record);
             break;
+        }
+        let at = state.updated_at().clone();
+        for id in stale_decisions {
+            state
+                .mark_decision_obsolete(
+                    &id,
+                    at.clone(),
+                    NonEmptyText::parse("Work already published or delivered")
+                        .map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
+            obsoleted.push(id);
         }
         record.request = Some(request);
         state
@@ -159,7 +172,8 @@ pub fn run_with_ports(
         let result = ports.herdr.close_workspace(&workspace);
         recover_close(lock, state, ports, &terminal, result.err().as_deref())?;
     }
-    lock.save_state(state).map_err(RunError::Store)
+    lock.save_state(state).map_err(RunError::Store)?;
+    Ok(obsoleted)
 }
 
 fn recover_close(
@@ -203,7 +217,7 @@ fn prepare(
     terminal: &str,
     record: &mut SessionCleanup,
     ignored: &std::collections::BTreeSet<String>,
-) -> Result<(HerdrId, CloseRequest), String> {
+) -> Result<(HerdrId, CloseRequest, Vec<DecisionId>), String> {
     if record.work_id != work {
         return Err("workspace_ownership_unverified".to_owned());
     }
@@ -244,7 +258,7 @@ fn prepare(
     };
     let checkout = verify_checkout(ports.git, inputs.policy, workspace, record, legacy_name)?;
     let head = ports.git.head(&checkout)?;
-    let request =
+    let (request, stale_decisions) =
         publication::completion(state, inputs, ports.github, record, agent, ignored, &head)?;
     if ports.git.head(&checkout)? != head {
         return Err("checkout_head_changed".to_owned());
@@ -259,7 +273,7 @@ fn prepare(
     if eligible_workspace(&fresh, &workspace.id, terminal)? != workspace {
         return Err("workspace_changed".to_owned());
     }
-    Ok((workspace.id.clone(), request))
+    Ok((workspace.id.clone(), request, stale_decisions))
 }
 
 fn verify_checkout(
@@ -373,8 +387,7 @@ fn eligible_workspace<'a>(
 
 fn require_done(status: AgentStatus) -> Result<(), String> {
     match status {
-        AgentStatus::Done => Ok(()),
-        AgentStatus::Idle => Err("agent_idle".to_owned()),
+        AgentStatus::Done | AgentStatus::Idle => Ok(()),
         AgentStatus::Working => Err("agent_working".to_owned()),
         AgentStatus::Blocked => Err("agent_blocked".to_owned()),
         AgentStatus::Unknown => Err("agent_unknown".to_owned()),

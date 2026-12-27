@@ -161,7 +161,7 @@ impl HerdrSnapshotReader {
             "--source",
             "recent-unwrapped",
             "--lines",
-            "120",
+            "500",
             "--format",
             "text",
         ]);

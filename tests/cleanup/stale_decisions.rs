@@ -108,20 +108,20 @@ fn add_ready_pr(fixture: &mut Fixture, draft: bool) -> TestResult {
 fn older_question_with_later_completion_and_ready_pr_closes() -> TestResult {
     let mut fixture = setup("agent_question", Some("Which option?"), EARLIER, 1)?;
     add_ready_pr(&mut fixture, false)?;
-    assert_closes_and_preserves_decision(&mut fixture, "closed:pull_request_ready")
+    assert_closes_and_archives_decision(&mut fixture, "closed:pull_request_ready")
 }
 
 #[test]
 fn older_question_with_later_completion_and_completed_ticket_closes() -> TestResult {
     let mut fixture = setup("agent_question", Some("Which option?"), EARLIER, 1)?;
-    let ticket = fixture.linear_ticket("in_review")?;
+    let ticket = fixture.linear_ticket("done")?;
     *fixture.adapters.get_mut(1).ok_or("Linear adapter")? = adapter(
         AdapterId::Linear,
         Timestamp::parse(NOW)?,
         Vec::new(),
         vec![ticket],
     )?;
-    assert_closes_and_preserves_decision(&mut fixture, "closed:ticket_completed")
+    assert_closes_and_archives_decision(&mut fixture, "closed:ticket_completed")
 }
 
 #[test]
@@ -149,21 +149,22 @@ fn newer_question_still_blocks_even_if_an_older_question_is_stale() -> TestResul
 }
 
 #[test]
-fn delivered_report_closes_with_no_branch_pr_or_ticket_status_change() -> TestResult {
+fn delivery_report_without_independent_evidence_keeps_workspace_open() -> TestResult {
     for text in [
         DELIVERED,
         "The work is already fully delivered in merged PRs. The ticket stays in post-merge validation.",
         "Le ticket est déjà entièrement livré par la PR #42. Il reste en validation post-fusion.",
     ] {
         let mut fixture = setup("finished_without_pr", Some(text), NOW, 1)?;
-        assert_closes_and_preserves_decision(&mut fixture, "closed:delivered_without_pr")?;
+        assert_kept(&mut fixture, "skipped:pending_human_decision")?;
     }
     Ok(())
 }
 
 #[test]
-fn delivered_report_still_requires_a_clean_pushed_worktree() -> TestResult {
-    let mut fixture = setup("finished_without_pr", Some(DELIVERED), NOW, 1)?;
+fn independently_published_work_still_requires_a_clean_pushed_worktree() -> TestResult {
+    let mut fixture = setup("agent_question", Some("Which option?"), EARLIER, 1)?;
+    add_ready_pr(&mut fixture, false)?;
     fixture.git.clean = false;
     assert_kept(&mut fixture, "skipped:dirty_worktree")?;
     fixture.git.clean = true;
@@ -202,7 +203,7 @@ fn assert_kept(fixture: &mut Fixture, outcome: &str) -> TestResult {
     Ok(())
 }
 
-fn assert_closes_and_preserves_decision(fixture: &mut Fixture, outcome: &str) -> TestResult {
+fn assert_closes_and_archives_decision(fixture: &mut Fixture, outcome: &str) -> TestResult {
     let id = DecisionId::parse("operator-decision")?;
     let before = fixture
         .state
@@ -216,8 +217,28 @@ fn assert_closes_and_preserves_decision(fixture: &mut Fixture, outcome: &str) ->
     assert_eq!(*fixture.herdr.closed.borrow(), [HerdrId::parse("w1")?]);
     assert!(fixture.git.tree.is_dir());
     let mut saved = fixture.store.load_state()?.ok_or("state")?;
-    assert_eq!(saved.find_decision(&id), Some(&before));
+    let archived = saved.historical_decision(&id).ok_or("archived decision")?;
+    assert_eq!(archived.status(), DecisionStatus::Obsolete);
+    assert_eq!(archived.human_context(), before.human_context());
     saved.planning_mut().executions.clear();
     assert!(saved.planning().ticket_start_already_closed(&fixture.work));
+    Ok(())
+}
+
+#[test]
+fn repeated_human_wait_keeps_the_original_decision_and_question() -> TestResult {
+    let mut fixture = setup("agent_question", Some("Which option?"), EARLIER, 1)?;
+    let id = DecisionId::parse("operator-decision")?;
+    let before = fixture
+        .state
+        .find_decision(&id)
+        .cloned()
+        .ok_or("decision")?;
+    fixture.state.await_decision_human(
+        &id,
+        Timestamp::parse(NOW)?,
+        NonEmptyText::parse("Duplicate observation")?,
+    )?;
+    assert_eq!(fixture.state.find_decision(&id), Some(&before));
     Ok(())
 }

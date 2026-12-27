@@ -465,10 +465,15 @@ fn dispatcher_for_server(
     url: &str,
     secret: &str,
     timeout: Duration,
-) -> Result<WebhookWakeupDispatcher<CurlWebhookTransport>, Box<dyn Error>> {
+) -> Result<
+    scheduling::PlannedDispatcher<Box<WebhookWakeupDispatcher<CurlWebhookTransport>>>,
+    Box<dyn Error>,
+> {
     let config = WebhookConfig::new(WebhookUrl::parse(url)?, WebhookSecret::parse(secret)?)
         .with_timeout(timeout)?;
-    Ok(WebhookWakeupDispatcher::with_curl(config)?)
+    Ok(scheduling::PlannedDispatcher(Box::new(
+        WebhookWakeupDispatcher::with_curl(config)?,
+    )))
 }
 
 #[path = "webhook/http.rs"]

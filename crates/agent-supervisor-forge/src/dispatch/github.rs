@@ -12,6 +12,23 @@ pub struct GithubDispatchAdapter<'a> {
     pub commands: &'a dyn CommandRunner,
 }
 
+impl GithubDispatchAdapter<'_> {
+    /// # Errors
+    /// Returns an error when the forge cannot verify publication for this branch.
+    pub fn branch_is_published(&self, repository: &RepositoryId, branch: &str) -> Result<bool> {
+        let args = crate::cleanup::branch_pull_request_args(repository, branch)?.map(str::to_owned);
+        let response = self.commands.run("gh", &args)?;
+        let rows: Vec<crate::cleanup::CleanupPullRequestSummary> =
+            serde_json::from_value(response).map_err(|_| "invalid_pull_request".to_owned())?;
+        Ok(rows.iter().any(|row| {
+            let pr = &row.pull_request;
+            !pr.is_cross_repository
+                && pr.head_ref_name == branch
+                && matches!(pr.state.as_str(), "OPEN" | "MERGED")
+        }))
+    }
+}
+
 impl DispatchForgePort for GithubDispatchAdapter<'_> {
     fn view_pull_request(
         &self,

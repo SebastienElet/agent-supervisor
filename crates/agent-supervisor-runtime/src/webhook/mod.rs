@@ -20,8 +20,7 @@ pub use routing::{RoutedWebhookDispatcher, WebhookRouteTarget, WebhookRoutingCon
 
 use crate::run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome};
 
-/// Projects a [`DecisionRecord`] into minimal metadata suitable for outbound webhooks, excluding
-/// summaries, raw event IDs, repository slugs, titles, code, and external identifiers.
+/// Projects a decision into outbound metadata with redacted context for blocked-agent questions.
 ///
 /// # Errors
 /// Returns [`WebhookError::InvalidConfig`] if the delivery attempt counter overflows `u64`.
@@ -42,6 +41,12 @@ pub fn decision_metadata(decision: &DecisionRecord) -> Result<WebhookDecisionMet
             reason: "delivery attempt count overflow",
         })?;
 
+    let context = decision.human_context().filter(|_| {
+        matches!(
+            decision.kind().as_str(),
+            "agent_question" | "declared_blocked"
+        )
+    });
     Ok(WebhookDecisionMeta {
         id: decision.id().to_string(),
         kind: decision.kind().to_string(),
@@ -49,10 +54,50 @@ pub fn decision_metadata(decision: &DecisionRecord) -> Result<WebhookDecisionMet
         event_count: decision.event_ids().len(),
         attempt,
         last_claim_number: decision.last_claim_number(),
+        work_id: context.map(|context| context.work_id.to_string()),
+        question: context
+            .and_then(|context| context.question.as_ref())
+            .map(|question| crate::run::redact_question(question.as_str())),
     })
 }
 
+fn send_supervisor_failure<T: WebhookTransport>(
+    dispatcher: &WebhookWakeupDispatcher<T>,
+    now: &agent_supervisor_domain::Timestamp,
+) -> Result<WebhookDelivery, RunError> {
+    let decisions = [WebhookDecisionMeta {
+        id: format!("supervisor-pass-failure-{now}"),
+        kind: "supervisor_pass_failure".to_owned(),
+        created_at: now.clone(),
+        event_count: 0,
+        attempt: 1,
+        last_claim_number: None,
+        work_id: None,
+        question: None,
+    }];
+    dispatcher
+        .send_batch(&agent_supervisor_webhook::WebhookBatchInput {
+            evaluated_at: now,
+            recommended_agent: agent_supervisor_domain::Agent::None,
+            decisions: &decisions,
+        })
+        .map_err(|error| RunError::WakeupDispatch {
+            message: dispatcher.config().redact_diagnostic(&error.to_string()),
+        })
+}
+
 impl<T: WebhookTransport> WakeupDispatcher for WebhookWakeupDispatcher<T> {
+    fn accepts_planned_dispatch(&self) -> bool {
+        false
+    }
+
+    fn dispatch_supervisor_failure(
+        &self,
+        now: &agent_supervisor_domain::Timestamp,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        send_supervisor_failure(self, now).map(Some)
+    }
+
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
         self.dispatch_with_receipt(batch)
             .map(|(outcome, _)| outcome)
@@ -141,6 +186,20 @@ impl EnvWebhookDispatcher {
 }
 
 impl WakeupDispatcher for EnvWebhookDispatcher {
+    fn accepts_planned_dispatch(&self) -> bool {
+        false
+    }
+
+    fn dispatch_supervisor_failure(
+        &self,
+        now: &agent_supervisor_domain::Timestamp,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        match self {
+            Self::Disabled => Ok(None),
+            Self::Configured(dispatcher) => dispatcher.dispatch_supervisor_failure(now),
+        }
+    }
+
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
         self.dispatch_with_receipt(batch)
             .map(|(outcome, _)| outcome)

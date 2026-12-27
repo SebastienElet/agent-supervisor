@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, DegradedScopes, DependencyResolution, ErrorCode, Forge,
     ForgePullRequestEvidence, PartialErrorScope, PullRequestKey, PullRequestState, RepositoryId,
-    Tracker,
 };
 
 use crate::plan::PlanPolicy;
@@ -229,25 +228,65 @@ fn evidence_in_snapshot(
         .then_some(ForgePullRequestEvidence::Unavailable)
 }
 
-pub(super) fn finished_work_id(
-    decision: &agent_supervisor_store::store::DecisionRecord,
-) -> Option<&str> {
-    decision
-        .event_ids()
-        .iter()
-        .any(|event| {
-            matches!(
-                event,
-                agent_supervisor_domain::EventId::Ticket {
-                    tracker: Tracker::Linear,
-                    ..
-                }
+pub(super) fn work_is_published(
+    state: &agent_supervisor_store::store::MachineState,
+    work: &str,
+    policy: &PlanPolicy,
+) -> bool {
+    let ticket = state
+        .adapters()
+        .values()
+        .flat_map(AdapterResult::tickets)
+        .find(|ticket| ticket.key().as_str() == work);
+    if ticket.is_some_and(|ticket| {
+        ticket.has_open_pull_request()
+            || matches!(
+                ticket.state().as_str(),
+                "done" | "completed" | "closed" | "in_review"
             )
+    }) {
+        return true;
+    }
+    let repo = super::parse_work_repository(work);
+    state
+        .adapters()
+        .values()
+        .flat_map(AdapterResult::pull_requests)
+        .any(|pr| {
+            if !matches!(
+                pr.state(),
+                PullRequestState::Open | PullRequestState::Merged
+            ) {
+                return false;
+            }
+            let key = pr.key().to_string();
+            work.strip_prefix("pr:").unwrap_or(work) == key
+                || ticket
+                    .is_some_and(|ticket| ticket.scheduling().linked_pull_requests.contains(&key))
+                || state.planning().session_cleanups.values().any(|record| {
+                    record.work_id == work
+                        && record.launch.as_ref().is_some_and(|launch| {
+                            launch.forge == pr.forge()
+                                && same_repository(&launch.repository, pr.repository())
+                                && pr
+                                    .source_branch()
+                                    .is_some_and(|branch| branch.as_str() == launch.branch)
+                        })
+                })
+                || policy.linear_target(work).is_some_and(|target| {
+                    same_repository(target, pr.repository()) && pr_mentions(pr, work)
+                })
+                || repo.as_ref().is_some_and(|repo| {
+                    pr.forge() == Forge::Github
+                        && same_repository(repo, pr.repository())
+                        && work.rsplit_once('#').is_some_and(|(_, number)| {
+                            pr.source_branch().is_some_and(|branch| {
+                                let branch = branch.as_str();
+                                branch.starts_with(&format!("issue-{number}-"))
+                                    || branch == format!("issue/{number}")
+                                    || branch.starts_with(&format!("issue/{number}/"))
+                            })
+                        })
+                })
         })
-        .then(|| {
-            decision
-                .human_context()
-                .map(|context| context.work_id.as_str())
-        })
-        .flatten()
 }

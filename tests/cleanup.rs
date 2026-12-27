@@ -551,7 +551,7 @@ fn completed_github_issue_is_read_outside_open_issue_snapshot() -> TestResult {
 }
 
 #[test]
-fn ready_bitbucket_pr_closes_linear_workspace_and_prevents_relaunch() -> TestResult {
+fn ready_bitbucket_pr_closes_idle_linear_workspace() -> TestResult {
     let mut fixture = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
     let time = Timestamp::parse(NOW)?;
     fixture.adapters = vec![
@@ -586,7 +586,7 @@ fn ready_bitbucket_pr_closes_linear_workspace_and_prevents_relaunch() -> TestRes
             vec![fixture.linear_ticket("in_progress")?],
         )?,
     ];
-    fixture.pass(AgentStatus::Done, false, &[&Bitbucket])?;
+    fixture.pass(AgentStatus::Idle, false, &[&Bitbucket])?;
     assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
     let mut state = fixture.store.load_state()?.ok_or("lost state")?;
     state.planning_mut().executions.clear();
@@ -636,7 +636,6 @@ fn unsafe_workspaces_are_kept_with_one_event_per_reason() -> TestResult {
         (AgentStatus::Working, "agent_working"),
         (AgentStatus::Blocked, "agent_blocked"),
         (AgentStatus::Unknown, "agent_unknown"),
-        (AgentStatus::Idle, "agent_idle"),
     ] {
         fixture.pass(status, false, &[])?;
         assert!(fixture.outcomes()?.contains(&format!("skipped:{reason}")));
@@ -662,7 +661,6 @@ fn unsafe_workspaces_are_kept_with_one_event_per_reason() -> TestResult {
             "skipped:agent_working",
             "skipped:agent_blocked",
             "skipped:agent_unknown",
-            "skipped:agent_idle",
             "skipped:workspace_unknown",
             "skipped:dirty_worktree",
             "skipped:unpushed_commits",
@@ -1031,6 +1029,119 @@ fn dry_run_pause_and_failed_close_keep_the_workspace() -> TestResult {
     live.pass_done()?;
     live.pass_done()?;
     assert_eq!(live.herdr.closed.borrow().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn dispatch_errors_still_run_workspace_cleanup() -> TestResult {
+    use agent_supervisor_planning::wakeup::WakeupPolicy;
+    use agent_supervisor_process::{
+        herdr::HerdrError,
+        route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
+    };
+    use agent_supervisor_runtime::{
+        cleanup::CleanupConfig,
+        plan::Plan,
+        run::{
+            BlockedConfig, HerdrSource, RunPassOptions, WakeupBatch, WakeupDispatcher,
+            WakeupOutcome, execute_run_pass,
+        },
+    };
+    use agent_supervisor_store::session_events::SessionEventConfig;
+    use std::time::Duration;
+
+    struct Snapshot(HerdrSnapshot);
+
+    impl HerdrSource for Snapshot {
+        fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct NoQuota;
+
+    impl CodexbarRunner for NoQuota {
+        fn run_usage(&self, _: Provider) -> Result<CommandOutput, RunnerError> {
+            Err(RunnerError::SpawnFailed("quota unavailable".to_owned()))
+        }
+
+        fn run_guard(&self, _: Provider, _: GuardWindow) -> Result<CommandOutput, RunnerError> {
+            Err(RunnerError::SpawnFailed("quota unavailable".to_owned()))
+        }
+    }
+
+    struct FailingDispatcher(bool);
+
+    impl WakeupDispatcher for FailingDispatcher {
+        fn dispatch(&self, _: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+            Ok(WakeupOutcome::Skipped)
+        }
+
+        fn recover(
+            &self,
+            _: &RunLock,
+            _: &mut MachineState,
+            _: &Timestamp,
+        ) -> Result<(), RunError> {
+            if self.0 {
+                return Err(RunError::WakeupDispatch {
+                    message: "Recovery failed".to_owned(),
+                });
+            }
+            Ok(())
+        }
+
+        fn record_human_steps(
+            &self,
+            _: &RunLock,
+            _: &mut MachineState,
+            _: &Plan,
+            _: &[DecisionRecord],
+            _: &PlanPolicy,
+            _: &Timestamp,
+        ) -> Result<(), RunError> {
+            Err(RunError::WakeupDispatch {
+                message: "Dispatch failed".to_owned(),
+            })
+        }
+    }
+
+    for (fail_recovery, message) in [(true, "Recovery failed"), (false, "Dispatch failed")] {
+        let fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+        let lock = fixture.lock()?;
+        lock.save_state(&fixture.state)?;
+        lock.release()?;
+        let inputs = Snapshot(Fixture::snapshot(AgentStatus::Blocked, false)?);
+        let result = execute_run_pass(
+            &fixture.store,
+            Timestamp::parse(NOW)?,
+            &inputs,
+            &[&Bitbucket],
+            &NoQuota,
+            &FailingDispatcher(fail_recovery),
+            RunPassOptions {
+                planning: &fixture.policy,
+                cleanup: Some(&CleanupConfig {
+                    timeout: Duration::from_secs(1),
+                }),
+                incidents: None,
+                self_update: None,
+                worktree_overlaps: None,
+                loop_detection: None,
+                outcome_metrics: None,
+                policy: &WakeupPolicy::default(),
+                blocked_config: BlockedConfig::default(),
+                blocked_scope: None,
+                budget_policy: None,
+                session_events: SessionEventConfig::default(),
+            },
+        );
+        assert!(
+            matches!(&result, Err(RunError::WakeupDispatch { message: error }) if error == message),
+            "{result:?}"
+        );
+        assert_eq!(fixture.outcomes()?, ["skipped:agent_blocked"]);
+    }
     Ok(())
 }
 

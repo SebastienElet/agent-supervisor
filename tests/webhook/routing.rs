@@ -80,11 +80,11 @@ user = "work-bot"
 
         let gh_service_file = root.join("gh_service.json");
         let gh_docs_file = root.join("gh_docs.json");
-        let codex_usage_file = root.join("codex_usage.json");
-        let codex_guard_file = root.join("codex_guard.json");
-        let herdr_fixture_file = root.join("herdr_snapshot.json");
-
-        fs::write(&herdr_fixture_file, HERDR_EMPTY_FIXTURE)?;
+        let service = root.join("checkouts/service");
+        let docs = root.join("checkouts/docs");
+        fs::create_dir_all(&service)?;
+        fs::create_dir_all(&docs)?;
+        super::dispatch_routing::write_dispatch_stubs(root, &bin_dir, &service, &docs)?;
         let mut response: serde_json::Value = serde_json::from_str(GITHUB_COMPLETE_FIXTURE)?;
         for repository in response
             .get_mut("data")
@@ -114,13 +114,6 @@ user = "work-bot"
                 "data": { "rateLimit": rate_limit, "r0": docs_repo }
             }))?,
         )?;
-        fs::write(&codex_usage_file, CODEX_USAGE_OK)?;
-        fs::write(&codex_guard_file, CODEX_GUARD_OK)?;
-
-        write_executable(
-            &bin_dir.join("herdr"),
-            &format!("#!/bin/sh\ncat '{}'\n", herdr_fixture_file.display()),
-        )?;
         write_executable(
             &bin_dir.join("gh"),
             &format!(
@@ -129,15 +122,6 @@ user = "work-bot"
                 gh_service_file.display()
             ),
         )?;
-        write_executable(
-            &bin_dir.join("codexbar"),
-            &format!(
-                "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then cat '{}'; exit 0; fi\nif [ \"$1\" = \"guard\" ]; then cat '{}'; exit 0; fi\nexit 1\n",
-                codex_usage_file.display(),
-                codex_guard_file.display()
-            ),
-        )?;
-
         let path_env = format!(
             "{}:{}",
             bin_dir.display(),
@@ -252,6 +236,20 @@ fn assert_two_context_requests(
     let personal_payload: WebhookPayload = serde_json::from_slice(&personal_req.body)?;
     assert_eq!(work_payload.decision_count, 1);
     assert_eq!(personal_payload.decision_count, 1);
+    let work = work_payload.decisions.first().ok_or("work decision")?;
+    let personal = personal_payload
+        .decisions
+        .first()
+        .ok_or("personal decision")?;
+    assert_eq!(
+        work.question.as_deref(),
+        Some("The first check needs a decision. [redacted] Which option should I use?")
+    );
+    assert_eq!(
+        personal.question.as_deref(),
+        Some("The second check needs a decision. Where should I continue?")
+    );
+    assert_ne!(work.work_id, personal.work_id);
     assert_ne!(
         work_payload.decisions.first().map(|d| &d.id),
         personal_payload.decisions.first().map(|d| &d.id)

@@ -413,13 +413,6 @@ fn collect_comment_decision(
     )
 }
 
-pub(in crate::run) fn evaluate_ci_failure_events(
-    event_ids: &[EventId],
-    adapters: &BTreeMap<AdapterId, AdapterResult>,
-) -> ReevaluationOutcome {
-    evaluate_ci_failure(event_ids, adapters)
-}
-
 fn find_pr<'a>(
     adapters: &'a BTreeMap<AdapterId, AdapterResult>,
     key: &PullRequestKey,

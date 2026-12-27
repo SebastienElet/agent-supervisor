@@ -199,8 +199,8 @@ fn no_progress_fallback_tracks_configured_and_ignores_unrelated_sessions()
         &policies,
     )?;
     assert_eq!(stalled.counters.decisions_created, 2);
-    assert_eq!(stalled.counters.wakeups, 1);
-    assert_eq!(dispatcher.batches().len(), 1);
+    assert_eq!(stalled.counters.wakeups, 0);
+    assert!(dispatcher.batches().is_empty());
 
     let blocked = read_blocked_state(store.paths())?.ok_or("expected blocked.json")?;
     let keys: Vec<String> = blocked.works().keys().map(ToString::to_string).collect();

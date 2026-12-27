@@ -49,6 +49,10 @@ pub struct WebhookDecisionMeta {
     pub attempt: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_claim_number: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 impl WebhookDecisionMeta {

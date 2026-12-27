@@ -38,7 +38,30 @@ pub struct SelfUpdateObservation {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+pub struct SupervisorFailureStreak {
+    count: u32,
+    attempted: bool,
+}
+
+impl SupervisorFailureStreak {
+    fn record(&mut self, failed: bool) -> bool {
+        if !failed {
+            *self = Self::default();
+            return false;
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count < 3 || self.attempted {
+            return false;
+        }
+        self.attempted = true;
+        true
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Observations {
+    #[serde(default)]
+    pub supervisor_failures: SupervisorFailureStreak,
     #[serde(default)]
     pub reviewed_pull_requests: std::collections::BTreeSet<String>,
     #[serde(default)]
@@ -137,6 +160,7 @@ pub fn record_pass(
     store: &StateStore,
     now: &Timestamp,
     result: &Result<RunReport, RunError>,
+    dispatcher: &dyn crate::run::WakeupDispatcher,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut observations = Observations::load(store.paths())?;
     observations
@@ -147,6 +171,24 @@ pub fn record_pass(
     }
     if observations.passes.len() > 20 {
         observations.passes.remove(0);
+    }
+    if lock.mode() == agent_supervisor_store::store::RunMode::Live
+        && !matches!(result, Ok(report) if report.status == RunStatus::Paused)
+    {
+        let failed = result.is_err();
+        let alert = observations.supervisor_failures.record(failed);
+        if failed {
+            lock.save_observations(&observations)?;
+        }
+        if alert {
+            let receipt = dispatcher.dispatch_supervisor_failure(now)?;
+            if let Some(pass) = observations.passes.last_mut()
+                && let Some(receipt) = receipt
+            {
+                pass.webhook_deliveries.push(receipt);
+            }
+            lock.save_observations(&observations)?;
+        }
     }
     if let Some(mut state) = store.load_state()? {
         if !observations.adapters.is_empty() {

@@ -4,7 +4,7 @@ use agent_supervisor_domain::{
     AdapterId, EventId, NonEmptyText, PartialErrorScope, Tracker, sha256,
 };
 use agent_supervisor_store::store::{
-    DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, StatePaths,
+    DecisionId, DecisionKind, DecisionRecord, MachineState, StatePaths,
 };
 
 use crate::{
@@ -38,17 +38,34 @@ pub(in crate::run) fn surface_questions(
         else {
             continue;
         };
-        if origin.status() != DecisionStatus::Handled
-            || origin
-                .event_ids()
-                .iter()
-                .any(|event| ignored.contains(&crate::control::work_key(event)))
+        if origin
+            .event_ids()
+            .iter()
+            .any(|event| ignored.contains(&crate::control::work_key(event)))
             || linear_work_has_ended(work, origin, inputs, policy)
+            || !inputs.herdr_snapshot.agents().iter().any(|agent| {
+                agent.terminal_id().as_str() == execution.terminal_id
+                    && matches!(
+                        agent.status(),
+                        agent_supervisor_domain::AgentStatus::Blocked
+                            | agent_supervisor_domain::AgentStatus::Idle
+                            | agent_supervisor_domain::AgentStatus::Done
+                    )
+                    && !inputs
+                        .herdr_snapshot
+                        .is_workspace_unresolved(agent.workspace_id())
+            })
         {
             continue;
         }
         if state.decisions().iter().any(|decision| {
-            decision.is_operator_notification()
+            (matches!(
+                decision.kind().as_str(),
+                AGENT_QUESTION | "declared_blocked"
+            ) || decision.kind().as_str() == crate::run::KIND_FINISHED_WITHOUT_PR
+                && decision.transitions().iter().any(|transition| {
+                    transition.to() == agent_supervisor_store::store::DecisionStatus::Sent
+                }))
                 && decision.event_ids() == origin.event_ids()
                 && decision
                     .human_context()

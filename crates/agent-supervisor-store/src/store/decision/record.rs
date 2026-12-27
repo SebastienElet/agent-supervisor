@@ -405,6 +405,9 @@ impl DecisionRecord {
         at: Timestamp,
         reason: NonEmptyText,
     ) -> Result<(), StoreError> {
+        if self.status == DecisionStatus::AwaitingHuman && at >= self.updated_at {
+            return Ok(());
+        }
         self.apply_transition(DecisionStatus::AwaitingHuman, at, None, Some(reason))
     }
 

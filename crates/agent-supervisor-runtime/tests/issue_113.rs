@@ -1,3 +1,10 @@
+#[path = "../../../tests/support/planning.rs"]
+#[expect(
+    dead_code,
+    reason = "this suite uses only the planned dispatcher fixture"
+)]
+mod scheduling;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -233,7 +240,8 @@ struct Harness {
     root: PathBuf,
     store: StateStore,
     policies: RunPolicies,
-    dispatcher: WebhookWakeupDispatcher<RecordingWebhookTransport>,
+    dispatcher:
+        scheduling::PlannedDispatcher<Box<WebhookWakeupDispatcher<RecordingWebhookTransport>>>,
 }
 
 impl Harness {
@@ -263,13 +271,13 @@ impl Harness {
                 planning,
                 ..RunPolicies::default()
             },
-            dispatcher: WebhookWakeupDispatcher::new(
+            dispatcher: scheduling::PlannedDispatcher(Box::new(WebhookWakeupDispatcher::new(
                 WebhookConfig::new(
                     WebhookUrl::parse("https://webhook.invalid/issue-113")?,
                     WebhookSecret::parse("issue-113-synthetic-secret")?,
                 ),
                 RecordingWebhookTransport::new(),
-            ),
+            ))),
         })
     }
 

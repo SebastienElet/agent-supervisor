@@ -97,7 +97,7 @@ impl PlanState {
     pub fn ticket_start_already_closed(&self, work_id: &str) -> bool {
         self.session_cleanups
             .values()
-            .any(|record| record.work_id == work_id && (record.closed || record.request.is_some()))
+            .any(|record| record.work_id == work_id && record.blocks_ticket_start())
     }
 }
 

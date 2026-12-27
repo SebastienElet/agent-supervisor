@@ -137,8 +137,11 @@ pub(super) fn recover_live_pass(
     herdr: &dyn super::HerdrSource,
     policy: &PlanPolicy,
 ) -> Result<crate::plan::Plan, RunError> {
-    dispatcher.recover(lock, state, &inputs.now)?;
+    let recovery = dispatcher.recover(lock, state, &inputs.now);
+    super::human::observe_questions(state, inputs, herdr)?;
     super::human::backfill_questions(state, inputs, herdr)?;
+    super::human::surface_questions(state, inputs, lock.paths(), policy)?;
+    recovery?;
     reconcile_circuits(state, &inputs.herdr_snapshot, policy, &inputs.now, &[])?;
     inputs.plan(state, policy, lock.paths())
 }
