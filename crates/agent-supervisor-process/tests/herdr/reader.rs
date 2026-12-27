@@ -343,33 +343,16 @@ fn reader_enforces_timeout_output_limit_and_config_validation() -> Result<(), Bo
 }
 
 #[test]
-fn recent_agent_output_checks_the_bound_pane_and_discards_failed_reads()
--> Result<(), Box<dyn Error>> {
+fn recent_agent_output_reads_raw_text_for_the_bound_pane() -> Result<(), Box<dyn Error>> {
     let dir = TempDir::new("pane-read")?;
     let agent = sample_agent("term_1", "w1:p1", AgentStatus::Idle)?;
-    let response = |pane| {
-        json!({"result": {"type": "pane_read", "read": {
-            "pane_id": pane,
-            "workspace_id": "w1",
-            "tab_id": "w1:t1",
-            "source": "recent_unwrapped",
-            "format": "text",
-            "text": "• Which option should I use?",
-            "revision": 1,
-            "truncated": false,
-        }}})
-    };
-    for (name, pane, exit_status, expected) in [
-        ("ok", "w1:p1", 0, Some("• Which option should I use?")),
-        ("wrong-pane", "w1:p2", 0, None),
-        ("read-failed", "w1:p1", 1, None),
-    ] {
+    let output = "⏺ Which option should I use?\n";
+    for (name, exit_status, expected) in [("ok", 0, Some(output)), ("read-failed", 1, None)] {
         let program = write_executable(
             dir.path(),
             name,
             &format!(
-                "#!/bin/sh\n[ \"$*\" = 'pane read --source recent-unwrapped --lines 120 --format text -- w1:p1' ] || exit 3\ncat <<'JSON'\n{}\nJSON\nexit {exit_status}\n",
-                response(pane)
+                "#!/bin/sh\n[ \"$*\" = 'pane read w1:p1 --source recent-unwrapped --lines 120 --format text' ] || exit 3\ncat <<'TEXT'\n{output}TEXT\nexit {exit_status}\n"
             ),
         )?;
         let reader = HerdrSnapshotReader::with_program(program);
@@ -378,6 +361,30 @@ fn recent_agent_output_checks_the_bound_pane_and_discards_failed_reads()
             expected,
             "{name}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn recent_agent_output_rejects_bad_utf8_oversize_and_timeouts() -> Result<(), Box<dyn Error>> {
+    let dir = TempDir::new("pane-read-bounds")?;
+    let agent = sample_agent("term_1", "w1:p1", AgentStatus::Idle)?;
+    for (name, script, timeout) in [
+        (
+            "non-utf8",
+            "#!/bin/sh\nprintf '\\377'\n",
+            Duration::from_secs(2),
+        ),
+        (
+            "too-large",
+            "#!/bin/sh\nhead -c 65537 /dev/zero\n",
+            Duration::from_secs(2),
+        ),
+        ("slow", "#!/bin/sh\nsleep 1\n", Duration::from_millis(50)),
+    ] {
+        let program = write_executable(dir.path(), name, script)?;
+        let reader = HerdrSnapshotReader::with_program(program).with_timeout(timeout)?;
+        assert!(reader.read_recent_agent_output(&agent).is_none(), "{name}");
     }
     Ok(())
 }

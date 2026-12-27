@@ -149,18 +149,21 @@ impl HerdrSnapshotReader {
 
     #[must_use]
     pub fn read_recent_agent_output(&self, agent: &AgentSnapshot) -> Option<String> {
+        let pane_id = agent.pane_id().as_str();
+        if pane_id.starts_with('-') {
+            return None;
+        }
         let mut command = Command::new(&self.program);
         command.args([
             "pane",
             "read",
+            pane_id,
             "--source",
             "recent-unwrapped",
             "--lines",
             "120",
             "--format",
             "text",
-            "--",
-            agent.pane_id().as_str(),
         ]);
         let options = CommandOptions::new(self.timeout.min(Duration::from_secs(2)))
             .with_stdout(StreamPolicy::Reject {
@@ -171,19 +174,7 @@ impl HerdrSnapshotReader {
         if output.exit_code != Some(0) {
             return None;
         }
-        let response: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-        let result = response.get("result")?;
-        let read = result.get("read")?;
-        if result.get("type")?.as_str()? != "pane_read"
-            || read.get("pane_id")?.as_str()? != agent.pane_id().as_str()
-            || read.get("workspace_id")?.as_str()? != agent.workspace_id().as_str()
-            || read.get("tab_id")?.as_str()? != agent.tab_id().as_str()
-            || read.get("format")?.as_str()? != "text"
-            || read.get("source")?.as_str()? != "recent_unwrapped"
-        {
-            return None;
-        }
-        read.get("text")?.as_str().map(str::to_owned)
+        String::from_utf8(output.stdout).ok()
     }
 
     /// Runs `<program> api snapshot` in read-only mode and returns the validated snapshot.

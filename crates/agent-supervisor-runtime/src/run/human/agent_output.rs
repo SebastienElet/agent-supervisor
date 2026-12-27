@@ -171,8 +171,12 @@ fn extract_message(kind: AgentKind, output: &str) -> Option<NonEmptyText> {
     }
     let mut message = Vec::new();
     let mut collecting = false;
-    for line in output.lines() {
-        let line = line.trim();
+    for row in output.lines() {
+        let line = row.trim();
+        if matches!(kind, AgentKind::Claude) && row.starts_with("  ") && line.starts_with(is_frame)
+        {
+            continue;
+        }
         if let Some(start) = line
             .strip_prefix(kind.marker())
             .filter(|rest| rest.starts_with(char::is_whitespace))
@@ -204,9 +208,9 @@ fn extract_message(kind: AgentKind, output: &str) -> Option<NonEmptyText> {
 }
 
 fn interface_line(line: &str) -> bool {
-    line.starts_with([
-        '›', '❯', '>', '╭', '╮', '╰', '╯', '│', '─', '┌', '└', '✻', '✽', '✦', '⏎', '⊷', '⎿',
-    ]) || line.contains("context left")
+    line.starts_with(is_frame)
+        || line.starts_with(['›', '❯', '>', '✻', '✽', '✦', '⏎', '⊷', '⎿'])
+        || line.contains("context left")
         || line.starts_with("Tip: ")
         || line.starts_with("Shortcuts:")
         || [
@@ -219,6 +223,10 @@ fn interface_line(line: &str) -> bool {
         ]
         .iter()
         .any(|prefix| line.starts_with(prefix))
+}
+
+const fn is_frame(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{257f}')
 }
 
 fn tool_activity(line: &str) -> bool {
@@ -253,6 +261,28 @@ fn tool_activity(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_a_claude_question_after_rendered_table_rows() {
+        let output = concat!(
+            "⏺ I compared the choices.\n",
+            "  ┌────────┐\n",
+            "  │ Option │\n",
+            "  ├────────┤\n",
+            "  │ A      │\n",
+            "  └────────┘\n",
+            "  Which option should I use?\n",
+            "✻ Finished\n",
+            "──────────\n",
+            "❯ Suggested prompt\n",
+        );
+        assert_eq!(
+            extract_message(AgentKind::Claude, output)
+                .as_ref()
+                .map(NonEmptyText::as_str),
+            Some("I compared the choices. Which option should I use?")
+        );
+    }
 
     #[test]
     fn extracts_the_last_agent_message_without_interface_or_credentials() {
