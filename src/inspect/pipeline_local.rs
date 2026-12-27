@@ -99,8 +99,8 @@ pub(super) fn tracked_agents(
     result
 }
 
-pub(super) fn cleanup_rows(state: Option<&MachineState>) -> impl Iterator<Item = PipelineRow> {
-    state
+pub(super) fn cleanup_rows(state: Option<&MachineState>) -> Vec<PipelineRow> {
+    let mut rows: Vec<PipelineRow> = state
         .into_iter()
         .flat_map(MachineState::cleanups)
         .filter_map(|record| {
@@ -136,4 +136,41 @@ pub(super) fn cleanup_rows(state: Option<&MachineState>) -> impl Iterator<Item =
                 ..PipelineRow::default()
             })
         })
+        .collect();
+    rows.extend(
+        state
+            .into_iter()
+            .flat_map(MachineState::tab_closes)
+            .filter_map(|record| {
+                let event = record.events.last()?;
+                Some(PipelineRow {
+                    title: format!("Tab close · {}", event.outcome),
+                    origin: record.work_id.clone(),
+                    status: "CLEANUP".to_owned(),
+                    delivery: "Local action".to_owned(),
+                    detail: format!(
+                        "Outcome       {} ({})\nHistory       {}",
+                        event.outcome,
+                        clock_time(event.at.as_str()),
+                        record
+                            .events
+                            .iter()
+                            .rev()
+                            .take(5)
+                            .map(|event| {
+                                format!("{} {}", clock_time(event.at.as_str()), event.outcome)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    ),
+                    work_id: Some(record.work_id.clone()),
+                    repository: record.repository.as_ref().map(ToString::to_string),
+                    terminal_id: Some(record.terminal_id.clone()),
+                    badge_hint: Some(clock_time(event.at.as_str()).chars().take(5).collect()),
+                    timestamp: Some(event.at.to_string()),
+                    ..PipelineRow::default()
+                })
+            }),
+    );
+    rows
 }

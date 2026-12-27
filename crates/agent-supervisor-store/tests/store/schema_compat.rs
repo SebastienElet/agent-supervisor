@@ -12,6 +12,7 @@ const FIXTURE_V0_5_0_INCIDENT_GAPS: &str =
     include_str!("../fixtures/state_v0_5_0_incident_gaps.json");
 const FIXTURE_V0_5_0_COMPLETION_CONFIRM: &str =
     include_str!("../fixtures/state_v0_5_0_completion_confirm.json");
+const FIXTURE_V0_5_0_TAB_CLOSES: &str = include_str!("../fixtures/state_v0_5_0_tab_closes.json");
 
 #[test]
 fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
@@ -321,6 +322,32 @@ fn completion_confirmation_fixture_loads_round_trips_and_rejects_inconsistent_fi
             "expected invalid persisted execution to be rejected: {label}"
         );
     }
+
+    Ok(())
+}
+
+#[test]
+fn tab_closes_fixture_loads_round_trips_and_rejects_unknown_fields() -> Result<(), Box<dyn Error>> {
+    let legacy: MachineState = serde_json::from_str(FIXTURE_V0_5_0_COMPLETION_CONFIRM)?;
+    assert!(legacy.tab_closes().is_empty());
+    let legacy_json: Value = serde_json::to_value(&legacy)?;
+    assert!(legacy_json.get("tab_closes").is_none());
+
+    let loaded: MachineState = serde_json::from_str(FIXTURE_V0_5_0_TAB_CLOSES)?;
+    assert_eq!(loaded.tab_closes().len(), 1);
+    assert!(loaded.has_closed_tab_for_work("ENG-42"));
+    assert!(!loaded.has_closed_tab_for_work("ENG-99"));
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+
+    let mut invalid: Value = serde_json::from_str(FIXTURE_V0_5_0_TAB_CLOSES)?;
+    invalid
+        .pointer_mut("/tab_closes/0")
+        .and_then(Value::as_object_mut)
+        .ok_or("tab_closes entry")?
+        .insert("unexpected".to_owned(), json!(true));
+    assert!(serde_json::from_value::<MachineState>(invalid).is_err());
 
     Ok(())
 }

@@ -1,0 +1,51 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {},
+      "active": {},
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {}
+    },
+    "reviews": {},
+    "executions": {},
+    "ci_attempts": {},
+    "ci_failures": [],
+    "step_visits": {},
+    "step_results": {},
+    "cooldowns": {},
+    "retry_after": {},
+    "paused_repositories": [],
+    "handled_events": [],
+    "ignored_work": [],
+    "wakeups": []
+  },
+  "cleanups": [],
+  "tab_closes": [
+    {
+      "work_id": "ENG-42",
+      "decision_id": "v050-tc-1",
+      "terminal_id": "term_tc_1",
+      "workspace_id": "w2",
+      "repository": "acme-corp/web",
+      "closed": true,
+      "events": [
+        {
+          "at": "2026-12-15T13:55:00Z",
+          "outcome": "skipped:dirty_worktree"
+        },
+        {
+          "at": "2026-12-15T14:00:00Z",
+          "outcome": "workspace_closed:open_pr"
+        }
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:00:00Z",
+  "adapter_memory": {},
+  "decisions": [],
+  "history": []
+}

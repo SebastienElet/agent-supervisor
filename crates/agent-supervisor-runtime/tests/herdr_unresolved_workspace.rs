@@ -542,6 +542,10 @@ impl HerdrWorkspacePort for StubCleanupHerdr {
         self.removed.set(self.removed.get() + 1);
         Ok(())
     }
+
+    fn close_workspace(&self, _workspace_id: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 struct StubCleanupGit {
@@ -593,6 +597,14 @@ impl GitRepositoryPort for StubCleanupGit {
     }
 
     fn is_worktree_clean(&self, _path: &Path) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn head_commit(&self, _path: &Path) -> Result<String, String> {
+        Ok(self.head.as_str().to_owned())
+    }
+
+    fn is_contained_in_remote_tracking(&self, _path: &Path, _commit: &str) -> Result<bool, String> {
         Ok(true)
     }
 
@@ -701,6 +713,7 @@ fn assert_cleanup_skips_workspace(
     let config = CleanupConfig {
         repositories: vec!["acme-corp/service".to_owned()],
         timeout: Duration::from_secs(5),
+        ..CleanupConfig::default()
     };
     let unresolved_ids = if unresolved { vec![w2_id] } else { Vec::new() };
 

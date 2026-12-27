@@ -226,6 +226,16 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
     let codexbar = SystemCodexbarRunner::new();
     let dispatcher = build_dispatcher(args, &sources, &adapters, mode, preview)?;
     let blocked_scope = sources.blocked_scope();
+    let cleanup = CleanupConfig {
+        repositories: sources.cleanup_repos.clone(),
+        timeout: Duration::from_secs(args.timeout_secs),
+        bkt_context: sources.bitbucket.bkt_context.clone(),
+        linear_workspace: sources.linear_workspace.clone(),
+        linear_assignee_id: sources.linear_assignee_id.clone(),
+        repo_owners: sources.repo_owners.clone(),
+        exclude_tickets: sources.linear_exclude_tickets().to_vec(),
+        exclude_labels: sources.linear_exclude_labels().to_vec(),
+    };
     let policies = RunPolicies {
         planning: sources.planning.clone(),
         wakeup: sources.planning.wakeup,
@@ -237,10 +247,6 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
         outcome_metrics: sources.outcome_metrics,
     };
     let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
-    let cleanup = CleanupConfig {
-        repositories: sources.cleanup_repos,
-        timeout: Duration::from_secs(args.timeout_secs),
-    };
     let self_update = sources
         .self_update
         .as_ref()

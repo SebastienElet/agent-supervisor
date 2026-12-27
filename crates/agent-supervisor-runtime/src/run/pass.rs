@@ -481,11 +481,13 @@ fn persist_diff_pass(
     )?;
     blocked::save_blocked_state(lock, &prepared.blocked_state)?;
     if let Some(cleanup) = options.cleanup {
-        crate::cleanup::run_with_unresolved(
+        crate::cleanup::run_pass_cleanup(
             lock,
             state,
             cleanup,
-            inputs.herdr_snapshot.unresolved_workspaces(),
+            &inputs.herdr_snapshot,
+            options.planning,
+            &prepared.obsoleted_pr_executions,
         )?;
     }
     Ok(())

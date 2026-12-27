@@ -1,8 +1,11 @@
 mod discover;
+pub mod tab_close;
 
-use std::{ops::Range, time::Duration};
+use std::{collections::BTreeMap, ops::Range, time::Duration};
 
-use agent_supervisor_domain::{AdapterId, Forge, HerdrId, PullRequestState, Timestamp};
+use agent_supervisor_domain::{
+    AdapterId, Forge, HerdrId, PullRequestState, RepositoryId, Timestamp,
+};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, GithubCleanupAdapter};
 use agent_supervisor_process::{
     git::{GitRepositoryPort, SystemGitAdapter, github_repository},
@@ -13,9 +16,31 @@ use agent_supervisor_store::{
     store::{AdapterMemory, MachineState, RunLock, RunMode},
 };
 
+#[derive(Debug, Clone)]
 pub struct CleanupConfig {
     pub repositories: Vec<String>,
     pub timeout: Duration,
+    pub bkt_context: Option<String>,
+    pub linear_workspace: Option<String>,
+    pub linear_assignee_id: Option<String>,
+    pub repo_owners: BTreeMap<RepositoryId, Vec<String>>,
+    pub exclude_tickets: Vec<String>,
+    pub exclude_labels: Vec<String>,
+}
+
+impl Default for CleanupConfig {
+    fn default() -> Self {
+        Self {
+            repositories: Vec::new(),
+            timeout: Duration::from_secs(20),
+            bkt_context: None,
+            linear_workspace: None,
+            linear_assignee_id: None,
+            repo_owners: BTreeMap::new(),
+            exclude_tickets: Vec::new(),
+            exclude_labels: Vec::new(),
+        }
+    }
 }
 
 pub fn track(state: &mut MachineState, config: &CleanupConfig) {
@@ -47,6 +72,30 @@ pub fn track(state: &mut MachineState, config: &CleanupConfig) {
             });
         }
     }
+}
+
+/// Executes finished-tab closure for supervisor-launched sessions followed by merged GitHub PR
+/// worktree cleanup.
+///
+/// # Errors
+/// Returns [`crate::run::RunError`] if reading markers or persisting updated state fails.
+pub fn run_pass_cleanup(
+    lock: &RunLock,
+    state: &mut MachineState,
+    config: &CleanupConfig,
+    herdr_snapshot: &agent_supervisor_process::herdr::HerdrSnapshot,
+    policy: &crate::plan::PlanPolicy,
+    obsoleted_pr_executions: &[(String, agent_supervisor_store::planning::Execution)],
+) -> Result<(), crate::run::RunError> {
+    tab_close::close_finished_tabs(
+        lock,
+        state,
+        herdr_snapshot,
+        policy,
+        config,
+        obsoleted_pr_executions,
+    )?;
+    run_with_unresolved(lock, state, config, herdr_snapshot.unresolved_workspaces())
 }
 
 /// Executes safe worktree and branch cleanup for tracked merged pull requests.

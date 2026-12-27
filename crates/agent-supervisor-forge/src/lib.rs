@@ -5,6 +5,7 @@ pub mod dispatch;
 mod github;
 pub mod incidents;
 pub mod priority;
+pub mod tab_close;
 
 pub use agent_supervisor_store::planning::Evaluation;
 pub use bitbucket::Bitbucket;

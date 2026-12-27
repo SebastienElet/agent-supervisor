@@ -62,6 +62,7 @@ pub struct RunSources {
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub contexts: SourceContexts,
     pub cleanup_repos: Vec<String>,
+    pub repo_owners: BTreeMap<RepositoryId, Vec<String>>,
     pub config_dir: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
     pub webhook_routing: WebhookRoutingConfig,
@@ -245,6 +246,7 @@ impl RunSources {
             outcome_metrics: doc.outcome_metrics,
             contexts: loaded.source_contexts().clone(),
             cleanup_repos: Vec::new(),
+            repo_owners: extracted.repo_owners,
             config_dir: Some(config_dir),
             config_path: Some(config_path),
             webhook_routing,
@@ -292,6 +294,16 @@ impl RunSources {
             self.self_update = self_update;
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn linear_exclude_tickets(&self) -> &[String] {
+        &self.linear_settings.exclude_tickets
+    }
+
+    #[must_use]
+    pub fn linear_exclude_labels(&self) -> &[String] {
+        &self.linear_settings.exclude_labels
     }
 
     /// Collects the repositories and worktree roots configured for the active supervisor contexts.
@@ -348,6 +360,7 @@ struct ExtractedRepositories {
     planning_repos: BTreeMap<RepositoryId, RepositoryRule>,
     repository_forges: BTreeMap<RepositoryId, agent_supervisor_domain::Forge>,
     dispatch_repos: BTreeMap<RepositoryId, DispatchRepository>,
+    repo_owners: BTreeMap<RepositoryId, Vec<String>>,
     active_contexts: BTreeSet<String>,
 }
 
@@ -361,6 +374,7 @@ fn extract_context_repositories(
     let mut planning_repos = BTreeMap::new();
     let mut repository_forges = BTreeMap::new();
     let mut dispatch_repos = BTreeMap::new();
+    let mut repo_owners: BTreeMap<RepositoryId, Vec<String>> = BTreeMap::new();
     let mut active_contexts = BTreeSet::new();
 
     for (context_name, context) in &doc.contexts {
@@ -376,6 +390,13 @@ fn extract_context_repositories(
                 }
             }
             let effective_bot = repo.bot.as_deref().or(context.bot.as_deref());
+            let owners = repo_owners.entry(repo_id.clone()).or_default();
+            if let Some(user) = repo.user.as_deref() {
+                owners.push(user.to_owned());
+            }
+            if let Some(bot) = effective_bot {
+                owners.push(bot.to_owned());
+            }
             let resolved = loaded
                 .resolve(context_name, repo.forge, repo_name, effective_bot)
                 .map_err(|error| RunError::SourceConfig {
@@ -416,6 +437,7 @@ fn extract_context_repositories(
         planning_repos,
         repository_forges,
         dispatch_repos,
+        repo_owners,
         active_contexts,
     })
 }

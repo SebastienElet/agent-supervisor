@@ -42,6 +42,10 @@ pub trait HerdrWorkspacePort {
     /// # Errors
     /// Returns a machine-readable reason if removing the Herdr worktree is unconfirmed.
     fn remove_worktree(&self, workspace_id: &str) -> Result<(), String>;
+
+    /// # Errors
+    /// Returns a machine-readable reason if closing the Herdr workspace is unconfirmed.
+    fn close_workspace(&self, workspace_id: &str) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -92,6 +96,29 @@ impl HerdrWorkspacePort for SystemHerdrWorkspaceAdapter {
                 Ok(())
             }
             _ => Err("worktree_removal_failed".to_owned()),
+        }
+    }
+
+    fn close_workspace(&self, workspace_id: &str) -> Result<(), String> {
+        if workspace_id.is_empty() || workspace_id.starts_with('-') {
+            return Err("invalid_workspace_id".to_owned());
+        }
+        let output = self.execute(Command::new("herdr").args(["workspace", "close", workspace_id]));
+        match output {
+            Ok(output)
+                if output.exit_code == Some(0)
+                    && serde_json::from_str::<Value>(&output.stdout).is_ok_and(|value| {
+                        value.pointer("/result/type").and_then(Value::as_str)
+                            == Some("workspace_closed")
+                            && value
+                                .pointer("/result/workspace_id")
+                                .and_then(Value::as_str)
+                                == Some(workspace_id)
+                    }) =>
+            {
+                Ok(())
+            }
+            _ => Err("workspace_close_failed".to_owned()),
         }
     }
 }

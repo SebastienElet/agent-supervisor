@@ -86,6 +86,14 @@ pub trait GitRepositoryPort {
     fn is_worktree_clean(&self, path: &Path) -> Result<bool, String>;
 
     /// # Errors
+    /// Returns a machine-readable reason if resolving `HEAD` fails.
+    fn head_commit(&self, path: &Path) -> Result<String, String>;
+
+    /// # Errors
+    /// Returns a machine-readable reason if inspecting remote-tracking branches fails.
+    fn is_contained_in_remote_tracking(&self, path: &Path, commit: &str) -> Result<bool, String>;
+
+    /// # Errors
     /// Returns a machine-readable reason if deleting the local branch fails.
     fn delete_local_branch(&self, root: &Path, branch: &str) -> Result<(), String>;
 
@@ -255,6 +263,29 @@ impl GitRepositoryPort for SystemGitAdapter {
             ],
         )?;
         Ok(status.is_empty())
+    }
+
+    fn head_commit(&self, path: &Path) -> Result<String, String> {
+        let output = self.read(path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let sha = CommitSha::parse(output.trim()).map_err(|_| "invalid_head_commit")?;
+        Ok(sha.as_str().to_owned())
+    }
+
+    fn is_contained_in_remote_tracking(&self, path: &Path, commit: &str) -> Result<bool, String> {
+        let sha = CommitSha::parse(commit).map_err(|_| "invalid_head_commit")?;
+        let output = self.read(
+            path,
+            &[
+                "for-each-ref",
+                "--contains",
+                sha.as_str(),
+                "--format=%(symref)\t%(refname)",
+                "refs/remotes/",
+            ],
+        )?;
+        Ok(output
+            .lines()
+            .any(|line| line.starts_with("\trefs/remotes/")))
     }
 
     fn delete_local_branch(&self, root: &Path, branch: &str) -> Result<(), String> {

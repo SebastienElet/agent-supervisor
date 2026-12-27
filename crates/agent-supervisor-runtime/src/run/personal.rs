@@ -64,6 +64,7 @@ pub(super) fn enqueue_open_issues(
                 .planning()
                 .executions
                 .contains_key(ticket.key().as_str())
+            || state.has_closed_tab_for_work(ticket.key().as_str())
         {
             continue;
         }

@@ -105,6 +105,7 @@ struct PreparedPass {
     consumed_session_events: Vec<std::path::PathBuf>,
     recovered_handled: Vec<HandledRecord>,
     session_events_report: Option<SessionEventsPassReport>,
+    obsoleted_pr_executions: Vec<(String, agent_supervisor_store::planning::Execution)>,
     planned: crate::plan::Plan,
 }
 

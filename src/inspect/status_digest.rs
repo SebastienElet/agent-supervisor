@@ -118,10 +118,10 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         .iter()
         .filter(|pass| pass.failed_wakeup)
         .count();
-    let cleanups = snapshot
-        .state
-        .as_ref()
-        .map_or(0, |s| s.cleanups().iter().map(|c| c.events.len()).sum());
+    let cleanups = snapshot.state.as_ref().map_or(0, |s| {
+        s.cleanups().iter().map(|c| c.events.len()).sum::<usize>()
+            + s.tab_closes().iter().map(|c| c.events.len()).sum::<usize>()
+    });
 
     let _ = writeln!(
         out,
@@ -468,10 +468,13 @@ fn append_delivery_and_advisory_sections(
 
     if let Some(state) = &snapshot.state {
         let mut by_outcome: BTreeMap<String, usize> = BTreeMap::new();
-        for record in state.cleanups() {
-            for event in &record.events {
-                *by_outcome.entry(event.outcome.clone()).or_default() += 1;
-            }
+        for event in state
+            .cleanups()
+            .iter()
+            .flat_map(|r| &r.events)
+            .chain(state.tab_closes().iter().flat_map(|r| &r.events))
+        {
+            *by_outcome.entry(event.outcome.clone()).or_default() += 1;
         }
         if !by_outcome.is_empty() {
             let detail = by_outcome

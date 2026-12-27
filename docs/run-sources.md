@@ -334,9 +334,53 @@ a lease, preserving a branch that has since changed.
 Progress and distinct skip reasons persist in `state.json`; `status --json`
 exposes `cleanup_events`, also shown in `top`. Partial failures are retried and
 completed cleanups emit no duplicate events. Existing state files need no migration.
-CLI-only repositories, Bitbucket and Linear do not enable cleanup. `--dry-run`
+CLI-only repositories, Bitbucket and Linear do not enable worktree/branch removal cleanup. `--dry-run`
 and pause prevent cleanup; `--observation-only` disables wake-ups while retaining
 live cleanup. Herdr and Git subprocesses use the configured command timeout.
+
+## Closing finished Herdr workspaces
+
+On each live pass, the supervisor closes the Herdr workspace of a session **it
+launched itself** (tracked in `planning.executions`, including already-open
+sessions persisted before an upgrade) across GitHub, Bitbucket and Linear
+sources when all of the following hold:
+
+- the agent status is `done` in both the Herdr snapshot and live workspace list
+  (not `working`, `blocked`, `unknown`, `idle`, or in an unresolved workspace),
+  the execution is verified, and no other agent shares the same workspace;
+- the linked pull request is published (open and not draft) or merged, or the
+  linked ticket is completed (`in_review`, `done`, `completed` or `closed`);
+- the workspace is a linked Git worktree (never the primary checkout or a
+  foreign `.git` directory) matching the expected repository;
+- the worktree has no uncommitted changes (staged, unstaged, untracked or
+  submodule) and no unpushed commits (`HEAD` is contained in a remote-tracking
+  branch or equals the merged PR head);
+- the work item belongs to the configured owner/bot (never work assigned to or
+  authored by someone else) and is not excluded (`observe` policy, `no-agent`,
+  `linear.exclude_tickets`, `linear.exclude_labels`, or operator `ignore`);
+- no pending human decision for that work item would lose its question or depend
+  on the pane remaining open (`declared_blocked`, `finished_without_pr`,
+  `dispatch_start_unverified`, `awaiting_human` on the launch decision,
+  unsurfaced questions, or decisions without a persisted `question` in
+  `human_context`). Decisions whose full question and `work_id` context are
+  already persisted independently of the pane (such as `agent_question`) stay
+  active and answerable after closure.
+
+Closure calls `herdr workspace close <workspace_id>` only. Worktree checkouts
+and local and remote branches are always preserved; `herdr worktree remove` and
+branch deletions are never invoked by finished-tab closure. Manual workspaces
+opened outside the supervisor are never touched.
+
+Closed finished sessions are recorded in `state.json` (`tab_closes`) so the
+supervisor does not relaunch the same ticket in a loop and active/open capacity
+accounting stays accurate. Each close (`workspace_closed:<reason>`) or skip
+(`skipped:<reason>`) is recorded once per distinct outcome without duplicate
+events and exposed in `status --json` (`tab_close_events`) and `top`.
+`--dry-run` and pause prevent closing.
+
+Limits: closure applies only to sessions recorded in `state.json`, skips
+workspaces hosting multiple agents, and fails closed whenever Herdr, Git or
+forge/tracker verification fails or times out.
 
 ## Planning policies
 

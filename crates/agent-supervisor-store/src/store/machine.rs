@@ -43,6 +43,8 @@ pub struct MachineStateInput {
     pub planning: crate::planning::PlanState,
     #[serde(default)]
     pub cleanups: Vec<crate::cleanup::CleanupRecord>,
+    #[serde(default)]
+    pub tab_closes: Vec<crate::cleanup::TabCloseRecord>,
     pub schema_version: u32,
     pub mode: RunMode,
     pub updated_at: Timestamp,
@@ -59,6 +61,8 @@ pub struct MachineStateInput {
 pub struct MachineState {
     planning: crate::planning::PlanState,
     cleanups: Vec<crate::cleanup::CleanupRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tab_closes: Vec<crate::cleanup::TabCloseRecord>,
     schema_version: u32,
     mode: RunMode,
     updated_at: Timestamp,
@@ -85,6 +89,7 @@ impl MachineState {
         Self {
             planning: crate::planning::PlanState::empty(),
             cleanups: Vec::new(),
+            tab_closes: Vec::new(),
             schema_version: STATE_SCHEMA_VERSION,
             mode,
             updated_at,
@@ -164,6 +169,7 @@ impl MachineState {
         Ok(Self {
             planning: input.planning,
             cleanups: input.cleanups,
+            tab_closes: input.tab_closes,
             schema_version: input.schema_version,
             mode: input.mode,
             updated_at: input.updated_at,
@@ -181,6 +187,22 @@ impl MachineState {
 
     pub const fn cleanups_mut(&mut self) -> &mut Vec<crate::cleanup::CleanupRecord> {
         &mut self.cleanups
+    }
+
+    #[must_use]
+    pub fn tab_closes(&self) -> &[crate::cleanup::TabCloseRecord] {
+        &self.tab_closes
+    }
+
+    pub const fn tab_closes_mut(&mut self) -> &mut Vec<crate::cleanup::TabCloseRecord> {
+        &mut self.tab_closes
+    }
+
+    #[must_use]
+    pub fn has_closed_tab_for_work(&self, work_id: &str) -> bool {
+        self.tab_closes
+            .iter()
+            .any(|record| record.closed && record.work_id == work_id)
     }
 
     #[must_use]
@@ -351,6 +373,7 @@ impl PartialEq for MachineState {
     fn eq(&self, other: &Self) -> bool {
         self.planning == other.planning
             && self.cleanups == other.cleanups
+            && self.tab_closes == other.tab_closes
             && self.schema_version == other.schema_version
             && self.mode == other.mode
             && self.updated_at == other.updated_at

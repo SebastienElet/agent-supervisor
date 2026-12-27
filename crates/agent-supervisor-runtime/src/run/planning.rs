@@ -232,6 +232,11 @@ pub(super) fn evaluate(
             }
         }
     }
+    for record in state.tab_closes().iter().filter(|record| record.closed) {
+        planning
+            .handled_events
+            .insert(format!("issue:{}", record.work_id));
+    }
     let mut snapshot = snapshot(state, herdr, route, refreshed);
     for candidate in &snapshot.candidates {
         if candidate.kind == CandidateKind::Cleanup {

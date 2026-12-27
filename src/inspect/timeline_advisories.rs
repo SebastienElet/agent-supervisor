@@ -28,6 +28,21 @@ pub(super) fn collect_cleanups(state: &MachineState, entries: &mut Vec<TimelineE
             entries.push(entry);
         }
     }
+    for record in state.tab_closes() {
+        for event in &record.events {
+            let mut entry = TimelineEntry::new(
+                event.at.to_string(),
+                EntryCategory::Cleanup,
+                TimelineSeverity::Info,
+                "TAB_CLOSE",
+                format!("tab_close {} {}", record.work_id, event.outcome),
+            );
+            entry.work_ids = vec![record.work_id.clone(), normalize_work_key(&record.work_id)];
+            entry.repository = record.repository.as_ref().map(ToString::to_string);
+            entry.terminal_id = Some(record.terminal_id.clone());
+            entries.push(entry);
+        }
+    }
 }
 
 pub(super) fn collect_overlaps(observations: &Observations, entries: &mut Vec<TimelineEntry>) {

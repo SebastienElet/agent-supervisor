@@ -33,7 +33,9 @@ pub(super) fn prepare_pass(
 
     let new_events = collect_new_events(state, &inputs.adapter_results);
     state.set_live_adapters(&inputs.adapter_results);
-    let mut obsoleted_decisions = obsolete_closed_pr_decisions(state, inputs)?;
+    let obsoleted_pr = obsolete_closed_pr_decisions(state, inputs)?;
+    let mut obsoleted_decisions = obsoleted_pr.ids;
+    let obsoleted_pr_executions = obsoleted_pr.executions;
     let pre_prune_pools = super::provider_circuits::capture_terminal_pools(state);
     let pre_prune_works: BTreeSet<String> = state.planning().executions.keys().cloned().collect();
     obsoleted_decisions.extend(super::dispatch::prune_bindings(
@@ -119,6 +121,7 @@ pub(super) fn prepare_pass(
         consumed_session_events: prepared_session_events.consumed,
         recovered_handled,
         session_events_report: prepared_session_events.report,
+        obsoleted_pr_executions,
         planned,
     })
 }
@@ -423,10 +426,15 @@ pub(super) fn classify_pending_decisions(
     Ok((justified, deferred))
 }
 
+struct ObsoletedPrDecisions {
+    ids: Vec<DecisionId>,
+    executions: Vec<(String, agent_supervisor_store::planning::Execution)>,
+}
+
 fn obsolete_closed_pr_decisions(
     state: &mut MachineState,
     inputs: &PassInputs,
-) -> Result<Vec<DecisionId>, RunError> {
+) -> Result<ObsoletedPrDecisions, RunError> {
     let obsolete: Vec<_> = state
         .decisions()
         .iter()
@@ -438,6 +446,7 @@ fn obsolete_closed_pr_decisions(
         })
         .collect();
     let mut ids = Vec::new();
+    let mut removed_executions = Vec::new();
     for (id, reason) in obsolete {
         state
             .mark_decision_obsolete(
@@ -446,11 +455,22 @@ fn obsolete_closed_pr_decisions(
                 NonEmptyText::parse(reason).map_err(RunError::Validation)?,
             )
             .map_err(RunError::Store)?;
+        let matching: Vec<_> = state
+            .planning()
+            .executions
+            .iter()
+            .filter(|(_, execution)| execution.decision_id == id.as_str())
+            .map(|(work, execution)| (work.clone(), execution.clone()))
+            .collect();
+        removed_executions.extend(matching);
         state
             .planning_mut()
             .executions
             .retain(|_, execution| execution.decision_id != id.as_str());
         ids.push(id);
     }
-    Ok(ids)
+    Ok(ObsoletedPrDecisions {
+        ids,
+        executions: removed_executions,
+    })
 }
