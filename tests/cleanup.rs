@@ -1,3 +1,6 @@
+#[path = "cleanup/stale_decisions.rs"]
+mod stale_decisions;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,

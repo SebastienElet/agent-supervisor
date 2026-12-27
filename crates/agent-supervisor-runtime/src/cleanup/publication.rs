@@ -6,20 +6,21 @@ use agent_supervisor_domain::{
 };
 use agent_supervisor_forge::cleanup::CleanupForgePort;
 use agent_supervisor_planning::RepositoryPolicy;
+use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup},
     control::work_key,
-    store::{DecisionId, DecisionStatus, MachineState},
+    store::MachineState,
 };
 
-use super::CleanupInputs;
+use super::{CleanupInputs, decisions::CompletionDecisions};
 
 pub(super) fn completion(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
     github: &dyn CleanupForgePort,
     record: &SessionCleanup,
-    terminal: &str,
+    agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
     head: &CommitSha,
 ) -> Result<CloseRequest, String> {
@@ -27,18 +28,9 @@ pub(super) fn completion(
         .launch
         .as_ref()
         .ok_or("workspace_ownership_unverified")?;
-    if state
-        .planning()
-        .executions
-        .get(&record.work_id)
-        .and_then(|execution| DecisionId::parse(&execution.decision_id).ok())
-        .and_then(|id| state.find_decision(&id))
-        .filter(|decision| decision.status().is_active())
-        .and_then(agent_supervisor_store::store::DecisionRecord::human_context)
-        .is_some_and(|context| context.question.is_some())
-    {
-        return Err("pending_human_decision".to_owned());
-    }
+    let terminal = agent.terminal_id().as_str();
+    let decisions =
+        CompletionDecisions::new(state, &record.work_id, terminal, agent.completion_seq())?;
     let rule = inputs
         .policy
         .repositories
@@ -72,7 +64,7 @@ pub(super) fn completion(
         keys.extend(ticket.pull_requests);
         ticket.completed
     };
-    check_decisions(state, &keys, ignored)?;
+    decisions.check_exclusions(&keys, ignored)?;
 
     let mut published = None;
     let mut merged = None;
@@ -93,7 +85,9 @@ pub(super) fn completion(
             published = Some(pr.key);
         }
     }
-    check_decisions(state, &keys, ignored)?;
+    decisions.check_exclusions(&keys, ignored)?;
+    let publication_verified = merged.is_some() || published.is_some() || ticket_completed;
+    let delivered_report = decisions.check(&keys, publication_verified)?;
 
     let reason = if merged.is_some() {
         "pull_request_merged"
@@ -101,6 +95,8 @@ pub(super) fn completion(
         "pull_request_ready"
     } else if ticket_completed {
         "ticket_completed"
+    } else if delivered_report {
+        "delivered_without_pr"
     } else {
         return Err("work_not_published_or_completed".to_owned());
     };
@@ -256,34 +252,6 @@ fn ticket_evidence(
         .filter(|ticket| ticket.scheduling().complete)
         .map(TicketEvidence::from)
         .ok_or_else(|| "ticket_unavailable_or_excluded".to_owned())
-}
-
-fn check_decisions(
-    state: &MachineState,
-    keys: &BTreeSet<String>,
-    ignored: &BTreeSet<String>,
-) -> Result<(), String> {
-    if keys
-        .iter()
-        .any(|key| ignored.contains(key) || state.planning().ignored_work.contains(key))
-    {
-        return Err("work_excluded".to_owned());
-    }
-    if state.decisions().iter().any(|decision| {
-        (decision.status() == DecisionStatus::AwaitingHuman
-            || decision.status().is_active()
-                && (decision.human_context().is_some() || decision.is_operator_notification()))
-            && (decision
-                .human_context()
-                .is_some_and(|context| keys.contains(context.work_id.as_str()))
-                || decision
-                    .event_ids()
-                    .iter()
-                    .any(|event| keys.contains(&work_key(event))))
-    }) {
-        return Err("pending_human_decision".to_owned());
-    }
-    Ok(())
 }
 
 fn forge_actor(
