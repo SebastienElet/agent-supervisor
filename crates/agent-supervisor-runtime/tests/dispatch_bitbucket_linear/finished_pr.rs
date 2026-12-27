@@ -1,0 +1,233 @@
+use std::num::NonZeroU32;
+
+use agent_supervisor_domain::{
+    AdapterResultInput, PartialError, PartialErrorScope, SCHEMA_VERSION,
+};
+
+use super::*;
+use agent_supervisor_store::store::MachineState;
+
+struct CompletionHarness {
+    store: StateStore,
+    dispatcher: WorkflowDispatcher<DispatchFixtureCommands>,
+    policies: RunPolicies,
+}
+
+impl CompletionHarness {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        let root = temp_dir("linked-pr-completion")?;
+        let path = write_bitbucket_linear_config(&root, "bitbucket")?;
+        let sources = load_sources(&path)?;
+        let mut config = sources.dispatch.ok_or("dispatch config")?;
+        config.completion_confirm_secs = NonZeroU32::new(60).ok_or("confirmation period")?;
+        Ok(Self {
+            store: StateStore::new(root.join("state"), RunMode::Live),
+            dispatcher: WorkflowDispatcher {
+                config,
+                commands: DispatchFixtureCommands::default(),
+                notifications: Box::new(DisabledWakeupDispatcher),
+            },
+            policies: RunPolicies {
+                planning: sources.planning,
+                ..RunPolicies::default()
+            },
+        })
+    }
+
+    fn pass(
+        &self,
+        minute: u8,
+        forge: Option<&AdapterResult>,
+    ) -> Result<agent_supervisor_runtime::run::RunReport, Box<dyn Error>> {
+        let now = ts(&format!("2026-12-16T11:{minute:02}:00Z"))?;
+        let linear = StaticAdapter {
+            id: AdapterId::Linear,
+            result: linear_snapshot(0, now.clone())?,
+        };
+        let pull_requests = forge.map(|result| StaticAdapter {
+            id: result.adapter(),
+            result: result.clone(),
+        });
+        let mut adapters: Vec<&dyn AdapterSource> = vec![&linear];
+        adapters.extend(
+            pull_requests
+                .iter()
+                .map(|source| source as &dyn AdapterSource),
+        );
+        Ok(run_pass_with_planning(
+            &self.store,
+            now,
+            &self.dispatcher.commands,
+            &adapters,
+            &Quota,
+            &self.dispatcher,
+            &self.policies,
+        )?)
+    }
+
+    fn start_then_stop(&self, forge: &AdapterResult) -> TestResult {
+        self.pass(0, None)?;
+        assert_eq!(self.pass(2, None)?.sent_decisions.len(), 1);
+        let commands = &self.dispatcher.commands;
+        commands.completion.set(Some(1));
+        commands.seq.set(3);
+        "done".clone_into(&mut commands.status.borrow_mut());
+        self.pass(12, Some(forge))?;
+        self.pass(13, Some(forge))?;
+        Ok(())
+    }
+}
+
+fn collected_pr(title: &str, branch: &str) -> Result<AdapterResult, Box<dyn Error>> {
+    let path = format!("/repositories/{REPO}/pullrequests?state=OPEN&pagelen=50");
+    let mut fixtures = bitbucket_responses_json("SUCCESSFUL", "SUCCESSFUL", 0);
+    let pr = fixtures
+        .get_mut(&path)
+        .and_then(|list| list.pointer_mut("/values/0"))
+        .and_then(Value::as_object_mut)
+        .ok_or("fixture PR")?;
+    pr.insert("title".to_owned(), json!(title));
+    pr.insert(
+        "source".to_owned(),
+        json!({
+            "commit": { "hash": SHORT_SHA },
+            "branch": { "name": branch },
+        }),
+    );
+    let config = BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?;
+    Ok(digest_bitbucket(
+        &config,
+        None,
+        ts("2026-12-16T11:12:00Z")?,
+        &StubBktTransport(fixtures),
+    )?)
+}
+
+fn outstanding_alerts(state: &MachineState) -> impl Iterator<Item = &DecisionRecord> {
+    state
+        .decisions()
+        .iter()
+        .filter(|decision| decision.kind().as_str() == "finished_without_pr")
+}
+
+#[test]
+fn completed_linear_ticket_uses_collected_title_and_branch_without_matching_a_longer_key()
+-> TestResult {
+    for (title, branch, expected_alert) in [
+        ("Implement example (ACME-42)", "feature/unrelated", false),
+        ("Implement example", "feature/acme-42-workflow", false),
+        (
+            "Implement example (ACME-421)",
+            "feature/acme-421-workflow",
+            true,
+        ),
+    ] {
+        let forge = collected_pr(title, branch)?;
+        assert!(forge.partial_errors().is_empty());
+        assert_eq!(
+            forge
+                .pull_requests()
+                .first()
+                .and_then(agent_supervisor_domain::PullRequest::source_branch)
+                .map(NonEmptyText::as_str),
+            Some(branch),
+        );
+        let h = CompletionHarness::new()?;
+        h.start_then_stop(&forge)?;
+        let state = h.store.load_state()?.ok_or("state")?;
+        assert_eq!(
+            outstanding_alerts(&state).count(),
+            usize::from(expected_alert),
+            "{title}, {branch}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unverified_forge_collection_defers_alert_then_linked_pr_retires_sent_and_awaiting_human()
+-> TestResult {
+    let h = CompletionHarness::new()?;
+    let unrelated = collected_pr("Implement example (ACME-421)", "feature/acme-421-workflow")?;
+    h.start_then_stop(&unrelated)?;
+    let lock = acquire_lock(&h.store)?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    let alert = outstanding_alerts(&state)
+        .next()
+        .ok_or("missing PR alert")?
+        .clone();
+    let at = ts("2026-12-16T11:13:00Z")?;
+    state.mark_decision_sent(alert.id(), at.clone())?;
+    state.await_decision_human(
+        alert.id(),
+        at.clone(),
+        NonEmptyText::parse("Waiting for operator")?,
+    )?;
+    let sent = DecisionId::parse("previous-completion-alert")?;
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        sent.clone(),
+        alert.kind().clone(),
+        alert.event_ids().to_vec(),
+        NonEmptyText::parse("Existing completion alert")?,
+        at.clone(),
+    )?)?;
+    state.mark_decision_sent(&sent, at.clone())?;
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let unavailable = AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Bitbucket,
+        collected_at: at,
+        api_consumption: unrelated.api_consumption().clone(),
+        pull_requests: vec![],
+        tickets: vec![],
+        partial_errors: vec![PartialError::new(
+            PartialErrorScope::Adapter,
+            None,
+            NonEmptyText::parse("Forge unavailable")?,
+        )],
+    })?;
+    h.pass(15, Some(&unavailable))?;
+    assert_eq!(
+        outstanding_alerts(&h.store.load_state()?.ok_or("state during outage")?).count(),
+        2
+    );
+
+    let linked = collected_pr("Implement example", "feature/acme-42-workflow")?;
+    let report = h.pass(16, Some(&linked))?;
+    assert!(report.obsoleted_decisions.contains(alert.id()));
+    assert!(report.obsoleted_decisions.contains(&sent));
+    let state = h.store.load_state()?.ok_or("state after linked PR")?;
+    assert_eq!(outstanding_alerts(&state).count(), 0);
+    for id in [alert.id(), &sent] {
+        assert_eq!(
+            state.historical_decision(id).map(DecisionRecord::status),
+            Some(DecisionStatus::Obsolete)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn matching_keys_on_another_repository_or_forge_do_not_cover_the_ticket() -> TestResult {
+    let source = collected_pr("Implement example (ACME-42)", "feature/acme-42-workflow")?;
+    let original = serde_json::to_value(source)?;
+    let mut other_repository = original.clone();
+    *other_repository
+        .pointer_mut("/pull_requests/0/repository")
+        .ok_or("repository")? = json!("example/other");
+    let mut other_forge = original;
+    *other_forge.get_mut("adapter").ok_or("adapter")? = json!("github");
+    *other_forge
+        .pointer_mut("/pull_requests/0/forge")
+        .ok_or("forge")? = json!("github");
+
+    for raw in [other_repository, other_forge] {
+        let h = CompletionHarness::new()?;
+        h.start_then_stop(&serde_json::from_value(raw)?)?;
+        let state = h.store.load_state()?.ok_or("state")?;
+        assert_eq!(outstanding_alerts(&state).count(), 1);
+    }
+    Ok(())
+}

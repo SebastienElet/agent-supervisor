@@ -420,6 +420,15 @@ impl AdapterResult {
         &self.pull_requests
     }
 
+    pub fn set_ticket_forge_pull_request_evidence(
+        &mut self,
+        evidence: &std::collections::BTreeMap<crate::TicketKey, crate::ForgePullRequestEvidence>,
+    ) {
+        for ticket in &mut self.tickets {
+            ticket.set_forge_pull_request_evidence(evidence.get(ticket.key()).copied());
+        }
+    }
+
     #[must_use]
     pub fn tickets(&self) -> &[Ticket] {
         &self.tickets

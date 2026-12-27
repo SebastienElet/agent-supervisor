@@ -54,6 +54,8 @@ pub struct PlanPolicy {
     #[serde(skip)]
     pub only_work: Option<String>,
     pub repositories: BTreeMap<RepositoryId, RepositoryRule>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub repository_forges: BTreeMap<RepositoryId, agent_supervisor_domain::Forge>,
     pub caps: CapacityCaps,
     #[serde(skip)]
     pub new_starts_per_pass_origin: Option<String>,

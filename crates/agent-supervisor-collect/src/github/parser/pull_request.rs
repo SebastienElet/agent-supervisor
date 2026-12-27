@@ -192,6 +192,9 @@ fn parse_pull_request(
         repository: repository.clone(),
         number,
         title,
+        source_branch: raw
+            .head_ref_name
+            .and_then(|name| NonEmptyText::parse(name).ok()),
         state,
         is_draft: raw.is_draft,
         head_sha,

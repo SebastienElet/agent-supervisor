@@ -238,6 +238,19 @@ fn evaluate_bound_session(
                     reset_confirmation: false,
                 };
             }
+            if state
+                .adapters()
+                .values()
+                .flat_map(agent_supervisor_domain::AdapterResult::tickets)
+                .any(|ticket| {
+                    ticket.key().as_str() == work && ticket.forge_pull_requests_unavailable()
+                })
+            {
+                return FinishedWithoutPrAction::Suppress {
+                    work_id: Some(work.to_owned()),
+                    reset_confirmation: false,
+                };
+            }
             if !has_confirmed_missing_pr(state, work) {
                 return FinishedWithoutPrAction::Obsolete {
                     reason: "Missing pull request is no longer confirmed".to_owned(),

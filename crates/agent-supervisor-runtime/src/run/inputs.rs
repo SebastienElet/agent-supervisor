@@ -63,6 +63,7 @@ pub(super) fn collect_inputs(
         }
         adapter_results.push(result);
     }
+    super::pr_links::project(&mut adapter_results, policy);
     let degraded = adapter_results
         .iter()
         .map(|result| {

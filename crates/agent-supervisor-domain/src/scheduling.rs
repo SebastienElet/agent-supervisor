@@ -56,6 +56,13 @@ pub struct Dependency {
     pub resolution: DependencyResolution,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgePullRequestEvidence {
+    Open,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SchedulingMetadata {
@@ -66,6 +73,8 @@ pub struct SchedulingMetadata {
     pub priority: Priority,
     pub dependencies: Vec<Dependency>,
     pub linked_pull_requests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge_pull_request: Option<ForgePullRequestEvidence>,
     #[serde(
         rename = "structured",
         skip_serializing,

@@ -43,7 +43,6 @@ pub(super) fn enqueue_open_issues(
     for ticket in tickets {
         let mut candidate = super::planning::issue_candidate(
             &ticket,
-            state,
             format!("issue:{}", ticket.key()),
             sessions,
             now,

@@ -79,6 +79,25 @@ impl Ticket {
     #[must_use]
     pub const fn has_open_pull_request(&self) -> bool {
         self.has_open_pull_request
+            || matches!(
+                self.scheduling.forge_pull_request,
+                Some(crate::ForgePullRequestEvidence::Open)
+            )
+    }
+
+    #[must_use]
+    pub const fn forge_pull_requests_unavailable(&self) -> bool {
+        matches!(
+            self.scheduling.forge_pull_request,
+            Some(crate::ForgePullRequestEvidence::Unavailable)
+        )
+    }
+
+    pub(crate) const fn set_forge_pull_request_evidence(
+        &mut self,
+        evidence: Option<crate::ForgePullRequestEvidence>,
+    ) {
+        self.scheduling.forge_pull_request = evidence;
     }
 
     #[must_use]

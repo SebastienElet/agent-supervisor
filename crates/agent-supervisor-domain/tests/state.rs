@@ -144,6 +144,7 @@ fn base_pr_input() -> Result<PullRequestInput, Box<dyn Error>> {
         repository: RepositoryId::parse("SebastienElet/agent-supervisor")?,
         number: PullRequestNumber::new(3)?,
         title: NonEmptyText::parse("feat(state): normalized state format")?,
+        source_branch: None,
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse(SHA1)?,

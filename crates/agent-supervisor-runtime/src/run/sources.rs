@@ -192,6 +192,7 @@ impl RunSources {
         let planning = PlanPolicy {
             only_work: None,
             repositories: extracted.planning_repos,
+            repository_forges: extracted.repository_forges,
             caps: doc.effective_caps(),
             new_starts_per_pass_origin: doc
                 .caps
@@ -345,6 +346,7 @@ struct ExtractedRepositories {
     github_repos: Vec<String>,
     bitbucket_repos: Vec<String>,
     planning_repos: BTreeMap<RepositoryId, RepositoryRule>,
+    repository_forges: BTreeMap<RepositoryId, agent_supervisor_domain::Forge>,
     dispatch_repos: BTreeMap<RepositoryId, DispatchRepository>,
     active_contexts: BTreeSet<String>,
 }
@@ -357,6 +359,7 @@ fn extract_context_repositories(
     let mut github_repos = Vec::new();
     let mut bitbucket_repos = Vec::new();
     let mut planning_repos = BTreeMap::new();
+    let mut repository_forges = BTreeMap::new();
     let mut dispatch_repos = BTreeMap::new();
     let mut active_contexts = BTreeSet::new();
 
@@ -364,6 +367,7 @@ fn extract_context_repositories(
         let mut context_active = false;
         for (repo_name, repo) in &context.repositories {
             let repo_id = RepositoryId::parse(repo_name).map_err(RunError::Validation)?;
+            repository_forges.insert(repo_id.clone(), repo.forge.into());
             if repo.collect {
                 context_active = true;
                 match repo.forge {
@@ -410,6 +414,7 @@ fn extract_context_repositories(
         github_repos,
         bitbucket_repos,
         planning_repos,
+        repository_forges,
         dispatch_repos,
         active_contexts,
     })

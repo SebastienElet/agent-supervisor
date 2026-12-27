@@ -13,6 +13,8 @@ pub struct PullRequestInput {
     pub repository: RepositoryId,
     pub number: PullRequestNumber,
     pub title: NonEmptyText,
+    #[serde(default)]
+    pub source_branch: Option<NonEmptyText>,
     pub state: PullRequestState,
     pub is_draft: bool,
     pub head_sha: CommitSha,
@@ -36,6 +38,8 @@ pub struct PullRequest {
     repository: RepositoryId,
     number: PullRequestNumber,
     title: NonEmptyText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_branch: Option<NonEmptyText>,
     state: PullRequestState,
     is_draft: bool,
     head_sha: CommitSha,
@@ -127,6 +131,7 @@ impl PullRequest {
             repository: input.repository,
             number: input.number,
             title: input.title,
+            source_branch: input.source_branch,
             state: input.state,
             is_draft: input.is_draft,
             head_sha: input.head_sha,
@@ -160,6 +165,11 @@ impl PullRequest {
     #[must_use]
     pub fn key(&self) -> PullRequestKey {
         PullRequestKey::new(self.forge, self.repository.clone(), self.number)
+    }
+
+    #[must_use]
+    pub const fn source_branch(&self) -> Option<&NonEmptyText> {
+        self.source_branch.as_ref()
     }
 
     #[must_use]
