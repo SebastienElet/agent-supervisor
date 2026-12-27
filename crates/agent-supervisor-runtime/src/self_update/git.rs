@@ -1,6 +1,6 @@
 use std::{
     fmt::Write as _,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -105,18 +105,20 @@ pub(super) fn release_binary_path(root: &Path) -> PathBuf {
         .join(format!("agent-supervisor{}", std::env::consts::EXE_SUFFIX))
 }
 
-pub(super) fn create_binary_backup(binary_path: &Path) -> Option<PathBuf> {
-    if !fs::symlink_metadata(binary_path).is_ok_and(|meta| meta.is_file()) {
-        return None;
+pub(super) fn create_binary_backup(binary_path: &Path) -> io::Result<Option<PathBuf>> {
+    match fs::symlink_metadata(binary_path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(io::Error::other("release executable is not a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     }
-    let parent = binary_path.parent()?;
-    let backup = parent.join(format!(
+    let backup = binary_path.with_file_name(format!(
         ".agent-supervisor.self-update-backup.{}",
         std::process::id()
     ));
     let _ = fs::remove_file(&backup);
-    fs::hard_link(binary_path, &backup).ok()?;
-    Some(backup)
+    fs::hard_link(binary_path, &backup)?;
+    Ok(Some(backup))
 }
 
 pub(super) fn remove_backup(backup: Option<&Path>) {

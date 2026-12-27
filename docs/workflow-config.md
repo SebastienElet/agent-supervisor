@@ -160,11 +160,13 @@ when the table is present; `checkout` is an optional absolute path without `..`
 and otherwise resolves from the running executable path). When absent or
 `enabled = false`, the supervisor does not update itself. When `origin/main` moves
 ahead of a clean `main` checkout, the pass fast-forwards `main`, runs
-`cargo build --release --locked`, and verifies the rebuilt binary so the next pass
-runs it. If the checkout is dirty, not on `main`, diverged, or the rebuild fails,
-the supervisor keeps running the current binary (rolling back the fast-forward on
-build or verification failure) and records the reason in the pass report, `status`
-and `top`.
+`cargo build --release --locked`, and verifies the rebuilt binary. If the running
+executable lives at a different path, the pass atomically replaces it and keeps its
+previous version beside it with the suffix `.self-update-backup`. The update report
+names the executable used by the next pass. Build, verification, or installation
+failure rolls back the fast-forward and reports the reason in the pass report,
+`status` and `top`. A dirty or diverged checkout or a checkout on another branch
+skips the update.
 The sensitive permissions `publish`, `approve` and `merge` are separate grants,
 defaulting to none. They can only be declared under an exact repository and exact
 declared bot table (`[contexts.<context>.repositories."<owner/repo>".bots."<bot>"]`).
