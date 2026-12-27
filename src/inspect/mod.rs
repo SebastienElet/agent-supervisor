@@ -40,7 +40,7 @@ use std::{
 
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_runtime::{
-    inspection::{RecordedDelivery, read_snapshot_at},
+    inspection::{RecordedBlockedWebhook, RecordedDelivery, read_snapshot_at},
     observations::{Observations, SelfUpdateObservation},
     plan::{Plan, PlanPolicy},
     projection::{DecisionRow, history_rows},
@@ -119,6 +119,7 @@ struct Snapshot {
     status: Value,
     decisions: Vec<DecisionRow>,
     deliveries: Vec<RecordedDelivery>,
+    blocked_webhooks: Vec<RecordedBlockedWebhook>,
     pipeline: Vec<pipeline::PipelineRow>,
     timeline: Vec<timeline::TimelineEntry>,
     planned: Plan,
@@ -157,6 +158,7 @@ impl Snapshot {
             status: projection.status,
             decisions: projection.decisions,
             deliveries: projection.deliveries,
+            blocked_webhooks: projection.blocked_webhooks,
             pipeline,
             timeline,
             planned: projection.planned,

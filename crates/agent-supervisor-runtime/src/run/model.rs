@@ -52,6 +52,10 @@ pub enum RunError {
     WakeupDispatch {
         message: String,
     },
+    WebhookOriginUnresolved {
+        decision_id: DecisionId,
+        message: String,
+    },
     WebhookRejected {
         status_code: u16,
     },
@@ -98,6 +102,13 @@ impl fmt::Display for RunError {
                 "run timestamp `{current}` precedes previous state timestamp `{previous}`"
             ),
             Self::WakeupDispatch { message } => write!(f, "wakeup dispatch failed: {message}"),
+            Self::WebhookOriginUnresolved {
+                decision_id,
+                message,
+            } => write!(
+                f,
+                "webhook routing blocked for decision `{decision_id}`: {message}"
+            ),
             Self::WebhookRejected { status_code } => write!(
                 f,
                 "wakeup dispatch failed: webhook rejected request with HTTP {status_code}"
@@ -122,6 +133,7 @@ impl Error for RunError {
             | Self::AdapterMismatch { .. }
             | Self::ClockRegression { .. }
             | Self::WakeupDispatch { .. }
+            | Self::WebhookOriginUnresolved { .. }
             | Self::WebhookRejected { .. }
             | Self::InvalidJson { .. }
             | Self::SourceConfig { .. } => None,
@@ -154,6 +166,12 @@ impl fmt::Display for RunStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedWebhookDelivery {
+    pub decision_id: DecisionId,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -200,6 +218,8 @@ pub struct RunReport {
     pub(crate) scoped_terminals: BTreeSet<HerdrId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webhook_deliveries: Vec<WebhookDelivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_webhooks: Vec<BlockedWebhookDelivery>,
     #[serde(skip)]
     pub(crate) eligible_decisions: Vec<DecisionId>,
     #[serde(skip)]
@@ -255,6 +275,7 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         scoped_repositories: None,
         scoped_terminals: BTreeSet::new(),
         webhook_deliveries: Vec::new(),
+        blocked_webhooks: Vec::new(),
         eligible_decisions: Vec::new(),
         delivery_skipped: false,
         event_reasons: BTreeMap::new(),

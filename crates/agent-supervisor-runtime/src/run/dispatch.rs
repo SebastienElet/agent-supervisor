@@ -46,7 +46,7 @@ use crate::{
         CiInterventionAction, FinishedWithoutPrAction, HerdrSource, RunError, WakeupBatch,
         WakeupDispatcher, WakeupOutcome,
     },
-    webhook::WebhookRouteTarget,
+    webhook::{WebhookRouteTarget, WebhookRoutingConfig},
 };
 
 pub struct WorkflowDispatcher<C> {
@@ -210,12 +210,9 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         ) else {
             return Ok(WakeupOutcome::Skipped);
         };
-        let (execution, prompt) =
-            launch.into_execution(candidate, batch, &session.terminal_id, lock.paths().root());
-        state
-            .planning_mut()
-            .executions
-            .insert(candidate.work_id.clone(), execution);
+        let prompt = recovery::stage_launch_execution(
+            lock, state, candidate, entry, batch, launch, &session,
+        )?;
 
         Self::submit(
             ports.herdr,
@@ -320,6 +317,10 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
     ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
         self.notifications.dispatch_with_receipt(batch)
     }
+    fn webhook_routing(&self) -> Option<&WebhookRoutingConfig> {
+        self.notifications.webhook_routing()
+    }
+
     fn resolve_webhook_target(
         &self,
         decision: &DecisionRecord,

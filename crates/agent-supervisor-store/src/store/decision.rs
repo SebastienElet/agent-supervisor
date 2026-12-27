@@ -1,5 +1,7 @@
 mod record;
-pub use record::{DecisionRecord, DecisionRecordInput, HumanDecisionContext};
+pub use record::{
+    DecisionRecord, DecisionRecordInput, HumanDecisionContext, PersistedWebhookRoute,
+};
 
 use std::{fmt, num::NonZeroU64, str::FromStr};
 

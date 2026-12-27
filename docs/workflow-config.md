@@ -388,8 +388,13 @@ symlinked `secret_file` targets, and inline secret fields.
 When no per-context destination is configured, the default `[webhook]` table in
 `config.toml` remains the destination without imposing a new named destination
 (`AGENT_SUPERVISOR_WEBHOOK_URL` and `AGENT_SUPERVISOR_WEBHOOK_SECRET` remain
-explicit overrides for that default table in CI or ad-hoc runs only). A bound
-context delivers only to its declared destination and fails closed if that
-destination is unconfigured or if a repository matches conflicting destinations.
-`explain`, `top`, `status` and the pass report show which destination received each
-delivery.
+explicit overrides for that default table in CI or ad-hoc runs only). When at
+least one per-context destination is configured, each decision routes strictly
+within its established context, retries follow the initial destination, a bound
+context fails closed without falling back to the default destination if its
+named destination is unavailable, and any decision whose origin context cannot
+be reliably established is blocked locally (preserved in state as
+`awaiting_human` with a trace in `status`, `explain` and the pass report)
+instead of falling back to another context or the default destination.
+`explain`, `top`, `status` and the pass report show which destination received
+each delivery and any blocked deliveries.

@@ -95,7 +95,7 @@ pub(super) fn alert_finished_without_pr(
     let id = finished_without_pr_alert_id(state, work, execution)?;
     if state.find_decision(&id).is_none() {
         let kind = DecisionKind::parse(FINISHED_WITHOUT_PR_KIND).map_err(RunError::Store)?;
-        let decision = DecisionRecord::new_pending(
+        let mut decision = DecisionRecord::new_pending(
             id.clone(),
             kind,
             origin.event_ids().to_vec(),
@@ -104,6 +104,11 @@ pub(super) fn alert_finished_without_pr(
             now.clone(),
         )
         .map_err(RunError::Store)?;
+        if let Some(origin_context) = origin.origin_context() {
+            decision
+                .set_origin_context(origin_context.clone())
+                .map_err(RunError::Store)?;
+        }
         state
             .insert_pending_decision(decision)
             .map_err(RunError::Store)?;

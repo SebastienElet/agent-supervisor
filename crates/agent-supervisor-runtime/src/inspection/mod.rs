@@ -37,6 +37,13 @@ pub struct RecordedDelivery {
     pub decisions: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordedBlockedWebhook {
+    pub at: Timestamp,
+    pub decision_id: String,
+    pub reason: String,
+}
+
 pub struct InspectionSnapshot {
     pub state: Option<MachineState>,
     pub observations: Observations,
@@ -44,6 +51,7 @@ pub struct InspectionSnapshot {
     pub status: Value,
     pub decisions: Vec<DecisionRow>,
     pub deliveries: Vec<RecordedDelivery>,
+    pub blocked_webhooks: Vec<RecordedBlockedWebhook>,
     pub events: Vec<String>,
     pub planned: Plan,
     pub agents: Vec<AgentSnapshot>,
@@ -94,10 +102,12 @@ pub fn read_snapshot_at(
     let (events, cleanup_events) = collect_events(state.as_ref(), &observations, store)?;
 
     let deliveries = recorded_deliveries(&observations);
+    let blocked_webhooks = recorded_blocked_webhooks(&observations);
     let status = json!({
         "build": current_build(),
         "decisions": decisions,
         "deliveries": deliveries,
+        "blocked_webhooks": blocked_webhooks,
         "incidents": state.as_ref().map(|state| &state.planning().incidents),
         "session_events": state.as_ref().map(|state| &state.planning().session_events),
         "plan": planned,
@@ -140,6 +150,7 @@ pub fn read_snapshot_at(
         status,
         decisions,
         deliveries,
+        blocked_webhooks,
         events,
         planned,
         agents,
@@ -315,6 +326,22 @@ fn recorded_deliveries(observations: &Observations) -> Vec<RecordedDelivery> {
                     decisions,
                 }
             })
+        })
+        .collect()
+}
+
+fn recorded_blocked_webhooks(observations: &Observations) -> Vec<RecordedBlockedWebhook> {
+    observations
+        .passes
+        .iter()
+        .flat_map(|pass| {
+            pass.blocked_webhooks
+                .iter()
+                .map(|blocked| RecordedBlockedWebhook {
+                    at: pass.at.clone(),
+                    decision_id: blocked.decision_id.to_string(),
+                    reason: blocked.reason.clone(),
+                })
         })
         .collect()
 }

@@ -1,23 +1,25 @@
+mod dispatcher;
+mod lookup;
+mod worktrees;
+
+pub use dispatcher::RoutedWebhookDispatcher;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    time::Duration,
 };
 
 use agent_supervisor_config::{
     SourceContexts, WebhookDestinationConfig, WorkflowConfig, WorkflowForge,
 };
-use agent_supervisor_domain::{AdapterResult, EventId, Tracker};
-use agent_supervisor_process::herdr::HerdrSnapshot;
-use agent_supervisor_store::store::{DecisionRecord, MachineState, RunMode};
-use agent_supervisor_webhook::{
-    CurlWebhookTransport, WebhookDelivery, WebhookError, WebhookTransport, WebhookWakeupDispatcher,
-};
+use agent_supervisor_domain::{EventId, RepositoryId};
+use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
+use agent_supervisor_store::store::{DecisionRecord, MachineState, PersistedWebhookRoute};
 
-use super::resolve::{
-    missing_destination_hint, read_env_utf8, resolve_default_webhook, resolve_named_destination,
+use self::lookup::{
+    ContextLookup, RepoLookup, collect_decision_contexts, match_repository_contexts,
 };
-use crate::run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome};
+use crate::run::RunError;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WebhookRouteTarget {
@@ -37,11 +39,39 @@ pub struct WebhookRoutingConfig {
     pub context_destinations: BTreeMap<String, String>,
     pub contexts: SourceContexts,
     pub active_context: Option<String>,
+    pub context_worktrees: BTreeMap<String, Vec<PathBuf>>,
+    pub linear_targets: BTreeMap<String, Vec<RepositoryId>>,
+    pub linear_team_targets: BTreeMap<String, RepositoryId>,
 }
 
 impl WebhookRoutingConfig {
     #[must_use]
     pub fn from_workflow_config(config: &WorkflowConfig, active_context: Option<String>) -> Self {
+        let doc = config.document();
+        let mut context_worktrees = BTreeMap::new();
+        for (context_name, definition) in &doc.contexts {
+            let mut paths = BTreeSet::new();
+            for worktree in &definition.worktrees {
+                paths.insert(worktree.clone());
+            }
+            for repo in definition.repositories.values() {
+                if let Some(checkout) = &repo.checkout {
+                    paths.insert(checkout.clone());
+                }
+            }
+            context_worktrees.insert(context_name.clone(), paths.into_iter().collect());
+        }
+        let linear_targets = doc
+            .linear
+            .as_ref()
+            .map(|linear| linear.targets.clone())
+            .unwrap_or_default();
+        let linear_team_targets = doc
+            .linear
+            .as_ref()
+            .filter(|linear| linear.discover)
+            .map(|linear| linear.team_targets.clone())
+            .unwrap_or_default();
         Self {
             default_webhook: None,
             config_dir: None,
@@ -50,6 +80,9 @@ impl WebhookRoutingConfig {
             context_destinations: config.context_webhooks(),
             contexts: config.source_contexts().clone(),
             active_context,
+            context_worktrees,
+            linear_targets,
+            linear_team_targets,
         }
     }
 
@@ -59,49 +92,160 @@ impl WebhookRoutingConfig {
         self
     }
 
-    /// Resolves the webhook destination for a decision using the declared context catalog.
+    #[must_use]
+    pub fn is_declared_context(&self, context: &str) -> bool {
+        self.contexts.contains_key(context)
+            || self.context_destinations.contains_key(context)
+            || self.context_worktrees.contains_key(context)
+    }
+
+    /// Resolves a single unambiguous declared context for `decision` from live and persisted
+    /// state, returning `None` when the origin is absent, unknown, or ambiguous.
+    #[must_use]
+    pub fn resolve_unique_context(
+        &self,
+        decision: &DecisionRecord,
+        state: &MachineState,
+        herdr: &HerdrSnapshot,
+        worktrees: &[ActiveWorktree],
+    ) -> Option<String> {
+        let lookup = collect_decision_contexts(self, decision, state, herdr, worktrees);
+        if !lookup.unknown_contexts.is_empty() || !lookup.unmatched_repositories.is_empty() {
+            return None;
+        }
+        let mut iter = lookup.contexts.into_iter();
+        match (iter.next(), iter.next()) {
+            (Some(only), None) => Some(only),
+            (None, _) | (Some(_), Some(_)) => None,
+        }
+    }
+
+    /// Resolves the webhook destination for a decision using persisted routes and the declared
+    /// context catalog.
     ///
-    /// Returns [`WebhookRouteTarget::Legacy`] when no per-context destination is configured or
-    /// when the decision's matching context has no bound destination. Fails closed when a decision
-    /// matches multiple distinct destinations.
+    /// Returns [`WebhookRouteTarget::Legacy`] when no per-context destination is configured (unless
+    /// the decision already carries a persisted named route) or when the decision's proven context
+    /// has no bound named destination. Fails closed when per-context destinations are configured
+    /// and the decision's origin cannot be reliably established or matches conflicting
+    /// destinations.
     ///
     /// # Errors
-    /// Returns [`RunError::WakeupDispatch`] if the decision matches conflicting destinations.
+    /// Returns [`RunError::WebhookOriginUnresolved`] if per-context routing is active and the
+    /// decision's origin cannot be reliably established, or [`RunError::WakeupDispatch`] if the
+    /// decision matches conflicting destinations.
     pub fn resolve_decision_target(
         &self,
         decision: &DecisionRecord,
         state: &MachineState,
         herdr: &HerdrSnapshot,
     ) -> Result<WebhookRouteTarget, RunError> {
+        if let Some(PersistedWebhookRoute::Named {
+            context,
+            destination,
+        }) = decision.webhook_route()
+        {
+            return Ok(WebhookRouteTarget::Named {
+                context: context.as_str().to_owned(),
+                destination: destination.as_str().to_owned(),
+            });
+        }
+
         if self.context_destinations.is_empty() {
             return Ok(WebhookRouteTarget::Legacy);
         }
 
-        let mut targets = BTreeSet::new();
-        for lookup in decision_repositories(decision, state, herdr) {
-            for (context, forges) in &self.contexts {
-                let matched = match &lookup {
-                    RepoLookup::Forge(forge, repository) => forges
-                        .get(forge)
-                        .is_some_and(|scope| scope.repos.iter().any(|repo| repo == repository)),
-                    RepoLookup::AnyForge(repository) => forges
-                        .values()
-                        .any(|scope| scope.repos.iter().any(|repo| repo == repository)),
-                };
-                if matched {
-                    targets.insert(self.target_for_context(context));
-                }
+        if let Some(PersistedWebhookRoute::Legacy { context }) = decision.webhook_route() {
+            return self.resolve_persisted_legacy_route(decision, context.as_ref(), state, herdr);
+        }
+
+        self.resolve_from_evidence(decision, state, herdr)
+    }
+
+    fn resolve_persisted_legacy_route(
+        &self,
+        decision: &DecisionRecord,
+        persisted_context: Option<&agent_supervisor_domain::NonEmptyText>,
+        state: &MachineState,
+        herdr: &HerdrSnapshot,
+    ) -> Result<WebhookRouteTarget, RunError> {
+        if let Some(ctx) = persisted_context {
+            if self.is_declared_context(ctx.as_str())
+                && !self.context_destinations.contains_key(ctx.as_str())
+            {
+                return Ok(WebhookRouteTarget::Legacy);
             }
+            return Err(RunError::WebhookOriginUnresolved {
+                decision_id: decision.id().clone(),
+                message: format!(
+                    "persisted default webhook route for context `{ctx}` conflicts with current per-context webhook routing"
+                ),
+            });
+        }
+        match self.resolve_from_evidence(decision, state, herdr)? {
+            WebhookRouteTarget::Legacy => Ok(WebhookRouteTarget::Legacy),
+            WebhookRouteTarget::Named {
+                context,
+                destination,
+            } => Err(RunError::WebhookOriginUnresolved {
+                decision_id: decision.id().clone(),
+                message: format!(
+                    "decision {} was previously sent via default webhook but context `{context}` now routes to `{destination}`",
+                    decision.id()
+                ),
+            }),
+        }
+    }
+
+    fn resolve_from_evidence(
+        &self,
+        decision: &DecisionRecord,
+        state: &MachineState,
+        herdr: &HerdrSnapshot,
+    ) -> Result<WebhookRouteTarget, RunError> {
+        let lookup = collect_decision_contexts(self, decision, state, herdr, &[]);
+        if !lookup.unknown_contexts.is_empty() {
+            let unknown = lookup
+                .unknown_contexts
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(RunError::WebhookOriginUnresolved {
+                decision_id: decision.id().clone(),
+                message: format!(
+                    "decision {} references undeclared webhook context(s): {unknown}",
+                    decision.id()
+                ),
+            });
+        }
+        if !lookup.unmatched_repositories.is_empty() {
+            let unmatched = lookup
+                .unmatched_repositories
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(RunError::WebhookOriginUnresolved {
+                decision_id: decision.id().clone(),
+                message: format!(
+                    "decision {} references repository outside declared webhook contexts: {unmatched}",
+                    decision.id()
+                ),
+            });
+        }
+
+        let mut targets = BTreeSet::new();
+        for context in &lookup.contexts {
+            targets.insert(self.target_for_context(context));
         }
 
         let mut iter = targets.into_iter();
         match (iter.next(), iter.next()) {
-            (None, _) => Ok(self
-                .active_context
-                .as_deref()
-                .map_or(WebhookRouteTarget::Legacy, |context| {
-                    self.target_for_context(context)
-                })),
+            (None, _) => Err(RunError::WebhookOriginUnresolved {
+                decision_id: decision.id().clone(),
+                message: format!(
+                    "cannot reliably establish origin context for decision {} while per-context webhook destinations are configured",
+                    decision.id()
+                ),
+            }),
             (Some(only), None) => Ok(only),
             (Some(first), Some(second)) => Err(RunError::WakeupDispatch {
                 message: format!(
@@ -124,6 +268,162 @@ impl WebhookRoutingConfig {
                 }
             })
     }
+
+    fn verify_batch_target(
+        &self,
+        target: &WebhookRouteTarget,
+        decisions: &[DecisionRecord],
+    ) -> Result<(), RunError> {
+        for decision in decisions {
+            if self.verify_persisted_route_for_target(decision, target)? {
+                continue;
+            }
+            if self.context_destinations.is_empty() {
+                continue;
+            }
+            self.verify_decision_context_for_target(decision, target)?;
+        }
+        Ok(())
+    }
+
+    fn verify_persisted_route_for_target(
+        &self,
+        decision: &DecisionRecord,
+        target: &WebhookRouteTarget,
+    ) -> Result<bool, RunError> {
+        let Some(route) = decision.webhook_route() else {
+            return Ok(false);
+        };
+        match route {
+            PersistedWebhookRoute::Named {
+                context,
+                destination,
+            } => {
+                let expected = WebhookRouteTarget::Named {
+                    context: context.as_str().to_owned(),
+                    destination: destination.as_str().to_owned(),
+                };
+                if target != &expected {
+                    return Err(RunError::WakeupDispatch {
+                        message: format!(
+                            "decision {} is pinned to {} and cannot be dispatched to {}",
+                            decision.id(),
+                            describe_target(&expected),
+                            describe_target(target)
+                        ),
+                    });
+                }
+                Ok(true)
+            }
+            PersistedWebhookRoute::Legacy { context } => {
+                if *target != WebhookRouteTarget::Legacy {
+                    return Err(RunError::WakeupDispatch {
+                        message: format!(
+                            "decision {} is pinned to default webhook and cannot be dispatched to {}",
+                            decision.id(),
+                            describe_target(target)
+                        ),
+                    });
+                }
+                if !self.context_destinations.is_empty()
+                    && let Some(ctx) = context
+                    && (!self.is_declared_context(ctx.as_str())
+                        || self.context_destinations.contains_key(ctx.as_str()))
+                {
+                    return Err(RunError::WakeupDispatch {
+                        message: format!(
+                            "decision {} default webhook route for context `{ctx}` conflicts with per-context routing",
+                            decision.id()
+                        ),
+                    });
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    fn verify_decision_context_for_target(
+        &self,
+        decision: &DecisionRecord,
+        target: &WebhookRouteTarget,
+    ) -> Result<(), RunError> {
+        let mut verified = if let Some(origin) = decision.origin_context() {
+            if !self.is_declared_context(origin.as_str()) {
+                return Err(RunError::WakeupDispatch {
+                    message: format!(
+                        "decision {} references undeclared context `{origin}`",
+                        decision.id()
+                    ),
+                });
+            }
+            let expected = self.target_for_context(origin.as_str());
+            if target != &expected {
+                return Err(RunError::WakeupDispatch {
+                    message: format!(
+                        "decision {} belongs to {} and cannot be dispatched to {}",
+                        decision.id(),
+                        describe_target(&expected),
+                        describe_target(target)
+                    ),
+                });
+            }
+            true
+        } else {
+            false
+        };
+
+        let mut lookup = ContextLookup::default();
+        for event in decision.event_ids() {
+            match event {
+                EventId::PullRequestHead { pr, .. }
+                | EventId::CiRun { pr, .. }
+                | EventId::Review { pr, .. }
+                | EventId::Comment { pr, .. }
+                | EventId::Task { pr, .. } => {
+                    if let Ok(forge) = WorkflowForge::try_from(pr.forge()) {
+                        match_repository_contexts(
+                            self,
+                            &RepoLookup::Forge(forge, pr.repository().to_string()),
+                            &mut lookup,
+                        );
+                    }
+                }
+                EventId::Ticket { .. } | EventId::TicketComment { .. } | EventId::Herdr { .. } => {}
+            }
+        }
+        if !lookup.unmatched_repositories.is_empty() {
+            return Err(RunError::WakeupDispatch {
+                message: format!(
+                    "decision {} references repository outside declared webhook contexts",
+                    decision.id()
+                ),
+            });
+        }
+        for context in lookup.contexts {
+            let expected = self.target_for_context(&context);
+            if target != &expected {
+                return Err(RunError::WakeupDispatch {
+                    message: format!(
+                        "batch target mismatch for decision {}: belongs to {}, cannot send to {}",
+                        decision.id(),
+                        describe_target(&expected),
+                        describe_target(target)
+                    ),
+                });
+            }
+            verified = true;
+        }
+        if !verified {
+            return Err(RunError::WakeupDispatch {
+                message: format!(
+                    "decision {} lacks verified context for {}",
+                    decision.id(),
+                    describe_target(target)
+                ),
+            });
+        }
+        Ok(())
+    }
 }
 
 fn describe_target(target: &WebhookRouteTarget) -> String {
@@ -133,265 +433,5 @@ fn describe_target(target: &WebhookRouteTarget) -> String {
             context,
             destination,
         } => format!("context `{context}` -> `{destination}`"),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum RepoLookup {
-    Forge(WorkflowForge, String),
-    AnyForge(String),
-}
-
-fn decision_repositories(
-    decision: &DecisionRecord,
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-) -> BTreeSet<RepoLookup> {
-    let mut repositories = BTreeSet::new();
-    for event in decision.event_ids() {
-        match event {
-            EventId::PullRequestHead { pr, .. }
-            | EventId::CiRun { pr, .. }
-            | EventId::Review { pr, .. }
-            | EventId::Comment { pr, .. }
-            | EventId::Task { pr, .. } => {
-                if let Ok(forge) = WorkflowForge::try_from(pr.forge()) {
-                    repositories.insert(RepoLookup::Forge(forge, pr.repository().to_string()));
-                }
-            }
-            EventId::Ticket {
-                tracker, ticket_id, ..
-            }
-            | EventId::TicketComment {
-                tracker, ticket_id, ..
-            } => {
-                if *tracker == Tracker::GithubIssues
-                    && let Some(repo) = state
-                        .adapters()
-                        .values()
-                        .flat_map(AdapterResult::tickets)
-                        .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
-                        .and_then(|ticket| parse_issue_repository(ticket.key().as_str()))
-                {
-                    repositories.insert(RepoLookup::Forge(WorkflowForge::Github, repo));
-                }
-            }
-            EventId::Herdr { terminal_id, .. } => {
-                if let Some(agent) = herdr
-                    .agents()
-                    .iter()
-                    .find(|agent| agent.terminal_id() == terminal_id)
-                {
-                    if let Some(repo) = agent
-                        .issue_key()
-                        .and_then(|key| parse_issue_repository(key.as_str()))
-                    {
-                        repositories.insert(RepoLookup::Forge(WorkflowForge::Github, repo));
-                    } else if let Some(repo) = agent.repository() {
-                        repositories.insert(RepoLookup::AnyForge(repo.to_string()));
-                    }
-                } else if let Some((forge, repo)) = state
-                    .planning()
-                    .executions
-                    .iter()
-                    .find(|(_, execution)| execution.terminal_id == terminal_id.as_str())
-                    .and_then(|(work_id, _)| parse_work_repository(work_id))
-                {
-                    repositories.insert(RepoLookup::Forge(forge, repo));
-                }
-            }
-        }
-    }
-    if repositories.is_empty() {
-        for (work_id, execution) in &state.planning().executions {
-            let matches_execution = execution.decision_id == decision.id().as_str()
-                || crate::run::dispatch::matches_finished_without_pr_alert(
-                    state, work_id, execution, decision,
-                )
-                || crate::run::dispatch::matches_start_unverified_alert(
-                    state, work_id, execution, decision,
-                );
-            if matches_execution && let Some((forge, repo)) = parse_work_repository(work_id) {
-                repositories.insert(RepoLookup::Forge(forge, repo));
-            }
-        }
-    }
-    repositories
-}
-
-fn parse_issue_repository(key: &str) -> Option<String> {
-    let (repo, _) = key.rsplit_once('#')?;
-    (!repo.is_empty()).then(|| repo.to_owned())
-}
-
-fn parse_work_repository(work_id: &str) -> Option<(WorkflowForge, String)> {
-    if let Some(rest) = work_id.strip_prefix("pr:") {
-        let (forge_raw, rest) = rest.split_once(':')?;
-        let (repo, _) = rest.rsplit_once('#')?;
-        let forge = match forge_raw {
-            "github" => WorkflowForge::Github,
-            "bitbucket" => WorkflowForge::Bitbucket,
-            _ => return None,
-        };
-        return (!repo.is_empty()).then(|| (forge, repo.to_owned()));
-    }
-    parse_issue_repository(work_id).map(|repo| (WorkflowForge::Github, repo))
-}
-
-#[derive(Debug, Clone)]
-pub struct RoutedWebhookDispatcher<T: WebhookTransport> {
-    routing: WebhookRoutingConfig,
-    legacy: Option<WebhookWakeupDispatcher<T>>,
-    destinations: BTreeMap<String, WebhookWakeupDispatcher<T>>,
-}
-
-impl<T: WebhookTransport> RoutedWebhookDispatcher<T> {
-    #[must_use]
-    pub const fn new(
-        routing: WebhookRoutingConfig,
-        legacy: Option<WebhookWakeupDispatcher<T>>,
-        destinations: BTreeMap<String, WebhookWakeupDispatcher<T>>,
-    ) -> Self {
-        Self {
-            routing,
-            legacy,
-            destinations,
-        }
-    }
-}
-
-impl RoutedWebhookDispatcher<CurlWebhookTransport> {
-    /// Resolves default and per-destination webhook dispatchers from TOML configuration and
-    /// process environment variables.
-    ///
-    /// In [`RunMode::DryRun`], returns an inert dispatcher without inspecting environment
-    /// variables or secret files. In [`RunMode::Live`], environment variables override TOML
-    /// `[webhook]` fields and partial or invalid configuration fails closed.
-    ///
-    /// # Errors
-    /// Returns [`WebhookError`] on partial or invalid webhook configuration or secret-file checks.
-    pub fn from_env_for_mode(
-        mode: RunMode,
-        timeout: Duration,
-        routing: WebhookRoutingConfig,
-    ) -> Result<Self, WebhookError> {
-        Self::from_lookup_for_mode(mode, timeout, routing, &mut read_env_utf8)
-    }
-
-    /// Resolves default and per-destination webhook dispatchers using an explicit environment
-    /// reader.
-    ///
-    /// # Errors
-    /// Returns [`WebhookError`] on partial or invalid webhook configuration or secret-file checks.
-    pub fn from_env_for_mode_with<F>(
-        mode: RunMode,
-        timeout: Duration,
-        routing: WebhookRoutingConfig,
-        mut lookup: F,
-    ) -> Result<Self, WebhookError>
-    where
-        F: FnMut(&str) -> Option<String>,
-    {
-        Self::from_lookup_for_mode(mode, timeout, routing, &mut |key, _field| Ok(lookup(key)))
-    }
-
-    fn from_lookup_for_mode<F>(
-        mode: RunMode,
-        timeout: Duration,
-        routing: WebhookRoutingConfig,
-        lookup: &mut F,
-    ) -> Result<Self, WebhookError>
-    where
-        F: FnMut(&str, &'static str) -> Result<Option<String>, WebhookError>,
-    {
-        if mode == RunMode::DryRun {
-            return Ok(Self::new(routing, None, BTreeMap::new()));
-        }
-        let worktrees = configured_worktrees(&routing);
-        let legacy = resolve_default_webhook(&routing, &worktrees, timeout, lookup)?
-            .map(WebhookWakeupDispatcher::with_curl)
-            .transpose()?;
-        let workflow_dir = routing
-            .workflow_config_dir
-            .as_deref()
-            .or(routing.config_dir.as_deref());
-        let mut destinations = BTreeMap::new();
-        for (name, spec) in &routing.destinations {
-            if let Some(config) =
-                resolve_named_destination(name, spec, workflow_dir, &worktrees, timeout, lookup)?
-            {
-                destinations.insert(name.clone(), WebhookWakeupDispatcher::with_curl(config)?);
-            }
-        }
-        Ok(Self::new(routing, legacy, destinations))
-    }
-}
-
-fn configured_worktrees(routing: &WebhookRoutingConfig) -> Vec<PathBuf> {
-    routing
-        .contexts
-        .values()
-        .flat_map(|forges| forges.values())
-        .flat_map(|scope| scope.worktrees.iter().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-impl<T: WebhookTransport> WakeupDispatcher for RoutedWebhookDispatcher<T> {
-    fn resolve_webhook_target(
-        &self,
-        decision: &DecisionRecord,
-        state: &MachineState,
-        herdr: &HerdrSnapshot,
-    ) -> Result<WebhookRouteTarget, RunError> {
-        self.routing.resolve_decision_target(decision, state, herdr)
-    }
-
-    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
-        self.dispatch_with_receipt(batch)
-            .map(|(outcome, _)| outcome)
-    }
-
-    fn dispatch_with_receipt(
-        &self,
-        batch: &WakeupBatch,
-    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
-        self.dispatch_to_target(&WebhookRouteTarget::Legacy, batch)
-    }
-
-    fn dispatch_to_target(
-        &self,
-        target: &WebhookRouteTarget,
-        batch: &WakeupBatch,
-    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
-        match target {
-            WebhookRouteTarget::Legacy => self
-                .legacy
-                .as_ref()
-                .map_or(Ok((WakeupOutcome::Skipped, None)), |dispatcher| {
-                    dispatcher.dispatch_with_receipt(batch)
-                }),
-            WebhookRouteTarget::Named {
-                context,
-                destination,
-            } => {
-                let Some(dispatcher) = self.destinations.get(destination) else {
-                    let message = self.routing.destinations.get(destination).map_or_else(
-                        || format!("unknown webhook destination `{destination}`"),
-                        |spec| missing_destination_hint(destination, context, spec),
-                    );
-                    return Err(RunError::WakeupDispatch { message });
-                };
-                dispatcher
-                    .dispatch_with_receipt(batch)
-                    .map(|(outcome, receipt)| {
-                        (
-                            outcome,
-                            receipt.map(|delivery| delivery.with_route(context, destination)),
-                        )
-                    })
-            }
-        }
     }
 }

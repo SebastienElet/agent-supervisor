@@ -1,6 +1,6 @@
 use agent_supervisor_process::route::Agent;
 use agent_supervisor_runtime::{
-    inspection::RecordedDelivery,
+    inspection::{RecordedBlockedWebhook, RecordedDelivery},
     observations::{Observations, PassObservation},
     projection::DecisionRow,
 };
@@ -69,6 +69,37 @@ pub(super) fn status_delivery_summary(deliveries: &[RecordedDelivery]) -> String
         })
         .collect();
     format!("{} delivered ({})", deliveries.len(), entries.join(", "))
+}
+
+pub(super) fn status_blocked_alert(
+    blocked: &[RecordedBlockedWebhook],
+    decisions: &[DecisionRow],
+) -> Option<String> {
+    let active_blocked: std::collections::BTreeSet<&str> = blocked
+        .iter()
+        .filter(|entry| {
+            decisions
+                .iter()
+                .find(|decision| decision.id == entry.decision_id)
+                .is_none_or(|decision| !matches!(decision.status.as_str(), "handled" | "obsolete"))
+        })
+        .map(|entry| entry.decision_id.as_str())
+        .collect();
+    (!active_blocked.is_empty()).then(|| format!("{} blocked webhook(s)", active_blocked.len()))
+}
+
+pub(super) fn status_blocked_summary(blocked: &[RecordedBlockedWebhook]) -> String {
+    let entries: Vec<String> = blocked
+        .iter()
+        .map(|entry| {
+            format!(
+                "{} ({})",
+                terminal_text(&entry.decision_id),
+                terminal_text(&entry.reason)
+            )
+        })
+        .collect();
+    format!("{} webhook(s) ({})", blocked.len(), entries.join(", "))
 }
 
 fn summarize_decision_ids<S: AsRef<str>>(ids: &[S]) -> String {

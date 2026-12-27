@@ -1,5 +1,7 @@
 mod model;
-pub use model::{RunCounters, RunError, RunReport, RunStatus, locked_busy_report};
+pub use model::{
+    BlockedWebhookDelivery, RunCounters, RunError, RunReport, RunStatus, locked_busy_report,
+};
 mod api;
 pub use api::{
     RunPolicies, run_pass, run_pass_with_blocked_config, run_pass_with_budget,
@@ -17,7 +19,7 @@ use reconcile::{
     queue_new_decisions, should_reevaluate_decision,
 };
 mod delivery;
-use delivery::{delivery_gate, dispatch_deliveries, verify_dispatch};
+use delivery::{delivery_gate, verify_dispatch};
 
 mod blocked;
 mod debounce;
@@ -122,6 +124,7 @@ struct DispatchResult {
     adapters: Option<Vec<AdapterResult>>,
     skipped: bool,
     webhook_deliveries: Vec<WebhookDelivery>,
+    blocked_webhooks: Vec<BlockedWebhookDelivery>,
     sent_decisions: Vec<DecisionId>,
     obsoleted_decisions: Vec<DecisionId>,
     wakeups: usize,

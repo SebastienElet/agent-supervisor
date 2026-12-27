@@ -1,5 +1,7 @@
 mod human;
+mod route;
 pub use human::HumanDecisionContext;
+pub use route::PersistedWebhookRoute;
 
 use super::{
     DecisionId, DecisionKind, DecisionStatus, DecisionTransition, DeliveryChannel, StoreError,
@@ -18,12 +20,16 @@ pub struct DecisionRecordInput {
     pub summary: NonEmptyText,
     #[serde(default)]
     pub human_context: Option<HumanDecisionContext>,
+    #[serde(default)]
+    pub origin_context: Option<NonEmptyText>,
     pub status: DecisionStatus,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub last_claim_number: Option<NonZeroU64>,
     #[serde(default)]
     pub delivery_channel: Option<DeliveryChannel>,
+    #[serde(default)]
+    pub webhook_route: Option<PersistedWebhookRoute>,
     #[serde(default)]
     pub direct_submission_unverified: bool,
     pub transitions: Vec<DecisionTransition>,
@@ -38,12 +44,16 @@ pub struct DecisionRecord {
     summary: NonEmptyText,
     #[serde(skip_serializing_if = "Option::is_none")]
     human_context: Option<HumanDecisionContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_context: Option<NonEmptyText>,
     status: DecisionStatus,
     created_at: Timestamp,
     updated_at: Timestamp,
     last_claim_number: Option<NonZeroU64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery_channel: Option<DeliveryChannel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    webhook_route: Option<PersistedWebhookRoute>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     direct_submission_unverified: bool,
     transitions: Vec<DecisionTransition>,
@@ -67,11 +77,13 @@ impl DecisionRecord {
             event_ids,
             summary,
             human_context: None,
+            origin_context: None,
             status: DecisionStatus::Pending,
             created_at: created_at.clone(),
             updated_at: created_at,
             last_claim_number: None,
             delivery_channel: None,
+            webhook_route: None,
             direct_submission_unverified: false,
             transitions: Vec::new(),
         })
@@ -167,7 +179,7 @@ impl DecisionRecord {
                 reason: "decision last_claim_number does not match its transition history",
             });
         }
-        validate_delivery_metadata(&input, sent)?;
+        route::validate_delivery_metadata(&input, sent)?;
 
         Ok(Self {
             id: input.id,
@@ -175,11 +187,13 @@ impl DecisionRecord {
             event_ids: input.event_ids,
             summary: input.summary,
             human_context: input.human_context,
+            origin_context: input.origin_context,
             status: input.status,
             created_at: input.created_at,
             updated_at: input.updated_at,
             last_claim_number: input.last_claim_number,
             delivery_channel: input.delivery_channel,
+            webhook_route: input.webhook_route,
             direct_submission_unverified: input.direct_submission_unverified,
             transitions: input.transitions,
         })
@@ -270,6 +284,7 @@ impl DecisionRecord {
         if self
             .delivery_channel
             .is_some_and(|existing| existing != channel)
+            || (channel == DeliveryChannel::Direct && self.webhook_route.is_some())
         {
             return Err(StoreError::InvalidCombination {
                 reason: "decision delivery_channel cannot change after delivery",
@@ -292,7 +307,9 @@ impl DecisionRecord {
                 reason: "unverified direct submission is only valid while `pending`",
             });
         }
-        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook)) {
+        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook))
+            || self.webhook_route.is_some()
+        {
             return Err(StoreError::InvalidCombination {
                 reason: "decision delivery_channel cannot change after delivery",
             });
@@ -307,7 +324,9 @@ impl DecisionRecord {
     /// # Errors
     /// Returns [`StoreError`] if the decision belongs to the webhook delivery channel.
     pub const fn verify_direct_submission(&mut self) -> Result<(), StoreError> {
-        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook)) {
+        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook))
+            || self.webhook_route.is_some()
+        {
             return Err(StoreError::InvalidCombination {
                 reason: "decision delivery_channel cannot change after delivery",
             });
@@ -327,7 +346,9 @@ impl DecisionRecord {
         at: Timestamp,
         note: NonEmptyText,
     ) -> Result<(), StoreError> {
-        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook)) {
+        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook))
+            || self.webhook_route.is_some()
+        {
             return Err(StoreError::InvalidCombination {
                 reason: "webhook decision cannot complete as direct delivery",
             });
@@ -457,27 +478,6 @@ impl TryFrom<DecisionRecordInput> for DecisionRecord {
     fn try_from(input: DecisionRecordInput) -> Result<Self, Self::Error> {
         Self::from_input(input)
     }
-}
-
-fn validate_delivery_metadata(input: &DecisionRecordInput, sent: bool) -> Result<(), StoreError> {
-    if input.direct_submission_unverified {
-        if input.delivery_channel != Some(DeliveryChannel::Direct) {
-            return Err(StoreError::InvalidCombination {
-                reason: "unverified direct submission requires `direct` delivery_channel",
-            });
-        }
-        if input.status != DecisionStatus::Pending {
-            return Err(StoreError::InvalidCombination {
-                reason: "unverified direct submission is only valid while `pending`",
-            });
-        }
-    }
-    if input.delivery_channel == Some(DeliveryChannel::Webhook) && !sent {
-        return Err(StoreError::InvalidCombination {
-            reason: "webhook delivery_channel requires a `sent` transition",
-        });
-    }
-    Ok(())
 }
 
 fn validate_handled_transition(

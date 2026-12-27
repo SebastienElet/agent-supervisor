@@ -1,0 +1,78 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {},
+      "active": {},
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {}
+    },
+    "reviews": {},
+    "executions": {},
+    "ci_attempts": {},
+    "ci_failures": [],
+    "step_visits": {},
+    "step_results": {},
+    "cooldowns": {},
+    "retry_after": {},
+    "paused_repositories": [],
+    "handled_events": [],
+    "ignored_work": [],
+    "wakeups": []
+  },
+  "cleanups": [],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:20:00Z",
+  "adapter_memory": {},
+  "decisions": [
+    {
+      "id": "dec-work-routed",
+      "kind": "declared_blocked",
+      "event_ids": [
+        "herdr:status=blocked:seq=1:terminal=term_work"
+      ],
+      "summary": "Herdr reports work item blocked; human input is required",
+      "origin_context": "work",
+      "status": "sent",
+      "created_at": "2026-12-15T14:15:00Z",
+      "updated_at": "2026-12-15T14:16:00Z",
+      "last_claim_number": null,
+      "delivery_channel": "webhook",
+      "webhook_route": {
+        "kind": "named",
+        "context": "work",
+        "destination": "work_bot"
+      },
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "sent",
+          "at": "2026-12-15T14:16:00Z",
+          "claim_number": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "id": "dec-personal-legacy",
+      "kind": "declared_blocked",
+      "event_ids": [
+        "herdr:status=blocked:seq=1:terminal=term_personal"
+      ],
+      "summary": "Herdr reports personal item blocked; human input is required",
+      "origin_context": "personal",
+      "status": "pending",
+      "created_at": "2026-12-15T14:18:00Z",
+      "updated_at": "2026-12-15T14:18:00Z",
+      "last_claim_number": null,
+      "webhook_route": {
+        "kind": "legacy",
+        "context": "personal"
+      },
+      "transitions": []
+    }
+  ],
+  "history": []
+}

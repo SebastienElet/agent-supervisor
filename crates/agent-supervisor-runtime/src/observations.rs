@@ -25,7 +25,7 @@ use crate::{
     loop_detection::LoopDetectionReport,
     plan::Plan,
     projection::{QueueRow, Source, decision_rows, queue_rows, sources},
-    run::{RunCounters, RunError, RunReport, RunStatus},
+    run::{BlockedWebhookDelivery, RunCounters, RunError, RunReport, RunStatus},
     self_update::SelfUpdateReport,
     worktree_overlaps::WorktreeOverlapReport,
 };
@@ -87,6 +87,8 @@ pub struct PassObservation {
     pub webhook_delivery: Option<WebhookDelivery>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webhook_deliveries: Vec<WebhookDelivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_webhooks: Vec<BlockedWebhookDelivery>,
     #[serde(default)]
     pub webhook_rejected_status: Option<u16>,
     #[serde(default)]
@@ -188,6 +190,7 @@ fn build_pass_observation(
             recommended_agent: report.route.as_ref().map(|route| route.agent),
             webhook_delivery: report.webhook_deliveries.first().cloned(),
             webhook_deliveries: report.webhook_deliveries.clone(),
+            blocked_webhooks: report.blocked_webhooks.clone(),
             webhook_rejected_status: None,
             eligible_decisions: report.eligible_decisions.clone(),
             delivery_skipped: report.delivery_skipped,
@@ -210,7 +213,9 @@ fn build_pass_observation(
             errors: vec![error_code(error)],
             failed_wakeup: matches!(
                 error,
-                RunError::WakeupDispatch { .. } | RunError::WebhookRejected { .. }
+                RunError::WakeupDispatch { .. }
+                    | RunError::WebhookOriginUnresolved { .. }
+                    | RunError::WebhookRejected { .. }
             ),
             counters: None,
             deferred_by: None,
@@ -219,6 +224,7 @@ fn build_pass_observation(
             recommended_agent: None,
             webhook_delivery: None,
             webhook_deliveries: Vec::new(),
+            blocked_webhooks: Vec::new(),
             eligible_decisions: Vec::new(),
             delivery_skipped: false,
             event_reasons: BTreeMap::new(),
@@ -285,6 +291,7 @@ fn error_code(error: &RunError) -> String {
         RunError::Bitbucket(_) => "bitbucket_adapter_failed".to_owned(),
         RunError::Herdr(_) => "session_snapshot_failed".to_owned(),
         RunError::WakeupDispatch { .. } => "wakeup_delivery_failed".to_owned(),
+        RunError::WebhookOriginUnresolved { .. } => "webhook_origin_unresolved".to_owned(),
         RunError::WebhookRejected { status_code } => format!("webhook_http_{status_code}"),
         RunError::Store(_) => "state_store_failed".to_owned(),
         RunError::Budget(_) => "budget_check_failed".to_owned(),
