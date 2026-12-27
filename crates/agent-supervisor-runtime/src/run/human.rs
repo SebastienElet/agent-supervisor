@@ -1,5 +1,9 @@
 mod agent_output;
 
+mod questions;
+
+pub(super) use questions::surface_questions;
+
 pub(super) use agent_output::backfill_questions;
 
 use agent_supervisor_domain::{
@@ -102,6 +106,18 @@ pub(super) fn requested_reviews(
     Ok(reviews)
 }
 
+pub(super) fn terminal_linear_stall(
+    decision: &DecisionRecord,
+    inputs: &PassInputs,
+    policy: &PlanPolicy,
+) -> bool {
+    matches!(
+        decision.kind().as_str(),
+        KIND_DECLARED_BLOCKED | questions::AGENT_QUESTION
+    ) && questions::linked_work(decision, inputs)
+        .is_some_and(|work| questions::linear_work_has_ended(work, decision, inputs, policy))
+}
+
 pub(super) fn reconcile(
     state: &mut MachineState,
     inputs: &PassInputs,
@@ -112,6 +128,8 @@ pub(super) fn reconcile(
     for decision in state.decisions() {
         let reason = if is_inactive_pr_decision(decision) {
             Some("Pull request inactivity does not require a human decision".to_owned())
+        } else if terminal_linear_stall(decision, inputs, policy) {
+            Some("The Linear ticket is no longer active".to_owned())
         } else if decision.kind().as_str() == REVIEW_REQUESTED {
             review_obsolete_reason(decision, inputs, policy)
         } else if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR {

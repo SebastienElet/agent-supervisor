@@ -13,6 +13,7 @@ pub const BUDGET_EXHAUSTED_CODE: &str = "bitbucket_budget_exhausted";
 pub struct BitbucketPassHints {
     pub known_heads: BTreeMap<PullRequestKey, CommitSha>,
     pub open_task_prs: BTreeSet<PullRequestKey>,
+    pub merge_targets: BTreeMap<RepositoryId, BTreeSet<String>>,
 }
 
 impl BitbucketPassHints {

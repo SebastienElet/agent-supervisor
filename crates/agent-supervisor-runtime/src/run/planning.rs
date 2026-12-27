@@ -36,7 +36,7 @@ pub(super) fn snapshot(
         .filter(|decision| decision.status() == DecisionStatus::Pending)
         .filter_map(|decision| {
             let mut candidate = decision_candidate(decision, state, herdr)?;
-            candidate.available = !herdr.has_unresolved_workspaces()
+            candidate.available &= !herdr.has_unresolved_workspaces()
                 && refreshed.iter().any(|(adapter, degraded)| {
                     super::evaluate_pending_decision_with_herdr(
                         decision, *adapter, degraded, state, herdr,
@@ -90,7 +90,7 @@ pub(super) fn snapshot(
                             .iter()
                             .any(|agent| agent.terminal_id().as_str() == execution.terminal_id)
                     });
-                candidate.available = !herdr.has_unresolved_workspaces()
+                candidate.available &= !herdr.has_unresolved_workspaces()
                     && refreshed.get(&adapter.adapter()).is_some_and(|degraded| {
                         !degraded.covers_ticket(ticket.tracker(), ticket.id(), Some(ticket))
                     });

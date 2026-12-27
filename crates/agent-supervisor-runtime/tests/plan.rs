@@ -261,6 +261,7 @@ fn dependencies_wait_for_completion_and_surface_running_conflicts() -> Result<()
         item.dependencies = vec![Dependency {
             key: "acme-corp/service#2".into(),
             resolution,
+            forge_lookup: false,
         }];
         let mut snapshot = snapshot(vec![item]);
         assert_eq!(

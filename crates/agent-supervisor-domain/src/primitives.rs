@@ -187,7 +187,8 @@ impl fmt::Display for AdapterId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PullRequestKey {
     forge: Forge,
     repository: RepositoryId,

@@ -16,6 +16,8 @@ pub struct AdapterMemory {
     pub events: BTreeMap<EventId, Option<TicketKey>>,
     #[serde(default)]
     pub partial_errors: Vec<PartialError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged_pull_requests: Vec<agent_supervisor_domain::PullRequest>,
 }
 
 impl AdapterMemory {
@@ -36,6 +38,15 @@ impl AdapterMemory {
             api_consumption: result.api_consumption().clone(),
             events,
             partial_errors: result.partial_errors().to_vec(),
+            merged_pull_requests: result
+                .pull_requests()
+                .iter()
+                .filter(|pr| {
+                    pr.forge() == agent_supervisor_domain::Forge::Bitbucket
+                        && pr.state() == agent_supervisor_domain::PullRequestState::Merged
+                })
+                .cloned()
+                .collect(),
         }
     }
 
@@ -53,7 +64,7 @@ impl AdapterMemory {
                 | EventId::CiRun { pr, .. }
                 | EventId::Review { pr, .. }
                 | EventId::Comment { pr, .. }
-                | EventId::Task { pr, .. } => scopes.covers_pr(pr),
+                | EventId::Task { pr, .. } => scopes.covers_pr_event(event, pr),
                 EventId::Ticket {
                     tracker, ticket_id, ..
                 }
@@ -66,6 +77,21 @@ impl AdapterMemory {
                 next.events.insert(event.clone(), key.clone());
             }
         }
+        let mut merged: BTreeMap<_, _> = self
+            .merged_pull_requests
+            .iter()
+            .cloned()
+            .map(|pr| (pr.key(), pr))
+            .collect();
+        merged.extend(
+            next.merged_pull_requests
+                .into_iter()
+                .map(|pr| (pr.key(), pr)),
+        );
+        let mut merged: Vec<_> = merged.into_values().collect();
+        merged.sort_by(|left, right| right.updated_at().cmp(left.updated_at()));
+        merged.truncate(100);
+        next.merged_pull_requests = merged;
         (next, events)
     }
 
@@ -147,12 +173,27 @@ impl AdapterMemory {
     /// # Errors
     /// Returns a validation error if the persisted polling metadata is invalid for the adapter.
     pub fn polling_result(&self, adapter: AdapterId) -> Result<AdapterResult, ValidationError> {
-        AdapterResult::new(AdapterResultInput {
+        let surface = AdapterResult::new(AdapterResultInput {
             schema_version: SCHEMA_VERSION,
             adapter,
             collected_at: self.collected_at.clone(),
             api_consumption: self.api_consumption.clone(),
             pull_requests: Vec::new(),
+            tickets: Vec::new(),
+            partial_errors: self.partial_errors.clone(),
+        })?;
+        let scopes = DegradedScopes::from_adapter_result(&surface);
+        AdapterResult::new(AdapterResultInput {
+            schema_version: SCHEMA_VERSION,
+            adapter,
+            collected_at: self.collected_at.clone(),
+            api_consumption: self.api_consumption.clone(),
+            pull_requests: self
+                .merged_pull_requests
+                .iter()
+                .filter(|pr| !scopes.covers_pr(&pr.key()))
+                .cloned()
+                .collect(),
             tickets: Vec::new(),
             partial_errors: self.partial_errors.clone(),
         })

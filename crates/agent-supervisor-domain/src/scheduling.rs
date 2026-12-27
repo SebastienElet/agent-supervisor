@@ -54,6 +54,8 @@ pub enum DependencyResolution {
 pub struct Dependency {
     pub key: String,
     pub resolution: DependencyResolution,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forge_lookup: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +75,8 @@ pub struct SchedulingMetadata {
     pub priority: Priority,
     pub dependencies: Vec<Dependency>,
     pub linked_pull_requests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_pull_requests: Vec<crate::PullRequestKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forge_pull_request: Option<ForgePullRequestEvidence>,
     #[serde(
@@ -89,4 +93,18 @@ fn ignore_legacy_structure<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<(), D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
+}
+
+#[must_use]
+pub fn mentions_ticket_key(text: &str, key: &str) -> bool {
+    let text = text.to_ascii_uppercase();
+    let key = key.to_ascii_uppercase();
+    text.match_indices(&key).any(|(start, token)| {
+        let preceding = start
+            .checked_sub(1)
+            .and_then(|index| text.as_bytes().get(index));
+        let following = text.as_bytes().get(start + token.len());
+        preceding.is_none_or(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_'))
+            && following.is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
+    })
 }

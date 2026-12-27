@@ -28,7 +28,8 @@ impl DecisionRecord {
     pub fn is_operator_notification(&self) -> bool {
         matches!(
             self.kind.as_str(),
-            "workflow_human"
+            "agent_question"
+                | "workflow_human"
                 | "finished_without_pr"
                 | "review_requested"
                 | "ci_intervention"

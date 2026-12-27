@@ -36,7 +36,7 @@ pub(super) fn append_agent_instructions(
     {
         let _ = write!(
             prompt,
-            "\n\nSkip locally excluded tickets. Leave the status of tickets reserved for post-merge validation unchanged. For other tickets, verify every acceptance criterion. If the ticket is fully implemented and verified, move it to Done without asking for confirmation. Otherwise continue the remaining work and move it to In Review when a PR is published. Never cancel a ticket. Before each Linear status update attempt, run `agent-supervisor events reserve-linear-update --decision {} --state-dir PATH` against the same supervisor state root. Proceed only after a successful reservation. If the shared budget is unavailable, defer the status update.",
+            "\n\nSkip locally excluded tickets. Move the ticket to In Review as soon as you publish its PR, including tickets reserved for post-merge validation. Verify every acceptance criterion and continue any remaining work. Move a fully implemented and verified ticket to Done without asking for confirmation only when it is not reserved for post-merge validation. Never cancel a ticket. Before each Linear status update attempt, run `agent-supervisor events reserve-linear-update --decision {} --state-dir PATH` against the same supervisor state root. Proceed only after a successful reservation. If the shared budget is unavailable, defer the status update.",
             candidate.id,
         );
     }

@@ -162,6 +162,8 @@ pub struct PartialError {
     scope: PartialErrorScope,
     code: Option<ErrorCode>,
     message: NonEmptyText,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pull_request_references: Vec<NonEmptyText>,
 }
 
 impl PartialError {
@@ -175,7 +177,21 @@ impl PartialError {
             scope,
             code,
             message,
+            pull_request_references: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_pull_request_references(mut self, references: Vec<NonEmptyText>) -> Self {
+        self.pull_request_references = references;
+        self
+    }
+
+    #[must_use]
+    pub fn references_ticket(&self, key: &str) -> bool {
+        self.pull_request_references
+            .iter()
+            .any(|reference| crate::mentions_ticket_key(reference.as_str(), key))
     }
 
     #[must_use]
@@ -248,9 +264,11 @@ fn index_partial_errors(
                         found: forge.as_str(),
                     });
                 }
-                indexed
-                    .prs
-                    .insert(PullRequestKey::new(*forge, repository.clone(), *number));
+                if *forge != Forge::Bitbucket || !crate::is_bitbucket_pr_detail_error(err.code()) {
+                    indexed
+                        .prs
+                        .insert(PullRequestKey::new(*forge, repository.clone(), *number));
+                }
             }
             PartialErrorScope::Repository { forge, repository } => {
                 if !adapter.supports_forge(*forge) {
@@ -426,6 +444,16 @@ impl AdapterResult {
     ) {
         for ticket in &mut self.tickets {
             ticket.set_forge_pull_request_evidence(evidence.get(ticket.key()).copied());
+        }
+    }
+
+    pub fn reconcile_ticket_forge_observations(
+        &mut self,
+        mut observations: impl FnMut(&Ticket) -> (bool, Vec<PullRequestKey>, Vec<String>),
+    ) {
+        for ticket in &mut self.tickets {
+            let (open, links, merged) = observations(ticket);
+            ticket.reconcile_forge_observations(open, &links, &merged);
         }
     }
 

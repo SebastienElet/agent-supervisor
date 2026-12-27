@@ -5,11 +5,24 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 pub const GRAPHQL_ISSUES_PARTIAL_CODE: &str = "graphql_issues_partial";
 pub const GRAPHQL_ISSUES_TRUNCATED_CODE: &str = "graphql_issues_truncated";
+pub const BITBUCKET_DISCUSSION_PARTIAL: &str = "bitbucket_discussion_partial";
+pub const BITBUCKET_STEPS_PARTIAL: &str = "bitbucket_steps_partial";
+
+#[must_use]
+pub fn is_bitbucket_pr_detail_error(code: Option<&ErrorCode>) -> bool {
+    matches!(
+        code.map(ErrorCode::as_str),
+        Some(BITBUCKET_DISCUSSION_PARTIAL | BITBUCKET_STEPS_PARTIAL)
+    )
+}
+
 #[derive(Debug, Default)]
 pub struct DegradedScopes {
     all_prs: bool,
     all_tickets: bool,
     prs: BTreeSet<PullRequestKey>,
+    discussions: BTreeSet<PullRequestKey>,
+    steps: BTreeSet<PullRequestKey>,
     repos: BTreeSet<(Forge, RepositoryId)>,
     issue_repos: BTreeSet<String>,
     tickets: BTreeSet<(Tracker, ExternalId)>,
@@ -26,9 +39,16 @@ impl DegradedScopes {
                     repository,
                     number,
                 } => {
-                    degraded
-                        .prs
-                        .insert(PullRequestKey::new(*forge, repository.clone(), *number));
+                    let scopes = match err.code().map(ErrorCode::as_str) {
+                        Some(BITBUCKET_DISCUSSION_PARTIAL) if *forge == Forge::Bitbucket => {
+                            &mut degraded.discussions
+                        }
+                        Some(BITBUCKET_STEPS_PARTIAL) if *forge == Forge::Bitbucket => {
+                            &mut degraded.steps
+                        }
+                        _ => &mut degraded.prs,
+                    };
+                    scopes.insert(PullRequestKey::new(*forge, repository.clone(), *number));
                 }
                 PartialErrorScope::Repository { forge, repository } => {
                     degraded.repos.insert((*forge, repository.clone()));
@@ -68,6 +88,22 @@ impl DegradedScopes {
             || self
                 .repos
                 .contains(&(key.forge(), key.repository().clone()))
+    }
+
+    #[must_use]
+    pub fn covers_pr_event(&self, event: &EventId, key: &PullRequestKey) -> bool {
+        self.covers_pr(key)
+            || match event {
+                EventId::Comment { .. } | EventId::Task { .. } => self.discussions.contains(key),
+                EventId::CiRun { ci_id, .. } => {
+                    ci_id.as_str().starts_with("step/") && self.steps.contains(key)
+                }
+                EventId::PullRequestHead { .. }
+                | EventId::Review { .. }
+                | EventId::Ticket { .. }
+                | EventId::TicketComment { .. }
+                | EventId::Herdr { .. } => false,
+            }
     }
 
     #[must_use]
@@ -136,7 +172,7 @@ impl DegradedScopes {
             | EventId::Review { pr, .. }
             | EventId::Comment { pr, .. }
             | EventId::Task { pr, .. } => {
-                !refreshed_adapter.supports_forge(pr.forge()) || self.covers_pr(pr)
+                !refreshed_adapter.supports_forge(pr.forge()) || self.covers_pr_event(event, pr)
             }
             EventId::Ticket {
                 tracker, ticket_id, ..

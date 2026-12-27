@@ -265,7 +265,11 @@ fn parse_issue(
             return Err(LinearError::new("Linear workflow state name is missing"));
         }
         let requests = discovery.pull_requests(&raw.id, raw.attachments)?;
-        scheduling.complete &= requests.iter().all(|(_, status)| status.is_some());
+        scheduling.unresolved_pull_requests = requests
+            .iter()
+            .filter(|(_, status)| status.is_none())
+            .map(|(key, _)| key.clone())
+            .collect();
         scheduling.linked_pull_requests = requests
             .into_iter()
             .filter(|(_, status)| *status == Some(PullRequestState::Open))
@@ -335,11 +339,13 @@ fn dependencies(
         .filter(|relation| relation.r#type == "blocks")
         .map(|relation| {
             let issue = relation.issue;
+            let mut forge_lookup = false;
             let resolution = match issue.state.r#type.as_str() {
                 "completed" => DependencyResolution::Completed,
                 "canceled" | "duplicate" => DependencyResolution::NotPlanned,
                 "triage" | "backlog" | "unstarted" | "started" => {
                     let requests = discovery.pull_requests(&issue.id, Some(issue.attachments))?;
+                    forge_lookup = requests.is_empty();
                     let merged = requests
                         .iter()
                         .any(|(_, status)| *status == Some(PullRequestState::Merged));
@@ -360,6 +366,7 @@ fn dependencies(
             Ok(Dependency {
                 key: issue.identifier.to_string(),
                 resolution,
+                forge_lookup,
             })
         })
         .collect()

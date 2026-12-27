@@ -41,6 +41,7 @@ pub use provider_pool::{
 };
 pub use scheduling::{
     Dependency, DependencyResolution, ForgePullRequestEvidence, Priority, SchedulingMetadata,
+    mentions_ticket_key,
 };
 pub use session_event::{
     MAX_SESSION_EVENT_BYTES, NativeEventId, SESSION_EVENT_SCHEMA_VERSION, SafeErrorClass,
@@ -51,5 +52,7 @@ pub use usage::{GrokBotUsageProbe, GrokBotUsageReading, ReportedTokenUsage};
 
 mod degraded;
 pub use degraded::{
-    DegradedScopes, GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, find_ticket,
+    BITBUCKET_DISCUSSION_PARTIAL, BITBUCKET_STEPS_PARTIAL, DegradedScopes,
+    GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, find_ticket,
+    is_bitbucket_pr_detail_error,
 };

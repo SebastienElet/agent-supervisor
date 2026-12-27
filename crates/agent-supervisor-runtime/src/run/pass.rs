@@ -145,7 +145,12 @@ pub(super) fn initialize_baseline_pass(
     let (blocked_baseline, blocked_decisions) = blocked::baseline_state(&baseline, &blocked_ctx)?;
     created_decisions.extend(queue_new_decisions(
         &mut baseline,
-        blocked_decisions,
+        blocked_decisions
+            .into_iter()
+            .filter(|decision| {
+                !super::human::terminal_linear_stall(decision, &inputs, options.planning)
+            })
+            .collect(),
         lock.paths(),
         &mut BTreeMap::new(),
     )?);

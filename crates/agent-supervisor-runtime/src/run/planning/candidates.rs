@@ -40,9 +40,10 @@ pub(in crate::run) fn issue_candidate(
         open: ticket.state().is_open_for_work(),
         linked_pr: ticket.has_open_pull_request(),
         active_session: sessions.contains(ticket.key()),
-        metadata_complete: metadata.complete,
+        metadata_complete: ticket.scheduling().complete,
         dependencies: metadata.dependencies.clone(),
-        available: true,
+        available: !ticket.forge_pull_requests_unavailable()
+            && ticket.scheduling().unresolved_pull_requests.is_empty(),
     }
 }
 
@@ -180,7 +181,7 @@ fn inherit_ticket_metadata(candidate: &mut Candidate, state: &MachineState, herd
             candidate.assignees.clone_from(&metadata.assignees);
             candidate.labels.clone_from(&metadata.labels);
             candidate.dependencies.clone_from(&metadata.dependencies);
-            candidate.metadata_complete = metadata.complete;
+            candidate.metadata_complete = ticket.scheduling().complete;
         }
         candidate.active_session = herdr
             .active_issue_sessions()

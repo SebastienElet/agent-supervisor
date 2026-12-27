@@ -46,6 +46,7 @@ pub(super) fn prepare_pass(
         .filter(|work| !state.planning().executions.contains_key(work))
         .collect();
     obsoleted_decisions.extend(super::human::reconcile(state, inputs, policy)?);
+    let operator_questions = super::human::surface_questions(state, inputs, paths, policy)?;
     let (requeued_decisions, recovered_handled) = if inputs.mode == RunMode::Live {
         reconcile_sent_decisions(state, inputs, paths, policy.webhook_retry)?
     } else {
@@ -61,9 +62,14 @@ pub(super) fn prepare_pass(
         &inputs.blocked_context(),
         &mut obsoleted_decisions,
     )?;
-    candidates.extend(blocked_decisions);
+    candidates.extend(
+        blocked_decisions
+            .into_iter()
+            .filter(|decision| !super::human::terminal_linear_stall(decision, inputs, policy)),
+    );
 
     let mut created_decisions = queue_new_decisions(state, candidates, paths, &mut event_reasons)?;
+    created_decisions.extend(operator_questions);
 
     let applied_controls =
         crate::control::apply(state, paths, &inputs.now).map_err(RunError::Store)?;

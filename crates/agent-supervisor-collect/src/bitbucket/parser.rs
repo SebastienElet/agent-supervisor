@@ -163,7 +163,7 @@ fn actor(value: &Value, edition: BitbucketEdition) -> Result<ActorId, BitbucketE
     }
 }
 
-fn is_abbreviated_cloud_sha(raw: &str) -> bool {
+pub(super) fn is_abbreviated_cloud_sha(raw: &str) -> bool {
     (7..40).contains(&raw.len())
         && raw
             .bytes()
@@ -225,13 +225,7 @@ pub(super) fn pull_request(
         repository: repository.clone(),
         number,
         title,
-        source_branch: value
-            .pointer(match edition {
-                BitbucketEdition::Cloud => "/source/branch/name",
-                BitbucketEdition::DataCenter => "/fromRef/displayId",
-            })
-            .and_then(Value::as_str)
-            .and_then(|name| NonEmptyText::parse(name).ok()),
+        source_branch: pull_request_branch(value, edition),
         state,
         is_draft,
         head_sha,
@@ -245,6 +239,19 @@ pub(super) fn pull_request(
         threads: Vec::new(),
         tasks: Vec::new(),
     })
+}
+
+pub(super) fn pull_request_branch(
+    value: &Value,
+    edition: BitbucketEdition,
+) -> Option<NonEmptyText> {
+    value
+        .pointer(match edition {
+            BitbucketEdition::Cloud => "/source/branch/name",
+            BitbucketEdition::DataCenter => "/fromRef/displayId",
+        })
+        .and_then(Value::as_str)
+        .and_then(|name| NonEmptyText::parse(name).ok())
 }
 
 pub(super) fn requested_reviewers(

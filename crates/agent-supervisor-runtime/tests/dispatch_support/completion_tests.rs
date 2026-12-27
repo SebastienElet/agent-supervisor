@@ -12,7 +12,7 @@ use agent_supervisor_runtime::run::{
 };
 use agent_supervisor_store::{
     incidents::Evidence,
-    store::{DecisionId, DecisionStatus},
+    store::{DecisionId, DecisionRecord, DecisionStatus},
 };
 use serde_json::json;
 
@@ -820,5 +820,56 @@ fn blocked_session_notification_can_include_its_last_agent_question() -> TestRes
         Some("Which validation step is required?")
     );
     assert_eq!(pane.reads.get(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_question_on_a_handled_launch_creates_one_operator_notification() -> TestResult {
+    let h = Harness::new(false)?;
+    let source = StaticSource(RefCell::new(
+        h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
+    ));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(SpyNotifications(Rc::clone(&sent))),
+    };
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:00:00Z")?;
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:02:00Z")?;
+
+    let lock = h.lock()?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    let origin = DecisionId::parse(
+        &state
+            .planning()
+            .executions
+            .get(WORK)
+            .ok_or("execution")?
+            .decision_id,
+    )?;
+    state.mark_direct_decision_completed(
+        &origin,
+        Timestamp::parse("2026-12-15T14:03:00Z")?,
+        NonEmptyText::parse("Step completed")?,
+    )?;
+    state.record_agent_question(&origin, NonEmptyText::parse("Which target should I use?")?)?;
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:14:00Z")?;
+    pass_at(&h, &source, &dispatcher, "2026-12-15T14:16:00Z")?;
+    assert_eq!(*sent.borrow(), vec!["agent_question"]);
+    let state = h.store.load_state()?.ok_or("state")?;
+    let question = state
+        .decisions()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "agent_question")
+        .and_then(DecisionRecord::human_context)
+        .ok_or("operator question")?;
+    assert_eq!(
+        question.question.as_ref().map(NonEmptyText::as_str),
+        Some("Which target should I use?")
+    );
     Ok(())
 }

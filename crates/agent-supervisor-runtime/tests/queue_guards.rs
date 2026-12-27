@@ -68,6 +68,7 @@ fn blocked_p0_and_observed_human_requests_never_bypass_readiness_or_policy()
     p0.dependencies.push(Dependency {
         key: "acme-corp/service#blocked".into(),
         resolution: DependencyResolution::Open,
+        forge_lookup: false,
     });
     assert_eq!(
         plan(&input, &policy, &state, &now()?)?

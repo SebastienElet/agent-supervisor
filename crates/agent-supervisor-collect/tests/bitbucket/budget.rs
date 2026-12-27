@@ -44,7 +44,7 @@ fn build_active_two_repo_fixture(
         let repo_id = RepositoryId::parse(*repo)?;
         let mut values = Vec::new();
         for id in 1..=prs_per_repo {
-            let full_sha = format!("{repo_idx:01x}{id:039x}");
+            let full_sha = format!("{repo_idx:01x}{id:011x}{id:028x}");
             let short_sha = full_sha.get(..12).ok_or("short sha")?;
             all_heads.insert(
                 PullRequestKey::new(
@@ -342,6 +342,7 @@ fn cloud_zero_counts_skip_comments_and_tasks_unless_pr_had_open_task() -> Result
             RepositoryId::parse("acme/service")?,
             PullRequestNumber::new(42)?,
         )]),
+        merge_targets: BTreeMap::new(),
     };
     let after_resolution = digest_bitbucket_with_hints(
         &config()?,
@@ -422,6 +423,7 @@ fn active_two_repo_cloud_collection_covers_all_prs_without_starvation() -> Resul
     let warm_hints = BitbucketPassHints {
         known_heads: all_heads,
         open_task_prs: BTreeSet::new(),
+        merge_targets: BTreeMap::new(),
     };
     let warm = digest_bitbucket_with_hints(
         &cfg,
@@ -452,6 +454,7 @@ fn tight_budget_rotates_fairly_across_repositories_and_marks_budget_exhausted_co
     let hints = BitbucketPassHints {
         known_heads: all_heads,
         open_task_prs: BTreeSet::new(),
+        merge_targets: BTreeMap::new(),
     };
 
     let pass1 = digest_bitbucket_with_hints(
@@ -462,12 +465,10 @@ fn tight_budget_rotates_fairly_across_repositories_and_marks_budget_exhausted_co
         &transport,
     )?;
     assert!(pass1.is_partial());
-    assert!(
-        pass1
-            .partial_errors()
-            .iter()
-            .all(|error| error.code().map(ErrorCode::as_str) == Some(BUDGET_EXHAUSTED_CODE))
-    );
+    assert!(pass1.partial_errors().iter().all(|error| matches!(
+        error.code().map(ErrorCode::as_str),
+        Some(BUDGET_EXHAUSTED_CODE | agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL)
+    )));
 
     let pass2 = digest_bitbucket_with_hints(
         &cfg,
@@ -495,5 +496,152 @@ fn tight_budget_rotates_fairly_across_repositories_and_marks_budget_exhausted_co
         16,
         "tight budget must rotate through all 16 PRs across both repos"
     );
+    Ok(())
+}
+
+#[test]
+fn default_budget_refreshes_ci_and_review_before_expensive_discussions()
+-> Result<(), Box<dyn Error>> {
+    let ActiveTwoRepoFixture {
+        config,
+        mut transport,
+        all_heads,
+    } = build_active_two_repo_fixture(21)?;
+    let repos: BTreeSet<_> = config.repositories().iter().cloned().collect();
+    let config = config.with_review_repositories(repos.clone());
+    let replies = transport.responses.as_object_mut().ok_or("response map")?;
+    replies.insert("/user".to_owned(), serde_json::json!({"uuid":"{reader}"}));
+    for (key, sha) in &all_heads {
+        let repo = key.repository();
+        let number = key.number();
+        let root = format!("/repositories/{repo}/pullrequests/{number}");
+        replies.insert(
+            root.clone(),
+            serde_json::json!({
+                "id": number.get(), "state": "OPEN", "source": {"commit":{"hash":sha}},
+                "reviewers": [{"uuid":"{reader}"}], "participants": [],
+            }),
+        );
+        replies.insert(
+            format!("{root}/comments?pagelen=100"),
+            serde_json::json!({"values":[]}),
+        );
+        replies.insert(
+            format!("{root}/tasks?pagelen=100"),
+            serde_json::json!({"values":[]}),
+        );
+    }
+    for repo in repos {
+        let endpoint = format!("/repositories/{repo}/pullrequests?state=OPEN&pagelen=50");
+        let listed = replies
+            .get_mut(&endpoint)
+            .and_then(|value| value.get_mut("values"))
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or("listed pull requests")?;
+        for pr in listed {
+            let item = pr.as_object_mut().ok_or("pull request")?;
+            item.insert("comment_count".to_owned(), 1.into());
+            item.insert("task_count".to_owned(), 1.into());
+        }
+    }
+    let hints = BitbucketPassHints {
+        known_heads: all_heads,
+        ..BitbucketPassHints::default()
+    };
+    let result = digest_bitbucket_with_hints(
+        &config,
+        None,
+        &hints,
+        Timestamp::parse("2026-12-16T12:00:00Z")?,
+        &transport,
+    )?;
+    assert_eq!(
+        result.api_consumption().consumed(),
+        DEFAULT_MAX_REQUESTS_PER_PASS
+    );
+    assert_eq!(result.pull_requests().len(), 42);
+    assert!(result.pull_requests().iter().all(|pr| {
+        !pr.ci_runs().is_empty()
+            && pr
+                .requested_reviewers()
+                .is_some_and(|reviewers| reviewers.len() == 1)
+    }));
+    assert!(!result.partial_errors().is_empty());
+    assert!(result.partial_errors().iter().all(|error| {
+        error.code().map(ErrorCode::as_str)
+            == Some(agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL)
+    }));
+    let degraded = agent_supervisor_domain::DegradedScopes::from_adapter_result(&result);
+    assert!(
+        result
+            .pull_requests()
+            .iter()
+            .all(|pr| !degraded.covers_pr(&pr.key()))
+    );
+    Ok(())
+}
+
+#[test]
+fn merged_lookup_rejects_open_and_prefix_matches() -> Result<(), Box<dyn Error>> {
+    let mut transport = FixtureTransport::cloud()?;
+    let filter = concat!(
+        "title%20%7E%20%22ACME-17%22%20OR%20title%20%7E%20%22acme-17%22",
+        "%20OR%20source.branch.name%20%7E%20%22ACME-17%22",
+        "%20OR%20source.branch.name%20%7E%20%22acme-17%22"
+    );
+    let endpoint =
+        format!("/repositories/acme/service/pullrequests?state=MERGED&pagelen=25&q={filter}");
+    let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut prefix = active_cloud_pr(10, sha, "2026-12-16T10:00:00Z", 0, 0);
+    let prefix_fields = prefix.as_object_mut().ok_or("prefixed PR")?;
+    prefix_fields.insert("state".to_owned(), "MERGED".into());
+    prefix_fields.insert("title".to_owned(), "Implement ACME-170".into());
+    let mut open = active_cloud_pr(11, sha, "2026-12-16T10:00:00Z", 0, 0);
+    open.as_object_mut()
+        .ok_or("open PR")?
+        .insert("title".to_owned(), "Implement ACME-17".into());
+    let mut merged = active_cloud_pr(12, sha, "2026-12-16T10:00:00Z", 0, 0);
+    let merged_fields = merged.as_object_mut().ok_or("merged PR")?;
+    merged_fields.insert("state".to_owned(), "MERGED".into());
+    merged_fields.insert(
+        "source".to_owned(),
+        serde_json::json!({
+            "commit": {"hash": sha},
+            "branch": {"name": "feature/acme-17-workflow"}
+        }),
+    );
+    let hints = BitbucketPassHints {
+        merge_targets: BTreeMap::from([(
+            RepositoryId::parse("acme/service")?,
+            BTreeSet::from(["ACME-17".to_owned()]),
+        )]),
+        ..BitbucketPassHints::default()
+    };
+    for (rows, expected) in [
+        (vec![prefix.clone(), open.clone()], None),
+        (vec![prefix, open, merged], Some(12)),
+    ] {
+        transport
+            .responses
+            .as_object_mut()
+            .ok_or("response map")?
+            .insert(endpoint.clone(), serde_json::json!({"values": rows}));
+        let result = digest_bitbucket_with_hints(
+            &config()?,
+            None,
+            &hints,
+            Timestamp::parse("2026-12-16T12:00:00Z")?,
+            &transport,
+        )?;
+        assert!(!result.is_partial());
+        assert_eq!(
+            result
+                .pull_requests()
+                .iter()
+                .find(|pr| pr.state() == agent_supervisor_domain::PullRequestState::Merged)
+                .map(|pr| pr.number().get()),
+            expected,
+        );
+    }
     Ok(())
 }
