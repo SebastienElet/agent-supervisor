@@ -168,6 +168,7 @@ struct RawPullRequest {
     is_draft: bool,
     head_ref_oid: Option<String>,
     head_ref_name: Option<String>,
+    base_ref_name: Option<String>,
     updated_at: Option<String>,
     author: Option<RawActor>,
     commits: Option<RawCommitsConnection>,

@@ -131,6 +131,7 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
             .collect::<Vec<_>>()
             .join("\n");
         Ok(CheckRunEvidence {
+            key: check.get("name").and_then(Value::as_str).map(str::to_owned),
             head_sha: check
                 .get("head_sha")
                 .and_then(Value::as_str)

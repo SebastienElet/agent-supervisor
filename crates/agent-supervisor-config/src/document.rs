@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU32, path::PathBuf};
 
-use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_domain::{NonEmptyText, RepositoryId};
 use agent_supervisor_planning::{CapacityCaps, RepositoryPolicy, StepScores, wakeup::WakeupPolicy};
 use agent_supervisor_store::{
     incidents::PublicationConfig, loop_detection::LoopDetectionConfig,
@@ -199,6 +199,12 @@ pub struct RepositoryConfig {
     pub user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_destination_branches: Vec<NonEmptyText>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ci_fix_only_own_pull_requests: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_ci_check_keys: Vec<NonEmptyText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflows: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "CapOverrides::is_empty")]

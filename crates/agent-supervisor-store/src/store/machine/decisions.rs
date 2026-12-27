@@ -298,6 +298,26 @@ impl MachineState {
         Ok(())
     }
 
+    /// Reopens a parked review notification for direct dispatch.
+    ///
+    /// # Errors
+    /// Returns an error if the decision is absent, ineligible or the timestamp regresses.
+    pub fn resume_parked_review_request(
+        &mut self,
+        id: &DecisionId,
+        at: Timestamp,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        decision.resume_parked_review_request(at.clone())?;
+        if at > self.updated_at {
+            self.updated_at = at;
+        }
+        Ok(())
+    }
+
     /// Marks a `sent` or `claimed` decision as `handled` and archives it into `history`.
     ///
     /// # Errors

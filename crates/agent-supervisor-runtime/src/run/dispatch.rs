@@ -14,9 +14,11 @@ pub(in crate::run) use finish_alerts::{
 };
 pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
+mod scope;
 pub(crate) use recovery::has_confirmed_missing_pr;
 pub(in crate::run) use recovery::prune_bindings;
 use recovery::verify_session_profile;
+pub(super) use scope::{direct_review_step, planning_allows_pr};
 mod start_alerts;
 pub(crate) use start_alerts::matches_start_unverified_alert;
 mod workflow;
@@ -143,8 +145,43 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             WorkflowForge::Github => &github,
             WorkflowForge::Bitbucket => &bitbucket,
         };
+        let loaded = self.config.load_config()?;
+        let resolved = loaded
+            .resolve(
+                &entry.context,
+                entry.forge,
+                pr.repository().as_str(),
+                Some(&target.bot),
+            )
+            .map_err(|failure| error(failure.to_string()))?;
+        if !resolved.exclude_destination_branches.is_empty() {
+            let github = GithubDispatchAdapter {
+                commands: &commands,
+            };
+            let bitbucket = BitbucketDispatchAdapter {
+                commands: &commands,
+                context: Some(self.config.bkt_context.as_deref().unwrap_or(&entry.context)),
+            };
+            let forge: &dyn DispatchForgePort = match entry.forge {
+                WorkflowForge::Github => &github,
+                WorkflowForge::Bitbucket => &bitbucket,
+            };
+            let current = forge
+                .view_pull_request(pr.repository(), pr.number().get())
+                .map_err(error)?;
+            if current.head_ref_oid.as_deref() != Some(pr.head_sha().as_str())
+                || !scope::allows_target(
+                    &resolved,
+                    agent_supervisor_planning::CandidateKind::Review,
+                    current.base_ref_name.as_deref(),
+                    None,
+                )
+            {
+                return Ok(WakeupOutcome::Skipped);
+            }
+        }
         let outcome = crate::review::advance_locked(
-            &self.config.load_config()?,
+            &loaded,
             &target,
             forge,
             &CodexAgent {
@@ -186,7 +223,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         } else {
             None
         };
-        let launch = workflow::resolve(
+        let Some((launch, resolved)) = workflow::resolve(
             &self.config,
             ports.forge,
             ports.linear,
@@ -194,7 +231,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             candidate,
             state,
             planned,
-        )?;
+        )?
+        else {
+            return Ok(WakeupOutcome::Skipped);
+        };
         if launch.definition.action != Some(Action::Agent) {
             if launch.definition.action == Some(Action::Human) {
                 recovery::alert(
@@ -207,7 +247,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             }
             return Ok(WakeupOutcome::Skipped);
         }
-        let ci = match ci::gate(ports.forge, batch, candidate, state)? {
+        let ci = match ci::gate(ports.forge, batch, candidate, state, &resolved)? {
             ci::CiGate::Skip => return Ok(WakeupOutcome::Skipped),
             ci::CiGate::Launch(ci) => ci,
         };
@@ -281,7 +321,14 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             cwd,
             state,
         )?;
-        ci::verify_head(ports.forge, batch, state)?;
+        let expected_local_head = ci.as_ref().map(|fix| &fix.expected_head).or_else(|| {
+            (candidate.kind == agent_supervisor_planning::CandidateKind::Review)
+                .then(|| {
+                    ci::pull_request(batch, state)
+                        .map(agent_supervisor_domain::PullRequest::head_sha)
+                })
+                .flatten()
+        });
         let Some(session) = herdr::verify_ready_for_submit(
             ports.herdr,
             ports.git,
@@ -291,10 +338,13 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             forge_kind,
             repo.as_str(),
             &launch.branch,
-            ci.as_ref(),
+            expected_local_head,
         ) else {
             return Ok(WakeupOutcome::Skipped);
         };
+        if !scope::verify_before_submit(ports.forge, batch, candidate.kind, state, &resolved)? {
+            return Ok(WakeupOutcome::Skipped);
+        }
         recovery::stamp_launch_origin_context(state, candidate, entry)?;
         let prompt = herdr::record_launch(
             lock,

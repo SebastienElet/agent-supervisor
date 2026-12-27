@@ -114,11 +114,34 @@ impl PlanPolicy {
 
     #[must_use]
     pub fn requested_reviewer(&self, repository: &RepositoryId) -> Option<&str> {
-        self.workflow_resolutions
+        let resolved = self
+            .workflow_resolutions
             .get(repository)
-            .and_then(|resolution| resolution.resolved.review.as_ref())
-            .map(|review| review.reviewer.as_str())
+            .map(|entry| &entry.resolved);
+        resolved
+            .and_then(|resolved| {
+                resolved
+                    .review
+                    .as_ref()
+                    .map(|review| review.reviewer.as_str())
+            })
             .or_else(|| self.repositories.get(repository)?.user.as_deref())
+            .or_else(|| {
+                let resolved = resolved?;
+                let direct_review = resolved
+                    .workflows
+                    .values()
+                    .flat_map(|workflow| workflow.steps.values())
+                    .any(|step| {
+                        step.action == Some(agent_supervisor_config::Action::Agent)
+                            && step
+                                .on
+                                .iter()
+                                .flatten()
+                                .any(|event| event == "review_requested")
+                    });
+                resolved.forge_account.as_deref().filter(|_| direct_review)
+            })
     }
 
     pub(crate) fn linear_target(&self, work_id: &str) -> Option<&RepositoryId> {

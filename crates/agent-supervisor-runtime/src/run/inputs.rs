@@ -156,6 +156,7 @@ impl PassInputs {
             &mut BTreeMap::new(),
         )?);
         super::human::enrich_new_notifications(state, self)?;
+        super::human::resume_parked_reviews(state, self, paths, policy)?;
         Ok(ids)
     }
 

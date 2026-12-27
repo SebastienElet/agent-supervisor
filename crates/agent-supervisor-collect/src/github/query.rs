@@ -253,7 +253,7 @@ fn comments() -> Selection {
 
 fn pull_request(threads: u32) -> Result<Selection, DigestError> {
     let mut pr = Selection::new(
-        "number title state isDraft headRefOid headRefName updatedAt author { login }",
+        "number title state isDraft headRefOid headRefName baseRefName updatedAt author { login }",
     );
     let mut rollup = Selection::new("");
     rollup.connection(

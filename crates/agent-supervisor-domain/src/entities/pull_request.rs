@@ -15,6 +15,8 @@ pub struct PullRequestInput {
     pub title: NonEmptyText,
     #[serde(default)]
     pub source_branch: Option<NonEmptyText>,
+    #[serde(default)]
+    pub destination_branch: Option<NonEmptyText>,
     pub state: PullRequestState,
     pub is_draft: bool,
     pub head_sha: CommitSha,
@@ -40,6 +42,8 @@ pub struct PullRequest {
     title: NonEmptyText,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_branch: Option<NonEmptyText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination_branch: Option<NonEmptyText>,
     state: PullRequestState,
     is_draft: bool,
     head_sha: CommitSha,
@@ -132,6 +136,7 @@ impl PullRequest {
             number: input.number,
             title: input.title,
             source_branch: input.source_branch,
+            destination_branch: input.destination_branch,
             state: input.state,
             is_draft: input.is_draft,
             head_sha: input.head_sha,
@@ -170,6 +175,11 @@ impl PullRequest {
     #[must_use]
     pub const fn source_branch(&self) -> Option<&NonEmptyText> {
         self.source_branch.as_ref()
+    }
+
+    #[must_use]
+    pub const fn destination_branch(&self) -> Option<&NonEmptyText> {
+        self.destination_branch.as_ref()
     }
 
     #[must_use]

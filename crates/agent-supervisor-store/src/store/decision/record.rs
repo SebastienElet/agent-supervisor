@@ -383,6 +383,12 @@ impl DecisionRecord {
         at: Timestamp,
         reason: NonEmptyText,
     ) -> Result<(), StoreError> {
+        if self.status == DecisionStatus::AwaitingHuman {
+            return Err(StoreError::InvalidTransition {
+                from: self.status.as_str(),
+                to: DecisionStatus::Pending.as_str(),
+            });
+        }
         self.apply_transition(DecisionStatus::Pending, at, None, Some(reason))
     }
 
@@ -398,17 +404,6 @@ impl DecisionRecord {
         note: Option<NonEmptyText>,
     ) -> Result<(), StoreError> {
         self.apply_transition(DecisionStatus::Handled, at, claim_number, note)
-    }
-
-    pub(crate) fn await_human(
-        &mut self,
-        at: Timestamp,
-        reason: NonEmptyText,
-    ) -> Result<(), StoreError> {
-        if self.status == DecisionStatus::AwaitingHuman && at >= self.updated_at {
-            return Ok(());
-        }
-        self.apply_transition(DecisionStatus::AwaitingHuman, at, None, Some(reason))
     }
 
     /// Marks an active decision (`pending`, `sent`, `claimed`, or `awaiting_human`) as `obsolete`.

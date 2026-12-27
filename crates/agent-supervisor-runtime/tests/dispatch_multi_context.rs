@@ -954,6 +954,7 @@ fn make_ci_passed_decision(
         title: NonEmptyText::parse("PR")?,
         author: ActorId::parse("author")?,
         source_branch: None,
+        destination_branch: None,
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?,

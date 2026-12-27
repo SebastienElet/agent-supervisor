@@ -224,4 +224,12 @@ pub struct ResolvedWorkflowConfig {
     pub workflows: BTreeMap<String, Workflow>,
     pub permissions: Vec<Permission>,
     pub review: Option<ReviewConfig>,
+    #[serde(skip)]
+    pub forge_account: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude_destination_branches: Vec<agent_supervisor_domain::NonEmptyText>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ci_fix_only_own_pull_requests: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude_ci_check_keys: Vec<agent_supervisor_domain::NonEmptyText>,
 }

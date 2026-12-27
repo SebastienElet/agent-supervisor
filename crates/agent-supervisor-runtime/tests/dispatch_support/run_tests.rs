@@ -4,6 +4,8 @@ use super::*;
 mod new_starts;
 #[path = "run_tests/planning.rs"]
 mod planning;
+#[path = "run_tests/pr_guards.rs"]
+mod pr_guards;
 
 use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
 use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};

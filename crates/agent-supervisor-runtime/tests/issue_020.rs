@@ -163,6 +163,7 @@ impl Scenario {
             number: PullRequestNumber::new(42)?,
             title: NonEmptyText::parse("Review requested")?,
             source_branch: None,
+            destination_branch: None,
             state: PullRequestState::Open,
             is_draft: false,
             head_sha: CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?,

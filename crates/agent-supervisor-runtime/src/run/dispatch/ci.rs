@@ -95,7 +95,7 @@ pub(super) fn decision_pull_request<'a>(
         .find(|pr| &pr.key() == key)
 }
 
-fn decision_check_id(decision: &DecisionRecord) -> Option<&ExternalId> {
+pub(super) fn decision_check_id(decision: &DecisionRecord) -> Option<&ExternalId> {
     decision.event_ids().iter().find_map(|event| {
         if let EventId::CiRun { ci_id, .. } = event {
             Some(ci_id)
@@ -115,7 +115,7 @@ fn decision_recorded_head(decision: &DecisionRecord) -> Option<&str> {
     })
 }
 
-fn is_failing_check(check: &CheckRunEvidence) -> bool {
+pub(super) fn is_failing_check(check: &CheckRunEvidence) -> bool {
     check.status.as_deref() == Some("completed")
         && matches!(
             check.conclusion.as_deref(),
@@ -140,11 +140,12 @@ fn classify_check_run(
     Ok(class)
 }
 
-pub(super) fn inspect(
+fn inspect(
     forge: &dyn DispatchForgePort,
     batch: &WakeupBatch,
     state: &MachineState,
-) -> Result<(String, String, CommitSha, FailureClass), RunError> {
+    config: &agent_supervisor_config::ResolvedWorkflowConfig,
+) -> Result<Option<(String, String, CommitSha, FailureClass)>, RunError> {
     let pr = pull_request(batch, state).ok_or_else(|| error("CI failure has no current PR"))?;
     let decision = batch
         .decisions
@@ -168,14 +169,17 @@ pub(super) fn inspect(
             "CI failure does not belong to the current failing PR head",
         ));
     }
+    if !super::scope::allows_check(config, check.key.as_deref()) {
+        return Ok(None);
+    }
     let class = classify_check_run(forge, pr, event.as_str(), &check)?;
     let fingerprint = format!("{}:{expected_head}:{event}", pr.key());
-    Ok((
+    Ok(Some((
         pr.key().to_string(),
         fingerprint,
         expected_head.clone(),
         class,
-    ))
+    )))
 }
 
 pub(super) fn evaluate_intervention(
@@ -277,11 +281,16 @@ pub(super) fn gate(
     batch: &WakeupBatch,
     candidate: &Candidate,
     state: &mut MachineState,
+    config: &agent_supervisor_config::ResolvedWorkflowConfig,
 ) -> Result<CiGate, RunError> {
     if candidate.kind != CandidateKind::CiFix {
         return Ok(CiGate::Launch(None));
     }
-    let (pr_key, fingerprint, expected_head, class) = inspect(forge_port, batch, state)?;
+    let Some((pr_key, fingerprint, expected_head, class)) =
+        inspect(forge_port, batch, state, config)?
+    else {
+        return Ok(CiGate::Skip);
+    };
     if state.planning().ci_failures.contains(&fingerprint) {
         return Ok(CiGate::Skip);
     }

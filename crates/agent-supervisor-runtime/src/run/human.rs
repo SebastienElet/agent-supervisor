@@ -12,8 +12,12 @@ use agent_supervisor_domain::{
     AdapterId, EventId, NonEmptyText, PullRequest, PullRequestState, find_ticket,
 };
 use agent_supervisor_store::{
+    claims::ClaimStore,
     derive_decision_id,
-    store::{DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState},
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, HumanDecisionContext,
+        MachineState, StatePaths,
+    },
 };
 
 use super::{
@@ -108,6 +112,65 @@ pub(super) fn requested_reviews(
     Ok(reviews)
 }
 
+pub(super) fn resume_parked_reviews(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    paths: &StatePaths,
+    policy: &PlanPolicy,
+) -> Result<(), RunError> {
+    let ids: Vec<_> = state
+        .decisions()
+        .iter()
+        .filter(|decision| {
+            decision.is_parked_review_request() && !has_handled_review(state, decision)
+        })
+        .filter(|decision| review_is_justified(state, &inputs.degraded, decision, policy))
+        .filter(|decision| {
+            let Some(candidate) =
+                super::planning::decision_candidate(decision, state, &inputs.herdr_snapshot)
+            else {
+                return false;
+            };
+            candidate.repository.as_ref().is_some_and(|repository| {
+                policy.repositories.get(repository).is_some_and(|rule| {
+                    rule.policy != agent_supervisor_planning::RepositoryPolicy::Observe
+                }) && policy
+                    .workflow_resolutions
+                    .get(repository)
+                    .is_some_and(|resolution| {
+                        super::dispatch::direct_review_step(
+                            &resolution.resolved,
+                            &candidate,
+                            decision,
+                            state,
+                        )
+                    })
+            })
+        })
+        .filter(|decision| {
+            !state.planning().executions.values().any(|execution| {
+                execution.decision_id == decision.id().as_str() && execution.submitted
+            })
+        })
+        .map(|decision| decision.id().clone())
+        .collect();
+    let claims = ClaimStore::new(paths.clone());
+    for id in ids {
+        if claims
+            .read_lease(&id)
+            .map_err(|error| RunError::WakeupDispatch {
+                message: error.to_string(),
+            })?
+            .is_none()
+        {
+            state
+                .resume_parked_review_request(&id, inputs.now.clone())
+                .map_err(RunError::Store)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn terminal_linear_stall(
     decision: &DecisionRecord,
     inputs: &PassInputs,
@@ -198,6 +261,9 @@ pub(super) fn review_is_justified(
     let [EventId::PullRequestHead { pr, head_sha }] = decision.event_ids() else {
         return false;
     };
+    if !decision.id().as_str().starts_with("relaunch-") && has_handled_review(state, decision) {
+        return false;
+    }
     state.adapters().values().any(|adapter| {
         refreshed
             .get(&adapter.adapter())
@@ -207,6 +273,14 @@ pub(super) fn review_is_justified(
                     && current.head_sha() == head_sha
                     && awaits_review(current, policy) == Some(true)
             })
+    })
+}
+
+fn has_handled_review(state: &MachineState, decision: &DecisionRecord) -> bool {
+    state.history().iter().any(|previous| {
+        previous.status() == DecisionStatus::Handled
+            && previous.kind().as_str() == REVIEW_REQUESTED
+            && previous.event_ids() == decision.event_ids()
     })
 }
 
