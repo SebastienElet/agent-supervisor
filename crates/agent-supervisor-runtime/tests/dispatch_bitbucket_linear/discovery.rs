@@ -267,3 +267,180 @@ fn discovery_bitbucket(has_pull_request: bool) -> StubBktTransport {
         format!("/repositories/{REPO}/pipelines?target.commit.hash={FULL_SHA}&pagelen=100"): {"values": []},
     }))
 }
+
+struct PollingBitbucket {
+    requests: Cell<usize>,
+    open: Cell<bool>,
+}
+
+impl BktTransport for &PollingBitbucket {
+    fn get(
+        &self,
+        path: &str,
+    ) -> Result<String, agent_supervisor_collect::bitbucket::BitbucketError> {
+        self.requests.set(self.requests.get() + 1);
+        if path.starts_with(&format!("/repositories/{REPO}/pullrequests?state=MERGED&")) {
+            return Ok(json!({"values": [{
+                "id": 17,
+                "title": "[ACME-17] Completed prerequisite",
+                "state": "MERGED",
+                "source": {"commit": {"hash": FULL_SHA}},
+                "author": {"uuid": "{work-bot}"},
+                "updated_on": "2026-12-16T10:00:00+00:00"
+            }]})
+            .to_string());
+        }
+        discovery_bitbucket(self.open.get()).get(path)
+    }
+}
+
+fn polling_linear() -> Result<LinearAdapterSource<CountingLinearTransport>, Box<dyn Error>> {
+    let mut issue = discovery_issue("open-forge-pr", "started", "In Progress");
+    *issue.get_mut("inverseRelations").ok_or("issue relations")? = connection(&json!([{
+        "type": "blocks",
+        "issue": {
+            "id": "issue-dependency",
+            "identifier": "ACME-17",
+            "state": {"type": "started"},
+            "attachments": connection(&json!([])),
+        }
+    }]));
+    Ok(LinearAdapterSource::new(
+        LinearConfig::discovery(vec!["ACME".to_owned()], "linear-user-1".to_owned())?,
+        CountingLinearTransport {
+            body: json!({"data": {"issues": connection(&json!([issue]))}}).to_string(),
+            calls: Rc::new(Cell::new(0)),
+        },
+    ))
+}
+
+fn observed_bitbucket(store: &StateStore, at: &str) -> Result<AdapterResult, Box<dyn Error>> {
+    let inspection = agent_supervisor_runtime::inspection::read_snapshot_at(store, Some(at))?;
+    inspection
+        .observations
+        .adapters
+        .into_iter()
+        .find(|adapter| adapter.adapter() == AdapterId::Bitbucket)
+        .ok_or_else(|| "Bitbucket observation".into())
+}
+
+fn assert_ticket_reason(
+    report: agent_supervisor_runtime::run::RunReport,
+    reason: Reason,
+) -> TestResult {
+    let plan = report.plan.ok_or("plan")?;
+    assert!(
+        plan.items
+            .iter()
+            .any(|item| { item.candidate.work_id == "ACME-42" && item.reason == reason }),
+        "{:?}",
+        plan.items
+    );
+    Ok(())
+}
+
+#[test]
+fn polling_reuses_open_and_merged_prs_until_the_next_collection() -> TestResult {
+    use agent_supervisor_domain::PullRequestState;
+
+    let root = temp_dir("bitbucket-snapshot")?;
+    let sources = load_sources(&write_bitbucket_linear_config(&root, "bitbucket")?)?;
+    let store = StateStore::new(root.join("state"), RunMode::Live);
+    let policies = RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    };
+    let dispatcher = WorkflowDispatcher {
+        config: sources.dispatch.ok_or("dispatch config")?,
+        commands: DispatchFixtureCommands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let transport = PollingBitbucket {
+        requests: Cell::new(0),
+        open: Cell::new(true),
+    };
+    let bitbucket = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![RepositoryId::parse(REPO)?], false)?,
+        &transport,
+    );
+    let linear = polling_linear()?;
+    let run = |at, active| {
+        run_pass_with_planning(
+            &store,
+            Timestamp::parse(at).map_err(RunError::Validation)?,
+            &DiscoveryHerdr(active),
+            &[&linear, &bitbucket],
+            &Quota,
+            &dispatcher,
+            &policies,
+        )
+    };
+    let observed = |at| observed_bitbucket(&store, at);
+    let baseline_at = "2026-12-16T11:00:00Z";
+    let baseline = run(baseline_at, false)?;
+    assert!(
+        baseline.partial_errors.is_empty(),
+        "{:?}",
+        baseline.partial_errors
+    );
+    let snapshot = observed(baseline_at)?;
+    assert_eq!(snapshot.pull_requests().len(), 2);
+    for state in [PullRequestState::Open, PullRequestState::Merged] {
+        assert!(
+            snapshot
+                .pull_requests()
+                .iter()
+                .any(|pr| pr.state() == state)
+        );
+    }
+    let requests = transport.requests.get();
+    assert!(requests > 0);
+
+    transport.open.set(false);
+    for at in ["2026-12-16T11:02:00Z", "2026-12-16T11:04:00Z"] {
+        let skipped = run(at, false)?;
+        assert!(skipped.sent_decisions.is_empty());
+        assert!(skipped.new_events.is_empty());
+        assert_eq!(transport.requests.get(), requests);
+        let observed = observed(at)?;
+        assert_eq!(observed.collected_at(), snapshot.collected_at());
+        assert_eq!(observed.partial_errors().len(), 1);
+        assert_eq!(
+            observed
+                .partial_errors()
+                .first()
+                .and_then(PartialError::code)
+                .map(ErrorCode::as_str),
+            Some(POLL_INTERVAL_CODE)
+        );
+        assert_eq!(observed.pull_requests(), snapshot.pull_requests());
+        assert_ticket_reason(skipped, Reason::LinkedPr)?;
+    }
+
+    let refreshed_at = "2026-12-16T11:10:00Z";
+    let refreshed = run(refreshed_at, true)?;
+    assert!(refreshed.sent_decisions.is_empty());
+    assert!(dispatcher.commands.calls.borrow().is_empty());
+    assert!(transport.requests.get() > requests);
+    let snapshot = observed(refreshed_at)?;
+    assert!(snapshot.partial_errors().is_empty());
+    assert_eq!(snapshot.pull_requests().len(), 1);
+    assert_eq!(
+        snapshot
+            .pull_requests()
+            .first()
+            .map(agent_supervisor_domain::PullRequest::state),
+        Some(PullRequestState::Merged)
+    );
+    assert_ticket_reason(refreshed, Reason::ActiveSession)?;
+    let after_refresh = "2026-12-16T11:12:00Z";
+    let requests = transport.requests.get();
+    assert!(run(after_refresh, true)?.sent_decisions.is_empty());
+    assert_eq!(transport.requests.get(), requests);
+    assert_eq!(
+        observed(after_refresh)?.pull_requests(),
+        snapshot.pull_requests()
+    );
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}

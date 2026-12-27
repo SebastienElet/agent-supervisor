@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CommitSha, DegradedScopes,
-    EventId, PartialError, PullRequestKey, SCHEMA_VERSION, TaskState, TicketKey, Timestamp,
+    ErrorCode, EventId, Forge, POLL_INTERVAL_CODE, PartialError, PartialErrorScope, PullRequest,
+    PullRequestKey, PullRequestState, SCHEMA_VERSION, TaskState, TicketKey, Timestamp,
     ValidationError,
 };
 
@@ -17,7 +18,9 @@ pub struct AdapterMemory {
     #[serde(default)]
     pub partial_errors: Vec<PartialError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub merged_pull_requests: Vec<agent_supervisor_domain::PullRequest>,
+    pub merged_pull_requests: Vec<PullRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_pull_requests: Vec<PullRequest>,
 }
 
 impl AdapterMemory {
@@ -33,18 +36,22 @@ impl AdapterMemory {
                     .map(|event| (event, Some(ticket.key().clone())))
             }))
             .collect();
+        let bitbucket_pull_requests = result
+            .pull_requests()
+            .iter()
+            .filter(|pr| pr.forge() == Forge::Bitbucket);
         Self {
             collected_at: result.collected_at().clone(),
             api_consumption: result.api_consumption().clone(),
             events,
             partial_errors: result.partial_errors().to_vec(),
-            merged_pull_requests: result
-                .pull_requests()
-                .iter()
-                .filter(|pr| {
-                    pr.forge() == agent_supervisor_domain::Forge::Bitbucket
-                        && pr.state() == agent_supervisor_domain::PullRequestState::Merged
-                })
+            merged_pull_requests: bitbucket_pull_requests
+                .clone()
+                .filter(|pr| pr.state() == PullRequestState::Merged)
+                .cloned()
+                .collect(),
+            open_pull_requests: bitbucket_pull_requests
+                .filter(|pr| pr.state() == PullRequestState::Open)
                 .cloned()
                 .collect(),
         }
@@ -88,6 +95,9 @@ impl AdapterMemory {
                 .into_iter()
                 .map(|pr| (pr.key(), pr)),
         );
+        for pr in &next.open_pull_requests {
+            merged.remove(&pr.key());
+        }
         let mut merged: Vec<_> = merged.into_values().collect();
         merged.sort_by(|left, right| right.updated_at().cmp(left.updated_at()));
         merged.truncate(100);
@@ -150,6 +160,11 @@ impl AdapterMemory {
 
     pub(crate) fn validate(&self, adapter: AdapterId) -> Result<(), super::StoreError> {
         let valid = self.polling_result(adapter).is_ok()
+            && self.open_pull_requests.iter().all(|pr| {
+                adapter == AdapterId::Bitbucket
+                    && pr.forge() == Forge::Bitbucket
+                    && pr.state() == PullRequestState::Open
+            })
             && self.events.iter().all(|(event, key)| match event {
                 EventId::PullRequestHead { pr, .. }
                 | EventId::CiRun { pr, .. }
@@ -180,7 +195,16 @@ impl AdapterMemory {
             api_consumption: self.api_consumption.clone(),
             pull_requests: Vec::new(),
             tickets: Vec::new(),
-            partial_errors: self.partial_errors.clone(),
+            partial_errors: self
+                .partial_errors
+                .iter()
+                .filter(|error| {
+                    adapter != AdapterId::Bitbucket
+                        || error.scope() != &PartialErrorScope::Adapter
+                        || error.code().map(ErrorCode::as_str) != Some(POLL_INTERVAL_CODE)
+                })
+                .cloned()
+                .collect(),
         })?;
         let scopes = DegradedScopes::from_adapter_result(&surface);
         AdapterResult::new(AdapterResultInput {
@@ -189,8 +213,9 @@ impl AdapterMemory {
             collected_at: self.collected_at.clone(),
             api_consumption: self.api_consumption.clone(),
             pull_requests: self
-                .merged_pull_requests
+                .open_pull_requests
                 .iter()
+                .chain(&self.merged_pull_requests)
                 .filter(|pr| !scopes.covers_pr(&pr.key()))
                 .cloned()
                 .collect(),

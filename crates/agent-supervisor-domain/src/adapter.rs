@@ -8,6 +8,7 @@ use super::{
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
+pub const POLL_INTERVAL_CODE: &str = "poll_interval";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
