@@ -275,6 +275,17 @@ pub(super) fn evaluate(
         }
     }
     let mut snapshot = snapshot(state, herdr, route, refreshed, policy);
+    resolve_candidate_workflows(&mut snapshot, state, route, policy);
+    plan(&snapshot, policy, &planning, now)
+}
+
+fn resolve_candidate_workflows(
+    snapshot: &mut PlanSnapshot,
+    state: &MachineState,
+    route: &RouteDecision,
+    policy: &PlanPolicy,
+) {
+    let mut pending_comment_work = BTreeSet::new();
     for candidate in &mut snapshot.candidates {
         if candidate.kind == CandidateKind::Cleanup {
             continue;
@@ -297,6 +308,13 @@ pub(super) fn evaluate(
         );
         match super::dispatch::resolved_step_for_candidate(resolution, candidate, decision, state) {
             Ok(resolved) => {
+                if candidate.kind == CandidateKind::Resume
+                    && decision.is_some_and(|decision| {
+                        decision.kind().as_str() == super::KIND_TICKET_COMMENT
+                    })
+                {
+                    pending_comment_work.insert(candidate.work_id.clone());
+                }
                 candidate.step_score = Some(resolved.priority);
                 match resolved.action {
                     Some(agent_supervisor_config::Action::Wait) => {
@@ -336,7 +354,11 @@ pub(super) fn evaluate(
             }
         }
     }
-    plan(&snapshot, policy, &planning, now)
+    for candidate in &mut snapshot.candidates {
+        if candidate.is_ticket_start() && pending_comment_work.contains(&candidate.work_id) {
+            candidate.readiness = agent_supervisor_planning::Readiness::Blocked;
+        }
+    }
 }
 
 pub(super) fn discard_ineligible_pending(

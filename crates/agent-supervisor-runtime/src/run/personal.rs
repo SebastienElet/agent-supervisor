@@ -14,10 +14,13 @@ use agent_supervisor_store::{
     },
 };
 
-use super::{DegradedScopes, RunError, evaluate::KIND_ISSUE_START};
+use super::{
+    DegradedScopes, RunError,
+    evaluate::{KIND_ISSUE_START, KIND_TICKET_COMMENT},
+};
+use crate::plan::PlanPolicy;
 
 const MAX_TICKET_STARTS: usize = 3;
-use crate::plan::PlanPolicy;
 
 pub(super) fn enqueue_open_issues(
     state: &mut MachineState,
@@ -96,7 +99,15 @@ pub(super) fn enqueue_open_issues(
         {
             continue;
         }
-        let Some(attempt) = next_ticket_start(state, &ticket, execution, &claims, &store, now)?
+        let Some(attempt) = next_ticket_start(
+            state,
+            &ticket,
+            execution,
+            &claims,
+            &store,
+            now,
+            |decision| !is_unresolved_pending_comment(decision, state, herdr, policy),
+        )?
         else {
             continue;
         };
@@ -120,6 +131,31 @@ pub(super) fn enqueue_open_issues(
     Ok(created)
 }
 
+fn is_unresolved_pending_comment(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    policy: &PlanPolicy,
+) -> bool {
+    decision.kind().as_str() == KIND_TICKET_COMMENT
+        && decision.status() == DecisionStatus::Pending
+        && !decision.has_unverified_direct_submission()
+        && super::planning::decision_candidate(decision, state, herdr).is_some_and(|candidate| {
+            policy
+                .candidate_repository(&candidate)
+                .and_then(|repo| policy.workflow_resolutions.get(repo))
+                .is_some_and(|resolution| {
+                    super::dispatch::resolved_step_for_candidate(
+                        resolution,
+                        &candidate,
+                        Some(decision),
+                        state,
+                    )
+                    .is_err()
+                })
+        })
+}
+
 fn next_ticket_start(
     state: &MachineState,
     ticket: &Ticket,
@@ -127,6 +163,7 @@ fn next_ticket_start(
     claims: &ClaimStore,
     store: &StateStore,
     now: &Timestamp,
+    blocks_start: impl Fn(&DecisionRecord) -> bool,
 ) -> Result<Option<usize>, RunError> {
     let event = ticket.event_id();
     let key = crate::control::work_key(&event);
@@ -143,7 +180,9 @@ fn next_ticket_start(
         })
         .collect();
     if related.iter().any(|decision| {
-        decision.status().is_active() && !super::dispatch::is_notification(decision)
+        decision.status().is_active()
+            && !super::dispatch::is_notification(decision)
+            && blocks_start(decision)
     }) {
         return Ok(None);
     }

@@ -1,7 +1,11 @@
 use std::cell::RefCell;
 
+use agent_supervisor_domain::NonEmptyText;
 use agent_supervisor_planning::Reason;
 use agent_supervisor_runtime::run::dispatch::DispatchCommand;
+use agent_supervisor_store::store::{
+    DecisionId, DecisionKind, DecisionRecord, MachineState, RunMode,
+};
 use serde_json::{Value, json};
 
 use super::*;
@@ -412,6 +416,145 @@ fn dispatch_honors_configured_new_starts_per_pass_and_starts_up_to_three_agents(
         assert_eq!(launch.root_pane.as_str(), session.pane_id);
         assert_eq!(launch.branch, session.branch);
     }
+    Ok(())
+}
+
+fn source_with_pending_comments(
+    h: &Harness,
+) -> Result<(Source, Vec<DecisionId>), Box<dyn std::error::Error>> {
+    let mut adapter = serde_json::to_value(four_issue_adapter(h)?)?;
+    let tickets = adapter
+        .get_mut("tickets")
+        .and_then(Value::as_array_mut)
+        .ok_or("tickets")?;
+    for (index, ticket) in tickets.iter_mut().enumerate().skip(1) {
+        *ticket.get_mut("comments").ok_or("comments")? = json!([{
+            "id": format!("comment-{index}"),
+            "author": "reviewer",
+            "created_at": now()?,
+            "updated_at": now()?,
+        }]);
+    }
+    *adapter
+        .pointer_mut("/tickets/3/scheduling/priority")
+        .ok_or("deferred ticket priority")? = json!("P3");
+    let source = Source(serde_json::from_value(adapter)?);
+    let mut state = MachineState::empty(RunMode::Live, now()?);
+    state.upsert_adapter(source.0.clone());
+    let mut comment_ids = Vec::new();
+    for ticket in source.0.tickets().iter().skip(1) {
+        let event = ticket.event_ids().pop().ok_or("comment event")?;
+        let kind = DecisionKind::parse("ticket_comment")?;
+        let id = agent_supervisor_store::derive_decision_id(&kind, std::slice::from_ref(&event))?;
+        state.insert_pending_decision(DecisionRecord::new_pending(
+            id.clone(),
+            kind,
+            vec![event],
+            NonEmptyText::parse("New ticket comment")?,
+            now()?,
+        )?)?;
+        comment_ids.push(id);
+    }
+    let lock = h.lock()?;
+    lock.save_state(&state)?;
+    lock.release()?;
+    Ok((source, comment_ids))
+}
+
+#[test]
+fn unresolved_ticket_comments_allow_multiple_starts_in_one_pass() -> TestResult {
+    let mut h = Harness::new(false)?;
+    let config_path = h.root.join("config.toml");
+    let config = fs::read_to_string(&config_path)?.replace(", \"resume\"", "");
+    fs::write(
+        &config_path,
+        format!(
+            "{config}\n[caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = 3\n"
+        ),
+    )?;
+    h.policy.caps.active_agents = 4;
+    h.policy.caps.open_tasks = 6;
+    h.policy.caps.active_per_repo = 4;
+    h.config()?.configure_policy(&mut h.policy)?;
+    let (source, comment_ids) = source_with_pending_comments(&h)?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: MultiAgentCommands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let mut policies = RunPolicies {
+        planning: h.policy.clone(),
+        ..RunPolicies::default()
+    };
+    let pass = |at, policies: &RunPolicies| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(run_pass_with_planning(
+            &h.store,
+            Timestamp::parse(at)?,
+            &dispatcher.commands,
+            &[&source],
+            &Quota,
+            &dispatcher,
+            policies,
+        )?)
+    };
+    let report = pass("2026-12-15T14:02:00Z", &policies)?;
+    let plan = report.plan.ok_or("plan")?;
+    for id in &comment_ids {
+        assert!(plan.items.iter().any(|item| {
+            item.candidate.id == id.as_str() && item.reason == Reason::UnresolvedWorkflowStep
+        }));
+        assert!(report.pending_decisions.contains(id));
+    }
+    assert_eq!(report.sent_decisions.len(), 3);
+    assert_eq!(report.created_decisions.len(), 4);
+    assert!(
+        report
+            .sent_decisions
+            .iter()
+            .all(|id| report.created_decisions.contains(id))
+    );
+    assert_eq!(report.counters.wakeups, 1);
+    assert_eq!(dispatcher.commands.start_count(), 3);
+    let deferred = plan
+        .items
+        .iter()
+        .find(|item| item.reason == Reason::PassCapacity)
+        .ok_or("deferred start")?;
+    assert_eq!(deferred.candidate.work_id, format!("{REPO}#4"));
+    let state = h.store.load_state()?.ok_or("state")?;
+    for id in &report.created_decisions {
+        assert_eq!(
+            state
+                .active_decision(id)
+                .ok_or("start decision")?
+                .kind()
+                .as_str(),
+            "issue_start"
+        );
+    }
+
+    let config = fs::read_to_string(&config_path)?;
+    fs::write(
+        config_path,
+        format!(
+            "{config}\n[workflows.ticket.steps.resume]\non = [\"resume\"]\npriority = 10\naction = \"agent\"\nprompt = \"prompts/start.md\"\nvariables = [\"repo\", \"ticket.id\", \"ticket.description\", \"pr.head\"]\n"
+        ),
+    )?;
+    dispatcher.config.configure_policy(&mut policies.planning)?;
+    let next = pass("2026-12-15T14:14:00Z", &policies)?;
+    assert!(next.created_decisions.is_empty());
+    assert_eq!(
+        next.sent_decisions,
+        std::slice::from_ref(comment_ids.last().ok_or("deferred ticket comment")?)
+    );
+    assert!(next.plan.ok_or("plan")?.items.iter().any(|item| {
+        item.candidate.id == deferred.candidate.id && item.reason == Reason::Blocked
+    }));
+    let sessions = &dispatcher.commands.state.borrow().sessions;
+    let branches: std::collections::BTreeSet<_> =
+        sessions.iter().map(|session| &session.branch).collect();
+    assert_eq!(branches.len(), 4);
+    assert_eq!(dispatcher.commands.start_count(), 4);
     Ok(())
 }
 
