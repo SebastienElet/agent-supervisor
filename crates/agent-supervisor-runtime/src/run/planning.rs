@@ -151,7 +151,7 @@ pub(super) fn guard_dispatch(
                                 )
                             }))
         {
-            candidate.readiness = Readiness::Blocked;
+            candidate.readiness = Readiness::DispatchBlocked;
         }
     }
 }
@@ -183,7 +183,7 @@ fn add_unrepresented_tickets(
                     && (state.planning().executions.contains_key(&candidate.work_id)
                         || ticket_needs_human(state, &candidate.work_id, &[ticket.event_id()]))
                 {
-                    candidate.readiness = Readiness::Blocked;
+                    candidate.readiness = Readiness::DispatchBlocked;
                 }
                 candidate.available &= !herdr.has_unresolved_workspaces()
                     && refreshed.get(&adapter.adapter()).is_some_and(|degraded| {
