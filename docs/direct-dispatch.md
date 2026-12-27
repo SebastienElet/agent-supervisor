@@ -46,8 +46,9 @@ outside analyzed worktrees. Checkout paths identify existing repositories for bo
 `herdr worktree create` creates the task checkout without changing user focus.
 A repository also needs an eligible `policy` (`assigned` or `trusted`). Missing policies
 and `observe` policies never authorize an agent launch. Existing source,
-assignment, capacity, debounce and hourly guards still apply, along with any
-configured weekday window. Authentication stays inside the local CLIs (`gh`, `bkt` and
+assignment, capacity and hourly guards apply, along with any configured weekday
+window. The debounce applies to dispatches other than queued `issue_start` decisions.
+Authentication stays inside the local CLIs (`gh`, `bkt` and
 `linear`); the supervisor does not read or pass tokens. The selected
 provider's usage and guard windows must all remain below 85%; unavailable quota
 suspends launches. No new dependency or shell command interpolation is used.

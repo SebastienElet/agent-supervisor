@@ -4,7 +4,7 @@ use agent_supervisor_domain::NonEmptyText;
 use agent_supervisor_planning::Reason;
 use agent_supervisor_runtime::run::dispatch::DispatchCommand;
 use agent_supervisor_store::store::{
-    DecisionId, DecisionKind, DecisionRecord, MachineState, RunMode,
+    DecisionId, DecisionKind, DecisionRecord, DeliveryChannel, MachineState, RunMode,
 };
 use serde_json::{Value, json};
 
@@ -416,6 +416,95 @@ fn dispatch_honors_configured_new_starts_per_pass_and_starts_up_to_three_agents(
         assert_eq!(launch.root_pane.as_str(), session.pane_id);
         assert_eq!(launch.branch, session.branch);
     }
+    Ok(())
+}
+
+#[test]
+fn recent_wakeup_allows_multiple_ticket_starts_without_restarting_active_or_limited_tickets()
+-> TestResult {
+    let mut h = Harness::new(false)?;
+    h.policy.caps.active_agents = 3;
+    h.policy.caps.active_per_repo = 3;
+    h.policy.caps.open_tasks = 6;
+    h.policy.caps.new_starts_per_pass = 2;
+    let source = Source(four_issue_adapter(&h)?);
+    let at = now()?;
+    let mut state = MachineState::empty(RunMode::Live, at.clone());
+    state.upsert_adapter(source.0.clone());
+    for (index, ticket) in source.0.tickets().iter().enumerate().skip(1) {
+        let attempts = if index == 1 { 3 } else { 1 };
+        for attempt in 0..attempts {
+            let id = DecisionId::parse(format!("start-{index}-{attempt}"))?;
+            state.insert_pending_decision(DecisionRecord::new_pending(
+                id.clone(),
+                DecisionKind::parse("issue_start")?,
+                vec![ticket.event_id()],
+                NonEmptyText::parse("Start ticket")?,
+                at.clone(),
+            )?)?;
+            if index == 1 {
+                state.mark_decision_sent_via(&id, at.clone(), DeliveryChannel::Direct)?;
+                state.mark_direct_decision_completed(
+                    &id,
+                    at.clone(),
+                    NonEmptyText::parse("Session ended")?,
+                )?;
+            }
+        }
+    }
+    let lock = h.lock()?;
+    lock.save_state(&state)?;
+    lock.release()?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: MultiAgentCommands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    dispatcher
+        .commands
+        .state
+        .borrow_mut()
+        .sessions
+        .push(MultiSession {
+            workspace_id: "existing-workspace".to_owned(),
+            terminal_id: "existing-terminal".to_owned(),
+            pane_id: "existing-pane".to_owned(),
+            branch: "issue-1-workflow".to_owned(),
+            checkout_path: h.root.join("existing-checkout").display().to_string(),
+            agent: Some("codex".to_owned()),
+            status: "working".to_owned(),
+            seq: 1,
+        });
+    let policies = RunPolicies {
+        wakeup: h.policy.wakeup.with_max_wakeups_per_hour(12)?,
+        planning: h.policy.clone(),
+        ..RunPolicies::default()
+    };
+    let report = run_pass_with_planning(
+        &h.store,
+        Timestamp::parse("2026-12-15T14:02:00Z")?,
+        &dispatcher.commands,
+        &[&source],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert!(
+        report.wakeup_deferral.is_none(),
+        "{:?}",
+        report.wakeup_deferral
+    );
+    assert!(report.created_decisions.is_empty());
+    assert_eq!(
+        report.sent_decisions,
+        [
+            DecisionId::parse("start-2-0")?,
+            DecisionId::parse("start-3-0")?
+        ]
+    );
+    assert_eq!(dispatcher.commands.start_count(), 2);
+    assert_eq!(dispatcher.commands.prompt_count(), 2);
+    assert_eq!(report.counters.wakeups, 1);
     Ok(())
 }
 

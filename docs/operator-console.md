@@ -67,8 +67,9 @@ honours pause, debounce, the hourly cap, routing, leases and budget. Exit with `
 after the forced pass finishes. There is no background polling process.
 
 Wake-ups can run around the clock unless a [weekday window](run-sources.md#planning-policies)
-is configured. The default debounce is 10 minutes with a rolling limit of four
-wake-ups per hour. Grok Bot usage does not block delivery unless
+is configured. The default debounce is 10 minutes for notifications and dispatches
+other than queued `issue_start` decisions. The default rolling limit is four wake-ups per hour.
+Grok Bot usage does not block delivery unless
 `[budget] max_grok_bot_usage_percent` is set in `config.toml`; when
 configured, usage at or above that exclusive upper bound or unavailable usage
 defers webhook delivery (shown as `budget_deferral` in the pass report and

@@ -1,9 +1,10 @@
 use super::*;
 
 #[test]
-fn p0_respects_quota_calendar_debounce_and_hourly_limits() -> Result<(), Box<dyn Error>> {
+fn p0_ticket_start_respects_quota_calendar_and_hourly_limits() -> Result<(), Box<dyn Error>> {
     let mut item = candidate("1")?;
     item.priority = Priority::P0;
+    item.trigger = agent_supervisor_planning::StepTrigger::IssueStart;
     let mut snapshot = snapshot(vec![item]);
     for (used, expected) in [
         (None, Reason::QuotaUnknown),
@@ -39,14 +40,13 @@ fn p0_respects_quota_calendar_debounce_and_hourly_limits() -> Result<(), Box<dyn
     };
     assert_eq!(
         plan(&snapshot, &policy()?, &state, &now()?)?.items[0].reason,
-        Reason::Debounce
-    );
-    state.wakeups = vec![Timestamp::parse("2026-12-15T13:50:00Z")?];
-    assert_eq!(
-        plan(&snapshot, &policy()?, &state, &now()?)?.items[0].reason,
         Reason::Selected
     );
-    state.wakeups = ["13:10:00", "13:20:00", "13:30:00", "13:40:00"]
+    snapshot.candidates.push(candidate("2")?);
+    let mixed = plan(&snapshot, &policy()?, &state, &now()?)?;
+    assert_eq!(mixed.items[0].reason, Reason::Selected);
+    assert_eq!(mixed.items[1].reason, Reason::Debounce);
+    state.wakeups = ["13:01:00", "13:20:00", "13:30:00", "13:59:00"]
         .into_iter()
         .map(|time| Timestamp::parse(format!("2026-12-15T{time}Z")))
         .collect::<Result<_, _>>()?;

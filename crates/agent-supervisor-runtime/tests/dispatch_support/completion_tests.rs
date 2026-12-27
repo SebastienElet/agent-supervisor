@@ -873,20 +873,19 @@ fn unfinished_ticket_resumes_after_closed_sessions_with_a_persisted_start_limit(
         notifications: Box::new(SpyNotifications(Rc::clone(&alerts))),
     };
     pass_at(&h, &source, &dispatcher, "2026-12-15T14:00:00Z")?;
-    for (started, stopped) in [
-        ("2026-12-15T14:02:00Z", "2026-12-15T14:03:00Z"),
-        ("2026-12-15T14:14:00Z", "2026-12-15T14:15:00Z"),
-        ("2026-12-15T14:26:00Z", "2026-12-15T14:27:00Z"),
+    for (at, expected_starts) in [
+        ("2026-12-15T14:02:00Z", 1),
+        ("2026-12-15T14:04:00Z", 1),
+        ("2026-12-15T14:06:00Z", 1),
+        ("2026-12-15T14:08:00Z", 0),
     ] {
-        "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
         assert_eq!(
-            pass_at(&h, &source, &dispatcher, started)?
-                .sent_decisions
-                .len(),
-            1
+            pass_at(&h, &source, &dispatcher, at)?.sent_decisions.len(),
+            expected_starts,
+            "{at}"
         );
         dispatcher.commands.exists.set(false);
-        pass_at(&h, &source, &dispatcher, stopped)?;
+        "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
     }
     let final_pass = pass_at(&h, &source, &dispatcher, "2026-12-15T14:45:00Z")?;
     assert!(final_pass.sent_decisions.is_empty());
