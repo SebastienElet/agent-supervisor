@@ -240,7 +240,7 @@ impl HerdrSnapshotReader {
             },
         )?;
         snapshot.apply_session_enrichment(
-            enrichment.identities,
+            &enrichment.identities,
             enrichment.unresolved_workspaces,
             enrichment.partial_errors,
         );

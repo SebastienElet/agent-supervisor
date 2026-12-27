@@ -308,7 +308,7 @@ pub(in crate::run) fn prune_bindings(
         snapshot
             .agents()
             .iter()
-            .find(|agent| agent.terminal_id().as_str() == terminal)
+            .find(|agent| agent.terminal_id().as_str() == terminal && agent.agent().is_some())
             .map(AgentSnapshot::status)
     })
 }

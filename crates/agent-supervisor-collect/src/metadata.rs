@@ -83,7 +83,12 @@ fn github(value: &Value) -> Option<SchedulingMetadata> {
             .and_then(|_| nodes(value, "closedByPullRequestsReferences"))
             .into_iter()
             .flatten()
-            .filter(|pr| pr.get("state").and_then(Value::as_str) == Some("OPEN"))
+            .filter(|pr| {
+                matches!(
+                    pr.get("state").and_then(Value::as_str),
+                    Some("OPEN" | "MERGED")
+                )
+            })
             .filter_map(|pr| {
                 Some(format!(
                     "github:{}#{}",

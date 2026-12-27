@@ -34,6 +34,7 @@ pub(super) fn prepare_pass(
     let new_events = collect_new_events(state, &inputs.adapter_results);
     state.set_live_adapters(&inputs.adapter_results);
     let mut obsoleted_decisions = obsolete_closed_pr_decisions(state, inputs)?;
+    personal::preserve_uncertain_ticket_submissions(state, inputs)?;
     let pre_prune_pools = super::provider_circuits::capture_terminal_pools(state);
     let pre_prune_works: BTreeSet<String> = state.planning().executions.keys().cloned().collect();
     obsoleted_decisions.extend(super::dispatch::prune_bindings(

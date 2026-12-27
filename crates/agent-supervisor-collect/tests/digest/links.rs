@@ -84,13 +84,31 @@ fn linked_open_pull_requests_prevent_duplicate_issue_launches_and_bad_links_defe
     for (state, in_progress) in [("OPEN", true), ("CLOSED", false), ("MERGED", false)] {
         let mut body: serde_json::Value =
             serde_json::from_str(&COMPLETE_FIXTURE.replace("acme/", "acme-corp/"))?;
-        body.pointer_mut("/data/r0/issues/nodes/0")
+        let issue = body
+            .pointer_mut("/data/r0/issues/nodes/0")
             .and_then(serde_json::Value::as_object_mut)
-            .ok_or("issue")?
-            .insert(
-                "closedByPullRequestsReferences".to_owned(),
-                serde_json::json!({"pageInfo":{"hasNextPage":false},"nodes":[{"state":state}]}),
+            .ok_or("issue")?;
+        for field in [
+            "assignees",
+            "labels",
+            "blockedBy",
+            "projectItems",
+            "issueFieldValues",
+        ] {
+            issue.insert(
+                field.to_owned(),
+                serde_json::json!({"pageInfo": {"hasNextPage": false}, "nodes": []}),
             );
+        }
+        issue.insert(
+            "createdAt".to_owned(),
+            serde_json::json!("2026-12-15T13:30:00Z"),
+        );
+        issue.insert("author".to_owned(), serde_json::json!({"login": "alice"}));
+        issue.insert("closedByPullRequestsReferences".to_owned(), serde_json::json!({
+                "pageInfo": {"hasNextPage": false},
+                "nodes": [{"state": state, "number": 42, "repository": {"nameWithOwner": "acme-corp/service"}}],
+            }));
         let result = parse_graphql_response(
             &repos,
             &RawGraphqlResponse {
@@ -99,13 +117,11 @@ fn linked_open_pull_requests_prevent_duplicate_issue_launches_and_bad_links_defe
             },
             Timestamp::parse("2026-12-15T14:00:00Z")?,
         )?;
+        let ticket = result.tickets().first().ok_or("ticket")?;
+        assert_eq!(ticket.has_open_pull_request(), in_progress);
         assert_eq!(
-            result
-                .tickets()
-                .first()
-                .ok_or("ticket")?
-                .has_open_pull_request(),
-            in_progress
+            ticket.scheduling().linked_pull_requests.len(),
+            usize::from(matches!(state, "OPEN" | "MERGED"))
         );
     }
     for links in [

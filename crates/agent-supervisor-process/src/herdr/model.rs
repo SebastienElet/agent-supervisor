@@ -320,7 +320,7 @@ impl HerdrSnapshot {
 
     pub(super) fn apply_session_enrichment(
         &mut self,
-        identities: BTreeMap<HerdrId, super::sessions::WorkspaceIdentity>,
+        identities: &BTreeMap<HerdrId, super::sessions::WorkspaceIdentity>,
         unresolved_workspaces: Vec<HerdrId>,
         partial_errors: Vec<PartialError>,
     ) {
@@ -331,11 +331,11 @@ impl HerdrSnapshot {
             }
         }
         self.mark_unresolved_workspaces(unresolved_workspaces, partial_errors);
-        let unresolved: BTreeSet<&HerdrId> = self.unresolved_workspaces.iter().collect();
-        self.active_issue_sessions = identities
-            .into_iter()
-            .filter(|(workspace_id, _)| !unresolved.contains(workspace_id))
-            .filter_map(|(_, identity)| identity.active.then_some(identity.issue).flatten())
+        self.active_issue_sessions = self
+            .agents
+            .iter()
+            .filter(|agent| agent.agent.is_some() && agent.status != AgentStatus::Done)
+            .filter_map(|agent| agent.issue_key.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();

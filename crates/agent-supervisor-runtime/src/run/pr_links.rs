@@ -238,8 +238,16 @@ pub(super) fn work_is_published(
         .values()
         .flat_map(AdapterResult::tickets)
         .find(|ticket| ticket.key().as_str() == work);
+    let check_historical_publication = state
+        .planning()
+        .session_cleanups
+        .values()
+        .any(|record| record.work_id == work && record.requires_publication_check());
     if ticket.is_some_and(|ticket| {
         ticket.has_open_pull_request()
+            || check_historical_publication
+                && ticket.tracker() == agent_supervisor_domain::Tracker::GithubIssues
+                && !ticket.scheduling().linked_pull_requests.is_empty()
             || matches!(
                 ticket.state().as_str(),
                 "done" | "completed" | "closed" | "in_review"
@@ -289,4 +297,36 @@ pub(super) fn work_is_published(
                         })
                 })
         })
+}
+
+pub(super) fn apply_ticket_publication(
+    candidate: &mut agent_supervisor_planning::Candidate,
+    state: &agent_supervisor_store::store::MachineState,
+    policy: &PlanPolicy,
+    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
+) {
+    let work = &candidate.work_id;
+    candidate.linked_pr |= work_is_published(state, work, policy);
+    candidate.available &= !state.planning().session_cleanups.values().any(|record| {
+        &record.work_id == work
+            && record.requires_publication_check()
+            && record.launch.as_ref().is_some_and(|launch| {
+                refreshed
+                    .iter()
+                    .find(|(adapter, _)| adapter.supports_forge(launch.forge))
+                    .is_none_or(|(adapter, scopes)| {
+                        scopes.covers_repository(launch.forge, &launch.repository)
+                            || state.adapter(*adapter).is_some_and(|result| {
+                                result.degrading_partial_errors().any(|error| {
+                                    matches!(error.scope(),
+                                        PartialErrorScope::PullRequest { forge, repository, number }
+                                            if *forge == launch.forge
+                                                && same_repository(repository, &launch.repository)
+                                                && scopes.covers_pr(&PullRequestKey::new(*forge, repository.clone(), *number))
+                                    )
+                                })
+                            })
+                    })
+            })
+    });
 }
