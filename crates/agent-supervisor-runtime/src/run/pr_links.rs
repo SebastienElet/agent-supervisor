@@ -276,13 +276,21 @@ pub(super) fn work_is_published(
                         && record.launch.as_ref().is_some_and(|launch| {
                             launch.forge == pr.forge()
                                 && same_repository(&launch.repository, pr.repository())
-                                && pr
+                                && (pr
                                     .source_branch()
                                     .is_some_and(|branch| branch.as_str() == launch.branch)
+                                    || pr.state() == PullRequestState::Merged
+                                        && ticket.is_some_and(|ticket| {
+                                            ticket.tracker()
+                                                == agent_supervisor_domain::Tracker::Linear
+                                        })
+                                        && pr_mentions(pr, work))
                         })
                 })
                 || policy.linear_target(work).is_some_and(|target| {
-                    same_repository(target, pr.repository()) && pr_mentions(pr, work)
+                    policy.repository_forges.get(target) == Some(&pr.forge())
+                        && same_repository(target, pr.repository())
+                        && pr_mentions(pr, work)
                 })
                 || repo.as_ref().is_some_and(|repo| {
                     pr.forge() == Forge::Github
