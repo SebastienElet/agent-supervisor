@@ -49,15 +49,11 @@ pub(in crate::run::dispatch) fn verify_submission(
     Ok(())
 }
 
-pub(in crate::run::dispatch) fn stage_launch_execution(
-    lock: &agent_supervisor_store::store::RunLock,
+pub(in crate::run::dispatch) fn stamp_launch_origin_context(
     state: &mut MachineState,
     candidate: &agent_supervisor_planning::Candidate,
     entry: &crate::run::dispatch::DispatchRepository,
-    batch: &crate::run::WakeupBatch,
-    launch: crate::run::dispatch::workflow::Launch,
-    session: &crate::run::dispatch::Session,
-) -> Result<String, RunError> {
+) -> Result<(), RunError> {
     if let Ok(origin_id) = DecisionId::parse(&candidate.id)
         && state
             .active_decision(&origin_id)
@@ -68,11 +64,5 @@ pub(in crate::run::dispatch) fn stage_launch_execution(
             .set_decision_origin_context(&origin_id, context)
             .map_err(RunError::Store)?;
     }
-    let (execution, prompt) =
-        launch.into_execution(candidate, batch, &session.terminal_id, lock.paths().root());
-    state
-        .planning_mut()
-        .executions
-        .insert(candidate.work_id.clone(), execution);
-    Ok(prompt)
+    Ok(())
 }

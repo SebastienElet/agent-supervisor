@@ -411,3 +411,43 @@ fn polling_budget_is_configurable_and_enforced_before_extra_requests() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn finished_branch_lookup_returns_merged_pr_outside_open_listing() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_collect::bitbucket::{BitbucketPassHints, digest_bitbucket_with_hints};
+    use agent_supervisor_domain::PullRequestState;
+
+    let mut transport = FixtureTransport::cloud()?;
+    let mut merged = transport.first_mut(PRS)?.clone();
+    *merged.get_mut("state").ok_or("state")? = serde_json::json!("MERGED");
+    merged
+        .pointer_mut("/source")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("source")?
+        .insert(
+            "branch".to_owned(),
+            serde_json::json!({"name":"feature/example"}),
+        );
+    *transport.response_mut(PRS)? = serde_json::json!({"values":[]});
+    transport.responses.as_object_mut().ok_or("responses")?.insert(
+        "/repositories/acme/service/pullrequests?state=MERGED&pagelen=25&q=source.branch.name%20%3D%20%22feature%2Fexample%22".to_owned(),
+        serde_json::json!({"values":[merged]}),
+    );
+    let hints = BitbucketPassHints {
+        merge_targets: std::collections::BTreeMap::from([(
+            RepositoryId::parse("acme/service")?,
+            std::collections::BTreeSet::from(["branch:feature/example".to_owned()]),
+        )]),
+        ..BitbucketPassHints::default()
+    };
+    let result = digest_bitbucket_with_hints(
+        &config()?,
+        None,
+        &hints,
+        Timestamp::parse("2026-12-16T12:00:00Z")?,
+        &transport,
+    )?;
+    assert!(matches!(result.pull_requests(), [pr]
+        if pr.state() == PullRequestState::Merged && pr.source_branch().is_some_and(|branch| branch.as_str() == "feature/example")));
+    Ok(())
+}

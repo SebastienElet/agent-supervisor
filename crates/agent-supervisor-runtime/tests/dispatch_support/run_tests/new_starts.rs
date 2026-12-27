@@ -401,6 +401,17 @@ fn dispatch_honors_configured_new_starts_per_pass_and_starts_up_to_three_agents(
             .count(),
         3
     );
+    for session in &dispatcher.commands.state.borrow().sessions {
+        let launch = state
+            .planning()
+            .session_cleanups
+            .get(&session.terminal_id)
+            .and_then(|record| record.launch.as_ref())
+            .ok_or("missing workspace provenance")?;
+        assert_eq!(launch.workspace.as_str(), session.workspace_id);
+        assert_eq!(launch.root_pane.as_str(), session.pane_id);
+        assert_eq!(launch.branch, session.branch);
+    }
     Ok(())
 }
 

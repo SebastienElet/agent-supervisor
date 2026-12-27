@@ -127,6 +127,40 @@ pub fn digest_linear(
     collect_pages(config, now, transport)
 }
 
+/// Reads a tracked issue even when its state is outside the active Linear filter.
+///
+/// # Errors
+/// Returns an error on transport or response validation failure.
+pub fn read_cleanup_issue(
+    config: &LinearConfig,
+    identifier: &str,
+    transport: &impl LinearTransport,
+) -> Result<Option<Ticket>, LinearError> {
+    let Some(request) = config.cleanup_issue_request(identifier) else {
+        return Ok(None);
+    };
+    let response = transport.execute(&request)?;
+    if response.status_code != 200 {
+        return Err(LinearError::new("Linear cleanup issue request failed"));
+    }
+    let body: serde_json::Value = serde_json::from_str(&response.body)?;
+    if body
+        .get("errors")
+        .is_some_and(|errors| !errors.as_array().is_some_and(Vec::is_empty))
+    {
+        return Err(LinearError::new(
+            "Linear cleanup issue response was partial",
+        ));
+    }
+    let node = body
+        .pointer("/data/issue")
+        .filter(|issue| !issue.is_null())
+        .ok_or_else(|| LinearError::new("Linear cleanup issue response omitted issue"))?;
+    Ok(parser::parse_issue(node.clone(), None)?.filter(|ticket| {
+        ticket.key().as_str() == identifier && config.includes_cleanup_issue(ticket)
+    }))
+}
+
 fn finish_adapter_error(
     budget: limits::PassBudget,
     now: Timestamp,

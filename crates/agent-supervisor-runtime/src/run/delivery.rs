@@ -75,6 +75,19 @@ pub(in crate::run) fn dispatch_and_record_human_steps(
     if stamp_decision_contexts(state, observed_herdr, &inputs.active_worktrees, dispatcher)? {
         lock.save_state(state).map_err(RunError::Store)?;
     }
+    if let Some(cleanup) = options.cleanup {
+        crate::cleanup::run(
+            lock,
+            state,
+            cleanup,
+            &crate::cleanup::CleanupInputs {
+                policy: options.planning,
+                snapshot: observed_herdr,
+                adapters: &inputs.adapter_results,
+                sources: sources.adapters,
+            },
+        )?;
+    }
     Ok(dispatch)
 }
 

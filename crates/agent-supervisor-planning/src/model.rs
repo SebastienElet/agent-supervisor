@@ -226,6 +226,7 @@ pub struct PlanState<'a> {
     pub provider_circuits: &'a BTreeMap<String, ProviderCircuit>,
     pub paused_repositories: &'a BTreeSet<RepositoryId>,
     pub handled_events: &'a BTreeSet<String>,
+    pub closed_ticket_starts: &'a BTreeSet<String>,
     pub ignored_work: &'a BTreeSet<String>,
     pub wakeups: &'a [Timestamp],
 }

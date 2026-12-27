@@ -326,17 +326,26 @@ impl<T: super::BktTransport> Pass<'_, T> {
         repository: &RepositoryId,
         key: &str,
     ) -> Result<Option<PullRequest>, BitbucketError> {
-        if self.edition != BitbucketEdition::Cloud
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
+        if self.edition != BitbucketEdition::Cloud {
             return Ok(None);
         }
-        let lower = key.to_ascii_lowercase();
-        let filter = format!(
-            "title ~ \"{key}\" OR title ~ \"{lower}\" OR source.branch.name ~ \"{key}\" OR source.branch.name ~ \"{lower}\""
-        );
+        let branch = key.strip_prefix("branch:");
+        let filter = if let Some(branch) = branch {
+            let quoted = serde_json::to_string(branch)
+                .map_err(|error| BitbucketError::InvalidResponse(error.to_string()))?;
+            format!("source.branch.name = {quoted}")
+        } else {
+            if !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            {
+                return Ok(None);
+            }
+            let lower = key.to_ascii_lowercase();
+            format!(
+                "title ~ \"{key}\" OR title ~ \"{lower}\" OR source.branch.name ~ \"{key}\" OR source.branch.name ~ \"{lower}\""
+            )
+        };
         let root = self.edition.repo_path(repository);
         let page = self.get(&format!(
             "{root}/pullrequests?state=MERGED&pagelen=25&q={}",
@@ -353,11 +362,19 @@ impl<T: super::BktTransport> Pass<'_, T> {
             if parser::string(row, "state")? != "MERGED" {
                 continue;
             }
-            if !["/title", "/source/branch/name"].iter().any(|field| {
-                row.pointer(field)
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| agent_supervisor_domain::mentions_ticket_key(text, key))
-            }) {
+            let matches = branch.map_or_else(
+                || {
+                    ["/title", "/source/branch/name"].iter().any(|field| {
+                        row.pointer(field)
+                            .and_then(Value::as_str)
+                            .is_some_and(|text| {
+                                agent_supervisor_domain::mentions_ticket_key(text, key)
+                            })
+                    })
+                },
+                |branch| row.pointer("/source/branch/name").and_then(Value::as_str) == Some(branch),
+            );
+            if !matches {
                 continue;
             }
             let number = PullRequestNumber::new(parser::integer(row, "id")?)?;

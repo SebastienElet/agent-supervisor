@@ -8,30 +8,29 @@ use agent_supervisor_domain::{AgentStatus, HerdrId};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::command::{JsonCommandRunner, RunnerError, execute_command};
+use crate::command::{CommandOutput, JsonCommandRunner, RunnerError, execute_command};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceSummary {
     #[serde(rename = "workspace_id")]
     pub id: HerdrId,
+    pub label: Option<String>,
     pub agent_status: AgentStatus,
     pub worktree: Option<WorkspaceWorktree>,
+    pub tab_count: usize,
+    pub pane_count: usize,
+    #[serde(skip)]
+    pub terminal_id: Option<HerdrId>,
+    #[serde(skip)]
+    pub pane_id: Option<HerdrId>,
+    #[serde(skip)]
+    pub agent_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceWorktree {
     pub checkout_path: PathBuf,
     pub is_linked_worktree: bool,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceResponse {
-    result: WorkspaceList,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceList {
-    workspaces: Vec<WorkspaceSummary>,
 }
 
 pub trait HerdrWorkspacePort {
@@ -40,8 +39,8 @@ pub trait HerdrWorkspacePort {
     fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String>;
 
     /// # Errors
-    /// Returns a machine-readable reason if removing the Herdr worktree is unconfirmed.
-    fn remove_worktree(&self, workspace_id: &str) -> Result<(), String>;
+    /// Returns a machine-readable reason if closing the Herdr workspace fails.
+    fn close_workspace(&self, workspace_id: &HerdrId) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -50,7 +49,7 @@ pub struct SystemHerdrWorkspaceAdapter {
 }
 
 impl SystemHerdrWorkspaceAdapter {
-    fn execute(&self, command: &mut Command) -> Result<crate::command::CommandOutput, String> {
+    fn execute(&self, command: &mut Command) -> Result<CommandOutput, String> {
         execute_command(command, self.timeout).map_err(|error| {
             match error {
                 RunnerError::TimedOut { .. } => "command_timeout",
@@ -61,39 +60,70 @@ impl SystemHerdrWorkspaceAdapter {
             .to_owned()
         })
     }
+
+    fn close_workspace_with(
+        workspace_id: &HerdrId,
+        execute: impl FnOnce(&mut Command) -> Result<CommandOutput, String>,
+    ) -> Result<(), String> {
+        let output =
+            execute(Command::new("herdr").args(["workspace", "close", workspace_id.as_str()]))?;
+        if output.exit_code != Some(0) || !output.stderr.is_empty() {
+            return Err("workspace_close_failed".to_owned());
+        }
+        Ok(())
+    }
 }
 
 impl HerdrWorkspacePort for SystemHerdrWorkspaceAdapter {
     fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String> {
-        let output = self.execute(Command::new("herdr").args(["workspace", "list"]))?;
+        let output = self.execute(Command::new("herdr").args(["api", "snapshot"]))?;
         if output.exit_code != Some(0) || !output.stderr.is_empty() {
-            return Err("command_failed".to_owned());
+            return Err("workspace_snapshot_failed".to_owned());
         }
-        let response: WorkspaceResponse =
-            serde_json::from_str(&output.stdout).map_err(|_| "invalid_workspace_list")?;
-        Ok(response.result.workspaces)
+        workspace_summaries(&output.stdout)
     }
 
-    fn remove_worktree(&self, workspace_id: &str) -> Result<(), String> {
-        let output = self.execute(Command::new("herdr").args([
-            "worktree",
-            "remove",
-            "--workspace",
-            workspace_id,
-        ]));
-        match output {
-            Ok(output)
-                if output.exit_code == Some(0)
-                    && serde_json::from_str::<Value>(&output.stdout).is_ok_and(|value| {
-                        value.pointer("/result/type").and_then(Value::as_str)
-                            == Some("worktree_removed")
-                    }) =>
-            {
-                Ok(())
-            }
-            _ => Err("worktree_removal_failed".to_owned()),
+    fn close_workspace(&self, workspace_id: &HerdrId) -> Result<(), String> {
+        Self::close_workspace_with(workspace_id, |command| self.execute(command))
+    }
+}
+
+fn workspace_summaries(stdout: &str) -> Result<Vec<WorkspaceSummary>, String> {
+    let snapshot = super::parse_snapshot_str(stdout).map_err(|_| "invalid_workspace_snapshot")?;
+    let raw: Value = serde_json::from_str(stdout).map_err(|_| "invalid_workspace_snapshot")?;
+    let mut workspaces: Vec<WorkspaceSummary> = serde_json::from_value(
+        raw.pointer("/result/snapshot/workspaces")
+            .ok_or("invalid_workspace_snapshot")?
+            .clone(),
+    )
+    .map_err(|_| "invalid_workspace_snapshot")?;
+    let named_agents = raw
+        .pointer("/result/snapshot/agents")
+        .and_then(Value::as_array)
+        .ok_or("invalid_workspace_snapshot")?;
+    for workspace in &mut workspaces {
+        if workspace.pane_count == 1
+            && workspace.tab_count == 1
+            && let Some(agent) = snapshot
+                .agents()
+                .iter()
+                .find(|agent| agent.workspace_id() == &workspace.id)
+        {
+            workspace.terminal_id = Some(agent.terminal_id().clone());
+            workspace.pane_id = Some(agent.pane_id().clone());
+            workspace.agent_name = named_agents
+                .iter()
+                .find(|row| {
+                    row.get("terminal_id").and_then(Value::as_str)
+                        == Some(agent.terminal_id().as_str())
+                })
+                .and_then(|row| row.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            workspace.agent_status = agent.status();
         }
     }
+    Ok(workspaces)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,6 +417,63 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
             "herdr",
             &["agent".to_owned(), "focus".to_owned(), pane_id.to_owned()],
         )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn workspace_close_accepts_herdr_success_with_exact_arguments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let id = HerdrId::parse("w266")?;
+        SystemHerdrWorkspaceAdapter::close_workspace_with(&id, |command| {
+            assert_eq!(command.get_program(), "herdr");
+            assert!(command.get_args().eq(["workspace", "close", "w266"]));
+            Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: json!({"id": "cli:workspace:close", "result": {"type": "ok"}}).to_string(),
+                stderr: String::new(),
+            })
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_summary_reads_live_name_from_agent_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut raw: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/herdr/snapshot_no_agents.json"
+        ))?;
+        let snapshot = raw.pointer_mut("/result/snapshot").ok_or("snapshot")?;
+        *snapshot
+            .pointer_mut("/panes/0/agent_status")
+            .ok_or("pane status")? = json!("done");
+        let agents = snapshot.get_mut("agents").ok_or("agents")?;
+        *agents = json!([{
+            "name": "work-bot-example",
+            "agent": "codex",
+            "agent_status": "done",
+            "workspace_id": "w1",
+            "tab_id": "w1:t1",
+            "pane_id": "w1:p1",
+            "terminal_id": "term_shell_1",
+            "revision": 1,
+            "focused": true
+        }]);
+        let summaries = workspace_summaries(&raw.to_string())?;
+        let workspace = summaries.first().ok_or("workspace summary")?;
+        assert_eq!(workspace.agent_name.as_deref(), Some("work-bot-example"));
+        assert_eq!(workspace.label.as_deref(), Some("shell-only"));
+        assert_eq!(
+            workspace.pane_id.as_ref().map(HerdrId::as_str),
+            Some("w1:p1")
+        );
+        assert_eq!(workspace.agent_status, AgentStatus::Done);
         Ok(())
     }
 }

@@ -848,3 +848,25 @@ fn clamps_comment_updated_at_to_created_at_when_api_returns_earlier_timestamp()
     assert_eq!(later.updated_at().as_str(), "2026-12-01T09:05:00.000Z");
     Ok(())
 }
+
+#[test]
+fn targeted_cleanup_reads_completed_issue_and_applies_exclusions() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_collect::linear::read_cleanup_issue;
+
+    let mut transport = RecordingTransport::complete();
+    let raw: serde_json::Value = serde_json::from_str(COMPLETE)?;
+    let mut issue = raw
+        .pointer("/data/issues/nodes/0")
+        .ok_or("issue fixture")?
+        .clone();
+    *issue.pointer_mut("/state/type").ok_or("issue state")? = serde_json::json!("completed");
+    transport.response.body = serde_json::json!({"data":{"issue":issue}}).to_string();
+    let config = LinearConfig::new("ENG".to_owned())?;
+    let ticket = read_cleanup_issue(&config, "ENG-42", &transport)?.ok_or("completed issue")?;
+    assert_eq!(ticket.state().as_str(), "done");
+    assert_eq!(read_cleanup_issue(&config, "OTHER-42", &transport)?, None);
+    let config = config.with_exclusions(vec!["ENG-42".to_owned()], Vec::new());
+    assert_eq!(read_cleanup_issue(&config, "ENG-42", &transport)?, None);
+    assert_eq!(transport.calls.borrow().len(), 1);
+    Ok(())
+}

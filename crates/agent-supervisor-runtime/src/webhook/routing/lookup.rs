@@ -280,6 +280,16 @@ fn collect_herdr_terminal_evidence(
         }
     }
 
+    if let Some(cleanup) = state.planning().session_cleanups.get(terminal_id.as_str()) {
+        if let Some(launch) = &cleanup.launch
+            && let Ok(forge) = WorkflowForge::try_from(launch.forge)
+        {
+            repositories.insert(RepoLookup::Forge(forge, launch.repository.to_string()));
+        } else {
+            collect_work_id_lookups(routing, &cleanup.work_id, repositories);
+        }
+    }
+
     for observation in state.planning().session_events.sessions.values() {
         if observation.terminal_id.as_ref() == Some(terminal_id)
             && let Some(work_id) = observation.work_id.as_deref()

@@ -2,6 +2,7 @@ mod ci;
 mod command;
 mod finish_alerts;
 mod herdr;
+pub(crate) use herdr::{agent_name, workspace_label};
 mod model;
 mod notifications;
 mod policy;
@@ -113,7 +114,8 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "launch executes resolved checkout, forge/tracker ports, state and lock together"
+        clippy::too_many_lines,
+        reason = "launch validates checkout, workflow, provider and session before direct submission"
     )]
     fn launch_with_ports(
         &self,
@@ -185,7 +187,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         {
             lock.save_state(state).map_err(RunError::Store)?;
         }
-        let session = herdr::prepare_session(
+        let (session, created_workspace) = herdr::prepare_session(
             ports.herdr,
             ports.git,
             candidate,
@@ -210,9 +212,17 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         ) else {
             return Ok(WakeupOutcome::Skipped);
         };
-        let prompt = recovery::stage_launch_execution(
-            lock, state, candidate, entry, batch, launch, &session,
-        )?;
+        recovery::stamp_launch_origin_context(state, candidate, entry)?;
+        let prompt = herdr::record_launch(
+            lock,
+            state,
+            candidate,
+            batch,
+            &snapshot,
+            &session,
+            launch,
+            created_workspace,
+        );
 
         Self::submit(
             ports.herdr,

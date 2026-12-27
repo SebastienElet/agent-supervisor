@@ -29,18 +29,6 @@ pub(crate) fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<
     agent_supervisor_planning::eligibility(candidate, &policy.planning())
 }
 
-fn project_plan_state(state: &PlanState) -> agent_supervisor_planning::PlanState<'_> {
-    agent_supervisor_planning::PlanState {
-        cooldowns: &state.cooldowns,
-        retry_after: &state.retry_after,
-        provider_circuits: &state.provider_circuits,
-        paused_repositories: &state.paused_repositories,
-        handled_events: &state.handled_events,
-        ignored_work: &state.ignored_work,
-        wakeups: &state.wakeups,
-    }
-}
-
 /// Computes an ordered plan and records its application-level inputs.
 ///
 /// # Errors
@@ -51,12 +39,24 @@ pub fn plan(
     state: &PlanState,
     now: &Timestamp,
 ) -> Result<Plan, RunError> {
-    let computed = agent_supervisor_planning::plan(
-        snapshot,
-        &policy.planning(),
-        &project_plan_state(state),
-        now,
-    )?;
+    let closed_ticket_starts = state
+        .session_cleanups
+        .values()
+        .filter(|record| record.closed || record.request.is_some())
+        .map(|record| record.work_id.clone())
+        .collect();
+    let planning_state = agent_supervisor_planning::PlanState {
+        cooldowns: &state.cooldowns,
+        retry_after: &state.retry_after,
+        provider_circuits: &state.provider_circuits,
+        paused_repositories: &state.paused_repositories,
+        handled_events: &state.handled_events,
+        closed_ticket_starts: &closed_ticket_starts,
+        ignored_work: &state.ignored_work,
+        wakeups: &state.wakeups,
+    };
+    let computed =
+        agent_supervisor_planning::plan(snapshot, &policy.planning(), &planning_state, now)?;
     let mut recorded_snapshot = snapshot.clone();
     recorded_snapshot.candidates.sort_by(|a, b| a.id.cmp(&b.id));
     recorded_snapshot.workload.sort_by(|a, b| {

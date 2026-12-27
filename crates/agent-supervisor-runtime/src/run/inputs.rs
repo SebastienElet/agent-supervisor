@@ -59,7 +59,11 @@ pub(super) fn collect_inputs(
         let expected = adapter.adapter_id();
         let memory = previous_state.and_then(|state| state.adapter_memory(expected));
         let merge_targets = if expected == agent_supervisor_domain::AdapterId::Bitbucket {
-            super::pr_links::merge_targets(&adapter_results, policy)
+            let mut targets = super::pr_links::merge_targets(&adapter_results, policy);
+            if let Some(state) = previous_state.filter(|_| mode == RunMode::Live) {
+                add_workspace_merge_targets(&mut targets, state, &herdr_snapshot, policy);
+            }
+            targets
         } else {
             BTreeMap::new()
         };
@@ -97,6 +101,47 @@ pub(super) fn collect_inputs(
         blocked_config,
         blocked_scope,
     })
+}
+
+fn add_workspace_merge_targets(
+    targets: &mut BTreeMap<agent_supervisor_domain::RepositoryId, BTreeSet<String>>,
+    state: &MachineState,
+    herdr_snapshot: &HerdrSnapshot,
+    policy: &PlanPolicy,
+) {
+    for (work, execution) in &state.planning().executions {
+        let Some(record) = state
+            .planning()
+            .session_cleanups
+            .get(&execution.terminal_id)
+            .filter(|record| !record.closed && record.work_id == *work)
+        else {
+            continue;
+        };
+        let Some(launch) = record.launch.as_ref().filter(|launch| {
+            launch.forge == agent_supervisor_domain::Forge::Bitbucket
+                && policy
+                    .repositories
+                    .get(&launch.repository)
+                    .is_some_and(|rule| {
+                        rule.policy != agent_supervisor_planning::RepositoryPolicy::Observe
+                    })
+        }) else {
+            continue;
+        };
+        if execution.verified
+            && herdr_snapshot.agents().iter().any(|agent| {
+                agent.terminal_id().as_str() == execution.terminal_id
+                    && agent.workspace_id() == &launch.workspace
+                    && agent.status() == agent_supervisor_domain::AgentStatus::Done
+            })
+        {
+            targets
+                .entry(launch.repository.clone())
+                .or_default()
+                .insert(format!("branch:{}", launch.branch));
+        }
+    }
 }
 
 impl PassInputs {

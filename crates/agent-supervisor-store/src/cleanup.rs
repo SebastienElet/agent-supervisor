@@ -1,4 +1,6 @@
-use agent_supervisor_domain::{CommitSha, Forge, PullRequestNumber, RepositoryId, Timestamp};
+use agent_supervisor_domain::{
+    CommitSha, Forge, HerdrId, PullRequestKey, PullRequestNumber, RepositoryId, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +46,61 @@ impl CleanupRecord {
             self.events.push(CleanupEvent {
                 at: now.clone(),
                 outcome: outcome.to_owned(),
+            });
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceLaunch {
+    pub workspace: HerdrId,
+    pub root_pane: HerdrId,
+    pub checkout: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_agent_name: Option<String>,
+    pub repository: RepositoryId,
+    pub forge: Forge,
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCleanup {
+    pub work_id: String,
+    pub launch: Option<WorkspaceLaunch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_recovery_blocked: bool,
+    pub request: Option<CloseRequest>,
+    pub closed: bool,
+    pub events: Vec<CleanupEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseRequest {
+    pub reason: String,
+    pub merged_pull_request: Option<PullRequestKey>,
+}
+
+impl SessionCleanup {
+    #[must_use]
+    pub const fn new(work_id: String, launch: Option<WorkspaceLaunch>) -> Self {
+        Self {
+            work_id,
+            launch,
+            legacy_recovery_blocked: false,
+            request: None,
+            closed: false,
+            events: Vec::new(),
+        }
+    }
+
+    pub fn event(&mut self, now: &Timestamp, outcome: String) {
+        if !self.events.iter().any(|event| event.outcome == outcome) {
+            self.events.push(CleanupEvent {
+                at: now.clone(),
+                outcome,
             });
         }
     }

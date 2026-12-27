@@ -1,366 +1,1063 @@
-mod support;
-
 use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
     error::Error,
-    fs, io,
+    fs,
+    num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
-    process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use serde_json::{Value, json};
+use agent_supervisor_domain::{
+    ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CommitSha,
+    ConsumptionUnit, EventId, ExternalId, Forge, HerdrId, NonEmptyText, PullRequest,
+    PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId, SCHEMA_VERSION,
+    SchedulingMetadata, Ticket, TicketInput, TicketKey, TicketState, Timestamp, Tracker,
+};
+use agent_supervisor_forge::cleanup::{
+    CleanupAuthor, CleanupForgePort, CleanupIssue, CleanupPullRequest, CleanupPullRequestSummary,
+};
+use agent_supervisor_planning::{
+    Candidate, CandidateKind, Priority, Readiness, Reason, RepositoryPolicy, RepositoryRule,
+    StepTrigger,
+};
+use agent_supervisor_process::{
+    git::{GitRepositoryPort, GitWorktree},
+    herdr::{
+        AgentSnapshot, AgentSnapshotInput, AgentStatus, HerdrSnapshot, HerdrSnapshotInput,
+        HerdrWorkspacePort, SnapshotCounters, WorkspaceSummary, WorkspaceWorktree,
+    },
+};
+use agent_supervisor_runtime::{
+    cleanup::{CleanupInputs, CleanupPorts, run_with_ports},
+    control,
+    inspection::read_snapshot_at,
+    plan::{PlanPolicy, PlanSnapshot, plan},
+    run::{AdapterSource, RunError},
+};
+use agent_supervisor_store::{
+    cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
+    planning::Execution,
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState, RunLock,
+        RunLockAcquisition, RunMode, StateStore,
+    },
+};
 
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+const REPO: &str = "example/service";
+const BRANCH: &str = "issue-1-feature";
+const ACTOR: &str = "work-bot";
+const NOW: &str = "2026-01-02T03:04:05Z";
 
-struct Fixture {
+struct Git {
     root: PathBuf,
-    repo: PathBuf,
-    checkout: PathBuf,
-    remote: PathBuf,
+    tree: PathBuf,
+    forge: Forge,
+    clean: bool,
+    pushed: bool,
+    head: CommitSha,
+    linked: bool,
 }
 
-fn git(path: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+impl GitRepositoryPort for Git {
+    fn origin_url(&self, _: &Path) -> Result<String, String> {
+        let host = if self.forge == Forge::Github {
+            "github.com"
+        } else {
+            "bitbucket.org"
+        };
+        Ok(format!("https://{host}/{REPO}.git"))
     }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+
+    fn worktrees(&self, _: &Path) -> Result<Vec<GitWorktree>, String> {
+        let primary = GitWorktree {
+            path: self.root.clone(),
+            branch: Some("main".to_owned()),
+            locked: false,
+        };
+        let checkout = GitWorktree {
+            path: self.tree.clone(),
+            branch: Some(BRANCH.to_owned()),
+            locked: false,
+        };
+        Ok(if self.linked {
+            vec![primary, checkout]
+        } else {
+            vec![checkout]
+        })
+    }
+
+    fn head(&self, _: &Path) -> Result<CommitSha, String> {
+        Ok(self.head.clone())
+    }
+
+    fn remote_contains(&self, _: &Path, _: &CommitSha) -> Result<bool, String> {
+        Ok(self.pushed)
+    }
+
+    fn is_worktree_clean(&self, _: &Path) -> Result<bool, String> {
+        Ok(self.clean)
+    }
+}
+
+struct Herdr {
+    workspaces: RefCell<Vec<WorkspaceSummary>>,
+    closed: RefCell<Vec<HerdrId>>,
+    fail: Cell<bool>,
+}
+
+impl Herdr {
+    fn new(workspace: HerdrId, terminal: HerdrId, tree: PathBuf) -> TestResult<Self> {
+        Ok(Self {
+            workspaces: RefCell::new(vec![WorkspaceSummary {
+                id: workspace,
+                label: None,
+                pane_id: Some(HerdrId::parse("w1:p1")?),
+                agent_name: None,
+                terminal_id: Some(terminal),
+                agent_status: AgentStatus::Done,
+                worktree: Some(WorkspaceWorktree {
+                    checkout_path: tree,
+                    is_linked_worktree: true,
+                }),
+                tab_count: 1,
+                pane_count: 1,
+            }]),
+            closed: RefCell::default(),
+            fail: Cell::new(false),
+        })
+    }
+}
+
+impl HerdrWorkspacePort for Herdr {
+    fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String> {
+        Ok(self.workspaces.borrow().clone())
+    }
+
+    fn close_workspace(&self, workspace: &HerdrId) -> Result<(), String> {
+        if self.fail.get() {
+            return Err("workspace_close_failed".to_owned());
+        }
+        self.closed.borrow_mut().push(workspace.clone());
+        self.workspaces
+            .borrow_mut()
+            .retain(|candidate| &candidate.id != workspace);
+        Ok(())
+    }
+}
+
+struct Github(Vec<CleanupPullRequestSummary>);
+
+impl CleanupForgePort for Github {
+    fn authenticated_actor(&self) -> Result<ActorId, String> {
+        ActorId::parse(ACTOR).map_err(|error| error.to_string())
+    }
+
+    fn view_issue(
+        &self,
+        _: &RepositoryId,
+        number: PullRequestNumber,
+    ) -> Result<CleanupIssue, String> {
+        let actor = || {
+            ActorId::parse(ACTOR)
+                .map(|login| CleanupAuthor { login })
+                .map_err(|error| error.to_string())
+        };
+        Ok(CleanupIssue {
+            id: ExternalId::parse("issue-node").map_err(|error| error.to_string())?,
+            number,
+            state: "CLOSED".to_owned(),
+            state_reason: "COMPLETED".to_owned(),
+            author: actor()?,
+            assignees: vec![actor()?],
+            labels: Vec::new(),
+        })
+    }
+
+    fn list_pull_requests_for_branch(
+        &self,
+        _: &RepositoryId,
+        _: &str,
+    ) -> Result<Vec<CleanupPullRequestSummary>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+struct Linear(Ticket);
+
+impl AdapterSource for Linear {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Linear
+    }
+
+    fn cleanup_ticket(&self, work: &str) -> Result<Option<Ticket>, RunError> {
+        Ok((self.0.key().as_str() == work).then(|| self.0.clone()))
+    }
+
+    fn collect(
+        &self,
+        _: Option<&ApiConsumption>,
+        at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        adapter(AdapterId::Linear, at, Vec::new(), Vec::new()).map_err(RunError::Validation)
+    }
+}
+
+struct Bitbucket;
+
+impl AdapterSource for Bitbucket {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Bitbucket
+    }
+
+    fn cleanup_actor(&self) -> Result<Option<ActorId>, RunError> {
+        ActorId::parse("forge-bot")
+            .map(Some)
+            .map_err(RunError::Validation)
+    }
+
+    fn collect(
+        &self,
+        _: Option<&ApiConsumption>,
+        at: Timestamp,
+    ) -> Result<AdapterResult, RunError> {
+        adapter(AdapterId::Bitbucket, at, Vec::new(), Vec::new()).map_err(RunError::Validation)
+    }
+}
+
+fn adapter(
+    id: AdapterId,
+    at: Timestamp,
+    pull_requests: Vec<PullRequest>,
+    tickets: Vec<Ticket>,
+) -> Result<AdapterResult, agent_supervisor_domain::ValidationError> {
+    AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: id,
+        collected_at: at,
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Requests, 0, None, None, None)?,
+        pull_requests,
+        tickets,
+        partial_errors: Vec::new(),
+    })
+}
+
+struct Fixture {
+    dir: PathBuf,
+    store: StateStore,
+    state: MachineState,
+    herdr: Herdr,
+    git: Git,
+    github: Github,
+    work: String,
+    policy: PlanPolicy,
+    adapters: Vec<AdapterResult>,
 }
 
 impl Fixture {
-    fn new(squash: bool) -> Result<Self, Box<dyn Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "supervisor-cleanup-{}-{}",
+    fn new(mode: RunMode, forge: Forge, work: &str) -> TestResult<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "session-close-test-{}-{}",
             std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(root.join("bin"))?;
-        let root = root.canonicalize()?;
-        let repo = root.join("repo");
-        let remote = root.join("remote.git");
-        let checkout = root.join("checkout");
-        git(&root, &["init", "--bare", "remote.git"])?;
-        git(&root, &["init", "-b", "main", "repo"])?;
-        git(&repo, &["config", "user.name", "Fixture"])?;
-        git(&repo, &["config", "user.email", "fixture@example.test"])?;
-        git(&repo, &["config", "commit.gpgsign", "false"])?;
-        fs::write(repo.join("shared.txt"), "initial\n")?;
-        git(&repo, &["add", "."])?;
-        git(&repo, &["commit", "-m", "initial"])?;
-        git(
-            &repo,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/acme-corp/service.git",
-            ],
-        )?;
-        git(
-            &repo,
-            &[
-                "config",
-                &format!("url.{}.insteadOf", remote.display()),
-                "https://github.com/acme-corp/service.git",
-            ],
-        )?;
-        git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "issue-41-feature",
-                checkout.to_str().ok_or("path")?,
-            ],
-        )?;
-        fs::write(checkout.join("feature.txt"), "feature\n")?;
-        git(&checkout, &["add", "."])?;
-        git(&checkout, &["commit", "-m", "feature"])?;
-        let head = git(&checkout, &["rev-parse", "HEAD"])?;
-        git(&repo, &["push", "origin", "main", "issue-41-feature"])?;
-        if squash {
-            git(&repo, &["merge", "--squash", "issue-41-feature"])?;
-            git(&repo, &["commit", "-m", "squash feature"])?;
-        } else {
-            git(
-                &repo,
-                &[
-                    "merge",
-                    "--no-ff",
-                    "issue-41-feature",
-                    "-m",
-                    "merge feature",
-                ],
-            )?;
-        }
-        git(&repo, &["push", "origin", "main"])?;
-        let merge = git(&repo, &["rev-parse", "HEAD"])?;
-        let fixture = Self {
-            root,
-            repo,
-            checkout,
-            remote,
+        let root = dir.join("primary");
+        let tree = dir.join("checkout");
+        fs::create_dir_all(&root)?;
+        fs::create_dir(&tree)?;
+        let workspace = HerdrId::parse("w1")?;
+        let terminal = HerdrId::parse("terminal-1")?;
+        let repo = RepositoryId::parse(REPO)?;
+        let time = Timestamp::parse(NOW)?;
+        let mut state = MachineState::empty(mode, time.clone());
+        state.planning_mut().executions.insert(
+            work.to_owned(),
+            Execution {
+                profile: None,
+                decision_id: "agent-launch".to_owned(),
+                workflow: "default".to_owned(),
+                step: "implement".to_owned(),
+                terminal_id: terminal.to_string(),
+                before_seq: 0,
+                before_completion: None,
+                submitted: true,
+                verified: true,
+                expects_pr: true,
+                completion: None,
+            },
+        );
+        state.planning_mut().session_cleanups.insert(
+            terminal.to_string(),
+            SessionCleanup::new(
+                work.to_owned(),
+                Some(WorkspaceLaunch {
+                    workspace: workspace.clone(),
+                    root_pane: HerdrId::parse("w1:p1")?,
+                    checkout: tree.clone(),
+                    legacy_agent_name: None,
+                    repository: repo.clone(),
+                    forge,
+                    branch: BRANCH.to_owned(),
+                }),
+            ),
+        );
+        let policy = PlanPolicy {
+            repositories: BTreeMap::from([(
+                repo.clone(),
+                RepositoryRule {
+                    policy: RepositoryPolicy::Assigned,
+                    user: Some(ACTOR.to_owned()),
+                    active_cap: None,
+                },
+            )]),
+            repository_forges: BTreeMap::from([(repo.clone(), forge)]),
+            linear_targets: BTreeMap::from([(work.to_owned(), vec![repo])]),
+            ..PlanPolicy::default()
         };
-        fixture.write_adapters(&head, &merge)?;
-        fixture.write_commands()?;
-        Ok(fixture)
+        let git = Git {
+            root,
+            tree: tree.clone(),
+            forge,
+            clean: true,
+            pushed: true,
+            head: CommitSha::parse("a".repeat(40))?,
+            linked: true,
+        };
+        let herdr = Herdr::new(workspace, terminal, tree)?;
+        let source = if forge == Forge::Github {
+            AdapterId::Github
+        } else {
+            AdapterId::Bitbucket
+        };
+        Ok(Self {
+            store: StateStore::new(dir.join("state"), mode),
+            state,
+            dir,
+            herdr,
+            git,
+            github: Github(Vec::new()),
+            work: work.to_owned(),
+            policy,
+            adapters: vec![adapter(source, time, Vec::new(), Vec::new())?],
+        })
     }
 
-    fn write_adapters(&self, head: &str, merge: &str) -> Result<(), Box<dyn Error>> {
-        fs::write(
-            self.root.join("pr.json"),
-            serde_json::to_vec(&json!({
-                "state": "MERGED", "baseRefName": "main", "headRefName": "issue-41-feature",
-                "headRefOid": head, "isCrossRepository": false, "mergeCommit": {"oid": merge}
-            }))?,
-        )?;
-        let mut graphql: Value =
-            serde_json::from_str(include_str!("fixtures/github_graphql_complete.json"))?;
-        *graphql
-            .pointer_mut("/data/r0/nameWithOwner")
-            .ok_or("fixture field")? = json!("acme-corp/service");
-        let mut pr = graphql
-            .pointer("/data/r0/pullRequests/nodes/0")
-            .ok_or("fixture PR")?
-            .clone();
-        *pr.pointer_mut("/headRefOid").ok_or("fixture field")? = json!(head);
-        *pr.pointer_mut("/commits/nodes").ok_or("fixture field")? = json!([]);
-        *pr.pointer_mut("/comments/nodes").ok_or("fixture field")? = json!([]);
-        *pr.pointer_mut("/reviews/nodes").ok_or("fixture field")? = json!([]);
-        *pr.pointer_mut("/reviewThreads/nodes")
-            .ok_or("fixture field")? = json!([]);
-        *graphql
-            .pointer_mut("/data/r0/pullRequests/nodes")
-            .ok_or("fixture field")? = json!([pr]);
-        fs::write(
-            self.root.join("graphql.json"),
-            serde_json::to_vec(&graphql)?,
-        )?;
-        fs::write(
-            self.root.join("config.toml"),
-            r#"version = 1
+    fn github_pr(&mut self, state: &str, draft: bool, author: &str) -> TestResult {
+        self.github.0 = vec![CleanupPullRequestSummary {
+            number: PullRequestNumber::new(1)?,
+            pull_request: CleanupPullRequest {
+                state: state.to_owned(),
+                is_draft: draft,
+                author: CleanupAuthor {
+                    login: ActorId::parse(author)?,
+                },
+                head_ref_name: BRANCH.to_owned(),
+                head_ref_oid: self.git.head.clone(),
+                is_cross_repository: false,
+            },
+        }];
+        Ok(())
+    }
 
-[contexts.work.repositories."acme-corp/service"]
-forge = "github"
-policy = "trusted"
-user = "acme-user"
-"#,
-        )?;
-        let snapshot: Value =
-            serde_json::from_str(include_str!("fixtures/herdr/snapshot_no_agents.json"))?;
-        let workspace = json!({
-            "workspace_id": "w2", "agent_status": "done", "number":2, "label":"feature",
-            "focused":false,"pane_count":0,"tab_count":0,"active_tab_id":null,
-            "worktree": {"checkout_path": self.checkout, "repo_root": self.repo, "is_linked_worktree": true}
+    fn linear_ticket(&self, state: &str) -> TestResult<Ticket> {
+        Ok(Ticket::new(TicketInput {
+            scheduling: SchedulingMetadata {
+                assignees: vec![ACTOR.to_owned()],
+                complete: true,
+                ..SchedulingMetadata::default()
+            },
+            tracker: Tracker::Linear,
+            id: ExternalId::parse("issue-node")?,
+            key: TicketKey::parse(&self.work)?,
+            title: NonEmptyText::parse("Example ticket")?,
+            state: TicketState::parse(state)?,
+            updated_at: Timestamp::parse(NOW)?,
+            coordinator: None,
+            has_open_pull_request: false,
+            comments: Vec::new(),
+        })?)
+    }
+
+    fn make_legacy(&mut self, agent_name: &str, label: &str) -> TestResult {
+        self.state.planning_mut().session_cleanups.clear();
+        let workspace = self
+            .herdr
+            .workspaces
+            .get_mut()
+            .first_mut()
+            .ok_or("workspace")?;
+        workspace.agent_name = Some(agent_name.to_owned());
+        workspace.label = Some(label.to_owned());
+        Ok(())
+    }
+
+    fn snapshot(status: AgentStatus, unresolved: bool) -> TestResult<HerdrSnapshot> {
+        let agent = AgentSnapshot::new(AgentSnapshotInput {
+            terminal_id: HerdrId::parse("terminal-1")?,
+            workspace_id: HerdrId::parse("w1")?,
+            tab_id: HerdrId::parse("w1:t1")?,
+            pane_id: HerdrId::parse("w1:p1")?,
+            status,
+            agent: Some(NonEmptyText::parse("codex")?),
+            focused: false,
+            revision: 1,
+            state_change_seq: 1,
+            completion_seq: Some(1),
+            repository: None,
+            issue_key: None,
         });
-        fs::write(
-            self.root.join("snapshot.json"),
-            serde_json::to_vec(&snapshot)?,
+        let snapshot = HerdrSnapshot::new(HerdrSnapshotInput {
+            schema_version: SCHEMA_VERSION,
+            herdr_version: NonEmptyText::parse("test")?,
+            protocol: NonZeroU32::MIN,
+            counters: SnapshotCounters {
+                workspaces: 1,
+                tabs: 1,
+                panes: 1,
+                agents: 1,
+                idle: u64::from(status == AgentStatus::Idle),
+                working: u64::from(status == AgentStatus::Working),
+                blocked: u64::from(status == AgentStatus::Blocked),
+                done: u64::from(status == AgentStatus::Done),
+                unknown: u64::from(status == AgentStatus::Unknown),
+            },
+            agents: vec![agent],
+            active_issue_sessions: Vec::new(),
+        })?;
+        Ok(if unresolved {
+            snapshot.with_unresolved_workspaces(vec![HerdrId::parse("w1")?], Vec::new())
+        } else {
+            snapshot
+        })
+    }
+
+    fn lock(&self) -> TestResult<RunLock> {
+        match self.store.try_acquire_run_lock()? {
+            RunLockAcquisition::Acquired(lock) => Ok(lock),
+            RunLockAcquisition::Busy => Err("unexpected busy run lock".into()),
+        }
+    }
+
+    fn pass(
+        &mut self,
+        status: AgentStatus,
+        unresolved: bool,
+        sources: &[&dyn AdapterSource],
+    ) -> TestResult {
+        let lock = self.lock()?;
+        let snapshot = Self::snapshot(status, unresolved)?;
+        run_with_ports(
+            &lock,
+            &mut self.state,
+            &CleanupInputs {
+                policy: &self.policy,
+                snapshot: &snapshot,
+                adapters: &self.adapters,
+                sources,
+            },
+            &CleanupPorts {
+                github: &self.github,
+                git: &self.git,
+                herdr: &self.herdr,
+            },
         )?;
-        fs::write(
-            self.root.join("workspaces.json"),
-            serde_json::to_vec(&json!({"result":{"workspaces":[workspace]}}))?,
-        )?;
+        lock.release()?;
         Ok(())
     }
 
-    fn write_commands(&self) -> Result<(), Box<dyn Error>> {
-        support::write_executable(
-            &self.root.join("bin/gh"),
-            r"#!/usr/bin/env python3
-import json, os, pathlib, sys
-r = pathlib.Path(os.environ['CLEANUP_FIXTURE'])
-if sys.argv[1:3] == ['api', 'graphql']:
-    sys.stdin.read()
-    print('HTTP/2.0 200 OK\n\n' + (r/'graphql.json').read_text())
-elif sys.argv[1:3] == ['pr', 'view']:
-    if (r/'delay').exists():
-        import time
-        time.sleep(5)
-    specific = r / f'pr_{sys.argv[3]}.json'
-    print((specific if specific.exists() else r/'pr.json').read_text())
-elif sys.argv[1:3] == ['pr', 'list']:
-    with (r/'pr_list_calls').open('a') as log:
-        log.write(' '.join(sys.argv[1:]) + '\n')
-    if (r/'fail_list').exists():
-        sys.exit(1)
-    if (r/'delay').exists():
-        import time
-        time.sleep(5)
-    if (r/'pr_list.json').exists():
-        print((r/'pr_list.json').read_text())
-    else:
-        head = sys.argv[sys.argv.index('--head') + 1] if '--head' in sys.argv else None
-        raw = (r/'pr.json').read_text()
-        pr = json.loads(raw)
-        if not isinstance(pr, dict) or 'headRefName' not in pr:
-            print(raw)
-        elif head is not None and pr.get('headRefName') != head:
-            print('[]')
-        else:
-            pr.setdefault('number', 41)
-            print(json.dumps([pr]))
-else:
-    sys.exit(2)
-",
-        )?;
-        support::write_executable(
-            &self.root.join("bin/herdr"),
-            r#"#!/usr/bin/env python3
-import json, os, pathlib, subprocess, sys
-r = pathlib.Path(os.environ['CLEANUP_FIXTURE'])
-if sys.argv[1:3] == ['api', 'snapshot']:
-    print((r/'snapshot.json').read_text())
-elif sys.argv[1:3] == ['workspace', 'list']:
-    print((r/'workspaces.json').read_text())
-elif sys.argv[1:] == ['worktree', 'remove', '--workspace', 'w2']:
-    if (r/'refuse').exists():
-        sys.exit(1)
-    subprocess.run(['git', '-C', str(r/'repo'), 'worktree', 'remove', str(r/'checkout')], check=True)
-    (r/'removed').write_text('w2')
-    (r/'workspaces.json').write_text('{"result":{"workspaces":[]}}')
-    if (r/'interrupt').exists():
-        sys.exit(1)
-    print('{"result":{"type":"worktree_removed","forced":false}}')
-else:
-    sys.exit(2)
-"#,
-        )?;
-        support::write_executable(&self.root.join("bin/codexbar"), "#!/bin/sh\nexit 69\n")?;
-        Ok(())
+    fn pass_done(&mut self) -> TestResult {
+        self.pass(AgentStatus::Done, false, &[])
     }
 
-    fn command(&self, args: &[&str]) -> Result<Output, io::Error> {
-        Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-            .args(args)
-            .arg("--state-dir")
-            .arg(self.root.join("state"))
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.root.join("bin").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("CLEANUP_FIXTURE", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-    }
-
-    fn run(&self) -> Result<(), Box<dyn Error>> {
-        let output = self.command(&[
-            "run",
-            "--observation-only",
-            "--json",
-            "--no-issues",
-            "--config",
-            self.root.join("config.toml").to_str().ok_or("path")?,
-        ])?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(())
-    }
-
-    fn observe_merge(&self) -> Result<(), Box<dyn Error>> {
-        self.run()?;
-        self.hide_pr()?;
-        self.run()
-    }
-
-    fn observe_missed_merge(&self) -> Result<(), Box<dyn Error>> {
-        self.hide_pr()?;
-        self.run()?;
-        self.run()
-    }
-
-    fn hide_pr(&self) -> Result<(), Box<dyn Error>> {
-        let mut graphql: Value =
-            serde_json::from_slice(&fs::read(self.root.join("graphql.json"))?)?;
-        *graphql
-            .pointer_mut("/data/r0/pullRequests/nodes")
-            .ok_or("fixture field")? = json!([]);
-        fs::write(
-            self.root.join("graphql.json"),
-            serde_json::to_vec(&graphql)?,
-        )?;
-        Ok(())
-    }
-
-    fn status(&self) -> Result<Value, Box<dyn Error>> {
-        let output = self.command(&["status", "--json"])?;
-        assert!(output.status.success());
-        Ok(serde_json::from_slice(&output.stdout)?)
-    }
-
-    fn events(&self) -> Result<Value, Box<dyn Error>> {
-        self.status()?
+    fn outcomes(&self) -> TestResult<Vec<String>> {
+        let status = read_snapshot_at(&self.store, Some(NOW))?.status;
+        let events = status
             .get("cleanup_events")
-            .cloned()
-            .ok_or_else(|| "missing cleanup events".into())
-    }
-
-    fn local_branch_exists(&self) -> Result<bool, Box<dyn Error>> {
-        Ok(
-            git(&self.repo, &["branch", "--list", "issue-41-feature"])?
-                .contains("issue-41-feature"),
-        )
-    }
-
-    fn edit(
-        &self,
-        name: &str,
-        change: impl FnOnce(&mut Value) -> Result<(), Box<dyn Error>>,
-    ) -> Result<(), Box<dyn Error>> {
-        let path = self.root.join(name);
-        let mut value = serde_json::from_slice(&fs::read(&path)?)?;
-        change(&mut value)?;
-        fs::write(path, serde_json::to_vec(&value)?)?;
-        Ok(())
-    }
-
-    fn assert_preserved(&self, reason: &str) -> Result<(), Box<dyn Error>> {
-        assert!(self.checkout.exists());
-        assert!(!self.root.join("removed").exists());
-        assert!(self.local_branch_exists()?);
-        assert!(!git(&self.remote, &["branch", "--list", "issue-41-feature"])?.is_empty());
-        let events = self.events()?;
-        assert!(
-            events.as_array().is_some_and(|events| events
-                .iter()
-                .any(|event| event.get("outcome") == Some(&json!(format!("skipped:{reason}"))))),
-            "{events}"
-        );
-        let top = self.command(&["top", "--snapshot"])?;
-        assert!(String::from_utf8(top.stdout)?.contains(reason));
-        self.run()?;
-        assert_eq!(self.events()?, events);
-        Ok(())
+            .and_then(serde_json::Value::as_array)
+            .ok_or("cleanup events")?;
+        events
+            .iter()
+            .map(|event| {
+                event
+                    .get("outcome")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| "missing outcome".into())
+            })
+            .collect()
     }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
-#[path = "cleanup/discovery.rs"]
-mod discovery;
+#[test]
+fn ready_and_merged_prs_close_once_and_leave_checkout() -> TestResult {
+    for (pr_state, pushed, outcome) in [
+        ("OPEN", true, "closed:pull_request_ready"),
+        ("MERGED", false, "closed:pull_request_merged"),
+    ] {
+        let mut fixture =
+            Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+        fixture.github_pr(pr_state, false, ACTOR)?;
+        fixture.git.pushed = pushed;
+        fixture.pass_done()?;
+        fixture.state = fixture.store.load_state()?.ok_or("lost state")?;
+        fixture.pass_done()?;
+        assert_eq!(
+            fixture.herdr.closed.borrow().as_slice(),
+            [HerdrId::parse("w1")?]
+        );
+        assert!(fixture.git.tree.is_dir());
+        assert_eq!(fixture.outcomes()?, [outcome]);
+    }
+    Ok(())
+}
 
-#[path = "cleanup/removal.rs"]
-mod removal;
+#[test]
+fn completed_linear_ticket_closes_even_if_no_longer_polled() -> TestResult {
+    for legacy in [false, true] {
+        let mut fixture = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
+        if legacy {
+            fixture.make_legacy(LEGACY_NAME, "DEMO-1")?;
+        }
+        fixture.adapters.push(adapter(
+            AdapterId::Linear,
+            Timestamp::parse(NOW)?,
+            Vec::new(),
+            Vec::new(),
+        )?);
+        let source = Linear(fixture.linear_ticket("done")?);
+        fixture.pass(AgentStatus::Done, false, &[&source])?;
+        assert_eq!(fixture.outcomes()?, ["closed:ticket_completed"]);
+    }
+    Ok(())
+}
 
-#[path = "cleanup/safety.rs"]
-mod safety;
+#[test]
+fn completed_github_issue_is_read_outside_open_issue_snapshot() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "example/service#1")?;
+    fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["closed:ticket_completed"]);
+    Ok(())
+}
+
+#[test]
+fn ready_bitbucket_pr_closes_linear_workspace_and_prevents_relaunch() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
+    let time = Timestamp::parse(NOW)?;
+    fixture.adapters = vec![
+        adapter(
+            AdapterId::Bitbucket,
+            time.clone(),
+            vec![PullRequest::new(PullRequestInput {
+                forge: Forge::Bitbucket,
+                repository: RepositoryId::parse(REPO)?,
+                number: PullRequestNumber::new(2)?,
+                title: NonEmptyText::parse("Example PR")?,
+                source_branch: Some(NonEmptyText::parse(BRANCH)?),
+                state: PullRequestState::Open,
+                is_draft: false,
+                head_sha: fixture.git.head.clone(),
+                author: ActorId::parse("forge-bot")?,
+                updated_at: time.clone(),
+                ci_runs: Vec::new(),
+                reviews: Vec::new(),
+                requested_reviewers: None,
+                review_viewer: None,
+                comments: Vec::new(),
+                threads: Vec::new(),
+                tasks: Vec::new(),
+            })?],
+            Vec::new(),
+        )?,
+        adapter(
+            AdapterId::Linear,
+            time.clone(),
+            Vec::new(),
+            vec![fixture.linear_ticket("in_progress")?],
+        )?,
+    ];
+    fixture.pass(AgentStatus::Done, false, &[&Bitbucket])?;
+    assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+    let mut state = fixture.store.load_state()?.ok_or("lost state")?;
+    state.planning_mut().executions.clear();
+    let candidate = Candidate {
+        id: "another-start".to_owned(),
+        work_id: fixture.work.clone(),
+        repository: Some(RepositoryId::parse(REPO)?),
+        human_request: None,
+        trigger: StepTrigger::Automatic,
+        readiness: Readiness::Ready,
+        step_score: None,
+        kind: CandidateKind::LinearIssue,
+        issue: true,
+        resume_authorized: false,
+        priority: Priority::P2,
+        queued_at: time.clone(),
+        author: Some(ACTOR.to_owned()),
+        assignees: vec![ACTOR.to_owned()],
+        labels: Vec::new(),
+        open: true,
+        linked_pr: false,
+        active_session: false,
+        metadata_complete: true,
+        dependencies: Vec::new(),
+        available: true,
+    };
+    let snapshot = PlanSnapshot {
+        candidates: vec![candidate],
+        workload: Vec::new(),
+        quota_used_percent: Some(10.0),
+        default_provider_pool: None,
+        profile_routes: BTreeMap::new(),
+        unresolved_workflow_events: BTreeMap::new(),
+        non_launching_steps: BTreeMap::new(),
+    };
+    let result = plan(&snapshot, &fixture.policy, state.planning(), &time)?;
+    assert!(matches!(result.items.as_slice(), [item] if item.reason == Reason::Handled));
+    assert_eq!(result.capacity.active.used, 0);
+    Ok(())
+}
+
+#[test]
+fn unsafe_workspaces_are_kept_with_one_event_per_reason() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    for (status, reason) in [
+        (AgentStatus::Working, "agent_working"),
+        (AgentStatus::Blocked, "agent_blocked"),
+        (AgentStatus::Unknown, "agent_unknown"),
+        (AgentStatus::Idle, "agent_idle"),
+    ] {
+        fixture.pass(status, false, &[])?;
+        assert!(fixture.outcomes()?.contains(&format!("skipped:{reason}")));
+    }
+    fixture.pass(AgentStatus::Done, true, &[])?;
+    fixture.git.clean = false;
+    fixture.pass_done()?;
+    fixture.pass_done()?;
+    fixture.git.clean = true;
+    fixture.git.pushed = false;
+    fixture.pass_done()?;
+    fixture.git.pushed = true;
+    fixture.git.linked = false;
+    fixture.pass_done()?;
+    fixture.git.linked = true;
+    fixture.github_pr("OPEN", true, ACTOR)?;
+    fixture.pass_done()?;
+    fixture.github_pr("OPEN", false, "another-user")?;
+    fixture.pass_done()?;
+    assert_eq!(
+        fixture.outcomes()?,
+        [
+            "skipped:agent_working",
+            "skipped:agent_blocked",
+            "skipped:agent_unknown",
+            "skipped:agent_idle",
+            "skipped:workspace_unknown",
+            "skipped:dirty_worktree",
+            "skipped:unpushed_commits",
+            "skipped:not_linked_worktree",
+            "skipped:work_not_published_or_completed",
+            "skipped:pull_request_owned_by_someone_else",
+        ]
+    );
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn manual_workspaces_and_old_execution_without_workspace_provenance_are_kept() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.state.planning_mut().session_cleanups.clear();
+    let execution = fixture
+        .state
+        .planning_mut()
+        .executions
+        .remove(&fixture.work)
+        .ok_or("execution")?;
+    fixture.pass_done()?;
+    assert!(fixture.outcomes()?.is_empty());
+    fixture
+        .state
+        .planning_mut()
+        .executions
+        .insert(fixture.work.clone(), execution);
+    let lock = fixture.lock()?;
+    lock.save_state(&fixture.state)?;
+    lock.release()?;
+    fixture.state = fixture.store.load_state()?.ok_or("old state")?;
+    fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["skipped:legacy_agent_name_mismatch"]);
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+const LEGACY_NAME: &str = "work-bot-11fab5852416ab7d60efcf";
+const LEGACY_LABEL: &str = "service#1";
+
+#[test]
+fn matching_legacy_agent_and_label_close_with_persisted_binding() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+    let state = fixture.store.load_state()?.ok_or("state")?;
+    let record = state
+        .planning()
+        .session_cleanups
+        .get("terminal-1")
+        .ok_or("record")?;
+    assert!(record.closed && record.launch.is_some());
+    Ok(())
+}
+
+#[test]
+fn legacy_name_label_and_terminal_claim_must_match() -> TestResult {
+    for (name, label, duplicate, expected) in [
+        (
+            "renamed-bot",
+            LEGACY_LABEL,
+            false,
+            "legacy_agent_name_mismatch",
+        ),
+        (
+            LEGACY_NAME,
+            "another-work-item",
+            false,
+            "legacy_workspace_label_mismatch",
+        ),
+        (
+            LEGACY_NAME,
+            LEGACY_LABEL,
+            true,
+            "legacy_terminal_claim_ambiguous",
+        ),
+    ] {
+        let mut fixture =
+            Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+        fixture.github_pr("OPEN", false, ACTOR)?;
+        fixture.make_legacy(name, label)?;
+        if duplicate {
+            let mut other = fixture
+                .state
+                .planning()
+                .executions
+                .get(&fixture.work)
+                .ok_or("execution")?
+                .clone();
+            other.verified = false;
+            fixture
+                .state
+                .planning_mut()
+                .executions
+                .insert("other-work".to_owned(), other);
+        }
+        fixture.pass_done()?;
+        fixture.pass_done()?;
+        assert_eq!(fixture.outcomes()?, [format!("skipped:{expected}")]);
+        assert!(fixture.herdr.closed.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn working_legacy_agent_keeps_workspace_even_with_a_published_pr() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    fixture
+        .herdr
+        .workspaces
+        .get_mut()
+        .first_mut()
+        .ok_or("workspace")?
+        .agent_status = AgentStatus::Working;
+    fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["skipped:agent_working"]);
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn known_reuse_cannot_turn_into_legacy_ownership() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    let mut record = SessionCleanup::new(fixture.work.clone(), None);
+    record.legacy_recovery_blocked = true;
+    fixture
+        .state
+        .planning_mut()
+        .session_cleanups
+        .insert("terminal-1".to_owned(), record);
+    fixture.pass_done()?;
+    assert_eq!(
+        fixture.outcomes()?,
+        ["skipped:workspace_ownership_unverified"]
+    );
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn renaming_a_previously_recovered_agent_keeps_workspace() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    fixture.pass_done()?;
+    fixture.state = fixture.store.load_state()?.ok_or("state")?;
+    assert!(
+        fixture
+            .state
+            .planning()
+            .session_cleanups
+            .get("terminal-1")
+            .is_some_and(|record| record.launch.is_some())
+    );
+    fixture
+        .herdr
+        .workspaces
+        .get_mut()
+        .first_mut()
+        .ok_or("workspace")?
+        .agent_name = Some("renamed".to_owned());
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    fixture.pass_done()?;
+    assert_eq!(
+        fixture.outcomes()?,
+        [
+            "skipped:work_not_published_or_completed",
+            "skipped:legacy_agent_name_mismatch"
+        ]
+    );
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn pending_human_question_keeps_workspace_and_full_question() -> TestResult {
+    check_pending_human_question(false)?;
+    check_pending_human_question(true)
+}
+
+fn check_pending_human_question(legacy: bool) -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    if legacy {
+        fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
+    }
+    let id = DecisionId::parse("operator-question")?;
+    let time = Timestamp::parse(NOW)?;
+    fixture
+        .state
+        .insert_pending_decision(DecisionRecord::new_pending(
+            id.clone(),
+            DecisionKind::parse("agent_question")?,
+            vec![EventId::PullRequestHead {
+                pr: agent_supervisor_domain::PullRequestKey::new(
+                    Forge::Github,
+                    RepositoryId::parse(REPO)?,
+                    PullRequestNumber::new(1)?,
+                ),
+                head_sha: fixture.git.head.clone(),
+            }],
+            NonEmptyText::parse("Question needs an answer")?,
+            time.clone(),
+        )?)?;
+    let question = NonEmptyText::parse("Which of the two supported settings should this use?")?;
+    fixture.state.set_decision_human_context(
+        &id,
+        HumanDecisionContext {
+            work_id: NonEmptyText::parse(&fixture.work)?,
+            question: Some(question.clone()),
+        },
+    )?;
+    fixture
+        .state
+        .await_decision_human(&id, time, NonEmptyText::parse("Waiting for response")?)?;
+    fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["skipped:pending_human_decision"]);
+    let state = fixture.store.load_state()?.ok_or("state")?;
+    assert_eq!(
+        state
+            .find_decision(&id)
+            .and_then(DecisionRecord::human_context)
+            .and_then(|context| context.question.as_ref()),
+        Some(&question)
+    );
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+fn fixture_with_launch_question() -> TestResult<(Fixture, DecisionId, Timestamp, NonEmptyText)> {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    fixture.github_pr("OPEN", false, ACTOR)?;
+    let execution = fixture
+        .state
+        .planning()
+        .executions
+        .get(&fixture.work)
+        .ok_or("execution")?;
+    let id = DecisionId::parse(&execution.decision_id)?;
+    let at = Timestamp::parse(NOW)?;
+    let question = NonEmptyText::parse("Which setting should this use?")?;
+    fixture
+        .state
+        .insert_pending_decision(DecisionRecord::new_pending(
+            id.clone(),
+            DecisionKind::parse("agent_launch")?,
+            vec![EventId::PullRequestHead {
+                pr: agent_supervisor_domain::PullRequestKey::new(
+                    Forge::Github,
+                    RepositoryId::parse(REPO)?,
+                    PullRequestNumber::new(1)?,
+                ),
+                head_sha: fixture.git.head.clone(),
+            }],
+            NonEmptyText::parse("Launch agent")?,
+            at.clone(),
+        )?)?;
+    fixture.state.set_decision_human_context(
+        &id,
+        HumanDecisionContext {
+            work_id: NonEmptyText::parse(&fixture.work)?,
+            question: Some(question.clone()),
+        },
+    )?;
+    Ok((fixture, id, at, question))
+}
+
+#[test]
+fn terminal_launch_questions_allow_workspace_close() -> TestResult {
+    for obsolete in [false, true] {
+        let (mut fixture, id, at, question) = fixture_with_launch_question()?;
+        if obsolete {
+            fixture
+                .state
+                .mark_decision_obsolete(&id, at, NonEmptyText::parse("Superseded")?)?;
+        } else {
+            fixture.state.mark_direct_decision_completed(
+                &id,
+                at,
+                NonEmptyText::parse("Step completed")?,
+            )?;
+        }
+        assert_eq!(
+            fixture
+                .state
+                .historical_decision(&id)
+                .and_then(DecisionRecord::human_context)
+                .and_then(|context| context.question.as_ref()),
+            Some(&question)
+        );
+        fixture.pass_done()?;
+        assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+        assert_eq!(*fixture.herdr.closed.borrow(), [HerdrId::parse("w1")?]);
+    }
+    Ok(())
+}
+
+#[test]
+fn active_launch_questions_keep_workspace_open() -> TestResult {
+    use agent_supervisor_store::store::DecisionStatus::{AwaitingHuman, Claimed, Pending, Sent};
+
+    for status in [Pending, Sent, Claimed, AwaitingHuman] {
+        let (mut fixture, id, at, _) = fixture_with_launch_question()?;
+        if matches!(status, Sent | Claimed) {
+            fixture.state.mark_decision_sent(&id, at.clone())?;
+        }
+        if status == Claimed {
+            fixture
+                .state
+                .mark_decision_claimed(&id, NonZeroU64::MIN, at.clone())?;
+        }
+        if status == AwaitingHuman {
+            fixture.state.await_decision_human(
+                &id,
+                at,
+                NonEmptyText::parse("Waiting for response")?,
+            )?;
+        }
+        assert_eq!(
+            fixture
+                .state
+                .active_decision(&id)
+                .map(DecisionRecord::status),
+            Some(status)
+        );
+        fixture.pass_done()?;
+        assert_eq!(fixture.outcomes()?, ["skipped:pending_human_decision"]);
+        assert!(fixture.herdr.closed.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn dry_run_pause_and_failed_close_keep_the_workspace() -> TestResult {
+    let mut dry = Fixture::new(
+        RunMode::DryRun,
+        Forge::Github,
+        "pr:github:example/service#1",
+    )?;
+    dry.github_pr("OPEN", false, ACTOR)?;
+    dry.pass_done()?;
+    assert!(dry.herdr.closed.borrow().is_empty());
+    let mut live = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    live.github_pr("OPEN", false, ACTOR)?;
+    control::set_paused(live.store.paths(), true)?;
+    live.pass_done()?;
+    assert!(live.herdr.closed.borrow().is_empty());
+    control::set_paused(live.store.paths(), false)?;
+    live.herdr.fail.set(true);
+    live.pass_done()?;
+    assert!(live.herdr.closed.borrow().is_empty());
+    assert!(
+        live.outcomes()?
+            .iter()
+            .any(|outcome| outcome == "skipped:workspace_close_failed")
+    );
+    live.herdr.fail.set(false);
+    live.pass_done()?;
+    live.pass_done()?;
+    assert_eq!(live.herdr.closed.borrow().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn interrupted_close_recovers_from_persisted_request_without_replaying() -> TestResult {
+    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+    let record = fixture
+        .state
+        .planning_mut()
+        .session_cleanups
+        .get_mut("terminal-1")
+        .ok_or("session")?;
+    record.request = Some(CloseRequest {
+        reason: "pull_request_ready".to_owned(),
+        merged_pull_request: None,
+    });
+    let lock = fixture.lock()?;
+    lock.save_state(&fixture.state)?;
+    lock.release()?;
+    fixture.state = fixture.store.load_state()?.ok_or("lost state")?;
+    fixture.state.planning_mut().executions.clear();
+    fixture.herdr.workspaces.borrow_mut().clear();
+    fixture.pass_done()?;
+    assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+    assert!(fixture.herdr.closed.borrow().is_empty());
+    assert!(
+        fixture
+            .state
+            .planning()
+            .ticket_start_already_closed(&fixture.work)
+    );
+    Ok(())
+}

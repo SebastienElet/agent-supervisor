@@ -13,8 +13,8 @@ mod sha256;
 mod usage;
 
 pub use adapter::{
-    AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, PartialError,
-    PartialErrorScope, SCHEMA_VERSION,
+    AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, POLL_INTERVAL_CODE,
+    PartialError, PartialErrorScope, SCHEMA_VERSION,
 };
 pub use build_id::{
     BuildIdentity, CLI_VERSION, PACKAGE_VERSION, UNKNOWN_BUILD_ID, build_id_label, current_build,
