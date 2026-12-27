@@ -251,14 +251,7 @@ fn complete_confirmed_execution(
             )
             .map_err(RunError::Store)?;
     }
-    if execution.expects_pr
-        && !crate::run::pr_links::work_is_published(
-            state,
-            work,
-            &crate::plan::PlanPolicy::default(),
-        )
-        && has_confirmed_missing_pr(state, work)
-    {
+    if execution.expects_pr && has_confirmed_missing_pr(state, work) {
         let decision = state
             .find_decision(&id)
             .cloned()
@@ -275,18 +268,19 @@ fn complete_confirmed_execution(
 }
 
 pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
-    state.adapters().values().any(|adapter| {
-        let degraded = DegradedScopes::from_adapter_result(adapter);
-        adapter.tickets().iter().any(|ticket| {
-            ticket.key().as_str() == work
-                && !degraded.covers_ticket_pull_requests(ticket)
-                && ticket.state().is_open_for_work()
-                && !ticket.has_open_pull_request()
-                && !ticket.forge_pull_requests_unavailable()
-                && ticket.scheduling().unresolved_pull_requests.is_empty()
-                && ticket.scheduling().linked_pull_requests.is_empty()
+    !crate::run::pr_links::work_is_published(state, work, &crate::plan::PlanPolicy::default())
+        && state.adapters().values().any(|adapter| {
+            let degraded = DegradedScopes::from_adapter_result(adapter);
+            adapter.tickets().iter().any(|ticket| {
+                ticket.key().as_str() == work
+                    && !degraded.covers_ticket_pull_requests(ticket)
+                    && ticket.state().is_open_for_work()
+                    && !ticket.has_open_pull_request()
+                    && !ticket.forge_pull_requests_unavailable()
+                    && ticket.scheduling().unresolved_pull_requests.is_empty()
+                    && ticket.scheduling().linked_pull_requests.is_empty()
+            })
         })
-    })
 }
 
 pub(super) fn prune_dispatch_snapshot(

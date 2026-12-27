@@ -39,21 +39,28 @@ impl CompletionHarness {
         minute: u8,
         forge: Option<&AdapterResult>,
     ) -> Result<agent_supervisor_runtime::run::RunReport, Box<dyn Error>> {
+        let forge = forge.map(|result| StaticAdapter {
+            id: result.adapter(),
+            result: result.clone(),
+        });
+        self.pass_with_source(
+            minute,
+            forge.as_ref().map(|source| source as &dyn AdapterSource),
+        )
+    }
+
+    fn pass_with_source(
+        &self,
+        minute: u8,
+        forge: Option<&dyn AdapterSource>,
+    ) -> Result<agent_supervisor_runtime::run::RunReport, Box<dyn Error>> {
         let now = ts(&format!("2026-12-16T11:{minute:02}:00Z"))?;
         let linear = StaticAdapter {
             id: AdapterId::Linear,
             result: linear_snapshot(0, now.clone())?,
         };
-        let pull_requests = forge.map(|result| StaticAdapter {
-            id: result.adapter(),
-            result: result.clone(),
-        });
         let mut adapters: Vec<&dyn AdapterSource> = vec![&linear];
-        adapters.extend(
-            pull_requests
-                .iter()
-                .map(|source| source as &dyn AdapterSource),
-        );
+        adapters.extend(forge);
         Ok(run_pass_with_planning(
             &self.store,
             now,
@@ -76,6 +83,101 @@ impl CompletionHarness {
         self.pass(13, Some(forge))?;
         Ok(())
     }
+}
+
+struct MergeLookup {
+    repository: RepositoryId,
+    empty: AdapterResult,
+    merged: AdapterResult,
+}
+
+impl AdapterSource for MergeLookup {
+    fn adapter_id(&self) -> AdapterId {
+        AdapterId::Bitbucket
+    }
+
+    fn collect(&self, _: Option<&ApiConsumption>, _: Timestamp) -> Result<AdapterResult, RunError> {
+        Ok(self.empty.clone())
+    }
+
+    fn collect_for_pass(
+        &self,
+        _: Option<&agent_supervisor_store::store::AdapterMemory>,
+        _: Timestamp,
+        targets: &std::collections::BTreeMap<RepositoryId, std::collections::BTreeSet<String>>,
+    ) -> Result<AdapterResult, RunError> {
+        Ok(
+            if targets
+                .get(&self.repository)
+                .is_some_and(|keys| keys.contains("ACME-42"))
+            {
+                self.merged.clone()
+            } else {
+                self.empty.clone()
+            },
+        )
+    }
+}
+
+#[test]
+fn completed_linear_ticket_looks_up_merged_pr_by_ticket_on_a_different_branch() -> TestResult {
+    for (key, expected_alert) in [("ACME-42", false), ("ACME-421", true)] {
+        let h = CompletionHarness::new()?;
+        h.pass(0, None)?;
+        assert_eq!(h.pass(2, None)?.sent_decisions.len(), 1);
+        let commands = &h.dispatcher.commands;
+        commands.completion.set(Some(1));
+        commands.seq.set(3);
+        "done".clone_into(&mut commands.status.borrow_mut());
+
+        let mut merged = serde_json::to_value(collected_pr(
+            &format!("Implement example ({key})"),
+            &format!("feature/{}", key.to_ascii_lowercase()),
+        )?)?;
+        *merged
+            .pointer_mut("/pull_requests/0/state")
+            .ok_or("PR state")? = json!("merged");
+        let mut empty = merged.clone();
+        *empty.get_mut("pull_requests").ok_or("pull requests")? = json!([]);
+        let forge = MergeLookup {
+            repository: RepositoryId::parse(REPO)?,
+            empty: serde_json::from_value(empty)?,
+            merged: serde_json::from_value(merged)?,
+        };
+        h.pass_with_source(12, Some(&forge))?;
+        let report = h.pass_with_source(13, Some(&forge))?;
+        let state = h.store.load_state()?.ok_or("state")?;
+        assert_eq!(
+            outstanding_alerts(&state).count(),
+            usize::from(expected_alert),
+            "{key}"
+        );
+        assert_eq!(
+            state.planning().incidents.active.contains_key("ACME-42"),
+            expected_alert,
+            "{key}"
+        );
+        if !expected_alert {
+            assert!(report.sent_decisions.is_empty());
+            assert!(report.plan.ok_or("plan")?.items.iter().any(|item| {
+                item.candidate.work_id == "ACME-42" && item.reason == Reason::LinkedPr
+            }));
+            commands.has_agent.set(false);
+            let report = h.pass_with_source(24, Some(&forge))?;
+            assert!(report.sent_decisions.is_empty());
+            assert!(
+                report
+                    .plan
+                    .ok_or("plan after terminal loss")?
+                    .items
+                    .iter()
+                    .any(|item| {
+                        item.candidate.work_id == "ACME-42" && item.reason == Reason::LinkedPr
+                    })
+            );
+        }
+    }
+    Ok(())
 }
 
 fn collected_pr(title: &str, branch: &str) -> Result<AdapterResult, Box<dyn Error>> {

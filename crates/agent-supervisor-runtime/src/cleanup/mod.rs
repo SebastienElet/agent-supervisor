@@ -247,16 +247,25 @@ fn prepare(
     if workspace.pane_id.as_ref() != Some(agent.pane_id()) {
         return Err("workspace_unknown".to_owned());
     }
-    let legacy_name = if record
-        .launch
-        .as_ref()
-        .is_none_or(|launch| launch.legacy_agent_name.is_some())
+    let reused_launch = legacy::reused_launch(state, record, agent, workspace);
+    let legacy_name = if reused_launch.is_none()
+        && record
+            .launch
+            .as_ref()
+            .is_none_or(|launch| launch.legacy_agent_name.is_some())
     {
         Some(legacy::verify_identity(state, record, terminal, workspace)?)
     } else {
         None
     };
-    let checkout = verify_checkout(ports.git, inputs.policy, workspace, record, legacy_name)?;
+    let checkout = verify_checkout(
+        ports.git,
+        inputs.policy,
+        workspace,
+        record,
+        reused_launch,
+        legacy_name,
+    )?;
     let head = ports.git.head(&checkout)?;
     let (request, stale_decisions) =
         publication::completion(state, inputs, ports.github, record, agent, ignored, &head)?;
@@ -281,6 +290,7 @@ fn verify_checkout(
     policy: &PlanPolicy,
     workspace: &WorkspaceSummary,
     record: &mut SessionCleanup,
+    reused_launch: Option<&WorkspaceLaunch>,
     legacy_name: Option<String>,
 ) -> Result<PathBuf, String> {
     let checkout_path = &workspace
@@ -288,11 +298,8 @@ fn verify_checkout(
         .as_ref()
         .ok_or("not_linked_worktree")?
         .checkout_path;
-    if record
-        .launch
-        .as_ref()
-        .is_some_and(|launch| &launch.checkout != checkout_path)
-    {
+    let recorded_launch = record.launch.as_ref().or(reused_launch);
+    if recorded_launch.is_some_and(|launch| &launch.checkout != checkout_path) {
         return Err("checkout_changed".to_owned());
     }
     let checkout = checkout_path
@@ -313,7 +320,7 @@ fn verify_checkout(
         .filter(|_| !tree.locked)
         .ok_or("locked_or_changed_worktree")?;
     let recovered;
-    let launch = if let Some(launch) = &record.launch {
+    let launch = if let Some(launch) = recorded_launch {
         launch
     } else {
         let (forge, repository) =
@@ -343,6 +350,7 @@ fn verify_checkout(
     }
     if record.launch.is_none() {
         record.launch = Some(launch.clone());
+        record.legacy_recovery_blocked = false;
     }
     Ok(checkout)
 }

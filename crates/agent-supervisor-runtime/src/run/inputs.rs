@@ -4,7 +4,9 @@ use super::{
 };
 use crate::{plan::PlanPolicy, route::route_for_policy};
 use agent_supervisor_collect::github::is_rate_limit_skipped;
-use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, Forge, PartialError, Timestamp};
+use agent_supervisor_domain::{
+    AdapterId, AdapterResult, AgentStatus, EventId, Forge, PartialError, Timestamp,
+};
 use agent_supervisor_process::{
     herdr::{AgentSnapshot, HerdrId, HerdrSnapshot},
     route::CodexbarRunner,
@@ -146,15 +148,34 @@ fn add_workspace_merge_targets(
         }) else {
             continue;
         };
-        let running = herdr_snapshot.agents().iter().any(|agent| {
-            agent.terminal_id().as_str() == terminal
-                && agent.status() == agent_supervisor_domain::AgentStatus::Working
-        });
-        if !running && (!record.blocks_ticket_start() || record.requires_publication_check()) {
-            targets
-                .entry(launch.repository.clone())
-                .or_default()
-                .insert(format!("branch:{}", launch.branch));
+        let agent = herdr_snapshot
+            .agents()
+            .iter()
+            .find(|agent| agent.terminal_id().as_str() == terminal);
+        if agent.is_some_and(|agent| agent.status() == AgentStatus::Working)
+            || record.blocks_ticket_start() && !record.requires_publication_check()
+        {
+            continue;
+        }
+        let keys = targets.entry(launch.repository.clone()).or_default();
+        keys.insert(format!("branch:{}", launch.branch));
+        if policy.linear_target(&record.work_id) == Some(&launch.repository)
+            && state
+                .planning()
+                .executions
+                .get(&record.work_id)
+                .is_some_and(|execution| {
+                    execution.terminal_id == *terminal
+                        && execution.submitted
+                        && execution.verified
+                        && execution.expects_pr
+                        && agent.is_some_and(|agent| {
+                            matches!(agent.status(), AgentStatus::Done | AgentStatus::Idle)
+                                && agent.completion_seq() > execution.before_completion
+                        })
+                })
+        {
+            keys.insert(record.work_id.clone());
         }
     }
 }

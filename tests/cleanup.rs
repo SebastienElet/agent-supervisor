@@ -630,6 +630,58 @@ fn ready_bitbucket_pr_closes_idle_linear_workspace() -> TestResult {
 }
 
 #[test]
+fn restarted_terminal_keeps_supervisor_workspace_ownership() -> TestResult {
+    for same_pane in [true, false] {
+        let mut fixture =
+            Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+        fixture.github_pr("OPEN", false, ACTOR)?;
+        let planning = fixture.state.planning_mut();
+        let execution = planning
+            .executions
+            .get_mut(&fixture.work)
+            .ok_or("execution")?;
+        execution.completion = Some(agent_supervisor_store::planning::CompletionConfirmation {
+            observed_at: Timestamp::parse(NOW)?,
+            completion_seq: 1,
+            confirmed: true,
+        });
+        let mut prior = planning
+            .session_cleanups
+            .remove("terminal-1")
+            .ok_or("launch")?;
+        if !same_pane {
+            prior.launch.as_mut().ok_or("ownership")?.root_pane = HerdrId::parse("w1:p2")?;
+        }
+        planning
+            .session_cleanups
+            .insert("previous-terminal".to_owned(), prior);
+        let mut current = SessionCleanup::new(fixture.work.clone(), None);
+        current.legacy_recovery_blocked = true;
+        planning
+            .session_cleanups
+            .insert("terminal-1".to_owned(), current);
+        fixture.pass_done()?;
+        fixture.state = fixture.store.load_state()?.ok_or("state")?;
+        fixture.pass_done()?;
+        if same_pane {
+            assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+            assert_eq!(
+                fixture.herdr.closed.borrow().as_slice(),
+                [HerdrId::parse("w1")?]
+            );
+            assert!(fixture.git.tree.is_dir());
+        } else {
+            assert_eq!(
+                fixture.outcomes()?,
+                ["skipped:workspace_ownership_unverified"]
+            );
+            assert!(fixture.herdr.closed.borrow().is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn unsafe_workspaces_are_kept_with_one_event_per_reason() -> TestResult {
     let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
     fixture.github_pr("OPEN", false, ACTOR)?;
