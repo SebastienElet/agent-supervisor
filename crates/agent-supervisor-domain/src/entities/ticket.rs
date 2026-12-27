@@ -93,6 +93,30 @@ impl Ticket {
         )
     }
 
+    pub fn reconcile_forge_observations(
+        &mut self,
+        observed_open: bool,
+        verified_links: &[crate::PullRequestKey],
+        merged_dependencies: &[String],
+    ) {
+        self.scheduling
+            .unresolved_pull_requests
+            .retain(|key| !verified_links.contains(key));
+        if observed_open {
+            self.scheduling.forge_pull_request = Some(crate::ForgePullRequestEvidence::Open);
+        }
+        for dependency in &mut self.scheduling.dependencies {
+            if dependency.forge_lookup && merged_dependencies.contains(&dependency.key) {
+                dependency.resolution = crate::DependencyResolution::Completed;
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn has_complete_scheduling_metadata(&self) -> bool {
+        self.scheduling.complete && self.scheduling.unresolved_pull_requests.is_empty()
+    }
+
     pub(crate) const fn set_forge_pull_request_evidence(
         &mut self,
         evidence: Option<crate::ForgePullRequestEvidence>,

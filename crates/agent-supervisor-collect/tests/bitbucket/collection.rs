@@ -48,7 +48,7 @@ fn cloud_pipelines_keep_uuid_build_number_and_request_cost() -> Result<(), Box<d
     assert!(events(&result).contains(&"bitbucket:acme/service#42:ci=pipeline/%7B11111111-2222-3333-4444-555555555555%7D/2026-12-16T11%3A01%3A00Z:attempt=1:success".to_owned()));
     assert_eq!(
         *transport.calls.borrow(),
-        [PRS, STATUSES, COMMENTS, TASKS, PIPELINES, STEPS]
+        [PRS, STATUSES, PIPELINES, STEPS, COMMENTS, TASKS]
     );
     assert!(
         reconcile_snapshot(&snapshot(&result), &result)
@@ -268,7 +268,7 @@ fn duplicate_identifiers_are_rejected_at_their_scope() -> Result<(), Box<dyn Err
 
 #[test]
 fn incomplete_pages_are_not_mistaken_for_empty_or_complete_facts() -> Result<(), Box<dyn Error>> {
-    for path in [PRS, STATUSES, COMMENTS, TASKS, PIPELINES, STEPS] {
+    for path in [PRS, STATUSES, PIPELINES, STEPS, COMMENTS, TASKS] {
         let mut transport = FixtureTransport::cloud()?;
         transport
             .response_mut(path)?
@@ -379,7 +379,18 @@ fn polling_budget_is_configurable_and_enforced_before_extra_requests() -> Result
     assert_eq!(result.api_consumption().consumed(), 5);
     assert_eq!(transport.calls.borrow().len(), 5);
     assert!(result.is_partial());
-    assert!(result.event_ids().is_empty());
+    assert_eq!(result.pull_requests().len(), 1);
+    let pr = result
+        .pull_requests()
+        .first()
+        .ok_or("missing pull request")?;
+    assert!(!pr.ci_runs().is_empty());
+    assert!(pr.comments().is_empty());
+    assert!(pr.tasks().is_empty());
+    assert!(result.partial_errors().iter().any(|error| {
+        error.code().map(agent_supervisor_domain::ErrorCode::as_str)
+            == Some(agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL)
+    }));
     assert!(BitbucketConfig::new(vec![], BitbucketEdition::Cloud).is_err());
     assert!(
         BitbucketConfig::new(

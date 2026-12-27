@@ -41,7 +41,9 @@ pub(super) fn evaluate_finished_without_pr(
                 reason: "Issue already has a linked pull request".to_owned(),
             };
         }
-        if ticket.forge_pull_requests_unavailable() {
+        if ticket.forge_pull_requests_unavailable()
+            || !ticket.scheduling().unresolved_pull_requests.is_empty()
+        {
             return ReevaluationOutcome::DeferredDegraded;
         }
         return ReevaluationOutcome::Justified;

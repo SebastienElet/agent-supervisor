@@ -182,11 +182,18 @@ fn unverified_forge_collection_defers_alert_then_linked_pr_retires_sent_and_awai
         api_consumption: unrelated.api_consumption().clone(),
         pull_requests: vec![],
         tickets: vec![],
-        partial_errors: vec![PartialError::new(
-            PartialErrorScope::Adapter,
-            None,
-            NonEmptyText::parse("Forge unavailable")?,
-        )],
+        partial_errors: vec![
+            PartialError::new(
+                PartialErrorScope::PullRequest {
+                    forge: Forge::Bitbucket,
+                    repository: RepositoryId::parse(REPO)?,
+                    number: PullRequestNumber::new(42)?,
+                },
+                None,
+                NonEmptyText::parse("Pull request unavailable")?,
+            )
+            .with_pull_request_references(vec![NonEmptyText::parse("feature/acme-42-workflow")?]),
+        ],
     })?;
     h.pass(15, Some(&unavailable))?;
     assert_eq!(
@@ -228,6 +235,139 @@ fn matching_keys_on_another_repository_or_forge_do_not_cover_the_ticket() -> Tes
         h.start_then_stop(&serde_json::from_value(raw)?)?;
         let state = h.store.load_state()?.ok_or("state")?;
         assert_eq!(outstanding_alerts(&state).count(), 1);
+    }
+    Ok(())
+}
+
+fn plan_linear_fixture(
+    h: &CompletionHarness,
+    linear: Value,
+    forge: AdapterResult,
+) -> Result<Reason, Box<dyn Error>> {
+    let now = ts("2026-12-16T11:00:00Z")?;
+    let linear = StaticAdapter {
+        id: AdapterId::Linear,
+        result: serde_json::from_value(linear)?,
+    };
+    let forge = StaticAdapter {
+        id: AdapterId::Bitbucket,
+        result: forge,
+    };
+    let report = run_pass_with_planning(
+        &h.store,
+        now,
+        &EmptyHerdr,
+        &[&linear, &forge],
+        &Quota,
+        &h.dispatcher,
+        &h.policies,
+    )?;
+    Ok(report
+        .plan
+        .ok_or("plan")?
+        .items
+        .iter()
+        .find(|item| item.candidate.work_id == "ACME-42")
+        .ok_or("ticket")?
+        .reason)
+}
+
+#[test]
+fn an_open_prerequisite_requires_proof_of_a_merge() -> TestResult {
+    let linked = collected_pr("Implement example (ACME-17)", "feature/acme-17-workflow")?;
+    let mut linear = serde_json::to_value(linear_snapshot(0, ts("2026-12-16T11:00:00Z")?)?)?;
+    *linear
+        .pointer_mut("/tickets/0/scheduling/dependencies")
+        .ok_or("dependencies")? = json!([
+        {"key":"ACME-17","resolution":"open","forge_lookup":true}
+    ]);
+    for (state, expected) in [
+        ("open", Reason::DependencyOpen),
+        ("closed", Reason::DependencyOpen),
+        ("merged", Reason::Selected),
+    ] {
+        let h = CompletionHarness::new()?;
+        let mut forge = serde_json::to_value(&linked)?;
+        *forge
+            .pointer_mut("/pull_requests/0/state")
+            .ok_or("PR state")? = json!(state);
+        assert_eq!(
+            plan_linear_fixture(&h, linear.clone(), serde_json::from_value(forge)?)?,
+            expected,
+            "{state}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn tracked_attachment_status_is_resolved_without_losing_other_metadata() -> TestResult {
+    let mut linear = serde_json::to_value(linear_snapshot(0, ts("2026-12-16T11:00:00Z")?)?)?;
+    linear
+        .pointer_mut("/tickets/0/scheduling")
+        .and_then(Value::as_object_mut)
+        .ok_or("metadata")?
+        .insert(
+            "unresolved_pull_requests".to_owned(),
+            json!([PullRequestKey::new(
+                Forge::Bitbucket,
+                RepositoryId::parse(REPO)?,
+                PullRequestNumber::new(42)?
+            )]),
+        );
+    let linked = collected_pr("Implement example", "feature/unrelated")?;
+    for (state, expected) in [("open", Reason::LinkedPr), ("merged", Reason::Selected)] {
+        let h = CompletionHarness::new()?;
+        let mut forge = serde_json::to_value(&linked)?;
+        *forge
+            .pointer_mut("/pull_requests/0/state")
+            .ok_or("PR state")? = json!(state);
+        assert_eq!(
+            plan_linear_fixture(&h, linear.clone(), serde_json::from_value(forge)?)?,
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn intermittent_forge_reads_do_not_recreate_starts_for_a_draft_pr() -> TestResult {
+    let h = CompletionHarness::new()?;
+    let draft = collected_pr("Implement example (ACME-42)", "feature/acme-42-workflow")?;
+    let mut draft = serde_json::to_value(draft)?;
+    *draft
+        .pointer_mut("/pull_requests/0/is_draft")
+        .ok_or("draft flag")? = json!(true);
+    let draft: AdapterResult = serde_json::from_value(draft)?;
+    let unavailable = AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Bitbucket,
+        collected_at: ts("2026-12-16T11:00:00Z")?,
+        api_consumption: draft.api_consumption().clone(),
+        pull_requests: vec![],
+        tickets: vec![],
+        partial_errors: vec![PartialError::new(
+            PartialErrorScope::Adapter,
+            None,
+            NonEmptyText::parse("Forge unavailable")?,
+        )],
+    })?;
+
+    for (minute, source) in [
+        (0, &unavailable),
+        (10, &draft),
+        (20, &unavailable),
+        (30, &draft),
+    ] {
+        h.pass(minute, Some(source))?;
+        let state = h.store.load_state()?.ok_or("state")?;
+        assert!(
+            state
+                .decisions()
+                .iter()
+                .chain(state.history())
+                .all(|decision| { decision.kind().as_str() != "issue_start" })
+        );
     }
     Ok(())
 }

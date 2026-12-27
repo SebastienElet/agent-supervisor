@@ -123,6 +123,8 @@ pub(super) fn enqueue_open_issues(
 
 fn can_start_ticket(ticket: &Ticket) -> bool {
     !ticket.has_open_pull_request()
+        && !ticket.forge_pull_requests_unavailable()
+        && ticket.scheduling().unresolved_pull_requests.is_empty()
         && matches!(
             (ticket.tracker(), ticket.state().as_str()),
             (Tracker::GithubIssues, "open") | (Tracker::Linear, "backlog" | "todo" | "in_progress")

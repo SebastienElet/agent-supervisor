@@ -51,10 +51,19 @@ pub(super) fn collect_inputs(
         .read_snapshot_with_worktrees()
         .map_err(RunError::Herdr)?;
     let mut adapter_results = Vec::new();
-    for adapter in adapters {
+    let (linear, other): (Vec<_>, Vec<_>) = adapters
+        .iter()
+        .copied()
+        .partition(|adapter| adapter.adapter_id() == agent_supervisor_domain::AdapterId::Linear);
+    for adapter in linear.into_iter().chain(other) {
         let expected = adapter.adapter_id();
         let memory = previous_state.and_then(|state| state.adapter_memory(expected));
-        let result = adapter.collect_with_memory(memory, now.clone())?;
+        let merge_targets = if expected == agent_supervisor_domain::AdapterId::Bitbucket {
+            super::pr_links::merge_targets(&adapter_results, policy)
+        } else {
+            BTreeMap::new()
+        };
+        let result = adapter.collect_for_pass(memory, now.clone(), &merge_targets)?;
         if result.adapter() != expected {
             return Err(RunError::AdapterMismatch {
                 expected,
@@ -63,7 +72,7 @@ pub(super) fn collect_inputs(
         }
         adapter_results.push(result);
     }
-    super::pr_links::project(&mut adapter_results, policy);
+    super::pr_links::project(&mut adapter_results, policy, adapters);
     let degraded = adapter_results
         .iter()
         .map(|result| {

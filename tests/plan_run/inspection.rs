@@ -172,6 +172,7 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
             2 => candidate.dependencies.push(Dependency {
                 key: "acme-corp/docs#7".into(),
                 resolution: DependencyResolution::Open,
+                forge_lookup: false,
             }),
             3 => candidate.readiness = Readiness::Blocked,
             4 => {

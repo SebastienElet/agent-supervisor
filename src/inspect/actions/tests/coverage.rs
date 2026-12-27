@@ -99,6 +99,7 @@ fn one_off_selects_only_the_requested_work_and_refuses_capacity_and_guard_failur
                     candidate.dependencies.push(Dependency {
                         key: "acme-corp/service#2".into(),
                         resolution: DependencyResolution::Open,
+                        forge_lookup: false,
                     });
                 }
             }

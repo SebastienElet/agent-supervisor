@@ -243,7 +243,9 @@ fn evaluate_bound_session(
                 .values()
                 .flat_map(agent_supervisor_domain::AdapterResult::tickets)
                 .any(|ticket| {
-                    ticket.key().as_str() == work && ticket.forge_pull_requests_unavailable()
+                    ticket.key().as_str() == work
+                        && (ticket.forge_pull_requests_unavailable()
+                            || !ticket.scheduling().unresolved_pull_requests.is_empty())
                 })
             {
                 return FinishedWithoutPrAction::Suppress {

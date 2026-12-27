@@ -1,11 +1,52 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, ErrorCode, Forge, ForgePullRequestEvidence, PartialErrorScope,
-    PullRequestState, Tracker,
+    AdapterId, AdapterResult, DegradedScopes, DependencyResolution, ErrorCode, Forge,
+    ForgePullRequestEvidence, PartialErrorScope, PullRequestKey, PullRequestState, RepositoryId,
+    Tracker,
 };
 
 use crate::plan::PlanPolicy;
 
-pub(super) fn project(results: &mut [AdapterResult], policy: &PlanPolicy) {
+use super::AdapterSource;
+
+pub(super) fn merge_targets(
+    results: &[AdapterResult],
+    policy: &PlanPolicy,
+) -> BTreeMap<RepositoryId, BTreeSet<String>> {
+    let mut targets: BTreeMap<RepositoryId, BTreeSet<String>> = BTreeMap::new();
+    for (ticket, dependency) in results
+        .iter()
+        .filter(|result| result.adapter() == AdapterId::Linear)
+        .flat_map(AdapterResult::tickets)
+        .flat_map(|ticket| {
+            ticket
+                .scheduling()
+                .dependencies
+                .iter()
+                .map(move |dependency| (ticket, dependency))
+        })
+        .filter(|(_, dependency)| {
+            dependency.forge_lookup && dependency.resolution == DependencyResolution::Open
+        })
+    {
+        if let Some(repository) =
+            dependency_repository(ticket.key().as_str(), &dependency.key, policy)
+        {
+            targets
+                .entry(repository.clone())
+                .or_default()
+                .insert(dependency.key.clone());
+        }
+    }
+    targets
+}
+
+pub(super) fn project(
+    results: &mut [AdapterResult],
+    policy: &PlanPolicy,
+    sources: &[&dyn AdapterSource],
+) {
     let Some(linear) = results
         .iter()
         .find(|result| result.adapter() == AdapterId::Linear)
@@ -20,12 +61,111 @@ pub(super) fn project(results: &mut [AdapterResult], policy: &PlanPolicy) {
                 .map(|evidence| (ticket.key().clone(), evidence))
         })
         .collect();
+    let mut projected = linear
+        .tickets()
+        .iter()
+        .map(|ticket| {
+            let mut linked_open = false;
+            let mut verified_links = Vec::new();
+            for link in &ticket.scheduling().unresolved_pull_requests {
+                if let Some(open) = observe_link(link, results, sources) {
+                    linked_open |= open;
+                    verified_links.push(link.clone());
+                }
+            }
+            let merged = ticket
+                .scheduling()
+                .dependencies
+                .iter()
+                .filter(|dependency| {
+                    dependency.forge_lookup
+                        && dependency.resolution == DependencyResolution::Open
+                        && proves_merge(ticket.key().as_str(), &dependency.key, results, policy)
+                })
+                .map(|dependency| dependency.key.clone())
+                .collect();
+            (ticket.key().clone(), (linked_open, verified_links, merged))
+        })
+        .collect::<BTreeMap<_, _>>();
     if let Some(linear) = results
         .iter_mut()
         .find(|result| result.adapter() == AdapterId::Linear)
     {
         linear.set_ticket_forge_pull_request_evidence(&evidence);
+        linear.reconcile_ticket_forge_observations(|ticket| {
+            projected.remove(ticket.key()).unwrap_or_default()
+        });
     }
+}
+
+fn same_repository(left: &RepositoryId, right: &RepositoryId) -> bool {
+    left.as_str().eq_ignore_ascii_case(right.as_str())
+}
+
+fn observe_link(
+    link: &PullRequestKey,
+    results: &[AdapterResult],
+    sources: &[&dyn AdapterSource],
+) -> Option<bool> {
+    let snapshot = results
+        .iter()
+        .find(|result| result.adapter().supports_forge(link.forge()))?;
+    if let Some(pr) = snapshot.pull_requests().iter().find(|pr| {
+        pr.forge() == link.forge()
+            && pr.number() == link.number()
+            && same_repository(pr.repository(), link.repository())
+    }) {
+        return Some(pr.state() == PullRequestState::Open);
+    }
+    let covered = sources.iter().any(|source| {
+        source.adapter_id() == snapshot.adapter()
+            && source
+                .configured_repositories()
+                .iter()
+                .any(|repo| same_repository(repo, link.repository()))
+    });
+    (covered && !DegradedScopes::from_adapter_result(snapshot).covers_pr(link)).then_some(false)
+}
+
+fn dependency_repository<'a>(
+    work_id: &str,
+    prerequisite: &str,
+    policy: &'a PlanPolicy,
+) -> Option<&'a RepositoryId> {
+    let repository = policy.linear_target(prerequisite).or_else(|| {
+        let (team, _) = work_id.rsplit_once('-')?;
+        let (prerequisite_team, _) = prerequisite.rsplit_once('-')?;
+        if team == prerequisite_team && !policy.linear_targets.contains_key(prerequisite) {
+            return policy.linear_target(work_id);
+        }
+        None
+    })?;
+    (policy.repository_forges.get(repository) == Some(&Forge::Bitbucket)).then_some(repository)
+}
+
+fn proves_merge(work_id: &str, key: &str, results: &[AdapterResult], policy: &PlanPolicy) -> bool {
+    let Some(repository) = dependency_repository(work_id, key, policy) else {
+        return false;
+    };
+    let Some(snapshot) = results
+        .iter()
+        .find(|result| result.adapter() == AdapterId::Bitbucket)
+    else {
+        return false;
+    };
+    evidence_in_snapshot(key, repository, Forge::Bitbucket, snapshot).is_none()
+        && snapshot.pull_requests().iter().any(|pr| {
+            same_repository(pr.repository(), repository)
+                && pr.state() == PullRequestState::Merged
+                && pr_mentions(pr, key)
+        })
+}
+
+fn pr_mentions(pr: &agent_supervisor_domain::PullRequest, key: &str) -> bool {
+    agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), key)
+        || pr.source_branch().is_some_and(|branch| {
+            agent_supervisor_domain::mentions_ticket_key(branch.as_str(), key)
+        })
 }
 
 pub(super) fn evidence(
@@ -38,17 +178,20 @@ pub(super) fn evidence(
     let snapshot = results
         .iter()
         .find(|result| result.adapter().supports_forge(forge))?;
-    let same_repository = |repository: &agent_supervisor_domain::RepositoryId| {
-        repository.as_str().eq_ignore_ascii_case(target.as_str())
-    };
+    evidence_in_snapshot(work_id, target, forge, snapshot)
+}
+
+fn evidence_in_snapshot(
+    work_id: &str,
+    target: &RepositoryId,
+    forge: Forge,
+    snapshot: &AdapterResult,
+) -> Option<ForgePullRequestEvidence> {
     if snapshot.pull_requests().iter().any(|pr| {
         pr.forge() == forge
-            && same_repository(pr.repository())
+            && same_repository(pr.repository(), target)
             && pr.state() == PullRequestState::Open
-            && (mentions_key(pr.title().as_str(), work_id)
-                || pr
-                    .source_branch()
-                    .is_some_and(|branch| mentions_key(branch.as_str(), work_id)))
+            && pr_mentions(pr, work_id)
     }) {
         return Some(ForgePullRequestEvidence::Open);
     }
@@ -60,13 +203,18 @@ pub(super) fn evidence(
                 forge: affected,
                 repository,
                 ..
+            } => {
+                *affected == forge
+                    && same_repository(repository, target)
+                    && !agent_supervisor_domain::is_bitbucket_pr_detail_error(error.code())
+                    && error.references_ticket(work_id)
             }
-            | PartialErrorScope::Repository {
+            PartialErrorScope::Repository {
                 forge: affected,
                 repository,
-            } => *affected == forge && same_repository(repository),
+            } => *affected == forge && same_repository(repository, target),
             PartialErrorScope::GithubPullRequests { repository } => {
-                forge == Forge::Github && same_repository(repository)
+                forge == Forge::Github && same_repository(repository, target)
             }
             PartialErrorScope::Adapter => !matches!(
                 error.code().map(ErrorCode::as_str),
@@ -80,19 +228,6 @@ pub(super) fn evidence(
             | PartialErrorScope::HerdrWorkspace { .. } => false,
         })
         .then_some(ForgePullRequestEvidence::Unavailable)
-}
-
-fn mentions_key(text: &str, key: &str) -> bool {
-    let text = text.to_ascii_uppercase();
-    let key = key.to_ascii_uppercase();
-    text.match_indices(&key).any(|(start, token)| {
-        let preceding = start
-            .checked_sub(1)
-            .and_then(|index| text.as_bytes().get(index));
-        let following = text.as_bytes().get(start + token.len());
-        preceding.is_none_or(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_'))
-            && following.is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
-    })
 }
 
 pub(super) fn finished_work_id(

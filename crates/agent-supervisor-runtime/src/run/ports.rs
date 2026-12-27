@@ -32,6 +32,20 @@ pub trait AdapterSource {
 
     fn adapter_id(&self) -> AdapterId;
 
+    /// # Errors
+    /// Returns an error when the adapter cannot collect its observations.
+    fn collect_for_pass(
+        &self,
+        memory: Option<&AdapterMemory>,
+        collected_at: Timestamp,
+        _merge_targets: &std::collections::BTreeMap<
+            RepositoryId,
+            std::collections::BTreeSet<String>,
+        >,
+    ) -> Result<AdapterResult, RunError> {
+        self.collect_with_memory(memory, collected_at)
+    }
+
     /// Collects a pass with persisted adapter memory available for polling guards and read hints.
     ///
     /// # Errors
@@ -142,14 +156,29 @@ impl<T: BktTransport> AdapterSource for BitbucketAdapterSource<T> {
         memory: Option<&AdapterMemory>,
         collected_at: Timestamp,
     ) -> Result<AdapterResult, RunError> {
+        self.collect_for_pass(memory, collected_at, &std::collections::BTreeMap::new())
+    }
+
+    fn collect_for_pass(
+        &self,
+        memory: Option<&AdapterMemory>,
+        collected_at: Timestamp,
+        merge_targets: &std::collections::BTreeMap<
+            RepositoryId,
+            std::collections::BTreeSet<String>,
+        >,
+    ) -> Result<AdapterResult, RunError> {
         let previous = memory
             .map(|memory| memory.polling_result(AdapterId::Bitbucket))
             .transpose()
             .map_err(RunError::Validation)?;
-        let hints = memory.map_or_else(BitbucketPassHints::default, |memory| BitbucketPassHints {
-            known_heads: memory.pull_request_heads(),
-            open_task_prs: memory.open_task_pull_requests(),
-        });
+        let mut hints =
+            memory.map_or_else(BitbucketPassHints::default, |memory| BitbucketPassHints {
+                known_heads: memory.pull_request_heads(),
+                open_task_prs: memory.open_task_pull_requests(),
+                merge_targets: std::collections::BTreeMap::new(),
+            });
+        hints.merge_targets.clone_from(merge_targets);
         digest_bitbucket_with_hints(
             &self.config,
             previous.as_ref(),

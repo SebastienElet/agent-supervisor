@@ -175,7 +175,7 @@ fn discovery_uses_forge_status_for_attachments_and_prerequisites() -> TestResult
         ["bitbucket:example/service#3"]
     );
     assert!(!unknown.has_open_pull_request());
-    assert!(!unknown.scheduling().complete);
+    assert!(!unknown.has_complete_scheduling_metadata());
     assert_eq!(
         dependent
             .scheduling()

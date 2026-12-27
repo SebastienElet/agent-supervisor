@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use agent_supervisor_domain::{
-    ActorId, CommitSha, Forge, PartialError, PartialErrorScope, PullRequest, PullRequestKey,
-    PullRequestNumber, RepositoryId,
+    ActorId, CiRun, Comment, CommitSha, Forge, PartialError, PartialErrorScope, PullRequest,
+    PullRequestInput, PullRequestKey, PullRequestNumber, PullRequestTask, RepositoryId,
 };
 
 use super::{
@@ -23,6 +23,11 @@ pub(super) struct Pass<'a, T> {
     pub review_repositories: &'a BTreeSet<RepositoryId>,
     pub review_viewer: Option<ActorId>,
     pub commit_sha_cache: BTreeMap<(RepositoryId, String), CommitSha>,
+}
+
+pub(super) struct CorePullRequest {
+    pub input: PullRequestInput,
+    pub pipelines: Vec<Value>,
 }
 
 impl<T: super::BktTransport> Pass<'_, T> {
@@ -260,24 +265,141 @@ impl<T: super::BktTransport> Pass<'_, T> {
         Ok(sha)
     }
 
-    pub(super) fn collect_pr(
+    pub(super) fn collect_core(
         &mut self,
         repository: &RepositoryId,
         number: PullRequestNumber,
         raw: &Value,
-    ) -> Result<PullRequest, BitbucketError> {
+    ) -> Result<CorePullRequest, BitbucketError> {
         let root = self.edition.repo_path(repository);
         let edition = self.edition;
         let mut input = parser::pull_request(repository, raw, edition, |short_hash| {
             self.resolve_cloud_commit_sha(repository, number, &root, short_hash)
         })?;
-        let number = input.number;
         let sha = &input.head_sha;
-        let (status_path, comments_path, tasks_path) = match self.edition {
+        let status_path = match edition {
+            BitbucketEdition::Cloud => format!("{root}/commit/{sha}/statuses?pagelen=100"),
+            BitbucketEdition::DataCenter => {
+                format!("/rest/build-status/1.0/commits/{sha}?limit=100")
+            }
+        };
+        for status in self.list(&status_path)? {
+            input.ci_runs.push(parser::commit_status(&status, edition)?);
+        }
+        let pipelines = if edition == BitbucketEdition::Cloud {
+            self.list(&format!(
+                "{root}/pipelines?target.commit.hash={sha}&pagelen=100"
+            ))?
+        } else {
+            Vec::new()
+        };
+        for pipeline in &pipelines {
+            parser::check_pipeline_head(pipeline, sha)?;
+            input.ci_runs.extend(parser::pipeline(pipeline, &[])?);
+        }
+        if edition == BitbucketEdition::Cloud
+            && self
+                .review_repositories
+                .iter()
+                .any(|repo| repo.as_str().eq_ignore_ascii_case(repository.as_str()))
+        {
+            let path = format!("{root}/pullrequests/{number}");
+            let mut detail = self.get(&path)?;
+            if let Some(raw_head) = detail.pointer_mut("/source/commit/hash")
+                && let Some(short) = raw_head
+                    .as_str()
+                    .filter(|raw| parser::is_abbreviated_cloud_sha(raw))
+                && let Ok(resolved) =
+                    self.resolve_cloud_commit_sha(repository, number, &root, short)
+            {
+                *raw_head = Value::String(resolved.to_string());
+            }
+            input.requested_reviewers = parser::requested_reviewers(&detail, number, sha)?;
+            input.review_viewer.clone_from(&self.review_viewer);
+        }
+        PullRequest::new(input.clone())?;
+        Ok(CorePullRequest { input, pipelines })
+    }
+
+    pub(super) fn lookup_merge(
+        &mut self,
+        repository: &RepositoryId,
+        key: &str,
+    ) -> Result<Option<PullRequest>, BitbucketError> {
+        if self.edition != BitbucketEdition::Cloud
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Ok(None);
+        }
+        let lower = key.to_ascii_lowercase();
+        let filter = format!(
+            "title ~ \"{key}\" OR title ~ \"{lower}\" OR source.branch.name ~ \"{key}\" OR source.branch.name ~ \"{lower}\""
+        );
+        let root = self.edition.repo_path(repository);
+        let page = self.get(&format!(
+            "{root}/pullrequests?state=MERGED&pagelen=25&q={}",
+            parser::encode(&filter)
+        ))?;
+        let rows = page
+            .get("values")
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 25)
+            .ok_or_else(|| {
+                BitbucketError::InvalidResponse("invalid merged pull request page".to_owned())
+            })?;
+        for row in rows {
+            if parser::string(row, "state")? != "MERGED" {
+                continue;
+            }
+            if !["/title", "/source/branch/name"].iter().any(|field| {
+                row.pointer(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| agent_supervisor_domain::mentions_ticket_key(text, key))
+            }) {
+                continue;
+            }
+            let number = PullRequestNumber::new(parser::integer(row, "id")?)?;
+            let input = parser::pull_request(repository, row, self.edition, |short_hash| {
+                self.resolve_cloud_commit_sha(repository, number, &root, short_hash)
+            })?;
+            return Ok(Some(PullRequest::new(input)?));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn collect_steps(
+        &mut self,
+        core: &CorePullRequest,
+    ) -> Result<Vec<CiRun>, BitbucketError> {
+        let root = self.edition.repo_path(&core.input.repository);
+        let mut runs = Vec::new();
+        for pipeline in &core.pipelines {
+            let uuid = parser::string(pipeline, "uuid")?;
+            let steps = self.list(&format!(
+                "{root}/pipelines/{}/steps?pagelen=100",
+                parser::encode(uuid)
+            ))?;
+            runs.extend(parser::pipeline(pipeline, &steps)?.into_iter().skip(1));
+        }
+        let mut complete = core.input.clone();
+        complete.ci_runs.extend(runs.iter().cloned());
+        PullRequest::new(complete)?;
+        Ok(runs)
+    }
+
+    pub(super) fn collect_discussion(
+        &mut self,
+        input: &PullRequestInput,
+        raw: &Value,
+    ) -> Result<(Vec<Comment>, Vec<PullRequestTask>), BitbucketError> {
+        let root = self.edition.repo_path(&input.repository);
+        let number = input.number;
+        let (comments_path, tasks_path) = match self.edition {
             BitbucketEdition::Cloud => {
                 let pr = format!("{root}/pullrequests/{number}");
                 (
-                    format!("{root}/commit/{sha}/statuses?pagelen=100"),
                     format!("{pr}/comments?pagelen=100"),
                     format!("{pr}/tasks?pagelen=100"),
                 )
@@ -285,52 +407,31 @@ impl<T: super::BktTransport> Pass<'_, T> {
             BitbucketEdition::DataCenter => {
                 let pr = format!("{root}/pull-requests/{number}");
                 (
-                    format!("/rest/build-status/1.0/commits/{sha}?limit=100"),
                     format!("{pr}/activities?limit=100"),
                     format!("{pr}/blocker-comments?limit=100"),
                 )
             }
         };
-        for status in self.list(&status_path)? {
-            input
-                .ci_runs
-                .push(parser::commit_status(&status, self.edition)?);
-        }
         let skip_comments = self.edition == BitbucketEdition::Cloud
             && parser::cloud_count_is_zero(raw, "comment_count");
+        let mut comments = Vec::new();
         if !skip_comments {
-            let comments = self.list(&comments_path)?;
-            parser::comments(&comments, self.edition, &mut input.comments)?;
+            parser::comments(&self.list(&comments_path)?, self.edition, &mut comments)?;
         }
-        let pr_key = PullRequestKey::new(Forge::Bitbucket, repository.clone(), number);
+        let key = PullRequestKey::new(Forge::Bitbucket, input.repository.clone(), number);
         let skip_tasks = self.edition == BitbucketEdition::Cloud
             && parser::cloud_count_is_zero(raw, "task_count")
-            && !self.hints.open_task_prs.contains(&pr_key);
+            && !self.hints.open_task_prs.contains(&key);
+        let mut tasks = Vec::new();
         if !skip_tasks {
             for task in self.list(&tasks_path)? {
-                input.tasks.push(parser::task(&task, self.edition)?);
+                tasks.push(parser::task(&task, self.edition)?);
             }
         }
-        if self.edition == BitbucketEdition::Cloud {
-            let pipelines = self.list(&format!(
-                "{root}/pipelines?target.commit.hash={sha}&pagelen=100"
-            ))?;
-            for pipeline in pipelines {
-                parser::check_pipeline_head(&pipeline, &input.head_sha)?;
-                let uuid = parser::string(&pipeline, "uuid")?;
-                let steps = self.list(&format!(
-                    "{root}/pipelines/{}/steps?pagelen=100",
-                    parser::encode(uuid)
-                ))?;
-                input.ci_runs.extend(parser::pipeline(&pipeline, &steps)?);
-            }
-        }
-        if edition == BitbucketEdition::Cloud && self.review_repositories.contains(repository) {
-            let path = format!("{root}/pullrequests/{number}");
-            let detail = self.get(&path)?;
-            input.requested_reviewers = parser::requested_reviewers(&detail, number, sha)?;
-            input.review_viewer.clone_from(&self.review_viewer);
-        }
-        PullRequest::new(input).map_err(Into::into)
+        let mut complete = input.clone();
+        complete.comments.clone_from(&comments);
+        complete.tasks.clone_from(&tasks);
+        PullRequest::new(complete)?;
+        Ok((comments, tasks))
     }
 }

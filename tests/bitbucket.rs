@@ -92,7 +92,7 @@ fn cli_uses_bkt_context_and_emits_normalized_json_and_summary() -> Result<(), Bo
         fs::read_to_string(tmp.0.join("args.log"))?
             .lines()
             .collect::<Vec<_>>(),
-        [PRS, STATUSES, COMMENTS, TASKS, PIPELINES, STEPS]
+        [PRS, STATUSES, PIPELINES, STEPS, COMMENTS, TASKS]
             .map(|path| format!("api {path} --method GET --context work"))
     );
     let output = cli(&tmp).output()?;
