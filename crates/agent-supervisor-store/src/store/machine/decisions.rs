@@ -4,15 +4,57 @@ use agent_supervisor_domain::{NonEmptyText, Timestamp};
 
 use super::MachineState;
 use crate::store::{
-    DecisionId, DeliveryChannel, HumanDecisionContext, PersistedWebhookRoute, StoreError,
+    DecisionId, DecisionRecord, DeliveryChannel, HumanDecisionContext, PersistedWebhookRoute,
+    StoreError,
 };
 
 impl MachineState {
     fn active_decision_index(&self, id: &DecisionId) -> Result<usize, StoreError> {
         self.decisions
             .iter()
-            .position(|d| d.id() == id)
+            .position(|decision| decision.id() == id)
             .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })
+    }
+
+    fn active_decision_mut(&mut self, id: &DecisionId) -> Result<&mut DecisionRecord, StoreError> {
+        self.decisions
+            .iter_mut()
+            .find(|decision| decision.id() == id)
+            .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })
+    }
+
+    fn advance_updated_at(&mut self, at: Timestamp) {
+        if at > self.updated_at {
+            self.updated_at = at;
+        }
+    }
+
+    fn mutate_active_decision(
+        &mut self,
+        id: &DecisionId,
+        at: Timestamp,
+        mutate: impl FnOnce(&mut DecisionRecord, Timestamp) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        mutate(self.active_decision_mut(id)?, at.clone())?;
+        self.advance_updated_at(at);
+        Ok(())
+    }
+
+    fn archive_active_decision(
+        &mut self,
+        id: &DecisionId,
+        at: Timestamp,
+        mutate: impl FnOnce(&mut DecisionRecord, Timestamp) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let index = self.active_decision_index(id)?;
+        let Some(decision) = self.decisions.get_mut(index) else {
+            return Err(StoreError::DecisionNotFound { id: id.to_string() });
+        };
+        mutate(decision, at.clone())?;
+        let archived = self.decisions.remove(index);
+        self.history.push(archived);
+        self.advance_updated_at(at);
+        Ok(())
     }
 
     /// # Errors
@@ -22,12 +64,7 @@ impl MachineState {
         id: &DecisionId,
         context: HumanDecisionContext,
     ) -> Result<(), StoreError> {
-        let decision = self
-            .decisions
-            .iter_mut()
-            .find(|decision| decision.id() == id)
-            .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })?;
-        decision.set_human_context(context);
+        self.active_decision_mut(id)?.set_human_context(context);
         Ok(())
     }
 
@@ -40,11 +77,7 @@ impl MachineState {
         id: &DecisionId,
         context: NonEmptyText,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.set_origin_context(context)
+        self.active_decision_mut(id)?.set_origin_context(context)
     }
 
     /// Records the persisted webhook route on an active decision.
@@ -57,11 +90,7 @@ impl MachineState {
         id: &DecisionId,
         route: PersistedWebhookRoute,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.record_webhook_route(route)
+        self.active_decision_mut(id)?.record_webhook_route(route)
     }
 
     /// # Errors
@@ -169,15 +198,7 @@ impl MachineState {
     /// # Errors
     /// Returns [`StoreError`] if the decision is absent or the transition is invalid.
     pub fn mark_decision_sent(&mut self, id: &DecisionId, at: Timestamp) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.mark_sent(at.clone())?;
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.mutate_active_decision(id, at, DecisionRecord::mark_sent)
     }
 
     /// Marks an active `pending` decision as `sent` and records its delivery channel.
@@ -191,15 +212,7 @@ impl MachineState {
         at: Timestamp,
         channel: DeliveryChannel,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.mark_sent_via(at.clone(), channel)?;
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.mutate_active_decision(id, at, |decision, at| decision.mark_sent_via(at, channel))
     }
 
     /// Records an unverified direct submission before a prompt is sent to Herdr.
@@ -208,11 +221,7 @@ impl MachineState {
     /// Returns [`StoreError`] if the decision is absent, not `pending`, or belongs to the webhook
     /// channel.
     pub fn record_direct_submission(&mut self, id: &DecisionId) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.record_direct_submission()
+        self.active_decision_mut(id)?.record_direct_submission()
     }
 
     /// Marks a direct submission as observed and verified.
@@ -220,11 +229,7 @@ impl MachineState {
     /// # Errors
     /// Returns [`StoreError`] if the decision is absent or belongs to the webhook channel.
     pub fn verify_direct_submission(&mut self, id: &DecisionId) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.verify_direct_submission()
+        self.active_decision_mut(id)?.verify_direct_submission()
     }
 
     /// Marks an active direct workflow decision as `handled` and archives it into `history`.
@@ -238,17 +243,9 @@ impl MachineState {
         at: Timestamp,
         note: NonEmptyText,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.mark_direct_completed(at.clone(), note)?;
-        let archived = self.decisions.remove(index);
-        self.history.push(archived);
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.archive_active_decision(id, at, |decision, at| {
+            decision.mark_direct_completed(at, note)
+        })
     }
 
     /// Claims an active delivered decision with a strictly increasing claim number.
@@ -261,15 +258,9 @@ impl MachineState {
         claim_number: NonZeroU64,
         at: Timestamp,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.mark_claimed(claim_number, at.clone())?;
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.mutate_active_decision(id, at, |decision, at| {
+            decision.mark_claimed(claim_number, at)
+        })
     }
 
     /// Returns a `sent` or `claimed` decision to `pending` for re-evaluation.
@@ -282,15 +273,7 @@ impl MachineState {
         at: Timestamp,
         reason: NonEmptyText,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.requeue_pending(at.clone(), reason)?;
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.mutate_active_decision(id, at, |decision, at| decision.requeue_pending(at, reason))
     }
 
     /// Reopens a parked review notification for direct dispatch.
@@ -302,15 +285,7 @@ impl MachineState {
         id: &DecisionId,
         at: Timestamp,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.resume_parked_review_request(at.clone())?;
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.mutate_active_decision(id, at, DecisionRecord::resume_parked_review_request)
     }
 
     /// Marks a `sent` or `claimed` decision as `handled` and archives it into `history`.
@@ -324,17 +299,9 @@ impl MachineState {
         claim_number: Option<NonZeroU64>,
         note: Option<NonEmptyText>,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.mark_handled(at.clone(), claim_number, note)?;
-        let archived = self.decisions.remove(index);
-        self.history.push(archived);
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.archive_active_decision(id, at, |decision, at| {
+            decision.mark_handled(at, claim_number, note)
+        })
     }
 
     /// # Errors
@@ -345,15 +312,7 @@ impl MachineState {
         at: Timestamp,
         reason: NonEmptyText,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.await_human(at.clone(), reason)?;
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.mutate_active_decision(id, at, |decision, at| decision.await_human(at, reason))
     }
 
     /// Marks an active decision as `obsolete` and archives it into `history`.
@@ -366,16 +325,6 @@ impl MachineState {
         at: Timestamp,
         reason: NonEmptyText,
     ) -> Result<(), StoreError> {
-        let index = self.active_decision_index(id)?;
-        let Some(decision) = self.decisions.get_mut(index) else {
-            return Err(StoreError::DecisionNotFound { id: id.to_string() });
-        };
-        decision.mark_obsolete(at.clone(), reason)?;
-        let archived = self.decisions.remove(index);
-        self.history.push(archived);
-        if at > self.updated_at {
-            self.updated_at = at;
-        }
-        Ok(())
+        self.archive_active_decision(id, at, |decision, at| decision.mark_obsolete(at, reason))
     }
 }
