@@ -30,10 +30,10 @@ use agent_supervisor_runtime::{
         DisabledWakeupDispatcher, GithubAdapterSource, LinearAdapterSource, RunError,
         RunPassOptions, RunPolicies, WakeupDispatcher,
         dispatch::{SystemDispatchCommand, WorkflowDispatcher},
-        execute_run_pass, preview_pass_with_session_events,
+        execute_run_pass_with_self_update_runner, preview_pass_with_session_events,
         sources::{RunSources, SourceOverrides},
     },
-    self_update::{DEFAULT_BUILD_TIMEOUT_SECS, SelfUpdateRunConfig},
+    self_update::{DEFAULT_BUILD_TIMEOUT_SECS, SelfUpdateReport, SelfUpdateRunConfig},
     webhook::RoutedWebhookDispatcher,
 };
 use agent_supervisor_store::store::{RunMode, StateStore};
@@ -163,6 +163,20 @@ pub struct RunBitbucketArgs {
     pub max_requests_per_pass: Option<u64>,
 }
 
+struct CliError {
+    error: RunError,
+    self_update: Option<SelfUpdateReport>,
+}
+
+impl From<RunError> for Box<CliError> {
+    fn from(error: RunError) -> Self {
+        Self::new(CliError {
+            error,
+            self_update: None,
+        })
+    }
+}
+
 #[must_use]
 pub fn run_cli(args: &RunArgs) -> ExitCode {
     match execute_cli(args, false) {
@@ -173,8 +187,15 @@ pub fn run_cli(args: &RunArgs) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            let _ = writeln!(io::stderr().lock(), "run: {err}");
+        Err(failure) => {
+            let _ = writeln!(io::stderr().lock(), "run: {}", failure.error);
+            if let Some(update) = &failure.self_update {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "self_update: {}",
+                    format_self_update(update)
+                );
+            }
             ExitCode::FAILURE
         }
     }
@@ -189,18 +210,18 @@ pub fn run_tick(args: &RunArgs) -> ExitCode {
     match execute_cli(args, true) {
         Ok(output) if writeln!(io::stdout().lock(), "{output}").is_ok() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
-        Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "tick: {error}");
+        Err(failure) => {
+            let _ = writeln!(io::stderr().lock(), "tick: {}", failure.error);
             ExitCode::FAILURE
         }
     }
 }
 
-fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
+fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
     if args.timeout_secs == 0 {
-        return Err(RunError::InvalidConfig {
+        return Err(Box::from(RunError::InvalidConfig {
             reason: "timeout_secs must be >= 1",
-        });
+        }));
     }
     let blocked_config = BlockedConfig::from_secs(args.blocked_after_secs)?;
     let mut budget_policy = BudgetPolicy::default()
@@ -272,20 +293,29 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, RunError> {
             outcome_metrics: policies.outcome_metrics,
             session_events: sources.session_events,
         };
-        execute_run_pass(
+        let outcome = execute_run_pass_with_self_update_runner(
             &store,
             now,
             &herdr,
             &adapter_refs,
             &codexbar,
             dispatcher.as_ref(),
+            None,
             options,
-        )?
+        );
+        outcome.result.map_err(|error| {
+            Box::new(CliError {
+                error,
+                self_update: outcome.self_update,
+            })
+        })?
     };
 
     if args.json {
-        serde_json::to_string(&report).map_err(|err| RunError::InvalidJson {
-            message: format!("failed to serialize RunReport: {err}"),
+        serde_json::to_string(&report).map_err(|err| {
+            Box::from(RunError::InvalidJson {
+                message: format!("failed to serialize RunReport: {err}"),
+            })
         })
     } else {
         Ok(format_human_summary(&report))
@@ -416,7 +446,7 @@ fn build_adapters(
 }
 
 mod summary;
-use summary::format_human_summary;
+use summary::{format_human_summary, format_self_update};
 fn source_overrides(args: &RunArgs) -> SourceOverrides {
     SourceOverrides {
         config: args.config.clone(),

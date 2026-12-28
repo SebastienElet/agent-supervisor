@@ -1,6 +1,6 @@
 use super::{
     AdapterSource, BlockedConfig, BlockedScope, HerdrSource, RunError, RunPassOptions, RunReport,
-    WakeupDispatcher, execute_run_pass,
+    WakeupDispatcher, execute_run_pass_with_self_update_runner,
 };
 use crate::{plan::PlanPolicy, worktree_overlaps::WorktreeOverlapConfig};
 use agent_supervisor_domain::Timestamp;
@@ -10,6 +10,26 @@ use agent_supervisor_store::{
     loop_detection::LoopDetectionConfig, outcome_metrics::OutcomeMetricsConfig,
     session_events::SessionEventConfig, store::StateStore,
 };
+
+/// Executes one locked supervisor pass with explicit options, persisting observations and state.
+///
+/// # Errors
+/// Returns [`RunError`] on lock/store I/O errors, collection, planning, validation, or delivery
+/// failures.
+pub fn execute_run_pass(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    options: RunPassOptions<'_>,
+) -> Result<RunReport, RunError> {
+    execute_run_pass_with_self_update_runner(
+        store, now, herdr, adapters, codexbar, dispatcher, None, options,
+    )
+    .result
+}
 
 /// Executes a single deterministic supervisor pass.
 ///

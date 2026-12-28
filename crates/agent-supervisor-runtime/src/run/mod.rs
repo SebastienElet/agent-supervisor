@@ -1,10 +1,11 @@
 mod model;
 pub use model::{
-    BlockedWebhookDelivery, RunCounters, RunError, RunReport, RunStatus, locked_busy_report,
+    BlockedWebhookDelivery, RunCounters, RunError, RunPassOutcome, RunReport, RunStatus,
+    locked_busy_report,
 };
 mod api;
 pub use api::{
-    RunPolicies, run_pass, run_pass_with_blocked_config, run_pass_with_budget,
+    RunPolicies, execute_run_pass, run_pass, run_pass_with_blocked_config, run_pass_with_budget,
     run_pass_with_planning, run_pass_with_policy, run_pass_with_sources,
 };
 mod human;
@@ -13,7 +14,7 @@ mod inputs;
 use inputs::collect_inputs;
 mod advisories;
 mod pass;
-pub use pass::execute_run_pass;
+pub use pass::execute_run_pass_with_self_update_runner;
 mod reconcile;
 use reconcile::{
     classify_pending_decisions, obsolete_unjustified_decisions, pending_decision_ids, prepare_pass,
