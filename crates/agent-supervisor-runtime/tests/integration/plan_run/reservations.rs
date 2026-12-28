@@ -52,7 +52,6 @@ fn restart_on_legacy_dead_reservation_and_execution_can_dispatch() -> Result<(),
     assert!(saved.get("adapters").is_none());
     assert!(saved.pointer("/planning/reservations").is_none());
     assert!(state.planning().executions.is_empty());
-    assert!(state.planning().reservations.is_empty());
     assert!(state.historical_decision(origin.id()).is_some());
     assert!(
         state

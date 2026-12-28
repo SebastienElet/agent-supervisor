@@ -6,7 +6,6 @@ use retained::{
 };
 pub(super) use steps::{record_human_steps, silence_waits};
 pub(in crate::run) use submissions::is_dispatch_human_wait;
-use submissions::reconcile_legacy_reservations;
 pub(super) use submissions::{
     WORKTREE_COLLISION_PREFIX, has_unverified_submission, park_decision_for_human,
     park_incompatible_session_profile, record_submission, session_profile_compatible,
@@ -97,14 +96,10 @@ pub(super) fn recover(
     now: &Timestamp,
     confirm_secs: NonZeroU32,
 ) -> Result<(), RunError> {
-    if state.planning().executions.is_empty()
-        && state.planning().reservations.is_empty()
-        && !has_retained_cleanup_executions(state)
-    {
+    if state.planning().executions.is_empty() && !has_retained_cleanup_executions(state) {
         return Ok(());
     }
     let before = serde_json::to_vec(state).ok();
-    let reservations_before = state.planning().reservations.len();
     let snapshot = herdr.snapshot().map_err(error)?;
     prune(state, now, |terminal| {
         herdr::session_status(&snapshot, terminal)
@@ -143,10 +138,7 @@ pub(super) fn recover(
     prune(state, now, |terminal| {
         herdr::session_status(&snapshot, terminal)
     })?;
-    if before.is_none()
-        || state.planning().reservations.len() != reservations_before
-        || serde_json::to_vec(state).ok() != before
-    {
+    if before.is_none() || serde_json::to_vec(state).ok() != before {
         lock.save_state(state).map_err(RunError::Store)?;
     }
     Ok(())
@@ -374,10 +366,8 @@ pub(super) fn prune(
         })
         .map(|(work, execution)| (work.clone(), execution.clone()))
         .collect();
-    let mut dead_works = BTreeSet::new();
     let mut retired = Vec::new();
     for (work, execution) in dead {
-        dead_works.insert(work.clone());
         state.planning_mut().executions.remove(&work);
         if let Some(origin) = state
             .decisions()
@@ -391,11 +381,6 @@ pub(super) fn prune(
         }
     }
     prune_retained_cleanups(state, &session_status);
-    let mut legacy_retired = Vec::new();
-    reconcile_legacy_reservations(state, now, &dead_works, &mut legacy_retired)?;
-    for id in legacy_retired {
-        retired.push((id, SESSION_INACTIVE_REASON));
-    }
     let resumed: Vec<_> = state
         .planning()
         .executions

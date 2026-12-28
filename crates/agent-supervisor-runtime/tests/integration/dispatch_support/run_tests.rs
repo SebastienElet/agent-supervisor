@@ -77,7 +77,6 @@ fn full_pass_confirms_only_an_observed_start_and_retains_live_unverified_binding
         let execution = state.planning().executions.get(WORK).ok_or("execution")?;
         assert_eq!(execution.verified, effective);
         assert!(execution.submitted);
-        assert!(state.planning().reservations.is_empty());
         let repeated = run(14)?;
         assert!(repeated.sent_decisions.is_empty());
         assert_eq!(repeated.plan.ok_or("plan")?.capacity.active.used, 1);
@@ -421,14 +420,12 @@ fn rejected_agent_start_releases_capacity_and_a_later_pass_can_retry() -> TestRe
         matches!(run(2), Err(RunError::WakeupDispatch { message }) if message.contains("start rejected"))
     );
     let failed = h.store.load_state()?.ok_or("state")?;
-    assert!(failed.planning().reservations.is_empty());
     assert!(failed.planning().executions.is_empty());
     assert!(failed.planning().wakeups.is_empty());
     assert!(!dispatcher.commands.exists.get());
     dispatcher.commands.reject_start.set(false);
     assert_eq!(run(3)?.sent_decisions.len(), 1);
     let retried = h.store.load_state()?.ok_or("state")?;
-    assert!(retried.planning().reservations.is_empty());
     assert!(
         retried
             .planning()

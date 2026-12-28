@@ -176,7 +176,6 @@ fn one_off_pass_launches_only_the_selected_work_and_never_falls_back() -> Result
     let report = h.pass(2, &source, &dispatcher)?;
     assert_eq!(dispatcher.calls.get(), 1);
     let state = h.store.load_state()?.ok_or("state")?;
-    assert!(state.planning().reservations.is_empty());
     assert_eq!(
         state
             .decisions()

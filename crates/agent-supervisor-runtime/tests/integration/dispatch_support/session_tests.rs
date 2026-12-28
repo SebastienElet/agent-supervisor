@@ -246,7 +246,6 @@ fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestRes
     let mut interrupted = lock.load_state()?.ok_or("state")?;
     dispatcher.recover(&lock, &mut interrupted, &now()?)?;
     let recovered = lock.load_state()?.ok_or("state")?;
-    assert!(recovered.planning().reservations.is_empty());
     assert!(recovered.planning().executions.is_empty());
     Ok(())
 }

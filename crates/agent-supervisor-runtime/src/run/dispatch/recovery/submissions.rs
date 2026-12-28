@@ -1,9 +1,6 @@
-use std::collections::BTreeSet;
-
-use agent_supervisor_domain::{NonEmptyText, Timestamp};
-use agent_supervisor_store::{
-    planning::ReservationDelivery,
-    store::{DecisionId, DecisionRecord, DecisionStatus, MachineState, RunLock},
+use agent_supervisor_domain::NonEmptyText;
+use agent_supervisor_store::store::{
+    DecisionId, DecisionRecord, DecisionStatus, MachineState, RunLock,
 };
 
 use crate::run::{RunError, WakeupBatch, WakeupOutcome};
@@ -154,56 +151,4 @@ pub(in crate::run::dispatch) fn park_decision_for_human(
     }
     lock.save_state(state).map_err(RunError::Store)?;
     Ok(WakeupOutcome::Skipped)
-}
-
-pub(super) fn reconcile_legacy_reservations(
-    state: &mut MachineState,
-    now: &Timestamp,
-    dead_works: &BTreeSet<String>,
-    retired: &mut Vec<DecisionId>,
-) -> Result<(), RunError> {
-    let legacy = std::mem::take(&mut state.planning_mut().reservations);
-    for reservation in legacy.values() {
-        if state
-            .planning()
-            .executions
-            .contains_key(&reservation.work_id)
-            || dead_works.contains(&reservation.work_id)
-        {
-            continue;
-        }
-        let Ok(id) = DecisionId::parse(&reservation.candidate_id) else {
-            continue;
-        };
-        if reservation.delivery == ReservationDelivery::Starting {
-            if state.active_decision(&id).is_some_and(|decision| {
-                matches!(
-                    decision.status(),
-                    DecisionStatus::Pending | DecisionStatus::Sent
-                )
-            }) {
-                state
-                    .await_decision_human(
-                        &id,
-                        now.clone(),
-                        NonEmptyText::parse(
-                            "Unresolved starting reservation; previous delivery result is uncertain; inspect existing session or pull request before relaunch",
-                        )
-                        .map_err(RunError::Validation)?,
-                    )
-                    .map_err(RunError::Store)?;
-                state.planning_mut().retry_after.remove(id.as_str());
-            }
-            continue;
-        }
-        if reservation.active
-            && state
-                .active_decision(&id)
-                .is_some_and(|decision| decision.status() != DecisionStatus::Pending)
-            && !retired.contains(&id)
-        {
-            retired.push(id);
-        }
-    }
-    Ok(())
 }

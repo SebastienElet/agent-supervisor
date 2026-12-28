@@ -62,7 +62,6 @@ fn preview_resolves_the_selected_profile_and_checks_its_own_pool() -> TestResult
     ] {
         let mut h = Harness::new(false)?;
         configure_profile(&mut h, "qwen3-coder", pool)?;
-        h.state.planning_mut().reservations.clear();
         let lock = h.lock()?;
         lock.save_state(&h.state)?;
         lock.release()?;

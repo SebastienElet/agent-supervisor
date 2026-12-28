@@ -398,8 +398,6 @@ fn non_progress_changes_and_reordered_lists_do_not_reset_timer() -> Result<(), B
 
 #[test]
 fn operator_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor_store::planning::{Reservation, ReservationDelivery};
-
     let tmp = TempDir::new("observed-stall")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
     let clock = ManualClock::new(ts("2026-12-16T08:00:00Z")?);
@@ -437,7 +435,6 @@ fn operator_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>>
         state.find_decision(id).ok_or("decision")?.kind().as_str(),
         KIND_DECLARED_BLOCKED
     );
-    assert!(state.planning().reservations.is_empty());
     clock.advance(Duration::from_mins(1))?;
     assert_eq!(pass()?.plan.ok_or("plan")?.capacity.active.used, 0);
     clock.advance(Duration::from_mins(1))?;
@@ -446,31 +443,29 @@ fn operator_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>>
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("expected live lock".into());
     };
-    let mut state = lock.load_state()?.ok_or("state")?;
-    state.planning_mut().reservations.insert(
-        work.clone(),
-        Reservation {
-            candidate_id: id.to_string(),
-            work_id: work,
-            repository: pr.repository().clone(),
-            reserved_at: clock.now()?,
-            delivery: ReservationDelivery::Dispatched,
-            active: true,
-        },
-    );
-    lock.save_state(&state)?;
+    let mut raw: serde_json::Value = serde_json::to_value(lock.load_state()?.ok_or("state")?)?;
+    raw.pointer_mut("/planning")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("planning")?
+        .insert(
+            "reservations".to_owned(),
+            serde_json::json!({
+                work.as_str(): {
+                    "candidate_id": id.as_str(),
+                    "work_id": work.as_str(),
+                    "repository": pr.repository().as_str(),
+                    "reserved_at": clock.now()?.as_str(),
+                    "delivery": "Dispatched",
+                    "active": true,
+                }
+            }),
+        );
+    fs::write(store.paths().state_file(), serde_json::to_vec(&raw)?)?;
     lock.release()?;
     clock.advance(Duration::from_mins(1))?;
     assert_eq!(pass()?.plan.ok_or("plan")?.capacity.active.used, 0);
-    assert!(
-        store
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .values()
-            .all(|reservation| !reservation.active)
-    );
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(store.paths().state_file())?)?;
+    assert!(saved.pointer("/planning/reservations").is_none());
     assert!(dispatcher.batches().is_empty());
     Ok(())
 }

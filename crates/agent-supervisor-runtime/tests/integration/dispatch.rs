@@ -273,14 +273,6 @@ fn a_sent_prompt_does_not_confirm_a_start_and_restart_never_replays_it() -> Test
             .iter()
             .any(|decision| decision.kind().as_str() == "dispatch_start_unverified")
     );
-    assert!(
-        recovered
-            .planning()
-            .reservations
-            .values()
-            .all(|reservation| reservation.delivery
-                == agent_supervisor_store::planning::ReservationDelivery::Starting)
-    );
     dispatcher.commands.seq.set(2);
     *dispatcher.commands.status.borrow_mut() = "working".to_owned();
     dispatcher.recover(&lock, &mut recovered, &now()?)?;

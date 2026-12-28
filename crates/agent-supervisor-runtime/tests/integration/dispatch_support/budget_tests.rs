@@ -220,7 +220,6 @@ fn assert_local_dispatch(
             .get(WORK)
             .is_some_and(|run| run.verified)
     );
-    assert!(state.planning().reservations.is_empty());
     assert!(
         dispatcher
             .commands

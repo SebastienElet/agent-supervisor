@@ -34,15 +34,12 @@ use agent_supervisor_runtime::{
         WakeupDispatcher, WakeupOutcome, run_pass_with_sources,
     },
 };
-use agent_supervisor_store::{
-    planning::{Reservation, ReservationDelivery},
-    store::{DecisionRecord, DecisionStatus, RunLockAcquisition, RunMode, StateStore},
-};
+use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, RunMode, StateStore};
 use agent_supervisor_webhook::{
     WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookRequest,
     WebhookSecret, WebhookTransport, WebhookUrl, WebhookWakeupDispatcher,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -575,78 +572,5 @@ fn uncertain_delivery_and_pending_lease_expose_reason_and_prevent_duplicate_disp
         "expected recovery action in `{}`",
         qrow.waiting_for
     );
-    Ok(())
-}
-
-#[test]
-fn unresolved_legacy_starting_reservation_preserves_protection_and_exposes_recovery()
--> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let herdr = StubHerdr::empty()?;
-    let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-    let baseline = h.pass("2026-12-15T14:00:00Z", &herdr, vec![open.clone()])?;
-    let id = baseline.pending_decisions.first().ok_or("id")?.clone();
-
-    let RunLockAcquisition::Acquired(lock) = h.store.try_acquire_run_lock()? else {
-        return Err("lock busy".into());
-    };
-    let state = lock.load_state()?.ok_or("state")?;
-    let mut raw: Value = serde_json::to_value(&state)?;
-    raw.pointer_mut("/planning")
-        .and_then(Value::as_object_mut)
-        .ok_or("planning")?
-        .insert(
-            "reservations".into(),
-            json!({
-                "acme-corp/service#11": {
-                    "delivery": "Starting",
-                    "candidate_id": id.as_str(),
-                    "work_id": "acme-corp/service#11",
-                    "repository": "acme-corp/service",
-                    "reserved_at": "2026-12-15T14:02:00Z",
-                    "active": true
-                }
-            }),
-        );
-    let loaded: agent_supervisor_store::store::MachineState = serde_json::from_value(raw.clone())?;
-    assert_eq!(
-        loaded.planning().reservations.get("acme-corp/service#11"),
-        Some(&Reservation {
-            delivery: ReservationDelivery::Starting,
-            candidate_id: id.to_string(),
-            work_id: "acme-corp/service#11".to_owned(),
-            repository: RepositoryId::parse("acme-corp/service")?,
-            reserved_at: Timestamp::parse("2026-12-15T14:02:00Z")?,
-            active: true,
-        })
-    );
-    fs::write(h.store.paths().state_file(), serde_json::to_vec(&raw)?)?;
-    lock.release()?;
-
-    for at in ["2026-12-15T14:10:00Z", "2026-12-15T14:52:00Z"] {
-        let report = h.pass(at, &herdr, vec![open.clone()])?;
-        assert!(report.sent_decisions.is_empty());
-        assert_eq!(h.deliveries()?.len(), 0);
-        assert_eq!(report.plan.as_ref().ok_or("plan")?.capacity.active.used, 0);
-        let persisted = h.store.load_state()?.ok_or("state")?;
-        let decision = persisted.active_decision(&id).ok_or("active decision")?;
-        assert_eq!(decision.status(), DecisionStatus::AwaitingHuman);
-        let reason = decision
-            .transitions()
-            .last()
-            .and_then(|t| t.reason())
-            .map(|r| r.as_str().to_ascii_lowercase())
-            .unwrap_or_default();
-        assert!(reason.contains("starting") && reason.contains("relaunch"));
-    }
-
-    agent_supervisor_runtime::control::relaunch(
-        &h.store,
-        &id,
-        &Timestamp::parse("2026-12-15T14:55:00Z")?,
-    )?;
-    let recovered = h.pass("2026-12-15T14:56:00Z", &herdr, vec![open])?;
-    assert_eq!(recovered.sent_decisions.len(), 1);
-    assert_eq!(h.deliveries()?.len(), 1);
     Ok(())
 }

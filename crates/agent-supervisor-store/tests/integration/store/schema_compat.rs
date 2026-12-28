@@ -550,3 +550,41 @@ fn legacy_session_events_state_is_discarded_on_load() -> Result<(), Box<dyn Erro
     }
     Ok(())
 }
+
+#[test]
+fn legacy_reservations_state_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
+    let raw_v041: Value = serde_json::from_str(FIXTURE_V0_4_1_PR_FIXES)?;
+    assert!(raw_v041.pointer("/planning/reservations").is_some());
+    let loaded_v041: MachineState = serde_json::from_value(raw_v041)?;
+    let rewritten_v041: Value = serde_json::to_value(&loaded_v041)?;
+    assert!(rewritten_v041.pointer("/planning/reservations").is_none());
+    let round_tripped_v041: MachineState = serde_json::from_value(rewritten_v041)?;
+    assert_eq!(round_tripped_v041, loaded_v041);
+
+    for fixture in [FIXTURE_V0_4_2_CURRENT, FIXTURE_V0_5_0_BUILD_ID] {
+        let mut raw: Value = serde_json::from_str(fixture)?;
+        raw.pointer_mut("/planning")
+            .and_then(Value::as_object_mut)
+            .ok_or("planning object")?
+            .insert(
+                "reservations".to_owned(),
+                json!({
+                    "acme-corp/service#42": {
+                        "delivery": "Starting",
+                        "candidate_id": "legacy-dec-1",
+                        "work_id": "acme-corp/service#42",
+                        "repository": "acme-corp/service",
+                        "reserved_at": "2026-12-15T14:00:00Z",
+                        "active": true
+                    }
+                }),
+            );
+        let loaded: MachineState = serde_json::from_value(raw)?;
+        let rewritten: Value = serde_json::to_value(&loaded)?;
+        assert!(rewritten.pointer("/planning/reservations").is_none());
+        let round_tripped: MachineState = serde_json::from_value(rewritten)?;
+        assert_eq!(round_tripped, loaded);
+    }
+
+    Ok(())
+}
