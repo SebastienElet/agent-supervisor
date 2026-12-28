@@ -95,19 +95,18 @@ fn resolves_config_symlink_before_checking_worktree_boundary() -> Result<(), Box
 }
 
 #[test]
-fn rejects_missing_unreadable_legacy_or_malformed_files() -> Result<(), Box<dyn Error>> {
+fn rejects_missing_unreadable_or_malformed_files() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
     harness.write("version = [")?;
     harness.rejects("config.toml")?;
     fs::remove_file(harness.0.join("config.toml"))?;
     harness.rejects("cannot read")?;
 
-    for legacy_file in ["sources.toml", "workflows.toml", "sources.json"] {
-        fs::write(harness.0.join(legacy_file), "")?;
-        harness.rejects("agent-supervisor migrate")?;
-        harness.rejects(legacy_file)?;
-        fs::remove_file(harness.0.join(legacy_file))?;
-    }
+    let legacy_json = harness.0.join("sources.json");
+    fs::write(&legacy_json, r#"{"github_repos":["acme/service"]}"#)?;
+    assert!(agent_supervisor_config::WorkflowConfig::load_file(&legacy_json).is_err());
+    harness.rejects("cannot read")?;
+    fs::remove_file(&legacy_json)?;
 
     fs::create_dir(harness.0.join("config.toml"))?;
     harness.rejects("cannot read")?;

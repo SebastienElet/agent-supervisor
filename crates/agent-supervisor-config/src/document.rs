@@ -58,17 +58,6 @@ pub struct BitbucketSettings {
     pub max_requests_per_pass: Option<u64>,
 }
 
-impl BitbucketSettings {
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        !self.discover
-            && self.bkt_context.is_none()
-            && self.poll_interval_secs.is_none()
-            && self.requests_per_hour.is_none()
-            && self.max_requests_per_pass.is_none()
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinearSettings {

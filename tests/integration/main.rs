@@ -39,7 +39,6 @@ mod run_sources;
 mod self_update;
 mod session_events;
 mod toml_config;
-mod toml_migration;
 mod webhook;
 mod webhook_context_isolation_cli;
 mod workflow_cli;

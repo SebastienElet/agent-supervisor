@@ -14,7 +14,7 @@ mod validation;
 mod webhook;
 mod workflow;
 
-use std::{collections::BTreeMap, fmt, fs, path::Path};
+use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use document::{
     BitbucketSettings, BotOverride, ConfigDocument, ContextDefinition,
@@ -25,10 +25,7 @@ pub use model::{
     Action, BudgetConfig, CapOverrides, Permission, ProviderPoolPolicy, ProviderPoolQuota,
     ResolvedWorkflowConfig, ReviewConfig, SelfUpdateConfig, Step, Workflow, WorkflowForge,
 };
-pub use paths::{
-    CONFIG_FILE_NAME, LEGACY_CONFIG_FILES, detect_legacy_files, is_legacy_config_path,
-    legacy_migration_hint, resolve_secret_file_path, validate_trusted_dir,
-};
+pub use paths::{CONFIG_FILE_NAME, resolve_secret_file_path, validate_trusted_dir};
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use provenance::{FieldResolution, WorkflowResolution};
@@ -67,8 +64,8 @@ impl WorkflowConfig {
     /// including `secret_file` permissions for `[webhook]` and `[webhooks.*]`.
     ///
     /// # Errors
-    /// Returns a diagnostic for untrusted paths, legacy config files without `config.toml`,
-    /// unreadable files, weak secret permissions, or invalid configuration.
+    /// Returns a diagnostic for untrusted paths, missing `config.toml`, unreadable files,
+    /// weak secret permissions, or invalid configuration.
     pub fn load(directory: &Path) -> Result<Self, ConfigError> {
         let config = Self::load_dir_internal(directory, true)?;
         config.validate_secrets()?;
@@ -82,19 +79,8 @@ impl WorkflowConfig {
     /// call [`Self::validate_secrets`] when enforcing live or `validate` secret permissions.
     ///
     /// # Errors
-    /// Returns a diagnostic for legacy config paths, unreadable files, or invalid configuration.
+    /// Returns a diagnostic for untrusted paths, unreadable files, or invalid configuration.
     pub fn load_file(path: &Path) -> Result<Self, ConfigError> {
-        if is_legacy_config_path(path) {
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            return fail(format!(
-                "legacy configuration {} is no longer supported; run `agent-supervisor migrate --config-dir {}` to convert to {CONFIG_FILE_NAME}",
-                path.display(),
-                parent.display(),
-            ));
-        }
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -111,8 +97,8 @@ impl WorkflowConfig {
     /// permissions (used by `run`/`tick` where dry-run defers secret file reads).
     ///
     /// # Errors
-    /// Returns a diagnostic for untrusted paths, legacy config files without `config.toml`,
-    /// unreadable files, or invalid configuration.
+    /// Returns a diagnostic for untrusted paths, missing `config.toml`, unreadable files,
+    /// or invalid configuration.
     pub fn load_dir_for_run(directory: &Path) -> Result<Self, ConfigError> {
         Self::load_dir_internal(directory, false)
     }
@@ -120,10 +106,6 @@ impl WorkflowConfig {
     fn load_dir_internal(directory: &Path, _strict_secrets: bool) -> Result<Self, ConfigError> {
         let directory = TrustedDirectory::open(directory)?;
         if !directory.exists_in_root(CONFIG_FILE_NAME) {
-            let legacy = detect_legacy_files(directory.root());
-            if !legacy.is_empty() {
-                return fail(legacy_migration_hint(directory.root(), &legacy));
-            }
             return fail(format!(
                 "cannot read \"{CONFIG_FILE_NAME}\" in {}",
                 directory.root().display()
@@ -260,36 +242,4 @@ impl WorkflowConfig {
         self.validate()?;
         self.resolve_validated(context, forge, repository, bot)
     }
-
-    /// Validates an in-memory `ConfigDocument` against `directory` without writing `config.toml`.
-    ///
-    /// # Errors
-    /// Returns a diagnostic if `directory` is untrusted or `document` fails validation.
-    pub fn validate_document_in_dir(
-        directory: &Path,
-        mut document: ConfigDocument,
-    ) -> Result<Self, ConfigError> {
-        let mut directory = TrustedDirectory::open(directory)?;
-        directory.exclude_worktrees(&document.contexts)?;
-        for (name, profile) in &mut document.profiles {
-            profile::validate_definition(name, profile)?;
-            if let Some(settings) = &mut profile.settings {
-                *settings = directory.canonical_external_file(settings)?;
-            }
-        }
-        let source_contexts = sources::derive_source_contexts(&document.contexts);
-        let config = Self {
-            document,
-            source_contexts,
-            directory,
-        };
-        config.validate()?;
-        Ok(config)
-    }
-}
-
-/// Returns `true` if `path` exists via `symlink_metadata` (without following symlinks).
-#[must_use]
-pub fn path_exists_unfollowed(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
 }
