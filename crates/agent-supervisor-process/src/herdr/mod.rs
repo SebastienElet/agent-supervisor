@@ -9,7 +9,8 @@ pub use agent_supervisor_domain::{AgentStatus, HerdrId};
 pub use control::{
     AgentStartRequest, DispatchPane, DispatchSession, DispatchSnapshot, DispatchWorkspace,
     HerdrCliAdapter, HerdrControlPort, HerdrWorkspacePort, PreparedWorktree,
-    SystemHerdrWorkspaceAdapter, WorkspaceSummary, WorkspaceWorktree,
+    SystemHerdrWorkspaceAdapter, WorkspaceSummary, WorkspaceWorktree, WorktreeCreateOutcome,
+    WorktreeTarget,
 };
 pub use error::HerdrError;
 pub use model::{

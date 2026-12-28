@@ -1,6 +1,8 @@
+use agent_supervisor_domain::AgentStatus;
 use serde_json::json;
 
 use super::*;
+use crate::command::CommandOutput;
 
 #[test]
 fn workspace_close_accepts_herdr_success_with_exact_arguments()

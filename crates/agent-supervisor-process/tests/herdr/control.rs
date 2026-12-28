@@ -1,8 +1,14 @@
-use std::{cell::RefCell, path::Path};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 use agent_supervisor_process::{
     command::JsonCommandRunner,
-    herdr::{AgentStartRequest, HerdrCliAdapter, HerdrControlPort},
+    herdr::{
+        AgentStartRequest, HerdrCliAdapter, HerdrControlPort, WorktreeCreateOutcome, WorktreeTarget,
+    },
 };
 use serde_json::{Value, json};
 
@@ -97,5 +103,115 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
         assert_eq!(args, &expected);
     }
 
+    Ok(())
+}
+
+struct SequenceRunner {
+    calls: RefCell<Vec<(String, Vec<String>)>>,
+    responses: RefCell<VecDeque<Result<Value, String>>>,
+}
+
+impl SequenceRunner {
+    fn new(responses: Vec<Result<Value, String>>) -> Self {
+        Self {
+            calls: RefCell::new(Vec::new()),
+            responses: RefCell::new(responses.into()),
+        }
+    }
+}
+
+impl JsonCommandRunner for SequenceRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, String> {
+        self.calls
+            .borrow_mut()
+            .push((program.to_owned(), args.to_vec()));
+        self.responses
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Err("unexpected extra call".to_owned()))
+    }
+}
+
+#[test]
+fn create_worktree_reports_collisions_without_blindly_opening_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    let cwd = Path::new("/tmp/acme-corp/service");
+    let cases = [
+        (
+            "worktree_create_failed: fatal: '/tmp/wt/FIXTURE-42-workflow' already exists",
+            Some(PathBuf::from("/tmp/wt/FIXTURE-42-workflow")),
+        ),
+        (
+            "worktree_create_failed: fatal: 'FIXTURE-42-workflow' is already checked out at '/tmp/wt/FIXTURE-42-workflow'",
+            Some(PathBuf::from("/tmp/wt/FIXTURE-42-workflow")),
+        ),
+        (
+            "worktree_create_failed: fatal: 'FIXTURE-42-workflow' is already used by worktree at '/tmp/wt/FIXTURE-42-workflow'\nhint: inspect 'git worktree list'",
+            Some(PathBuf::from("/tmp/wt/FIXTURE-42-workflow")),
+        ),
+        (
+            "worktree_create_failed: fatal: a branch named 'FIXTURE-42-workflow' already exists",
+            None,
+        ),
+    ];
+
+    for (failure, expected_path) in cases {
+        let runner = SequenceRunner::new(vec![Err(failure.to_owned())]);
+        let adapter = HerdrCliAdapter { commands: &runner };
+        let outcome = adapter.create_worktree(cwd, "FIXTURE-42-workflow", "FIXTURE-42", None)?;
+        assert_eq!(
+            outcome,
+            WorktreeCreateOutcome::AlreadyExists {
+                checkout_path: expected_path,
+                failure: failure.to_owned(),
+            }
+        );
+        let calls = runner.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls
+                .first()
+                .and_then(|(_, args)| args.get(1))
+                .map(String::as_str),
+            Some("create")
+        );
+    }
+
+    let open_runner = SequenceRunner::new(vec![Ok(json!({
+        "result": {
+            "type": "worktree_opened",
+            "workspace": {"workspace_id": "w1"},
+            "root_pane": {"pane_id": "pane-1"},
+            "already_open": false
+        }
+    }))]);
+    let adapter = HerdrCliAdapter {
+        commands: &open_runner,
+    };
+    let prepared = adapter.open_worktree(
+        cwd,
+        WorktreeTarget::Path(Path::new("/tmp/wt/FIXTURE-42-workflow")),
+        "FIXTURE-42",
+    )?;
+    assert!(!prepared.created_checkout);
+    assert!(!prepared.already_open);
+    assert_eq!(prepared.workspace_id.as_str(), "w1");
+    assert_eq!(prepared.root_pane_id.as_deref(), Some("pane-1"));
+    let open_calls = open_runner.calls.borrow();
+    let (_, open_args) = open_calls.first().ok_or("expected open call")?;
+    assert_eq!(
+        open_args,
+        &[
+            "worktree",
+            "open",
+            "--cwd",
+            "/tmp/acme-corp/service",
+            "--path",
+            "/tmp/wt/FIXTURE-42-workflow",
+            "--label",
+            "FIXTURE-42",
+            "--no-focus",
+        ]
+    );
     Ok(())
 }

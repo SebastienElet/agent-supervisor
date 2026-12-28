@@ -1,133 +1,16 @@
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
+mod workspaces;
+#[cfg(test)]
+use workspaces::workspace_summaries;
+pub use workspaces::{
+    HerdrWorkspacePort, SystemHerdrWorkspaceAdapter, WorkspaceSummary, WorkspaceWorktree,
 };
 
-use agent_supervisor_domain::{AgentStatus, HerdrId};
-use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+use agent_supervisor_domain::HerdrId;
 use serde_json::Value;
 
-use crate::command::{CommandOutput, JsonCommandRunner, RunnerError, execute_command};
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct WorkspaceSummary {
-    #[serde(rename = "workspace_id")]
-    pub id: HerdrId,
-    pub label: Option<String>,
-    pub agent_status: AgentStatus,
-    pub worktree: Option<WorkspaceWorktree>,
-    pub tab_count: usize,
-    pub pane_count: usize,
-    #[serde(skip)]
-    pub terminal_id: Option<HerdrId>,
-    #[serde(skip)]
-    pub pane_id: Option<HerdrId>,
-    #[serde(skip)]
-    pub agent_name: Option<String>,
-    #[serde(skip)]
-    pub completion_seq: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct WorkspaceWorktree {
-    pub checkout_path: PathBuf,
-    pub is_linked_worktree: bool,
-}
-
-pub trait HerdrWorkspacePort {
-    /// # Errors
-    /// Returns a machine-readable reason if listing Herdr workspaces fails.
-    fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String>;
-
-    /// # Errors
-    /// Returns a machine-readable reason if closing the Herdr workspace fails.
-    fn close_workspace(&self, workspace_id: &HerdrId) -> Result<(), String>;
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct SystemHerdrWorkspaceAdapter {
-    pub timeout: Duration,
-}
-
-impl SystemHerdrWorkspaceAdapter {
-    fn execute(&self, command: &mut Command) -> Result<CommandOutput, String> {
-        execute_command(command, self.timeout).map_err(|error| {
-            match error {
-                RunnerError::TimedOut { .. } => "command_timeout",
-                RunnerError::OutputTooLarge { .. } => "command_output_too_large",
-                RunnerError::InvalidUtf8 => "command_invalid_utf8",
-                RunnerError::SpawnFailed(_) | RunnerError::Io(_) => "command_unavailable",
-            }
-            .to_owned()
-        })
-    }
-
-    fn close_workspace_with(
-        workspace_id: &HerdrId,
-        execute: impl FnOnce(&mut Command) -> Result<CommandOutput, String>,
-    ) -> Result<(), String> {
-        let output =
-            execute(Command::new("herdr").args(["workspace", "close", workspace_id.as_str()]))?;
-        if output.exit_code != Some(0) || !output.stderr.is_empty() {
-            return Err("workspace_close_failed".to_owned());
-        }
-        Ok(())
-    }
-}
-
-impl HerdrWorkspacePort for SystemHerdrWorkspaceAdapter {
-    fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, String> {
-        let output = self.execute(Command::new("herdr").args(["api", "snapshot"]))?;
-        if output.exit_code != Some(0) || !output.stderr.is_empty() {
-            return Err("workspace_snapshot_failed".to_owned());
-        }
-        workspace_summaries(&output.stdout)
-    }
-
-    fn close_workspace(&self, workspace_id: &HerdrId) -> Result<(), String> {
-        Self::close_workspace_with(workspace_id, |command| self.execute(command))
-    }
-}
-
-fn workspace_summaries(stdout: &str) -> Result<Vec<WorkspaceSummary>, String> {
-    let snapshot = super::parse_snapshot_str(stdout).map_err(|_| "invalid_workspace_snapshot")?;
-    let raw: Value = serde_json::from_str(stdout).map_err(|_| "invalid_workspace_snapshot")?;
-    let mut workspaces: Vec<WorkspaceSummary> = serde_json::from_value(
-        raw.pointer("/result/snapshot/workspaces")
-            .ok_or("invalid_workspace_snapshot")?
-            .clone(),
-    )
-    .map_err(|_| "invalid_workspace_snapshot")?;
-    let named_agents = raw
-        .pointer("/result/snapshot/agents")
-        .and_then(Value::as_array)
-        .ok_or("invalid_workspace_snapshot")?;
-    for workspace in &mut workspaces {
-        if workspace.pane_count == 1
-            && workspace.tab_count == 1
-            && let Some(agent) = snapshot
-                .agents()
-                .iter()
-                .find(|agent| agent.workspace_id() == &workspace.id)
-        {
-            workspace.terminal_id = Some(agent.terminal_id().clone());
-            workspace.pane_id = Some(agent.pane_id().clone());
-            workspace.agent_name = named_agents
-                .iter()
-                .find(|row| {
-                    row.get("terminal_id").and_then(Value::as_str)
-                        == Some(agent.terminal_id().as_str())
-                })
-                .and_then(|row| row.get("name"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            workspace.agent_status = agent.status();
-            workspace.completion_seq = agent.completion_seq();
-        }
-    }
-    Ok(workspaces)
-}
+use crate::command::JsonCommandRunner;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchWorkspace {
@@ -177,6 +60,21 @@ pub struct PreparedWorktree {
     pub already_open: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeTarget<'a> {
+    Branch(&'a str),
+    Path(&'a Path),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeCreateOutcome {
+    Created(PreparedWorktree),
+    AlreadyExists {
+        checkout_path: Option<PathBuf>,
+        failure: String,
+    },
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AgentStartRequest<'a> {
     pub name: &'a str,
@@ -192,14 +90,23 @@ pub trait HerdrControlPort {
     fn snapshot(&self) -> Result<DispatchSnapshot, String>;
 
     /// # Errors
-    /// Returns an error if opening or creating the Herdr worktree is unconfirmed.
-    fn prepare_worktree(
+    /// Returns an error if creating the Herdr worktree fails for a reason other than an existing
+    /// checkout or branch collision.
+    fn create_worktree(
         &self,
-        open: bool,
         cwd: &Path,
         branch: &str,
         label: &str,
         base: Option<&str>,
+    ) -> Result<WorktreeCreateOutcome, String>;
+
+    /// # Errors
+    /// Returns an error if opening the Herdr worktree is unconfirmed.
+    fn open_worktree(
+        &self,
+        cwd: &Path,
+        target: WorktreeTarget<'_>,
+        label: &str,
     ) -> Result<PreparedWorktree, String>;
 
     /// # Errors
@@ -223,15 +130,56 @@ pub struct HerdrCliAdapter<'a> {
     pub commands: &'a dyn JsonCommandRunner,
 }
 
-fn existing_checkout_path(failure: &str) -> Option<&str> {
-    let path = if let Some((_, rest)) = failure.split_once("already checked out at '") {
-        rest.rsplit_once('\'')?.0
+fn is_worktree_collision(failure: &str) -> bool {
+    failure.contains("already exists")
+        || failure.contains("already checked out at")
+        || failure.contains("already used by worktree at")
+}
+
+fn collision_checkout_path(failure: &str) -> Option<PathBuf> {
+    let path = if let Some((_, rest)) = failure
+        .split_once("already checked out at '")
+        .or_else(|| failure.split_once("already used by worktree at '"))
+    {
+        rest.lines().next()?.rsplit_once('\'')?.0
     } else {
         let (before, _) = failure.split_once("' already exists")?;
         before.rsplit_once("fatal: '")?.1
     };
-    let checkout = Path::new(path);
-    (checkout.is_absolute() && checkout.is_dir()).then_some(path)
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+fn parse_prepared_worktree(
+    response: &Value,
+    created_checkout: bool,
+) -> Result<PreparedWorktree, String> {
+    let expected = if created_checkout {
+        "worktree_created"
+    } else {
+        "worktree_opened"
+    };
+    if response.pointer("/result/type").and_then(Value::as_str) != Some(expected) {
+        return Err("missing confirmation of a new Herdr workspace".to_owned());
+    }
+    let workspace_id = response
+        .pointer("/result/workspace/workspace_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.starts_with('-'))
+        .and_then(|id| HerdrId::parse(id).ok())
+        .ok_or_else(|| "missing or invalid created workspace ID".to_owned())?;
+    let root_pane_id = response
+        .pointer("/result/root_pane/pane_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(PreparedWorktree {
+        workspace_id,
+        root_pane_id,
+        created_checkout,
+        already_open: response
+            .pointer("/result/already_open")
+            .and_then(Value::as_bool)
+            == Some(true),
+    })
 }
 
 impl HerdrControlPort for HerdrCliAdapter<'_> {
@@ -312,68 +260,64 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
         })
     }
 
-    fn prepare_worktree(
+    fn create_worktree(
         &self,
-        open: bool,
         cwd: &Path,
         branch: &str,
         label: &str,
         base: Option<&str>,
-    ) -> Result<PreparedWorktree, String> {
-        let run = |open, path: Option<&str>| {
-            let mut args = vec![
-                "worktree".to_owned(),
-                if open { "open" } else { "create" }.to_owned(),
-                "--cwd".to_owned(),
-                cwd.to_string_lossy().into_owned(),
-                if path.is_some() { "--path" } else { "--branch" }.to_owned(),
-                path.unwrap_or(branch).to_owned(),
-                "--label".to_owned(),
-                label.to_owned(),
-                "--no-focus".to_owned(),
-            ];
-            if let Some(base) = base.filter(|_| !open) {
-                args.extend(["--base".to_owned(), base.to_owned()]);
-            }
-            self.commands.run("herdr", &args)
-        };
-        let (created, open) = match run(open, None) {
-            Err(failure)
-                if !open
-                    && (failure.contains("already exists")
-                        || failure.contains("already checked out at")) =>
-            {
-                (run(true, existing_checkout_path(&failure))?, true)
-            }
-            result => (result?, open),
-        };
-        let expected = if open {
-            "worktree_opened"
-        } else {
-            "worktree_created"
-        };
-        if created.pointer("/result/type").and_then(Value::as_str) != Some(expected) {
-            return Err("missing confirmation of a new Herdr workspace".to_owned());
+    ) -> Result<WorktreeCreateOutcome, String> {
+        let mut args = vec![
+            "worktree".to_owned(),
+            "create".to_owned(),
+            "--cwd".to_owned(),
+            cwd.to_string_lossy().into_owned(),
+            "--branch".to_owned(),
+            branch.to_owned(),
+            "--label".to_owned(),
+            label.to_owned(),
+            "--no-focus".to_owned(),
+        ];
+        if let Some(base) = base {
+            args.extend(["--base".to_owned(), base.to_owned()]);
         }
-        let workspace_id = created
-            .pointer("/result/workspace/workspace_id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.starts_with('-'))
-            .and_then(|id| HerdrId::parse(id).ok())
-            .ok_or_else(|| "missing or invalid created workspace ID".to_owned())?;
-        let root_pane_id = created
-            .pointer("/result/root_pane/pane_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        Ok(PreparedWorktree {
-            workspace_id,
-            root_pane_id,
-            created_checkout: !open,
-            already_open: created
-                .pointer("/result/already_open")
-                .and_then(Value::as_bool)
-                == Some(true),
-        })
+        match self.commands.run("herdr", &args) {
+            Ok(created) => Ok(WorktreeCreateOutcome::Created(parse_prepared_worktree(
+                &created, true,
+            )?)),
+            Err(failure) if is_worktree_collision(&failure) => {
+                Ok(WorktreeCreateOutcome::AlreadyExists {
+                    checkout_path: collision_checkout_path(&failure),
+                    failure,
+                })
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn open_worktree(
+        &self,
+        cwd: &Path,
+        target: WorktreeTarget<'_>,
+        label: &str,
+    ) -> Result<PreparedWorktree, String> {
+        let (flag, value) = match target {
+            WorktreeTarget::Branch(branch) => ("--branch", branch.to_owned()),
+            WorktreeTarget::Path(path) => ("--path", path.to_string_lossy().into_owned()),
+        };
+        let args = vec![
+            "worktree".to_owned(),
+            "open".to_owned(),
+            "--cwd".to_owned(),
+            cwd.to_string_lossy().into_owned(),
+            flag.to_owned(),
+            value,
+            "--label".to_owned(),
+            label.to_owned(),
+            "--no-focus".to_owned(),
+        ];
+        let opened = self.commands.run("herdr", &args)?;
+        parse_prepared_worktree(&opened, false)
     }
 
     fn remove_worktree(&self, workspace: &HerdrId) -> Result<(), String> {

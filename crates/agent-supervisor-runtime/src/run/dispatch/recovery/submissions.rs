@@ -10,6 +10,7 @@ use crate::run::{RunError, WakeupBatch, WakeupOutcome};
 
 pub(in crate::run) const INCOMPATIBLE_SESSION_PROFILE_REASON: &str =
     "existing session profile is incompatible or unverified; human review required";
+pub(in crate::run) const WORKTREE_COLLISION_PREFIX: &str = "colliding worktree checkout ";
 
 pub(in crate::run::dispatch) fn has_unverified_submission(
     state: &MachineState,
@@ -76,13 +77,16 @@ pub(in crate::run::dispatch) fn stamp_launch_origin_context(
     Ok(())
 }
 
-pub(in crate::run) fn is_incompatible_session_profile_wait(decision: &DecisionRecord) -> bool {
+pub(in crate::run) fn is_dispatch_human_wait(decision: &DecisionRecord) -> bool {
     decision.status() == DecisionStatus::AwaitingHuman
         && decision
             .transitions()
             .last()
             .and_then(|transition| transition.reason())
-            .is_some_and(|reason| reason.as_str() == INCOMPATIBLE_SESSION_PROFILE_REASON)
+            .is_some_and(|reason| {
+                reason.as_str() == INCOMPATIBLE_SESSION_PROFILE_REASON
+                    || reason.as_str().starts_with(WORKTREE_COLLISION_PREFIX)
+            })
 }
 
 pub(in crate::run::dispatch) fn session_profile_compatible(
@@ -108,8 +112,23 @@ pub(in crate::run::dispatch) fn park_incompatible_session_profile(
     batch: &WakeupBatch,
     candidate: &agent_supervisor_planning::Candidate,
 ) -> Result<WakeupOutcome, RunError> {
-    let reason =
-        NonEmptyText::parse(INCOMPATIBLE_SESSION_PROFILE_REASON).map_err(RunError::Validation)?;
+    park_decision_for_human(
+        lock,
+        state,
+        batch,
+        candidate,
+        INCOMPATIBLE_SESSION_PROFILE_REASON,
+    )
+}
+
+pub(in crate::run::dispatch) fn park_decision_for_human(
+    lock: &RunLock,
+    state: &mut MachineState,
+    batch: &WakeupBatch,
+    candidate: &agent_supervisor_planning::Candidate,
+    reason: &str,
+) -> Result<WakeupOutcome, RunError> {
+    let reason = NonEmptyText::parse(reason).map_err(RunError::Validation)?;
     let mut targets: Vec<DecisionId> = batch
         .decisions
         .iter()

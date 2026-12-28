@@ -8,6 +8,8 @@ mod planning;
 mod pr_guards;
 #[path = "run_tests/session_profile.rs"]
 mod session_profile;
+#[path = "run_tests/worktree_collision.rs"]
+mod worktree_collision;
 
 use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
 use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};

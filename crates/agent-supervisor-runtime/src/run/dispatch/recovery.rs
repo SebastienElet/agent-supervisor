@@ -5,11 +5,12 @@ use retained::{
     has_retained_cleanup_executions, observe_retained_finishes, prune_retained_cleanups,
 };
 pub(super) use steps::{record_human_steps, silence_waits};
-pub(in crate::run) use submissions::is_incompatible_session_profile_wait;
+pub(in crate::run) use submissions::is_dispatch_human_wait;
 use submissions::reconcile_legacy_reservations;
 pub(super) use submissions::{
-    has_unverified_submission, park_incompatible_session_profile, record_submission,
-    session_profile_compatible, stamp_launch_origin_context, verify_submission,
+    WORKTREE_COLLISION_PREFIX, has_unverified_submission, park_decision_for_human,
+    park_incompatible_session_profile, record_submission, session_profile_compatible,
+    stamp_launch_origin_context, verify_submission,
 };
 
 use std::{collections::BTreeSet, num::NonZeroU32};
