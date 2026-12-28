@@ -24,7 +24,6 @@ use super::{
     format::terminal_text,
     header::{self, WIDE_MIN_WIDTH},
     inspector::{self, InspectorMode},
-    metrics,
     pipeline::PipelineRow,
     rail,
     timeline::ActivityFilter,
@@ -42,7 +41,6 @@ pub(super) enum View {
     Queue,
     Log,
     Webhooks,
-    Metrics,
 }
 
 impl View {
@@ -60,7 +58,7 @@ impl View {
                 Self::Observations => row.observation,
                 Self::Webhooks => row.webhook,
                 Self::All => true,
-                Self::Queue | Self::Log | Self::Metrics => false,
+                Self::Queue | Self::Log => false,
             })
             .collect();
         if matches!(self, Self::Attention | Self::All) {
@@ -433,8 +431,6 @@ pub(super) fn render(frame: &mut Frame<'_>, snapshot: &Snapshot, state: &RenderS
             state.activity_filter,
             state.filter,
         );
-    } else if state.view == View::Metrics {
-        metrics::render(frame, content, snapshot, state.scroll);
     } else {
         let (rail_area, inspector_area) = if area.width >= WIDE_MIN_WIDTH {
             let rail_w = content

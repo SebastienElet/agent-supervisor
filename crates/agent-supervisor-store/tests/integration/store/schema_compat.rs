@@ -119,45 +119,10 @@ fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
     assert_eq!(current.planning().provider_circuits.len(), 1);
     let current_json: Value = serde_json::to_value(&current)?;
     assert!(current_json.pointer("/planning/loop_detection").is_none());
+    assert!(current_json.pointer("/planning/incidents").is_none());
     let round_tripped: MachineState =
         serde_json::from_str(&serde_json::to_string_pretty(&current)?)?;
     assert_eq!(round_tripped, current);
-
-    let v050: MachineState = serde_json::from_str(FIXTURE_V0_5_0_BUILD_ID)?;
-    assert_eq!(v050.planning().incidents.incidents.len(), 2);
-    assert_eq!(v050.planning().incidents.tasks_by_build.len(), 2);
-    let metrics = v050.planning().incidents.metrics();
-    assert_eq!(metrics.blocked_seconds, 540);
-    assert_eq!(metrics.unobserved_gap_seconds, 0);
-    assert_eq!(metrics.unobserved_gaps, 0);
-    assert_eq!(metrics.elapsed_seconds, 540);
-    assert_eq!(metrics.by_version.len(), 1);
-    assert_eq!(metrics.by_build.len(), 2);
-    assert!(
-        metrics
-            .by_build
-            .iter()
-            .any(|entry| entry.version == "0.5.0" && entry.build_id.as_deref() == Some("e077986"))
-    );
-    assert!(
-        metrics
-            .by_build
-            .iter()
-            .any(|entry| entry.version == "0.5.0" && entry.build_id.is_none())
-    );
-    let v050_round_tripped: MachineState =
-        serde_json::from_str(&serde_json::to_string_pretty(&v050)?)?;
-    assert_eq!(v050_round_tripped, v050);
-
-    let gap_state: MachineState = serde_json::from_str(FIXTURE_V0_5_0_INCIDENT_GAPS)?;
-    let gap_metrics = gap_state.planning().incidents.metrics();
-    assert_eq!(gap_metrics.blocked_seconds, 120);
-    assert_eq!(gap_metrics.unobserved_gap_seconds, 7_200);
-    assert_eq!(gap_metrics.unobserved_gaps, 1);
-    assert_eq!(gap_metrics.elapsed_seconds, 7_320);
-    let gap_round_tripped: MachineState =
-        serde_json::from_str(&serde_json::to_string_pretty(&gap_state)?)?;
-    assert_eq!(gap_round_tripped, gap_state);
 
     Ok(())
 }
@@ -586,5 +551,30 @@ fn legacy_reservations_state_is_discarded_on_load() -> Result<(), Box<dyn Error>
         assert_eq!(round_tripped, loaded);
     }
 
+    Ok(())
+}
+
+#[test]
+fn legacy_incidents_state_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
+    for (name, fixture) in [
+        ("v0.4.1_pr_fixes", FIXTURE_V0_4_1_PR_FIXES),
+        ("v0.4.2_current", FIXTURE_V0_4_2_CURRENT),
+        ("v0.5.0_build_id", FIXTURE_V0_5_0_BUILD_ID),
+        ("v0.5.0_incident_gaps", FIXTURE_V0_5_0_INCIDENT_GAPS),
+    ] {
+        let raw: Value = serde_json::from_str(fixture)?;
+        assert!(
+            raw.pointer("/planning/incidents").is_some(),
+            "{name} fixture should contain legacy planning.incidents"
+        );
+        let loaded: MachineState = serde_json::from_value(raw)?;
+        let rewritten: Value = serde_json::to_value(&loaded)?;
+        assert!(
+            rewritten.pointer("/planning/incidents").is_none(),
+            "{name} should discard planning.incidents on rewrite"
+        );
+        let round_tripped: MachineState = serde_json::from_value(rewritten)?;
+        assert_eq!(round_tripped, loaded, "{name}");
+    }
     Ok(())
 }

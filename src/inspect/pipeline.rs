@@ -312,7 +312,6 @@ pub(super) fn rows(
     let blocked = read_blocked_state(store.paths());
     let mut result = pipeline_local::tracked_agents(&blocked, observations, decisions);
     result.extend(pipeline_local::cleanup_rows(state));
-    result.extend(super::incidents::rows(state));
     if let Some(row) = observations
         .last_self_update
         .as_ref()

@@ -236,7 +236,6 @@ fn closing_workspace_during_unverified_start_releases_issue_on_next_pass() -> Te
             .iter()
             .any(|decision| decision.kind().as_str() == "dispatch_start_unverified")
     );
-    assert!(state.planning().incidents.active.is_empty());
     Ok(())
 }
 
@@ -269,10 +268,7 @@ fn unverified_start_harness()
 
 fn assert_retired_verified_start(
     state: &agent_supervisor_store::store::MachineState,
-    first_incident_id: &str,
 ) -> TestResult {
-    use agent_supervisor_store::incidents::Evidence;
-
     assert!(
         state
             .planning()
@@ -300,27 +296,11 @@ fn assert_retired_verified_start(
             .map(agent_supervisor_domain::NonEmptyText::as_str),
         Some("Agent start verified")
     );
-    assert!(state.planning().incidents.active.is_empty());
-    let resolved = state
-        .planning()
-        .incidents
-        .incidents
-        .get(first_incident_id)
-        .ok_or("preserved incident history")?;
-    assert!(resolved.resolved);
-    assert_eq!(resolved.evidence, Evidence::StartUnverified);
-    assert_eq!(resolved.blocked_seconds, 0);
-    assert_eq!(resolved.unobserved_gap_seconds, 0);
-    assert_eq!(resolved.elapsed_seconds(), 120);
-    assert_eq!(resolved.last_seen.as_str(), "2026-12-15T14:06:00Z");
     Ok(())
 }
 
 #[test]
-fn late_start_retires_start_alert_resolves_incident_and_allows_independent_later_episode()
--> TestResult {
-    use agent_supervisor_store::incidents::Evidence;
-
+fn late_start_retires_start_alert_and_keeps_verified_execution() -> TestResult {
     let (h, source, dispatcher) = unverified_start_harness()?;
     pass(&h, &source, &dispatcher, 0)?;
     assert!(pass(&h, &source, &dispatcher, 2).is_err());
@@ -343,23 +323,6 @@ fn late_start_retires_start_alert_resolves_incident_and_allows_independent_later
             .count(),
         1
     );
-    assert_eq!(unverified.planning().incidents.active.len(), 1);
-    let first_incident_id = unverified
-        .planning()
-        .incidents
-        .active
-        .get(WORK)
-        .ok_or("active start incident")?
-        .clone();
-    assert_eq!(
-        unverified
-            .planning()
-            .incidents
-            .incidents
-            .get(&first_incident_id)
-            .map(|incident| (incident.evidence, incident.resolved)),
-        Some((Evidence::StartUnverified, false))
-    );
 
     dispatcher.commands.seq.set(2);
     "working".clone_into(&mut dispatcher.commands.status.borrow_mut());
@@ -370,47 +333,15 @@ fn late_start_retires_start_alert_resolves_incident_and_allows_independent_later
                 .is_empty()
         );
         let reloaded = h.store.load_state()?.ok_or("reloaded state")?;
-        assert_retired_verified_start(&reloaded, &first_incident_id)?;
+        assert_retired_verified_start(&reloaded)?;
         assert_eq!(prompt_count(&dispatcher), 1);
     }
-
-    dispatcher.commands.seq.set(3);
-    "blocked".clone_into(&mut dispatcher.commands.status.borrow_mut());
-    pass(&h, &source, &dispatcher, 10)?;
-    let later = h.store.load_state()?.ok_or("state after later failure")?;
-    assert_eq!(later.planning().incidents.active.len(), 1);
-    assert_eq!(later.planning().incidents.incidents.len(), 2);
-    let second_incident_id = later
-        .planning()
-        .incidents
-        .active
-        .get(WORK)
-        .ok_or("new active incident")?;
-    assert_ne!(second_incident_id, &first_incident_id);
-    assert!(
-        later
-            .planning()
-            .incidents
-            .incidents
-            .get(&first_incident_id)
-            .is_some_and(|incident| incident.resolved)
-    );
-    assert!(
-        later
-            .planning()
-            .incidents
-            .incidents
-            .get(second_incident_id)
-            .is_some_and(|incident| !incident.resolved && incident.evidence == Evidence::Unknown)
-    );
     Ok(())
 }
 
 #[test]
-fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_new_episode()
+fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_new_alert()
 -> TestResult {
-    use agent_supervisor_store::incidents::Evidence;
-
     let (h, source, dispatcher) = unverified_start_harness()?;
     pass(&h, &source, &dispatcher, 0)?;
     assert!(pass(&h, &source, &dispatcher, 2).is_err());
@@ -425,21 +356,6 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
         .ok_or("first start alert")?
         .id()
         .clone();
-    let first_incident_id = still_unverified
-        .planning()
-        .incidents
-        .active
-        .get(WORK)
-        .ok_or("first active incident")?
-        .clone();
-    let first_incident = still_unverified
-        .planning()
-        .incidents
-        .incidents
-        .get(&first_incident_id)
-        .ok_or("first incident")?;
-    assert!(!first_incident.resolved);
-    assert_eq!(first_incident.blocked_seconds, 120);
 
     dispatcher.commands.exists.set(false);
     dispatcher.commands.has_agent.set(false);
@@ -462,26 +378,6 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
             .historical_decision(&first_alert_id)
             .is_some()
     );
-    assert_eq!(second_unverified.planning().incidents.active.len(), 1);
-    assert_eq!(second_unverified.planning().incidents.incidents.len(), 2);
-    let second_incident_id = second_unverified
-        .planning()
-        .incidents
-        .active
-        .get(WORK)
-        .ok_or("second active incident")?
-        .clone();
-    assert_ne!(second_incident_id, first_incident_id);
-    assert!(
-        second_unverified
-            .planning()
-            .incidents
-            .incidents
-            .get(&second_incident_id)
-            .is_some_and(
-                |incident| !incident.resolved && incident.evidence == Evidence::StartUnverified
-            )
-    );
 
     dispatcher.commands.seq.set(2);
     "working".clone_into(&mut dispatcher.commands.status.borrow_mut());
@@ -492,16 +388,6 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
             .decisions()
             .iter()
             .any(|decision| decision.kind().as_str() == "dispatch_start_unverified")
-    );
-    assert!(resolved.planning().incidents.active.is_empty());
-    assert_eq!(resolved.planning().incidents.incidents.len(), 2);
-    assert!(
-        resolved
-            .planning()
-            .incidents
-            .incidents
-            .values()
-            .all(|incident| incident.resolved && incident.evidence == Evidence::StartUnverified)
     );
     assert_eq!(prompt_count(&dispatcher), 2);
     Ok(())
@@ -566,7 +452,6 @@ fn late_start_retires_legacy_unverified_start_alert_without_duplicating() -> Tes
         1
     );
     assert!(at_4.active_decision(&legacy_alert_id).is_some());
-    assert_eq!(at_4.planning().incidents.active.len(), 1);
 
     dispatcher.commands.seq.set(2);
     "working".clone_into(&mut dispatcher.commands.status.borrow_mut());
@@ -585,6 +470,5 @@ fn late_start_retires_legacy_unverified_start_alert_without_duplicating() -> Tes
             .map(NonEmptyText::as_str),
         Some("Agent start verified")
     );
-    assert!(at_6.planning().incidents.active.is_empty());
     Ok(())
 }

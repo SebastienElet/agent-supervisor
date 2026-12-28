@@ -2,44 +2,7 @@ use super::{
     DispatchSources, PassInputs, RunError, RunPassOptions, WakeupDispatcher, blocked,
     delivery::stamp_decision_contexts,
 };
-use agent_supervisor_store::store::{MachineState, RunLock, RunMode};
-
-pub(in crate::run) fn publish_incidents(
-    lock: &RunLock,
-    state: &mut MachineState,
-    options: RunPassOptions<'_>,
-) -> Result<(), RunError> {
-    if let Some(config) = options.incidents.filter(|_| lock.mode() == RunMode::Live) {
-        crate::incidents::publish_checkpoint(
-            lock,
-            state,
-            config,
-            options.planning,
-            &agent_supervisor_forge::incidents::GithubIssues {
-                commands: &agent_supervisor_process::command::SystemJsonCommandRunner {
-                    timeout: std::time::Duration::from_secs(20),
-                },
-            },
-        )
-        .map_err(|message| RunError::SourceConfig { message })?;
-    }
-    Ok(())
-}
-
-pub(in crate::run) fn record_incidents(
-    lock: &RunLock,
-    state: &mut MachineState,
-    inputs: &PassInputs,
-    options: RunPassOptions<'_>,
-    planned: &crate::plan::Plan,
-) -> Result<(), RunError> {
-    inputs.collect_incidents(state, planned)?;
-    if options.incidents.is_some() && lock.mode() == RunMode::Live {
-        lock.save_state(state).map_err(RunError::Store)?;
-        publish_incidents(lock, state, options)?;
-    }
-    Ok(())
-}
+use agent_supervisor_store::store::{MachineState, RunLock};
 
 pub(super) fn persist_baseline(
     lock: &RunLock,
@@ -64,7 +27,6 @@ pub(super) fn persist_baseline(
         dispatcher,
     )?;
     lock.save_state(baseline).map_err(RunError::Store)?;
-    publish_incidents(lock, baseline, options)?;
     blocked::save_blocked_state(lock, blocked_baseline)?;
     Ok(())
 }

@@ -3,7 +3,6 @@ pub mod cleanup;
 mod coding;
 pub mod dispatch;
 mod github;
-pub mod incidents;
 pub mod priority;
 
 pub use agent_supervisor_store::planning::Evaluation;

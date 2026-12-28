@@ -17,7 +17,6 @@ pub(in crate::run) use finish_alerts::{
 pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
 mod scope;
-pub(crate) use recovery::has_confirmed_missing_pr;
 pub(super) use recovery::is_dispatch_human_wait;
 pub(in crate::run) use recovery::prune_bindings;
 use recovery::{
@@ -177,14 +176,6 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             {
                 return Ok(WakeupOutcome::Skipped);
             }
-        }
-        if state
-            .planning()
-            .incidents
-            .fix_work
-            .contains_key(&format!("{}#{}", target.repository, target.number))
-        {
-            return Ok(WakeupOutcome::Skipped);
         }
         let key = crate::review::review_key(&target);
         if let Some(progress) = state.planning().reviews.get(&key) {

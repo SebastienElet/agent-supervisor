@@ -15,8 +15,6 @@ pub use lock::{
     try_acquire_review_lock,
 };
 
-const INCIDENT_FIX_REASON: &str = "Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled";
-
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", content = "reason", rename_all = "snake_case")]
 pub enum Outcome {
@@ -27,14 +25,6 @@ pub enum Outcome {
     WaitingForCi,
     Human(String),
     Done,
-}
-
-fn has_incident_fix_work(state: &MachineState, target: &Target) -> bool {
-    state
-        .planning()
-        .incidents
-        .fix_work
-        .contains_key(&format!("{}#{}", target.repository, target.number))
 }
 
 /// Advances a configured review without holding [`RunLock`] during [`CodingAgent::evaluate`],
@@ -84,10 +74,6 @@ fn advance_unlocked_inner(
             .load_state()
             .map_err(|error| error.to_string())?
             .unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
-        if has_incident_fix_work(&state, target) {
-            lock.release().map_err(|error| error.to_string())?;
-            return Ok(Outcome::Human(INCIDENT_FIX_REASON.into()));
-        }
         let mut progress = state
             .planning()
             .reviews
@@ -176,10 +162,6 @@ fn publish_after_evaluation(
         .load_state()
         .map_err(|error| error.to_string())?
         .unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
-    if has_incident_fix_work(&state, target) {
-        lock.release().map_err(|error| error.to_string())?;
-        return Ok(Outcome::Human(INCIDENT_FIX_REASON.into()));
-    }
     let mut progress = state
         .planning()
         .reviews
@@ -233,9 +215,6 @@ pub fn advance_locked(
     lock: &RunLock,
     state: &mut MachineState,
 ) -> Result<Outcome> {
-    if has_incident_fix_work(state, target) {
-        return Ok(Outcome::Human(INCIDENT_FIX_REASON.into()));
-    }
     let key = review_key(target);
     let mut progress = state
         .planning()
@@ -368,11 +347,6 @@ fn prepare_step(
             "Bot identity mismatch or PR is not open".into(),
         )));
     }
-    if incident_fix(&snapshot) {
-        return Ok(StepPreparation::Finished(Outcome::Human(
-            INCIDENT_FIX_REASON.into(),
-        )));
-    }
     if !progress.started {
         if !snapshot.requested_reviewers.contains(&settings.reviewer) {
             return Ok(StepPreparation::Finished(Outcome::WaitingForRequest));
@@ -422,12 +396,6 @@ fn publish(
             Ok(s) => s,
             Err(e) => return Ok(Outcome::Human(e)),
         };
-        if incident_fix(&current) {
-            return Ok(Outcome::Human(
-                "Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled"
-                    .into(),
-            ));
-        }
         if current.head != evaluation.head {
             return Ok(Outcome::Reverify);
         }
@@ -484,11 +452,4 @@ fn real_id(forge: WorkflowForge, value: &str) -> bool {
                     })
             }),
     }
-}
-
-fn incident_fix(snapshot: &Snapshot) -> bool {
-    snapshot
-        .description
-        .contains("<!-- supervisor-incident-loop -->")
-        || snapshot.branch.starts_with("incident/")
 }

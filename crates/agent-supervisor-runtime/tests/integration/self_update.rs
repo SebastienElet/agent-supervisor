@@ -740,7 +740,6 @@ mod pass_dispatch_regression {
         RunPassOptions {
             planning,
             cleanup: None,
-            incidents: None,
             self_update,
             policy: wakeup,
             blocked_config: BlockedConfig::default(),

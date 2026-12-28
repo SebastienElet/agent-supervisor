@@ -293,3 +293,26 @@ lifecycle_mode = "bogus"
     assert!(invalid_mode.is_err());
     Ok(())
 }
+
+#[test]
+fn legacy_incidents_config_section_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
+    let config = load_lifecycle_test_config(
+        "legacy-incidents",
+        r#"
+version = 1
+
+[incidents]
+enabled = true
+target = "acme/harness"
+labels = ["supervisor-incident"]
+max_open_issues = 3
+
+[contexts.work.repositories."acme/service"]
+forge = "github"
+"#,
+    )??;
+    let rendered = toml::to_string_pretty(config.document())?;
+    assert!(!rendered.contains("incidents"), "{rendered}");
+    assert!(!rendered.contains("acme/harness"), "{rendered}");
+    Ok(())
+}

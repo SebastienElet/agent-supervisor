@@ -10,10 +10,7 @@ use agent_supervisor_runtime::run::{
     RunError, RunPolicies, WakeupBatch, WakeupDispatcher, WakeupOutcome,
     dispatch::WorkflowDispatcher, evaluate_pending_decision_with_herdr, run_pass_with_planning,
 };
-use agent_supervisor_store::{
-    incidents::Evidence,
-    store::{DecisionId, DecisionRecord, DecisionStatus},
-};
+use agent_supervisor_store::store::{DecisionId, DecisionRecord, DecisionStatus};
 use serde_json::json;
 
 use super::{Commands, Harness, Quota, TestResult, WORK};
@@ -174,10 +171,6 @@ fn transient_done_flicker_followed_by_working_does_not_emit_or_notify_finished_w
         "single done observation must not deliver finished_without_pr webhook"
     );
     assert!(
-        after_flicker.planning().incidents.active.is_empty(),
-        "single done observation must not open missing_pull_request incident"
-    );
-    assert!(
         after_flicker
             .planning()
             .step_results
@@ -205,7 +198,6 @@ fn transient_done_flicker_followed_by_working_does_not_emit_or_notify_finished_w
             .any(|decision| decision.kind().as_str() == "finished_without_pr")
     );
     assert!(sent_webhooks.borrow().is_empty());
-    assert!(after_resume.planning().incidents.active.is_empty());
     Ok(())
 }
 
@@ -244,7 +236,6 @@ fn agent_waiting_on_background_command_resets_confirmation_on_resume_and_new_tur
             .any(|d| d.kind().as_str() == "finished_without_pr"),
         "240s elapsed must stay below 300s default confirmation period"
     );
-    assert!(waiting.planning().incidents.active.is_empty());
     assert!(sent_webhooks.borrow().is_empty());
 
     dispatcher.commands.seq.set(4);
@@ -269,13 +260,6 @@ fn agent_waiting_on_background_command_resets_confirmation_on_resume_and_new_tur
         "advancing completion_seq between polls must restart the confirmation window"
     );
     assert!(sent_webhooks.borrow().is_empty());
-    assert!(
-        after_between_polls_turn
-            .planning()
-            .incidents
-            .active
-            .is_empty()
-    );
     let execution = after_between_polls_turn
         .planning()
         .executions
@@ -326,7 +310,6 @@ fn stopped_agent_without_pr_records_local_incident_after_confirmation_period() -
             .iter()
             .any(|d| d.kind().as_str() == "finished_without_pr")
     );
-    assert!(unconfirmed.planning().incidents.active.is_empty());
     assert!(sent_webhooks.borrow().is_empty());
 
     let report = pass_at(&h, &source, &dispatcher, "2026-12-15T14:14:00Z")?;
@@ -348,22 +331,6 @@ fn stopped_agent_without_pr_records_local_incident_after_confirmation_period() -
         Some(DecisionStatus::Pending)
     );
     assert!(sent_webhooks.borrow().is_empty());
-    assert_eq!(confirmed.planning().incidents.active.len(), 1);
-    let incident_id = confirmed
-        .planning()
-        .incidents
-        .active
-        .get(WORK)
-        .ok_or("missing_pull_request incident")?;
-    assert_eq!(
-        confirmed
-            .planning()
-            .incidents
-            .incidents
-            .get(incident_id)
-            .map(|incident| incident.evidence),
-        Some(Evidence::MissingPullRequest)
-    );
     assert_eq!(
         confirmed
             .planning()
@@ -454,7 +421,6 @@ fn pending_finished_without_pr_becomes_obsolete_on_working_resume_without_pr() -
         .ok_or("pending finished_without_pr")?
         .clone();
     assert_eq!(pending_alert.status(), DecisionStatus::Pending);
-    assert_eq!(pending_state.planning().incidents.active.len(), 1);
 
     silent_dispatcher.commands.seq.set(4);
     "working".clone_into(&mut silent_dispatcher.commands.status.borrow_mut());
@@ -483,15 +449,6 @@ fn pending_finished_without_pr_becomes_obsolete_on_working_resume_without_pr() -
         after_pending_resume
             .historical_decision(pending_alert.id())
             .is_some_and(|d| d.status() == DecisionStatus::Obsolete)
-    );
-    assert!(after_pending_resume.planning().incidents.active.is_empty());
-    assert!(
-        after_pending_resume
-            .planning()
-            .incidents
-            .incidents
-            .values()
-            .all(|incident| incident.resolved && incident.evidence == Evidence::MissingPullRequest)
     );
     Ok(())
 }
@@ -558,7 +515,6 @@ fn unfinished_incident_reopens_on_later_stop_without_repeating_the_question() ->
     );
     assert_eq!(sent_alert.status(), DecisionStatus::Pending);
     assert_eq!(*sent_webhooks.borrow(), vec!["agent_question"]);
-    assert_eq!(sent_state.planning().incidents.active.len(), 1);
 
     dispatcher.commands.seq.set(4);
     "working".clone_into(&mut dispatcher.commands.status.borrow_mut());
@@ -576,7 +532,6 @@ fn unfinished_incident_reopens_on_later_stop_without_repeating_the_question() ->
             .historical_decision(sent_alert.id())
             .is_some_and(|d| d.status() == DecisionStatus::Obsolete)
     );
-    assert!(after_sent_resume.planning().incidents.active.is_empty());
 
     dispatcher.commands.completion.set(Some(2));
     dispatcher.commands.seq.set(5);
@@ -595,7 +550,6 @@ fn unfinished_incident_reopens_on_later_stop_without_repeating_the_question() ->
 
     assert_ne!(second_alert.id(), sent_alert.id());
     assert_eq!(sent_webhooks.borrow().len(), 1);
-    assert_eq!(final_state.planning().incidents.active.len(), 1);
     Ok(())
 }
 
@@ -1071,7 +1025,6 @@ fn prerequisite_wait_question_on_blocked_ticket_auto_resolves_and_resumes_when_u
         "unexpected alerts: {:?}",
         persisted.decisions()
     );
-    assert!(persisted.planning().incidents.active.is_empty());
 
     *source.0.borrow_mut() = set_dependency("completed")?;
     let unblocked = pass_at(&h, &source, &dispatcher, "2026-12-15T14:30:00Z")?;

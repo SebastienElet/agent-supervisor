@@ -79,7 +79,6 @@ pub(super) fn render(
             ("?", "explain"),
             ("/", "filter"),
             ("t", "act"),
-            ("m", "met"),
             ("q", "quit"),
         ] {
             key_hint(&mut spans, k, l);
@@ -117,7 +116,6 @@ pub(super) fn render(
             ("?", "explain"),
             ("/", "filter"),
             ("t", "act"),
-            ("m", "met"),
             ("q", "quit"),
         ] {
             key_hint(&mut spans, k, l);

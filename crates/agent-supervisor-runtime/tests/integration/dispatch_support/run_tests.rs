@@ -544,7 +544,6 @@ fn partial_github_read_defers_missing_pr_alert_until_complete_read() -> TestResu
             .iter()
             .any(|d| d.kind().as_str() == "finished_without_pr")
     );
-    assert!(partial_state.planning().incidents.active.is_empty());
 
     *source.0.borrow_mut() = mutate_github_read(
         &initial,
@@ -566,7 +565,6 @@ fn partial_github_read_defers_missing_pr_alert_until_complete_read() -> TestResu
             .iter()
             .any(|d| d.kind().as_str() == "finished_without_pr")
     );
-    assert!(pr_partial.planning().incidents.active.is_empty());
 
     *source.0.borrow_mut() = mutate_github_read(&initial, false, true, Vec::new())?;
     run_minute(&h, &source, &dispatcher, 6)?;
@@ -577,7 +575,6 @@ fn partial_github_read_defers_missing_pr_alert_until_complete_read() -> TestResu
             .iter()
             .any(|d| d.kind().as_str() == "finished_without_pr")
     );
-    assert!(resolved.planning().incidents.active.is_empty());
     Ok(())
 }
 
@@ -627,7 +624,6 @@ fn unrelated_repository_error_does_not_suppress_confirmed_missing_pr_alert() -> 
             .iter()
             .any(|d| d.kind().as_str() == "finished_without_pr")
     );
-    assert!(ticket_partial.planning().incidents.active.is_empty());
 
     *source.0.borrow_mut() = mutate_github_read(
         &initial,
@@ -653,7 +649,6 @@ fn unrelated_repository_error_does_not_suppress_confirmed_missing_pr_alert() -> 
             .count(),
         1
     );
-    assert_eq!(alerted.planning().incidents.active.len(), 1);
 
     *source.0.borrow_mut() = mutate_github_read(&initial, false, true, Vec::new())?;
     run_minute(&h, &source, &dispatcher, 10)?;
@@ -664,7 +659,6 @@ fn unrelated_repository_error_does_not_suppress_confirmed_missing_pr_alert() -> 
             .iter()
             .any(|d| d.kind().as_str() == "finished_without_pr")
     );
-    assert!(after_pr.planning().incidents.active.is_empty());
     Ok(())
 }
 
@@ -759,8 +753,6 @@ fn stale_missing_pr_alert_is_retired_when_linked_pr_appears_before_notification_
                 && d.status() == DecisionStatus::Obsolete)
     );
     assert!(sent_kinds.borrow().is_empty(), "stale alert was notified");
-    assert!(state.planning().incidents.incidents.is_empty());
-    assert!(state.planning().incidents.active.is_empty());
     assert!(report.sent_decisions.is_empty());
     Ok(())
 }

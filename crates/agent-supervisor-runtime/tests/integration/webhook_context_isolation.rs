@@ -442,7 +442,6 @@ fn run_pass_with_adapters(
         RunPassOptions {
             planning: policy,
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::from_secs(1)?,

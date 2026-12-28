@@ -309,29 +309,6 @@ fn bitbucket_reads_uuid_identity_and_never_treats_unknown_gates_as_satisfied() -
 }
 
 #[test]
-fn github_marks_incident_fixes_from_linked_issues_and_refuses_incomplete_links() -> TestResult {
-    for complete in [true, false] {
-        let mut data = evidence();
-        data.pointer_mut("/data/repository/pullRequest").ok_or("pr")?.as_object_mut().ok_or("pr object")?.insert("closingIssuesReferences".into(), json!({"nodes":[{"body":"<!-- supervisor-incident-loop -->"}],"pageInfo":{"hasNextPage":!complete}}));
-        let commands = Commands::new(vec![json!({"id":1001}), data]);
-        let result = Github {
-            commands: &commands,
-        }
-        .snapshot(&target());
-        if complete {
-            assert!(
-                result?
-                    .description
-                    .contains("<!-- supervisor-incident-loop -->")
-            );
-        } else {
-            assert!(result.is_err());
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn github_verdict_requires_the_reviewer_and_the_reviewed_head() -> TestResult {
     use agent_supervisor_domain::{Forge, PullRequestKey, PullRequestNumber, RepositoryId};
     use agent_supervisor_forge::dispatch::{ReviewVerdict, review_verdict};

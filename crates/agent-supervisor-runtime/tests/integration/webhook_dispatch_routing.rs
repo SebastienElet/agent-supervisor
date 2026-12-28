@@ -265,7 +265,6 @@ fn run_blocked_pass(
         RunPassOptions {
             planning: &sources.planning,
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::from_secs(1)?,

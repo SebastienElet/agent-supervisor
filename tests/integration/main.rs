@@ -1,7 +1,5 @@
 #[path = "../support/github.rs"]
 mod github;
-#[path = "../incidents_support/mod.rs"]
-mod incidents_support;
 #[path = "../support/planning.rs"]
 #[expect(
     dead_code,
@@ -19,9 +17,6 @@ mod cli;
 mod combined_sources;
 mod digest;
 mod dispatch;
-mod incident_memory;
-mod incident_runtime;
-mod incident_scoping;
 mod inspect;
 mod inspect_pass_errors;
 mod inspection_plan;

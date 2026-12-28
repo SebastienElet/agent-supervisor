@@ -21,6 +21,7 @@ impl<'de> Deserialize<'de> for LegacyReservations {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanState {
+    #[serde(default, skip_serializing)]
     pub incidents: crate::incidents::IncidentState,
     #[serde(default, skip_serializing)]
     pub session_events: crate::session_events::SessionEventConfig,
