@@ -62,8 +62,9 @@ pub(super) fn classify_row(row: &PipelineRow) -> Section {
     }
     match row.status.as_str() {
         "ERROR" | "EXPIRED" | "ARBITRATION" | "SUSPENDED" | "AWAITING_HUMAN" | "BLOCKED"
-        | "NEEDS_TRIAGE" | "WARNING" | "OVERLAP" | "ADVISORY" | "DEFERRED" | "PENDING"
-        | "PROVIDER_OUTAGE" => Section::Attention,
+        | "NEEDS_TRIAGE" | "WARNING" | "DEFERRED" | "PENDING" | "PROVIDER_OUTAGE" => {
+            Section::Attention
+        }
         "WATCHING"
         | "READY"
         | "SELECTED"

@@ -269,7 +269,6 @@ fn run_pass_with_incident_config(
             cleanup: None,
             incidents: Some(config),
             self_update: None,
-            worktree_overlaps: None,
             loop_detection: None,
             outcome_metrics: None,
             session_events: SessionEventConfig::default(),

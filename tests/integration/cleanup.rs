@@ -1214,7 +1214,6 @@ fn dispatch_errors_still_run_workspace_cleanup() -> TestResult {
                 }),
                 incidents: None,
                 self_update: None,
-                worktree_overlaps: None,
                 loop_detection: None,
                 outcome_metrics: None,
                 policy: &WakeupPolicy::default(),

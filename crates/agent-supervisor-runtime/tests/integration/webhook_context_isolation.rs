@@ -444,7 +444,6 @@ fn run_pass_with_adapters(
             cleanup: None,
             incidents: None,
             self_update: None,
-            worktree_overlaps: None,
             loop_detection: None,
             outcome_metrics: None,
             policy: &wakeup,

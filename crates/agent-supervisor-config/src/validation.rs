@@ -194,9 +194,6 @@ fn validate_runtime_sections(config: &WorkflowConfig) -> Result<(), ConfigError>
         .session_events
         .validate()
         .map_err(|error| ConfigError(error.to_string()))?;
-    if let Some(overlaps) = &document.worktree_overlaps {
-        overlaps.validate().map_err(ConfigError)?;
-    }
     if let Some(loop_detection) = document.loop_detection {
         loop_detection
             .validate()

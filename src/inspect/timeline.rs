@@ -63,7 +63,6 @@ pub(super) enum EntryCategory {
     SessionHook,
     Decision,
     Webhook,
-    Overlap,
     LoopWarning,
     Cleanup,
     SelfUpdate,
@@ -142,11 +141,10 @@ pub(super) struct ActivityLine {
 
 #[derive(Default)]
 pub(super) struct CorrelationKeys {
-    pub decision_ids: BTreeSet<String>,
-    pub work_ids: BTreeSet<String>,
-    pub terminal_ids: BTreeSet<String>,
-    pub session_ids: BTreeSet<String>,
-    pub overlap_repo: Option<String>,
+    pub decisions: BTreeSet<String>,
+    pub works: BTreeSet<String>,
+    pub terminals: BTreeSet<String>,
+    pub sessions: BTreeSet<String>,
 }
 
 impl CorrelationKeys {
@@ -158,39 +156,39 @@ impl CorrelationKeys {
     ) -> Self {
         let mut keys = Self::default();
         if let Some(id) = &row.decision_id {
-            keys.decision_ids.insert(id.clone());
+            keys.decisions.insert(id.clone());
             if let Some(decision) = decisions.iter().find(|d| &d.id == id) {
                 for source in &decision.sources {
-                    keys.work_ids.insert(source.reference.clone());
-                    keys.work_ids.insert(normalize_work_key(&source.reference));
+                    keys.works.insert(source.reference.clone());
+                    keys.works.insert(normalize_work_key(&source.reference));
                 }
                 for event in &decision.event_ids {
                     if let EventId::Herdr { terminal_id, .. } = event {
-                        keys.terminal_ids.insert(terminal_id.to_string());
+                        keys.terminals.insert(terminal_id.to_string());
                     }
                 }
             }
         }
         if let Some(work_id) = &row.work_id {
-            keys.work_ids.insert(work_id.clone());
-            keys.work_ids.insert(normalize_work_key(work_id));
+            keys.works.insert(work_id.clone());
+            keys.works.insert(normalize_work_key(work_id));
         }
         if let Some(tid) = &row.terminal_id {
-            keys.terminal_ids.insert(tid.clone());
+            keys.terminals.insert(tid.clone());
         }
-        for tid in keys.terminal_ids.clone() {
+        for tid in keys.terminals.clone() {
             if let Some(agent) = agents.iter().find(|a| a.terminal_id().as_str() == tid)
                 && let Some(issue_key) = agent.issue_key()
             {
-                keys.work_ids.insert(issue_key.to_string());
+                keys.works.insert(issue_key.to_string());
             }
         }
-        for work in keys.work_ids.clone() {
+        for work in keys.works.clone() {
             for agent in agents {
                 if agent.issue_key().is_some_and(|key| {
                     key.as_str() == work || normalize_work_key(&work) == key.as_str()
                 }) {
-                    keys.terminal_ids.insert(agent.terminal_id().to_string());
+                    keys.terminals.insert(agent.terminal_id().to_string());
                 }
             }
         }
@@ -199,17 +197,14 @@ impl CorrelationKeys {
                 let tid_match = obs
                     .terminal_id
                     .as_ref()
-                    .is_some_and(|tid| keys.terminal_ids.contains(tid.as_str()));
+                    .is_some_and(|tid| keys.terminals.contains(tid.as_str()));
                 let work_match = obs.work_id.as_deref().is_some_and(|w| {
-                    keys.work_ids.contains(w) || keys.work_ids.contains(&normalize_work_key(w))
+                    keys.works.contains(w) || keys.works.contains(&normalize_work_key(w))
                 });
                 if tid_match || work_match {
-                    keys.session_ids.insert(session_id.to_string());
+                    keys.sessions.insert(session_id.to_string());
                 }
             }
-        }
-        if matches!(row.status.as_str(), "OVERLAP" | "ADVISORY") {
-            keys.overlap_repo.clone_from(&row.repository);
         }
         keys
     }
@@ -221,30 +216,25 @@ impl CorrelationKeys {
         if entry
             .decision_ids
             .iter()
-            .any(|id| self.decision_ids.contains(id))
+            .any(|id| self.decisions.contains(id))
         {
             return true;
         }
         if entry
             .terminal_id
             .as_ref()
-            .is_some_and(|tid| self.terminal_ids.contains(tid))
+            .is_some_and(|tid| self.terminals.contains(tid))
         {
             return true;
         }
         if entry
             .session_id
             .as_ref()
-            .is_some_and(|sid| self.session_ids.contains(sid))
+            .is_some_and(|sid| self.sessions.contains(sid))
         {
             return true;
         }
-        if entry.work_ids.iter().any(|w| self.work_ids.contains(w)) {
-            return true;
-        }
-        entry.category == EntryCategory::Overlap
-            && self.overlap_repo.is_some()
-            && entry.repository == self.overlap_repo
+        entry.work_ids.iter().any(|w| self.works.contains(w))
     }
 }
 

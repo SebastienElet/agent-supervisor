@@ -8,7 +8,6 @@ use agent_supervisor_store::{
 };
 
 use super::{AdapterSource, HerdrSource, RunError, RunPolicies, RunReport, RunStatus};
-use crate::worktree_overlaps::{WorktreeSummaryCache, inspect_worktrees};
 
 /// Simulates collection, reconciliation and planning without durable writes or dispatch.
 ///
@@ -83,7 +82,6 @@ pub fn preview_pass_with_session_events(
             cleanup: None,
             incidents: None,
             self_update: None,
-            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
@@ -139,7 +137,7 @@ pub fn preview_pass_with_session_events(
     report.session_events = prepared.session_events_report;
     report.event_reasons = prepared.event_reasons;
     populate_preview_inputs(&mut report, &inputs, &state);
-    attach_preview_advisories(&mut report, store, &mut state, &inputs, &policy, policies)?;
+    attach_preview_advisories(&mut report, &mut state, &inputs, &policy, policies)?;
     report.delivery_skipped = true;
     if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
         report.status = RunStatus::Paused;
@@ -169,13 +167,11 @@ fn populate_preview_inputs(
 
 fn attach_preview_advisories(
     report: &mut RunReport,
-    store: &StateStore,
     state: &mut MachineState,
     inputs: &super::PassInputs,
     policy: &crate::plan::PlanPolicy,
     policies: &RunPolicies,
 ) -> Result<(), RunError> {
-    report.worktree_overlaps = preview_worktree_overlaps(store, inputs, policies);
     report.loop_warnings = preview_loop_detection(
         state,
         inputs,
@@ -185,25 +181,6 @@ fn attach_preview_advisories(
     )?;
     report.outcome_metrics = preview_outcome_metrics(state, inputs, report, policy, policies);
     Ok(())
-}
-
-fn preview_worktree_overlaps(
-    store: &StateStore,
-    inputs: &super::PassInputs,
-    policies: &RunPolicies,
-) -> Option<crate::worktree_overlaps::WorktreeOverlapReport> {
-    let config = policies
-        .worktree_overlaps
-        .as_ref()
-        .filter(|config| config.enabled)?;
-    let mut cache = WorktreeSummaryCache::load(store.paths());
-    Some(inspect_worktrees(
-        &inputs.active_worktrees,
-        config,
-        &mut cache,
-        &inputs.now,
-        Duration::from_secs(15),
-    ))
 }
 
 fn preview_loop_detection(

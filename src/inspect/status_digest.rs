@@ -190,15 +190,6 @@ fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
     if loop_warnings > 0 {
         alerts.push(format!("{loop_warnings} loop warning(s)"));
     }
-    let overlaps = snapshot
-        .observations
-        .worktree_overlaps
-        .as_ref()
-        .filter(|report| report.enabled)
-        .map_or(0, |report| report.advisories.len());
-    if overlaps > 0 {
-        alerts.push(format!("{overlaps} worktree overlap(s)"));
-    }
     append_advisory_alerts(&mut alerts, snapshot);
     alerts
 }
@@ -430,22 +421,6 @@ fn append_delivery_and_advisory_sections(
             "Blocked".to_owned(),
             super::pipeline_webhooks::status_blocked_summary(&snapshot.blocked_webhooks),
         ));
-    }
-
-    if let Some(report) = snapshot
-        .observations
-        .worktree_overlaps
-        .as_ref()
-        .filter(|r| r.enabled && (!r.advisories.is_empty() || !r.coverage_gaps.is_empty()))
-    {
-        let mut parts = Vec::new();
-        if !report.advisories.is_empty() {
-            parts.push(format!("{} pair advisory(ies)", report.advisories.len()));
-        }
-        if !report.coverage_gaps.is_empty() {
-            parts.push(format!("{} coverage gap(s)", report.coverage_gaps.len()));
-        }
-        sections.push(("Overlaps".to_owned(), parts.join(", ")));
     }
 
     if let Some(report) = snapshot

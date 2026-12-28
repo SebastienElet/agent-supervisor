@@ -392,7 +392,6 @@ fn run_reopened_pass_with_incidents(
             cleanup: None,
             incidents: Some(publication_cfg),
             self_update: None,
-            worktree_overlaps: None,
             loop_detection: policies.loop_detection,
             outcome_metrics: None,
             policy: &wakeup,

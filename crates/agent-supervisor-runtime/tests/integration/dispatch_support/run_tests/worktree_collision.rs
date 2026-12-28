@@ -668,7 +668,6 @@ fn pass_options<'a>(
         cleanup: None,
         incidents: None,
         self_update,
-        worktree_overlaps: None,
         loop_detection: None,
         outcome_metrics: None,
         policy: wakeup,

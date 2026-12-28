@@ -7,7 +7,7 @@ use self_update::run_post_lock_self_update;
 use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, RunCounters, RunError, RunPassOptions,
     RunPassOutcome, RunReport, RunStatus, WakeupDispatcher,
-    advisories::{self, evaluate_advisories, evaluate_worktree_overlaps},
+    advisories::evaluate_advisories,
     blocked, collect_inputs,
     delivery::{self, classify_and_stamp_pending, dispatch_and_record_human_steps},
     locked_busy_report, pending_decision_ids, personal, planning, prepare_pass,
@@ -235,7 +235,7 @@ pub(super) fn initialize_baseline_pass(
         !partial_errors.is_empty(),
         options,
     )?;
-    let worktree_overlaps = persist_baseline(
+    persist_baseline(
         lock,
         &mut baseline,
         &prepared_session_events.consumed,
@@ -270,7 +270,6 @@ pub(super) fn initialize_baseline_pass(
         scoped_terminals,
         scoped_repositories: Some(inputs.blocked_scope.repositories),
         session_events: prepared_session_events.report,
-        worktree_overlaps,
         loop_warnings,
         outcome_metrics,
         ..locked_busy_report(inputs.mode, baseline.updated_at().clone(), String::new())
@@ -344,7 +343,6 @@ pub(super) fn evaluate_diff_pass(
         deferred_count,
         dispatch.wakeups,
     );
-    let worktree_overlaps = evaluate_worktree_overlaps(lock, &inputs, options);
     super::inputs::merge_herdr_partial_errors(&mut partial_errors, dispatch.herdr.as_ref());
     let scoped_terminals = inputs.scoped_terminals(observed_herdr.agents(), &state);
     Ok(RunReport {
@@ -379,7 +377,6 @@ pub(super) fn evaluate_diff_pass(
         budget_deferral: dispatch.budget_deferral,
         self_update: None,
         session_events: prepared.session_events_report,
-        worktree_overlaps,
         loop_warnings,
         outcome_metrics,
     })

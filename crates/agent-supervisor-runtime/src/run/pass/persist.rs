@@ -1,10 +1,8 @@
 use super::{
-    DispatchSources, PassInputs, RunError, RunPassOptions, WakeupDispatcher,
-    advisories::{evaluate_advisories, evaluate_worktree_overlaps},
-    blocked,
-    delivery::stamp_decision_contexts,
+    DispatchSources, PassInputs, RunError, RunPassOptions, WakeupDispatcher, blocked,
+    delivery::stamp_decision_contexts, evaluate_advisories,
 };
-use crate::{loop_detection::LoopDetectionReport, worktree_overlaps::WorktreeOverlapReport};
+use crate::loop_detection::LoopDetectionReport;
 use agent_supervisor_store::store::{MachineState, RunLock, RunMode};
 
 pub(in crate::run) fn publish_incidents(
@@ -67,7 +65,7 @@ pub(super) fn persist_baseline(
     inputs: &PassInputs,
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
-) -> Result<Option<WorktreeOverlapReport>, RunError> {
+) -> Result<(), RunError> {
     crate::lifecycle::sync_github_pass_lifecycles(
         baseline,
         &inputs.herdr_snapshot,
@@ -90,7 +88,7 @@ pub(super) fn persist_baseline(
     )?;
     publish_incidents(lock, baseline, options)?;
     blocked::save_blocked_state(lock, blocked_baseline)?;
-    Ok(evaluate_worktree_overlaps(lock, inputs, options))
+    Ok(())
 }
 
 pub(super) fn persist_diff_pass(

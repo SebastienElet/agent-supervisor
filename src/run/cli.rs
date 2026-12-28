@@ -253,7 +253,6 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
         budget: budget_policy,
         blocked: blocked_config,
         blocked_scope,
-        worktree_overlaps: sources.worktree_overlaps,
         loop_detection: sources.loop_detection,
         outcome_metrics: sources.outcome_metrics,
     };
@@ -288,7 +287,6 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
                 .as_ref()
                 .filter(|_| !args.delivery.observation_only),
             self_update: self_update.as_ref(),
-            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             session_events: sources.session_events,

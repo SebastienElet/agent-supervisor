@@ -11,7 +11,6 @@ const DRY_RUN_DIR_NAME: &str = "dry-run";
 const STATE_FILE_NAME: &str = "state.json";
 const BLOCKED_FILE_NAME: &str = "blocked.json";
 const OBSERVATIONS_FILE_NAME: &str = "observations.json";
-const WORKTREE_OVERLAP_CACHE_FILE_NAME: &str = "worktree-overlap-cache.json";
 const LOCK_FILE_NAME: &str = "run.lock";
 const CLAIMS_DIR_NAME: &str = "claims";
 const HANDLED_DIR_NAME: &str = "handled";
@@ -123,11 +122,6 @@ impl StatePaths {
     #[must_use]
     pub fn observations_file(&self) -> PathBuf {
         self.state_dir.join(OBSERVATIONS_FILE_NAME)
-    }
-
-    #[must_use]
-    pub fn worktree_overlap_cache_file(&self) -> PathBuf {
-        self.state_dir.join(WORKTREE_OVERLAP_CACHE_FILE_NAME)
     }
 
     #[must_use]

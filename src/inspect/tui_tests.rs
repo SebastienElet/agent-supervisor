@@ -231,7 +231,7 @@ fn correlated_timeline_isolates_item_events_and_collapses_quiet_passes()
         "{queue_frame}"
     );
     assert!(queue_frame.contains("permission_wait"), "{queue_frame}");
-    assert!(queue_frame.contains("OVERLAP"), "{queue_frame}");
+    assert!(!queue_frame.contains("OVERLAP"), "{queue_frame}");
     assert!(
         !queue_frame.contains("api_error:rate_limit"),
         "unrelated event leaked:\n{queue_frame}"
@@ -289,10 +289,10 @@ fn correlated_timeline_isolates_item_events_and_collapses_quiet_passes()
         "1 tool_failure",
         "1 permission_wait",
         "1 api_error",
-        "Overlaps",
     ] {
         assert!(digest.contains(token), "missing {token}:\n{digest}");
     }
+    assert!(!digest.contains("Overlaps"), "{digest}");
 
     fs::remove_dir_all(root)?;
     Ok(())

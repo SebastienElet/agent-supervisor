@@ -89,7 +89,6 @@ pub struct RunPassOptions<'a> {
     pub cleanup: Option<&'a crate::cleanup::CleanupConfig>,
     pub incidents: Option<&'a PublicationConfig>,
     pub self_update: Option<&'a crate::self_update::SelfUpdateRunConfig>,
-    pub worktree_overlaps: Option<&'a crate::worktree_overlaps::WorktreeOverlapConfig>,
     pub loop_detection: Option<LoopDetectionConfig>,
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub policy: &'a WakeupPolicy,

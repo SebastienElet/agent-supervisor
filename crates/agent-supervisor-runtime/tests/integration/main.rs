@@ -41,4 +41,3 @@ mod webhook;
 mod webhook_context_isolation;
 mod webhook_dispatch_routing;
 mod webhook_routing;
-mod worktree_overlaps;

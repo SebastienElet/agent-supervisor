@@ -4,8 +4,8 @@ mod persistence;
 pub use paths::{StatePaths, default_state_root, resolve_state_root};
 use persistence::{
     create_dir_all_checked, ensure_layout_for, io_err, load_blocked_for, load_observations_for,
-    load_state_for, load_worktree_overlap_cache_for, read_blocked_for, read_handled_record_for,
-    save_blocked_for, save_observations_for, save_worktree_overlap_cache_for, write_lock_metadata,
+    load_state_for, read_blocked_for, read_handled_record_for, save_blocked_for,
+    save_observations_for, write_lock_metadata,
 };
 
 use std::{
@@ -30,17 +30,6 @@ const HANDLED_TEMP_PREFIX: &str = ".handled.tmp.";
 /// Returns [`StoreError`] if reading or JSON deserialization fails.
 pub fn load_observations<T: DeserializeOwned>(paths: &StatePaths) -> Result<Option<T>, StoreError> {
     load_observations_for(paths)
-}
-
-/// Reads persisted worktree overlap cache from `worktree-overlap-cache.json` without acquiring a
-/// lock.
-///
-/// # Errors
-/// Returns [`StoreError`] if reading or JSON deserialization fails.
-pub fn load_worktree_overlap_cache<T: DeserializeOwned>(
-    paths: &StatePaths,
-) -> Result<Option<T>, StoreError> {
-    load_worktree_overlap_cache_for(paths)
 }
 
 /// Reads persisted blocked-work state from `blocked.json` without cleaning stale temp files.
@@ -291,14 +280,6 @@ impl RunLock {
     /// Returns [`StoreError`] on serialization, staging, rename, or directory sync failure.
     pub fn save_observations(&self, value: &impl Serialize) -> Result<(), StoreError> {
         save_observations_for(&self.paths, value)
-    }
-
-    /// Atomically persists `worktree-overlap-cache.json` under the active run lock.
-    ///
-    /// # Errors
-    /// Returns [`StoreError`] on serialization, staging, rename, or directory sync failure.
-    pub fn save_worktree_overlap_cache(&self, value: &impl Serialize) -> Result<(), StoreError> {
-        save_worktree_overlap_cache_for(&self.paths, value)
     }
 
     /// Atomically persists `blocked.json` under the active run lock.

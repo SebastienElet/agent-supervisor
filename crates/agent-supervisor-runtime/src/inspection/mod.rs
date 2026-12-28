@@ -127,7 +127,6 @@ pub fn read_snapshot_at(
         "last_attempt": observations.passes.last(),
         "observations_available": !observations.passes.is_empty(),
         "active_issue_sessions": observations.active_issue_sessions,
-        "worktree_overlaps": observations.worktree_overlaps,
         "loop_warnings": observations.loop_warnings,
         "failed_wakeups": (!observations.passes.is_empty()).then(|| observations.passes.iter().filter(|pass| pass.failed_wakeup).count()),
         "recent_errors": errors,

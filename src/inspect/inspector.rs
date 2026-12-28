@@ -15,10 +15,7 @@ use super::{
         clock_time, human_duration, normalize_work_key, status_color, status_glyph, terminal_text,
         truncate,
     },
-    inspector_format::{
-        kv_line, push_styled_detail_line, push_value_lines, related_loop_callout,
-        related_overlap_callout,
-    },
+    inspector_format::{kv_line, push_styled_detail_line, push_value_lines, related_loop_callout},
     pipeline::PipelineRow,
     rail,
     timeline::{self, CorrelationKeys, TimelineEntry},
@@ -270,15 +267,6 @@ fn row_detail_lines(row: &PipelineRow, snapshot: &Snapshot, width: usize) -> Vec
                 Span::styled(terminal_text(link), Style::default().fg(Color::Cyan)),
             ]));
         }
-    }
-    if let Some(advisory) = related_overlap_callout(row, snapshot) {
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{:<10}", "Advisory"),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(advisory, Style::default().fg(Color::Yellow)),
-        ]));
     }
     if let Some(loop_warn) = related_loop_callout(row, snapshot) {
         lines.push(Line::from(vec![

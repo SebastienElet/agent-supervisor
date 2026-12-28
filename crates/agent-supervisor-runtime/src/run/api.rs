@@ -2,7 +2,7 @@ use super::{
     AdapterSource, BlockedConfig, BlockedScope, HerdrSource, RunError, RunPassOptions, RunReport,
     WakeupDispatcher, execute_run_pass_with_self_update_runner,
 };
-use crate::{plan::PlanPolicy, worktree_overlaps::WorktreeOverlapConfig};
+use crate::plan::PlanPolicy;
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::{budget::BudgetPolicy, wakeup::WakeupPolicy};
 use agent_supervisor_process::route::CodexbarRunner;
@@ -62,7 +62,6 @@ pub fn run_pass(
             cleanup: None,
             incidents: None,
             self_update: None,
-            worktree_overlaps: None,
             loop_detection: None,
             outcome_metrics: None,
             policy: &policy,
@@ -103,7 +102,6 @@ pub fn run_pass_with_policy(
             cleanup: None,
             incidents: None,
             self_update: None,
-            worktree_overlaps: None,
             loop_detection: None,
             outcome_metrics: None,
             policy,
@@ -142,7 +140,6 @@ pub fn run_pass_with_blocked_config(
             cleanup: None,
             incidents: None,
             self_update: None,
-            worktree_overlaps: None,
             loop_detection: None,
             outcome_metrics: None,
             policy: &policy,
@@ -162,7 +159,6 @@ pub struct RunPolicies {
     pub budget: BudgetPolicy,
     pub blocked: BlockedConfig,
     pub blocked_scope: BlockedScope,
-    pub worktree_overlaps: Option<WorktreeOverlapConfig>,
     pub loop_detection: Option<LoopDetectionConfig>,
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
 }
@@ -193,7 +189,6 @@ pub fn run_pass_with_budget(
             cleanup: None,
             incidents: None,
             self_update: None,
-            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
@@ -230,7 +225,6 @@ pub fn run_pass_with_sources(
             cleanup: None,
             incidents: None,
             self_update: None,
-            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
@@ -267,7 +261,6 @@ pub fn run_pass_with_planning(
             cleanup: None,
             incidents: None,
             self_update: None,
-            worktree_overlaps: policies.worktree_overlaps.as_ref(),
             loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
