@@ -356,10 +356,8 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let created_workspace = prepared.created_workspace;
         recovery::stamp_launch_origin_context(state, candidate, entry)?;
         let prompt = herdr::record_launch(
-            lock,
             state,
             candidate,
-            batch,
             &snapshot,
             &session,
             launch,

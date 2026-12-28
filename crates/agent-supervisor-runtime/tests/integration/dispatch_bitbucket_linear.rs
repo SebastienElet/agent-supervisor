@@ -754,6 +754,15 @@ fn bitbucket_repository_resolves_workflow_and_dispatches_ci_failed_resume_and_ci
         &policies,
     )?;
     assert_eq!(resume_report.sent_decisions.len(), 1);
+    let resumed_state = store.load_state()?.ok_or("state after resume_pr")?;
+    assert_eq!(
+        resumed_state
+            .planning()
+            .executions
+            .get("pr:bitbucket:acme-corp/service#42")
+            .map(|e| (e.workflow.as_str(), e.step.as_str())),
+        Some(("ticket", "resume_pr"))
+    );
     assert!(
         dispatcher
             .commands
@@ -765,7 +774,7 @@ fn bitbucket_repository_resolves_workflow_and_dispatches_ci_failed_resume_and_ci
                     && args.get(1).is_some_and(|sub| sub == "prompt")
                     && args
                         .iter()
-                        .any(|arg| arg.contains("# Workflow ticket / resume_pr"))
+                        .any(|arg| arg.contains("Work on PR") && arg.contains(FULL_SHA))
             })
     );
     let _ = fs::remove_dir_all(&root);
@@ -848,6 +857,14 @@ fn bitbucket_review_requested_pr_opened_transition_and_origin_guard_work() -> Te
         &sources.planning,
     )?;
     assert_eq!(outcome, agent_supervisor_runtime::run::WakeupOutcome::Sent);
+    assert_eq!(
+        state
+            .planning()
+            .executions
+            .get(&review_candidate.work_id)
+            .map(|e| (e.workflow.as_str(), e.step.as_str())),
+        Some(("ticket", "review_pr"))
+    );
     assert!(
         dispatcher
             .commands
@@ -859,7 +876,7 @@ fn bitbucket_review_requested_pr_opened_transition_and_origin_guard_work() -> Te
                     && args.get(1).is_some_and(|sub| sub == "prompt")
                     && args
                         .iter()
-                        .any(|arg| arg.contains("# Workflow ticket / review_pr"))
+                        .any(|arg| arg.contains("Work on PR") && arg.contains(FULL_SHA))
             })
     );
     lock.release()?;
@@ -920,20 +937,36 @@ fn linear_ticket_starts_and_resumes_through_direct_dispatch_for_bitbucket_and_gi
             assert!(calls.iter().any(|(program, args)| {
                 program == "herdr"
                     && args.get(1).is_some_and(|sub| sub == "prompt")
-                    && args
-                        .iter()
-                        .any(|arg| arg.contains("# Workflow ticket / start"))
+                    && args.iter().any(|arg| arg.contains("Start "))
                     && args.iter().any(|arg| arg.contains("ACME-42"))
                     && args
                         .iter()
                         .any(|arg| arg.contains("Implement direct workflow dispatch for ACME-42"))
             }));
         }
+        let started_state = store.load_state()?.ok_or("state after linear start")?;
+        assert_eq!(
+            started_state
+                .planning()
+                .executions
+                .get("ACME-42")
+                .map(|e| (e.workflow.as_str(), e.step.as_str())),
+            Some(("ticket", "start"))
+        );
 
         dispatcher.commands.calls.borrow_mut().clear();
         "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
         let resumed = linear_pass(&store, "2026-12-16T11:15:00Z", 1, &dispatcher, &policies)?;
         assert_eq!(resumed.sent_decisions.len(), 1);
+        let resumed_state = store.load_state()?.ok_or("state after linear resume")?;
+        assert_eq!(
+            resumed_state
+                .planning()
+                .executions
+                .get("ACME-42")
+                .map(|e| (e.workflow.as_str(), e.step.as_str())),
+            Some(("ticket", "resume_ticket"))
+        );
         assert!(
             dispatcher
                 .commands
@@ -945,7 +978,7 @@ fn linear_ticket_starts_and_resumes_through_direct_dispatch_for_bitbucket_and_gi
                         && args.get(1).is_some_and(|sub| sub == "prompt")
                         && args
                             .iter()
-                            .any(|arg| arg.contains("# Workflow ticket / resume_ticket"))
+                            .any(|arg| arg.contains("Start ") && arg.contains("ACME-42"))
                 })
         );
         let _ = fs::remove_dir_all(&root);
@@ -1786,8 +1819,8 @@ fn bitbucket_reads_pending_reviewers_for_the_selected_account() -> TestResult {
 }
 
 #[test]
-fn linear_ticket_prompt_instructs_concluding_superseded_tickets_without_question() -> TestResult {
-    let root = temp_dir("linear-superseded-prompt")?;
+fn linear_ticket_prompt_equals_substituted_template_without_hardcoded_rules() -> TestResult {
+    let root = temp_dir("linear-exact-prompt")?;
     let config_path = write_bitbucket_linear_config(&root, "bitbucket")?;
     let sources = load_sources(&config_path)?;
     let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
@@ -1841,48 +1874,22 @@ fn linear_ticket_prompt_instructs_concluding_superseded_tickets_without_question
         })
         .ok_or("Linear resume prompt")?;
 
-    for prompt in [&start_prompt, &resume_prompt] {
-        assert!(
-            prompt.contains("later active ADR or operator-approved merged PR"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("do not implement anything contrary to it"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("add a factual comment stating that the ticket is superseded"),
-            "{prompt}"
-        );
-        assert!(
-            prompt
-                .contains("citing the superseding ADR or PR and the obsolete acceptance criteria"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("move the ticket to Done without asking a human question"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains(
-                "ask a human question only if two accepted decisions contradict each other without a clear order or if you propose reversing an active ADR"
-            ),
-            "{prompt}"
-        );
-        assert!(prompt.contains("Never cancel a ticket."), "{prompt}");
-        assert!(
-            prompt.contains("agent-supervisor events reserve-linear-update"),
-            "{prompt}"
-        );
-    }
+    let expected = concat!(
+        "Start \n```text\nACME-42\n```\n in \n```text\nacme-corp/service\n```\n",
+        ": \n```text\nShip Bitbucket and Linear dispatch\n```\n",
+        " | \n```text\nImplement direct workflow dispatch for ACME-42\n```\n",
+        " | \n```text\nhttps://linear.app/acme/issue/ACME-42\n```\n",
+    );
+    assert_eq!(start_prompt, expected);
+    assert_eq!(resume_prompt, expected);
 
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
-fn pull_request_review_prompt_omits_ticket_supersession_rules() -> TestResult {
-    let root = temp_dir("pr-review-no-ticket-rule")?;
+fn pull_request_review_prompt_equals_substituted_template_without_hardcoded_rules() -> TestResult {
+    let root = temp_dir("pr-review-exact-prompt")?;
     let config_path = write_bitbucket_linear_config(&root, "bitbucket")?;
     let sources = load_sources(&config_path)?;
     let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
@@ -1932,15 +1939,10 @@ fn pull_request_review_prompt_omits_ticket_supersession_rules() -> TestResult {
                 .flatten()
         })
         .ok_or("PR review prompt")?;
-    assert!(
-        prompt.contains("agent-supervisor events question"),
-        "{prompt}"
+    let expected = format!(
+        "Work on PR \n```text\n42\n```\n in \n```text\n{REPO}\n```\n: \n```text\nFix billing pipeline\n```\n (\n```text\n{FULL_SHA}\n```\n) \n```text\nhttps://bitbucket.org/acme-corp/service/pull-requests/42\n```\n"
     );
-    assert!(!prompt.contains("later active ADR"), "{prompt}");
-    assert!(
-        !prompt.contains("agent-supervisor events reserve-linear-update"),
-        "{prompt}"
-    );
+    assert_eq!(prompt, expected);
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }

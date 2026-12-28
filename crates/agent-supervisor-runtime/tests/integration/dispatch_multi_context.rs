@@ -621,33 +621,35 @@ fn assert_two_context_pass_result(
         .map(|(_, prompt)| prompt.as_str())
         .collect();
     assert_eq!(work_prompts.len(), 2);
-    assert!(work_prompts.iter().all(|p| {
-        p.contains("# Workflow work_flow / start")
-            && p.contains("$implement")
-            && p.contains("WORK_BOT_PROMPT")
-    }));
+    assert!(
+        work_prompts
+            .iter()
+            .all(|p| p.starts_with("WORK_BOT_PROMPT ") && p.contains(WORK_REPO))
+    );
     assert_eq!(personal_prompts.len(), 1);
-    assert!(personal_prompts.iter().all(|p| {
-        p.contains("# Workflow personal_flow / start")
-            && p.contains("$tdd")
-            && p.contains("PERSONAL_BOT_PROMPT")
-    }));
+    let expected_personal_prompt = format!(
+        "PERSONAL_BOT_PROMPT \n```text\n{PERSONAL_REPO}#10\n```\n in \n```text\n{PERSONAL_REPO}\n```\n."
+    );
+    assert_eq!(
+        personal_prompts.first().copied(),
+        Some(expected_personal_prompt.as_str())
+    );
 
     assert_eq!(
         state
             .planning()
             .executions
             .get(&format!("{WORK_REPO}#1"))
-            .map(|e| e.workflow.as_str()),
-        Some("work_flow")
+            .map(|e| (e.workflow.as_str(), e.step.as_str())),
+        Some(("work_flow", "start"))
     );
     assert_eq!(
         state
             .planning()
             .executions
             .get(&format!("{PERSONAL_REPO}#10"))
-            .map(|e| e.workflow.as_str()),
-        Some("personal_flow")
+            .map(|e| (e.workflow.as_str(), e.step.as_str())),
+        Some(("personal_flow", "start"))
     );
     Ok(())
 }
