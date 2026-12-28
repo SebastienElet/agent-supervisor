@@ -82,15 +82,6 @@ fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
     )?;
     assert!(report.sent_decisions.is_empty());
     assert_eq!(launches.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        restart
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .len(),
-        0
-    );
     Ok(())
 }
 
@@ -174,7 +165,6 @@ fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
     assert!(accepted, "delivery was not accepted before the deadline");
     let restart = StateStore::new(&h.root, RunMode::Live);
     let state = restart.load_state()?.ok_or("state")?;
-    assert!(state.planning().reservations.is_empty());
     assert_eq!(state.planning().retry_after.len(), 1);
     let dispatcher = Dispatcher {
         store: &restart,
@@ -223,15 +213,6 @@ fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
     assert!(herdr.reads.get() >= 2);
     assert_eq!(dispatcher.calls.get(), 0);
     assert_eq!(fs::read(h.root.join("accepted"))?, b"launch");
-    assert_eq!(
-        restart
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .len(),
-        0
-    );
     Ok(())
 }
 
@@ -289,15 +270,6 @@ fn transient_disconnects_preserve_state_then_recover() -> Result<(), Box<dyn Err
         );
         assert!(result.is_err());
         assert_eq!(fs::read(h.store.paths().state_file())?, before);
-        assert_eq!(
-            h.store
-                .load_state()?
-                .ok_or("state")?
-                .planning()
-                .reservations
-                .len(),
-            0
-        );
     }
     h.pass(16, &Source::new(), &dispatcher)?;
     assert_eq!(dispatcher.calls.get(), 1);

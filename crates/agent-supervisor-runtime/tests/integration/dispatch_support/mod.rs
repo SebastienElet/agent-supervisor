@@ -91,17 +91,6 @@ impl Harness {
             now()?,
         )?;
         state.insert_pending_decision(decision.clone())?;
-        state.planning_mut().reservations.insert(
-            WORK.to_owned(),
-            agent_supervisor_store::planning::Reservation {
-                delivery: agent_supervisor_store::planning::ReservationDelivery::Starting,
-                candidate_id: candidate.id.clone(),
-                work_id: WORK.to_owned(),
-                repository: RepositoryId::parse(REPO)?,
-                reserved_at: now()?,
-                active: true,
-            },
-        );
         let route = super::quota_route();
         let batch = WakeupBatch {
             evaluated_at: now()?,

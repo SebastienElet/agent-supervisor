@@ -191,7 +191,6 @@ impl WakeupDispatcher for Dispatcher<'_> {
                 .ok_or(RunError::InvalidConfig {
                     reason: "missing pre-launch state",
                 })?;
-        assert!(persisted.planning().reservations.is_empty());
         assert!(batch.decisions.iter().all(|decision| {
             persisted
                 .planning()

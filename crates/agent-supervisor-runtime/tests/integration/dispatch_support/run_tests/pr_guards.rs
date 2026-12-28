@@ -48,7 +48,6 @@ required_variables = ["pr.head"]
     }
     fs::write(path, config)?;
     h.config()?.configure_policy(&mut h.policy)?;
-    h.state.planning_mut().reservations.clear();
     Ok(())
 }
 

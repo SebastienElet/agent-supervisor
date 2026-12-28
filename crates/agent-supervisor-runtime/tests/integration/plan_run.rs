@@ -19,7 +19,6 @@ use agent_supervisor_runtime::run::{
     AdapterSource, HerdrSource, RunError, RunPolicies, WakeupBatch, WakeupDispatcher,
     WakeupOutcome, run_pass_with_planning,
 };
-use agent_supervisor_store::planning::ReservationDelivery;
 use agent_supervisor_store::store::{RunLockAcquisition, RunMode, StateStore};
 use serde_json::{Value, json};
 
@@ -194,7 +193,6 @@ impl WakeupDispatcher for Dispatcher<'_> {
                 .ok_or(RunError::InvalidConfig {
                     reason: "missing pre-launch state",
                 })?;
-        assert!(persisted.planning().reservations.is_empty());
         assert!(batch.decisions.iter().all(|decision| {
             persisted
                 .planning()
@@ -227,16 +225,6 @@ fn webhook_delivery_blocks_duplicates_without_reserving_compute() -> Result<(), 
     assert_eq!(sent.sent_decisions.len(), 1);
     let state = h.store.load_state()?.ok_or("state")?;
     assert_eq!(state.planning().wakeups.len(), 1);
-    assert!(
-        state
-            .planning()
-            .reservations
-            .values()
-            .all(
-                |reservation| reservation.delivery == ReservationDelivery::Dispatched
-                    && !reservation.active
-            )
-    );
     let plan = h.pass(14, &source, &dispatcher)?.plan.ok_or("plan")?;
     assert_eq!(plan.capacity.active.used, 0);
     assert_eq!(dispatcher.calls.get(), 1);
@@ -255,7 +243,6 @@ fn uncertain_delivery_waits_for_ack_timeout_or_explicit_relaunch() -> Result<(),
     h.pass(0, &source, &dispatcher)?;
     assert!(h.pass(2, &source, &dispatcher).is_err());
     let held = h.store.load_state()?.ok_or("state")?;
-    assert!(held.planning().reservations.is_empty());
     assert_eq!(held.planning().retry_after.len(), 1);
     let next = h.pass(14, &source, &dispatcher)?;
     assert_eq!(next.counters.wakeups, 0);
@@ -286,14 +273,6 @@ fn skipped_launch_releases_delivery_retry_guard() -> Result<(), Box<dyn Error>> 
     };
     h.pass(0, &source, &skipped)?;
     h.pass(2, &source, &skipped)?;
-    assert!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .is_empty()
-    );
     let accepted = Dispatcher {
         store: &h.store,
         calls: Cell::new(0),

@@ -3,7 +3,6 @@ use super::*;
 const GITHUB_COMPLETE_FIXTURE: &str =
     include_str!("../../../../../tests/fixtures/github_graphql_complete.json");
 use agent_supervisor_domain::{EventId, NonEmptyText};
-use agent_supervisor_store::planning::Reservation;
 use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus};
 
 #[test]
@@ -24,13 +23,13 @@ fn obsolete_pr_alerts_release_repository_and_pass_capacity_immediately()
             let mut state = h.store.load_state()?.ok_or("state")?;
             let id = DecisionId::parse("old-blocked-pr")?;
             let at = Timestamp::parse("2026-12-15T13:00:00Z")?;
-            let repository = state
-                .planning()
-                .reservations
-                .values()
+            let repository = h
+                .policies
+                .planning
+                .repositories
+                .keys()
                 .next()
-                .map(|r| r.repository.clone())
-                .or_else(|| h.policies.planning.repositories.keys().next().cloned())
+                .cloned()
                 .ok_or("repository")?;
             let event: EventId =
                 format!("github:{repository}#98:head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -46,17 +45,6 @@ fn obsolete_pr_alerts_release_repository_and_pass_capacity_immediately()
                 state.mark_decision_sent(&id, at.clone())?;
             }
             let work = format!("pr:github:{repository}#98");
-            state.planning_mut().reservations.insert(
-                work.clone(),
-                Reservation {
-                    delivery: ReservationDelivery::Dispatched,
-                    candidate_id: id.to_string(),
-                    work_id: work.clone(),
-                    repository,
-                    reserved_at: at,
-                    active: true,
-                },
-            );
             state.planning_mut().executions.insert(
                 work.clone(),
                 agent_supervisor_runtime::run::dispatch::Execution {
@@ -103,7 +91,6 @@ fn obsolete_pr_alerts_release_repository_and_pass_capacity_immediately()
                 state.historical_decision(&id).map(DecisionRecord::status),
                 Some(DecisionStatus::Obsolete)
             );
-            assert!(!state.planning().reservations.contains_key(&work));
             assert!(!state.planning().executions.contains_key(&work));
             assert_eq!(report.plan.ok_or("plan")?.capacity.active.used, 0);
         }

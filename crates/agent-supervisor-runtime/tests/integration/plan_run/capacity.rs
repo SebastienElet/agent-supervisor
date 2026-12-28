@@ -29,15 +29,6 @@ fn delivery_dedup_survives_partial_forge_observations() -> Result<(), Box<dyn Er
             json!([{"path":["r0","issues"],"message":"temporary failure"}]),
         );
     h.pass(14, &source, &dispatcher)?;
-    assert_eq!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .len(),
-        0
-    );
     source
         .body
         .borrow_mut()
@@ -46,25 +37,8 @@ fn delivery_dedup_survives_partial_forge_observations() -> Result<(), Box<dyn Er
         .remove("errors");
     source.include_issues = false;
     h.pass(16, &source, &dispatcher)?;
-    assert_eq!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .len(),
-        0
-    );
     source.include_issues = true;
     h.pass(18, &source, &dispatcher)?;
-    assert!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .is_empty()
-    );
     assert_eq!(dispatcher.calls.get(), 1);
     Ok(())
 }
@@ -104,14 +78,6 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
             .items
             .iter()
             .any(|item| item.reason == Reason::Ignored)
-    );
-    assert!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .planning()
-            .reservations
-            .is_empty()
     );
     Ok(())
 }
@@ -209,7 +175,6 @@ fn an_incomplete_repository_does_not_suspend_another_issue_or_allow_a_duplicate_
             .count(),
         2
     );
-    assert!(state.planning().reservations.is_empty());
     assert!(h.pass(14, &source, &dispatcher)?.sent_decisions.is_empty());
     assert_eq!(dispatcher.calls.get(), 1);
     Ok(())

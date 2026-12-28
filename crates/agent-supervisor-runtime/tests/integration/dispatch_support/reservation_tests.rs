@@ -59,7 +59,6 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
     let report = pass(&h, &source, &dispatcher, 14)?;
     let finished = h.store.load_state()?.ok_or("state")?;
     assert!(finished.planning().executions.contains_key(WORK));
-    assert!(finished.planning().reservations.is_empty());
     assert_eq!(report.plan.as_ref().ok_or("plan")?.capacity.active.used, 0);
     let alert = finished
         .decisions()

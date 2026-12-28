@@ -11,9 +11,8 @@ use agent_supervisor_domain::{
     ReviewDecision, Timestamp,
 };
 use agent_supervisor_planning::RepositoryPolicy;
-use agent_supervisor_store::{
-    planning::ReservationDelivery,
-    store::{DecisionRecord, DecisionStatus, DecisionTransition, MachineState, StateStore},
+use agent_supervisor_store::store::{
+    DecisionRecord, DecisionStatus, DecisionTransition, MachineState, StateStore,
 };
 
 use crate::{observations::Observations, plan::PlanPolicy, webhook::DecisionRetryPolicy};
@@ -418,12 +417,6 @@ fn pending_blocker(
         .is_some_and(|until| until > now)
     {
         return Some("Uncertain delivery · inspect before relaunch or wait");
-    }
-    if state.planning().reservations.values().any(|reservation| {
-        reservation.delivery == ReservationDelivery::Starting
-            && reservation.candidate_id == decision.id().as_str()
-    }) {
-        return Some("Unresolved starting reservation · inspect before relaunch");
     }
     (state_dispatchable && !crate::run::may_dispatch(decision, state, policy))
         .then_some("Another decision is active")

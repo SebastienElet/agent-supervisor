@@ -94,13 +94,6 @@ fn local_server_receives_authenticated_post_and_transitions_pending_to_sent_on_2
     assert_eq!(meta.attempt, 1);
 
     let persisted = store.load_state()?.ok_or("expected persisted state")?;
-    assert!(
-        persisted
-            .planning()
-            .reservations
-            .values()
-            .all(|reservation| !reservation.active)
-    );
     let decision = persisted.decisions().first().ok_or("expected decision")?;
     assert_eq!(decision.status(), DecisionStatus::Sent);
     assert_eq!(decision.id().as_str(), meta.id.as_str());

@@ -2,23 +2,20 @@ use agent_supervisor_domain::{
     CommitSha, EventId, ProviderCircuit, RepositoryId, Timestamp,
     profile::{ResolvedProfile, validate_definition},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReservationDelivery {
-    Starting,
-    Dispatched,
-}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LegacyReservations;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reservation {
-    pub delivery: ReservationDelivery,
-    pub candidate_id: String,
-    pub work_id: String,
-    pub repository: RepositoryId,
-    pub reserved_at: Timestamp,
-    pub active: bool,
+impl<'de> Deserialize<'de> for LegacyReservations {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let _ = IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -44,8 +41,8 @@ pub struct PlanState {
     pub ci_failures: BTreeSet<String>,
     pub step_visits: BTreeMap<String, u32>,
     pub step_results: BTreeMap<String, BTreeMap<String, String>>,
-    #[serde(skip_serializing)]
-    pub reservations: BTreeMap<String, Reservation>,
+    #[serde(default, skip_serializing)]
+    pub reservations: LegacyReservations,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_circuits: BTreeMap<String, ProviderCircuit>,
     pub cooldowns: BTreeMap<String, Timestamp>,
@@ -75,7 +72,7 @@ impl PlanState {
             ci_failures: BTreeSet::new(),
             step_visits: BTreeMap::new(),
             step_results: BTreeMap::new(),
-            reservations: BTreeMap::new(),
+            reservations: LegacyReservations,
             provider_circuits: BTreeMap::new(),
             cooldowns: BTreeMap::new(),
             retry_after: BTreeMap::new(),

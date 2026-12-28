@@ -284,8 +284,7 @@ fn configured_profile_order_overrides_legacy_default_and_launches_first_eligible
 
 #[test]
 fn preview_pass_and_legacy_step_without_profile_list_preserve_existing_routing() -> TestResult {
-    let mut h = Harness::new(false)?;
-    h.state.planning_mut().reservations.clear();
+    let h = Harness::new(false)?;
     let lock = h.lock()?;
     lock.save_state(&h.state)?;
     lock.release()?;
