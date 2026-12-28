@@ -38,6 +38,7 @@ fn workspace_summary_reads_live_name_from_agent_snapshot() -> Result<(), Box<dyn
         "pane_id": "w1:p1",
         "terminal_id": "term_shell_1",
         "revision": 1,
+        "completion_seq": 7,
         "focused": true
     }]);
     let summaries = workspace_summaries(&raw.to_string())?;
@@ -49,5 +50,6 @@ fn workspace_summary_reads_live_name_from_agent_snapshot() -> Result<(), Box<dyn
         Some("w1:p1")
     );
     assert_eq!(workspace.agent_status, AgentStatus::Done);
+    assert_eq!(workspace.completion_seq, Some(7));
     Ok(())
 }

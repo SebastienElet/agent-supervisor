@@ -1,3 +1,5 @@
+#[path = "cleanup/completion_confirm.rs"]
+mod completion_confirm;
 #[path = "cleanup/stale_decisions.rs"]
 mod stale_decisions;
 
@@ -40,7 +42,7 @@ use agent_supervisor_runtime::{
 };
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
-    planning::Execution,
+    planning::{CompletionConfirmation, Execution},
     store::{
         DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState, RunLock,
         RunLockAcquisition, RunMode, StateStore,
@@ -120,6 +122,7 @@ impl Herdr {
                 agent_name: None,
                 terminal_id: Some(terminal),
                 agent_status: AgentStatus::Done,
+                completion_seq: Some(1),
                 worktree: Some(WorkspaceWorktree {
                     checkout_path: tree,
                     is_linked_worktree: true,
@@ -288,7 +291,11 @@ impl Fixture {
                 submitted: true,
                 verified: true,
                 expects_pr: true,
-                completion: None,
+                completion: Some(CompletionConfirmation {
+                    observed_at: time.clone(),
+                    completion_seq: 1,
+                    confirmed: true,
+                }),
             },
         );
         state.planning_mut().session_cleanups.insert(
@@ -397,6 +404,14 @@ impl Fixture {
     }
 
     fn snapshot(status: AgentStatus, unresolved: bool) -> TestResult<HerdrSnapshot> {
+        Self::snapshot_with_seq(status, unresolved, Some(1))
+    }
+
+    fn snapshot_with_seq(
+        status: AgentStatus,
+        unresolved: bool,
+        completion_seq: Option<u64>,
+    ) -> TestResult<HerdrSnapshot> {
         let agent = AgentSnapshot::new(AgentSnapshotInput {
             terminal_id: HerdrId::parse("terminal-1")?,
             workspace_id: HerdrId::parse("w1")?,
@@ -407,7 +422,7 @@ impl Fixture {
             focused: false,
             revision: 1,
             state_change_seq: 1,
-            completion_seq: Some(1),
+            completion_seq,
             repository: None,
             issue_key: None,
         });
@@ -449,8 +464,18 @@ impl Fixture {
         unresolved: bool,
         sources: &[&dyn AdapterSource],
     ) -> TestResult {
+        self.pass_with_seq(status, unresolved, Some(1), sources)
+    }
+
+    fn pass_with_seq(
+        &mut self,
+        status: AgentStatus,
+        unresolved: bool,
+        completion_seq: Option<u64>,
+        sources: &[&dyn AdapterSource],
+    ) -> TestResult {
         let lock = self.lock()?;
-        let snapshot = Self::snapshot(status, unresolved)?;
+        let snapshot = Self::snapshot_with_seq(status, unresolved, completion_seq)?;
         run_with_ports(
             &lock,
             &mut self.state,
@@ -809,6 +834,7 @@ fn legacy_name_label_and_terminal_claim_must_match() -> TestResult {
                 .ok_or("execution")?
                 .clone();
             other.verified = false;
+            other.completion = None;
             fixture
                 .state
                 .planning_mut()
