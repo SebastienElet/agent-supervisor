@@ -56,13 +56,15 @@ fn agent_names_are_valid_and_stable_for_the_entire_decision_id() -> TestResult {
 }
 
 #[test]
-fn workspace_labels_keep_the_short_repository_and_item_number() -> TestResult {
+fn workspace_labels_omit_the_redundant_repository_prefix() -> TestResult {
     for (work, expected) in [
-        (WORK, "service#1"),
-        ("pr:github:owner/dotfiles#988", "dotfiles#988"),
-        ("pr:github:service#7", "service#7"),
+        (WORK, "#1"),
+        ("pr:github:owner/dotfiles#988", "#988"),
+        ("pr:bitbucket:workspace/service#42", "#42"),
+        ("pr:github:service#7", "#7"),
         ("TASK-42", "TASK-42"),
         ("owner/", "work"),
+        ("owner/repo#", "work"),
     ] {
         let commands = create_session("launch-1", work)?;
         let calls = commands.calls.borrow();
@@ -287,7 +289,7 @@ fn closed_worktree_is_opened_and_prompt_targets_its_pane() -> TestResult {
             "--branch",
             "issue-1-workflow",
             "--label",
-            "service#1",
+            "#1",
             "--no-focus"
         ]));
     assert!(

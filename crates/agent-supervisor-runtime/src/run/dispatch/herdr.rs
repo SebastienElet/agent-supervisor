@@ -121,7 +121,7 @@ fn prepared_session(
     Ok((session, checkout))
 }
 
-pub fn workspace_label(work_id: &str) -> &str {
+fn short_work_label(work_id: &str) -> Option<&str> {
     work_id
         .strip_prefix("pr:github:")
         .or_else(|| work_id.strip_prefix("pr:bitbucket:"))
@@ -132,7 +132,28 @@ pub fn workspace_label(work_id: &str) -> &str {
         .filter(|label| {
             !label.is_empty() && !label.starts_with('-') && !label.contains(char::is_control)
         })
-        .unwrap_or("work")
+}
+
+pub fn workspace_label(work_id: &str) -> &str {
+    let Some(short) = short_work_label(work_id) else {
+        return "work";
+    };
+    if let Some(hash) = short.rfind('#')
+        && let Some(item) = short.get(hash..)
+        && let Some(number) = item.strip_prefix('#')
+    {
+        if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
+            return item;
+        }
+        if number.is_empty() {
+            return "work";
+        }
+    }
+    short
+}
+
+pub fn legacy_workspace_label(work_id: &str) -> &str {
+    short_work_label(work_id).unwrap_or("work")
 }
 
 pub fn agent_name(decision_id: &str) -> String {

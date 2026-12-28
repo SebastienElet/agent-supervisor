@@ -786,18 +786,21 @@ const LEGACY_LABEL: &str = "service#1";
 
 #[test]
 fn matching_legacy_agent_and_label_close_with_persisted_binding() -> TestResult {
-    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
-    fixture.github_pr("OPEN", false, ACTOR)?;
-    fixture.make_legacy(LEGACY_NAME, LEGACY_LABEL)?;
-    fixture.pass_done()?;
-    assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
-    let state = fixture.store.load_state()?.ok_or("state")?;
-    let record = state
-        .planning()
-        .session_cleanups
-        .get("terminal-1")
-        .ok_or("record")?;
-    assert!(record.closed && record.launch.is_some());
+    for label in [LEGACY_LABEL, "#1"] {
+        let mut fixture =
+            Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
+        fixture.github_pr("OPEN", false, ACTOR)?;
+        fixture.make_legacy(LEGACY_NAME, label)?;
+        fixture.pass_done()?;
+        assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+        let state = fixture.store.load_state()?.ok_or("state")?;
+        let record = state
+            .planning()
+            .session_cleanups
+            .get("terminal-1")
+            .ok_or("record")?;
+        assert!(record.closed && record.launch.is_some());
+    }
     Ok(())
 }
 
@@ -813,6 +816,13 @@ fn legacy_name_label_and_terminal_claim_must_match() -> TestResult {
         (
             LEGACY_NAME,
             "another-work-item",
+            false,
+            "legacy_workspace_label_mismatch",
+        ),
+        (LEGACY_NAME, "#2", false, "legacy_workspace_label_mismatch"),
+        (
+            LEGACY_NAME,
+            "other#1",
             false,
             "legacy_workspace_label_mismatch",
         ),
