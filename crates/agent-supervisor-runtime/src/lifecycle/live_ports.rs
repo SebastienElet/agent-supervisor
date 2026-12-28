@@ -1,16 +1,21 @@
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use agent_supervisor_config::Action;
 use agent_supervisor_domain::{
     AdapterResult, CommitSha, RepositoryId,
-    lifecycle::{ObservedCheckout, PullRequestLifecycle, UnknownReason, WorkItemId},
+    lifecycle::{
+        ObservedCheckout, PullRequestLifecycle, UnknownReason, WorkItemId, WorkItemObservations,
+    },
 };
 use agent_supervisor_forge::dispatch::GithubDispatchAdapter;
 use agent_supervisor_process::{
     git::{JsonGitAdapter, SystemGitAdapter},
-    herdr::{ActiveWorktree, HerdrCliAdapter, HerdrSnapshot},
+    herdr::HerdrCliAdapter,
 };
-use agent_supervisor_store::lifecycle::LifecycleEntry;
+use agent_supervisor_store::{lifecycle::LifecycleEntry, store::MachineState};
 
 use crate::{
     plan::PlanPolicy,
@@ -19,9 +24,11 @@ use crate::{
 
 use super::{
     observe::{
-        CheckoutInspection, CheckoutInspector, default_github_branch, github_ticket_work_key,
-        inspect_git_checkout,
+        CheckoutInspection, GithubObservationContext, expected_github_branch,
+        find_linked_pull_request, github_ticket_work_key, inspect_git_checkout,
+        project_github_observations,
     },
+    pilot::GithubLifecycleRuntime,
     ports::{
         CleanupEffectOutcome, CleanupEffectRequest, ExternalProbeResult, LaunchEffectOutcome,
         LaunchEffectRequest, LifecycleExecutionPort, LiveGithubLifecyclePort, ProbeRequest,
@@ -68,6 +75,28 @@ impl MultiRepoLiveGithubPort<'_> {
         }
         ("codex".to_owned(), default_prompt)
     }
+
+    fn with_live_port<T>(
+        &self,
+        repo_root: &Path,
+        agent_kind: &str,
+        prompt: &str,
+        run: impl FnOnce(&LiveGithubLifecyclePort<'_>) -> T,
+    ) -> T {
+        let bridge = CommandRunnerBridge(&self.commands);
+        let herdr = HerdrCliAdapter { commands: &bridge };
+        let git = JsonGitAdapter { commands: &bridge };
+        let github = GithubDispatchAdapter { commands: &bridge };
+        let port = LiveGithubLifecyclePort {
+            herdr: &herdr,
+            git: &git,
+            github: &github,
+            repo_root,
+            agent_kind,
+            prompt,
+        };
+        run(&port)
+    }
 }
 
 impl LifecycleExecutionPort for MultiRepoLiveGithubPort<'_> {
@@ -89,19 +118,7 @@ impl LifecycleExecutionPort for MultiRepoLiveGithubPort<'_> {
                 observed_pr: None,
             };
         };
-        let bridge = CommandRunnerBridge(&self.commands);
-        let herdr = HerdrCliAdapter { commands: &bridge };
-        let git = JsonGitAdapter { commands: &bridge };
-        let github = GithubDispatchAdapter { commands: &bridge };
-        let port = LiveGithubLifecyclePort {
-            herdr: &herdr,
-            git: &git,
-            github: &github,
-            repo_root,
-            agent_kind: "codex",
-            prompt: "",
-        };
-        port.probe_external(request)
+        self.with_live_port(repo_root, "codex", "", |port| port.probe_external(request))
     }
 
     fn execute_launch(&self, request: &LaunchEffectRequest) -> LaunchEffectOutcome {
@@ -117,19 +134,9 @@ impl LifecycleExecutionPort for MultiRepoLiveGithubPort<'_> {
             };
         };
         let (agent_kind, prompt) = self.resolve_launch_settings(&request.work_item_id);
-        let bridge = CommandRunnerBridge(&self.commands);
-        let herdr = HerdrCliAdapter { commands: &bridge };
-        let git = JsonGitAdapter { commands: &bridge };
-        let github = GithubDispatchAdapter { commands: &bridge };
-        let port = LiveGithubLifecyclePort {
-            herdr: &herdr,
-            git: &git,
-            github: &github,
-            repo_root,
-            agent_kind: &agent_kind,
-            prompt: &prompt,
-        };
-        port.execute_launch(request)
+        self.with_live_port(repo_root, &agent_kind, &prompt, |port| {
+            port.execute_launch(request)
+        })
     }
 
     fn execute_cleanup(&self, request: &CleanupEffectRequest) -> CleanupEffectOutcome {
@@ -144,33 +151,41 @@ impl LifecycleExecutionPort for MultiRepoLiveGithubPort<'_> {
                 ),
             };
         };
-        let bridge = CommandRunnerBridge(&self.commands);
-        let herdr = HerdrCliAdapter { commands: &bridge };
-        let git = JsonGitAdapter { commands: &bridge };
-        let github = GithubDispatchAdapter { commands: &bridge };
-        let port = LiveGithubLifecyclePort {
-            herdr: &herdr,
-            git: &git,
-            github: &github,
-            repo_root,
-            agent_kind: "codex",
-            prompt: "",
-        };
-        port.execute_cleanup(request)
+        self.with_live_port(repo_root, "codex", "", |port| port.execute_cleanup(request))
     }
 }
 
-pub(super) fn expected_branch_and_head(
+pub(super) fn project_pass_item(
+    state: &MachineState,
+    ctx: &GithubObservationContext<'_>,
+    rt: &GithubLifecycleRuntime<'_>,
+    id: &WorkItemId,
+    require_configured_checkout: bool,
+) -> (LifecycleEntry, String, WorkItemObservations) {
+    let entry = state
+        .lifecycles()
+        .get(id)
+        .cloned()
+        .unwrap_or_else(|| LifecycleEntry::new(id.clone(), ctx.now.clone()));
+    let (expected_branch, expected_head) = expected_branch_and_head(&entry, ctx.github_adapter);
+    let checkout = inspect_pass_checkout(
+        rt,
+        ctx,
+        id,
+        &expected_branch,
+        expected_head.as_ref(),
+        require_configured_checkout,
+    );
+    let observations = project_github_observations(&entry, ctx, checkout);
+    (entry, expected_branch, observations)
+}
+
+fn expected_branch_and_head(
     entry: &LifecycleEntry,
     github_adapter: Option<&AdapterResult>,
 ) -> (String, Option<CommitSha>) {
     let id = entry.lifecycle.id();
-    let expected_branch = entry
-        .lifecycle
-        .pull_request()
-        .published()
-        .and_then(|pr| pr.source_branch().map(|b| b.as_str().to_owned()))
-        .unwrap_or_else(|| default_github_branch(id));
+    let expected_branch = expected_github_branch(entry);
     let expected_head = match entry.lifecycle.pull_request() {
         PullRequestLifecycle::Open { pr, .. }
         | PullRequestLifecycle::MergedInEpoch { pr, .. }
@@ -190,44 +205,28 @@ fn find_fresh_pr_head(
         .tickets()
         .iter()
         .find(|t| t.key().as_str() == work_key)?;
-    for linked in &ticket.scheduling().linked_pull_requests {
-        if let Some(pr) = adapter
-            .pull_requests()
-            .iter()
-            .find(|pr| pr.key().to_string() == *linked)
-        {
-            return Some(pr.head_sha().clone());
-        }
-    }
-    None
+    find_linked_pull_request(adapter, ticket).map(|pr| pr.head_sha().clone())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "resolves checkout inspection across injected inspectors, repo checkouts, and fallback"
-)]
-pub(super) fn inspect_pass_checkout(
-    explicit_inspector: Option<&dyn CheckoutInspector>,
-    repo_checkouts: &BTreeMap<RepositoryId, PathBuf>,
-    command_timeout: Duration,
-    herdr: &HerdrSnapshot,
-    active_worktrees: &[ActiveWorktree],
+fn inspect_pass_checkout(
+    rt: &GithubLifecycleRuntime<'_>,
+    ctx: &GithubObservationContext<'_>,
     id: &WorkItemId,
     expected_branch: &str,
     expected_head: Option<&CommitSha>,
     require_configured_checkout: bool,
 ) -> CheckoutInspection {
-    if let Some(inspector) = explicit_inspector {
+    if let Some(inspector) = rt.checkout_inspector {
         return inspector.inspect(id, expected_branch, expected_head);
     }
-    if let Some(repo_root) = repo_checkouts.get(id.repository().id()) {
+    if let Some(repo_root) = rt.repo_checkouts.get(id.repository().id()) {
         let git = SystemGitAdapter {
-            timeout: command_timeout,
+            timeout: rt.command_timeout,
         };
         return inspect_git_checkout(
             &git,
             repo_root,
-            active_worktrees,
+            ctx.active_worktrees,
             id,
             expected_branch,
             expected_head,
@@ -241,13 +240,13 @@ pub(super) fn inspect_pass_checkout(
             ),
         };
     }
-    if herdr.has_unresolved_workspaces() || !herdr.partial_errors().is_empty() {
+    if ctx.herdr.has_unresolved_workspaces() || !ctx.herdr.partial_errors().is_empty() {
         return CheckoutInspection::Partial {
             scope: "checkout:herdr_degraded".to_owned(),
         };
     }
     let work_key = github_ticket_work_key(id);
-    let has_worktree = active_worktrees.iter().any(|wt| {
+    let has_worktree = ctx.active_worktrees.iter().any(|wt| {
         wt.issue_key
             .as_ref()
             .is_some_and(|key| key.as_str() == work_key)

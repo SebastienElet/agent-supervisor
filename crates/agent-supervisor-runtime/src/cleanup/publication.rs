@@ -94,6 +94,34 @@ struct PublicationEvidence {
     ticket_completed: bool,
 }
 
+impl PublicationEvidence {
+    fn from_pull_requests(
+        pull_requests: Vec<Publication>,
+        required_author: Option<&str>,
+        ticket_completed: bool,
+        keys: &mut BTreeSet<String>,
+    ) -> Result<Self, String> {
+        let mut published = None;
+        let mut merged = None;
+        for pr in pull_requests {
+            keys.insert(pr.key.to_string());
+            if required_author.is_some_and(|owner| !pr.author.eq_ignore_ascii_case(owner)) {
+                return Err("pull_request_owned_by_someone_else".to_owned());
+            }
+            if pr.state == PullRequestState::Merged {
+                merged = Some(pr.key);
+            } else if pr.state == PullRequestState::Open && !pr.draft {
+                published = Some(pr.key);
+            }
+        }
+        Ok(Self {
+            published,
+            merged,
+            ticket_completed,
+        })
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "review publication joins forge lookup, workspace binding, exclusions and verified head"
@@ -112,28 +140,15 @@ fn review_publication(
     keys.insert(key.clone());
     keys.insert(format!("pr:{key}"));
     decisions.check_exclusions(keys, ignored)?;
-    let mut published = None;
-    let mut merged = None;
-    for pr in pull_requests(
+    let prs = pull_requests(
         inputs,
         github,
         launch,
         Some(&key),
         head,
         Some(review.head_sha),
-    )? {
-        keys.insert(pr.key.to_string());
-        if pr.state == PullRequestState::Merged {
-            merged = Some(pr.key);
-        } else if pr.state == PullRequestState::Open && !pr.draft {
-            published = Some(pr.key);
-        }
-    }
-    Ok(PublicationEvidence {
-        published,
-        merged,
-        ticket_completed: false,
-    })
+    )?;
+    PublicationEvidence::from_pull_requests(prs, None, false, keys)
 }
 
 #[expect(
@@ -175,24 +190,7 @@ fn authored_publication(
     } else {
         forge_actor(inputs, github, launch.forge)?
     };
-    let mut published = None;
-    let mut merged = None;
-    for pr in pull_requests {
-        keys.insert(pr.key.to_string());
-        if !pr.author.eq_ignore_ascii_case(&owner) {
-            return Err("pull_request_owned_by_someone_else".to_owned());
-        }
-        if pr.state == PullRequestState::Merged {
-            merged = Some(pr.key);
-        } else if pr.state == PullRequestState::Open && !pr.draft {
-            published = Some(pr.key);
-        }
-    }
-    Ok(PublicationEvidence {
-        published,
-        merged,
-        ticket_completed,
-    })
+    PublicationEvidence::from_pull_requests(pull_requests, Some(&owner), ticket_completed, keys)
 }
 
 struct TicketEvidence {

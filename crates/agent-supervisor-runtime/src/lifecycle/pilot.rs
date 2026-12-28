@@ -8,14 +8,15 @@ pub use model::{
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
     time::Duration,
 };
 
 use agent_supervisor_config::GithubLifecycleMode;
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, CoordinatorId, DegradedScopes, Forge, RepositoryId, Timestamp,
-    lifecycle::{BatchBudget, BatchWorkItem, WorkItemId, WorkItemOutcome, reconcile_batch},
+    AdapterId, AdapterResult, CoordinatorId, DegradedScopes, RepositoryId, Timestamp,
+    lifecycle::{
+        BatchBudget, BatchWorkItem, WorkItemCommand, WorkItemId, WorkItemOutcome, reconcile_batch,
+    },
 };
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
 use agent_supervisor_store::{
@@ -25,20 +26,17 @@ use agent_supervisor_store::{
 
 use crate::{
     plan::PlanPolicy,
-    run::{
-        RunError,
-        dispatch::{DEFAULT_COMPLETION_CONFIRM_SECS, SystemDispatchCommand},
-    },
+    run::{RunError, dispatch::SystemDispatchCommand},
 };
 
 use super::{
     execute::{
         BatchItemInput, ExecutedItemOutcome, LifecyclePassConfig, execute_github_lifecycle_batch,
     },
-    live_ports::{MultiRepoLiveGithubPort, expected_branch_and_head, inspect_pass_checkout},
+    live_ports::{MultiRepoLiveGithubPort, project_pass_item},
     observe::{
-        CheckoutInspector, GithubObservationContext, absorb_observations, github_ticket_work_key,
-        github_work_item_id, project_github_observations,
+        GithubObservationContext, absorb_observations, collect_github_work_items_by_repo,
+        github_ticket_work_key,
     },
     ports::LifecycleExecutionPort,
 };
@@ -68,21 +66,18 @@ pub fn execute_github_pilot_pass(
         .map(|(repo, _)| repo.clone())
         .collect();
     let pilot_repo_set: BTreeSet<&RepositoryId> = pilot_repos.iter().collect();
-    let work_items_by_repo =
-        collect_pilot_work_items(state, github_adapter, &pilot_repo_set, policy);
+    let work_items_by_repo = collect_github_work_items_by_repo(
+        state.lifecycles(),
+        github_adapter,
+        &pilot_repo_set,
+        policy.only_work.as_deref(),
+    );
 
     let retention = LifecycleRetentionPolicy::default();
-    let completion_confirm_secs = runtime.map_or_else(
-        || u64::from(DEFAULT_COMPLETION_CONFIRM_SECS),
-        |rt| rt.completion_confirm_secs,
-    );
-    let empty_checkouts = BTreeMap::new();
-    let repo_checkouts = runtime.map_or(&empty_checkouts, |rt| &rt.repo_checkouts);
-    let explicit_inspector = runtime.and_then(|rt| rt.checkout_inspector);
-    let command_timeout = runtime.map_or(Duration::from_secs(15), |rt| rt.command_timeout);
-    let dry_run =
-        lock.mode() != RunMode::Live || runtime.is_some_and(|rt| !rt.allow_external_effects);
-    let owner = match runtime.and_then(|rt| rt.owner.clone()) {
+    let default_runtime = GithubLifecycleRuntime::default();
+    let rt = runtime.unwrap_or(&default_runtime);
+    let dry_run = lock.mode() != RunMode::Live || !rt.allow_external_effects;
+    let owner = match rt.owner.clone() {
         Some(owner) => owner,
         None => CoordinatorId::parse("supervisor-live").map_err(RunError::Validation)?,
     };
@@ -101,15 +96,13 @@ pub fn execute_github_pilot_pass(
     let mut global_remaining = policy.caps.active_agents.saturating_sub(non_pilot_active);
     let mut remaining_starts = policy.caps.new_starts_per_pass.min(1);
     let fallback_port = MultiRepoLiveGithubPort {
-        repo_checkouts,
+        repo_checkouts: &rt.repo_checkouts,
         policy,
         commands: SystemDispatchCommand {
-            timeout: command_timeout.max(Duration::from_secs(12)),
+            timeout: rt.command_timeout.max(Duration::from_secs(12)),
         },
     };
-    let port: &dyn LifecycleExecutionPort = runtime
-        .and_then(|rt| rt.execution_port)
-        .unwrap_or(&fallback_port);
+    let port: &dyn LifecycleExecutionPort = rt.execution_port.unwrap_or(&fallback_port);
 
     let mut report = GithubLifecyclePilotReport {
         repositories: pilot_repos,
@@ -123,22 +116,14 @@ pub fn execute_github_pilot_pass(
             state,
             &repo,
             ids,
-            github_adapter,
             &ctx,
-            explicit_inspector,
-            repo_checkouts,
-            command_timeout,
-            herdr,
-            active_worktrees,
-            policy,
+            rt,
             &owner,
             port,
             dry_run,
             global_remaining,
             &mut remaining_starts,
-            completion_confirm_secs,
             retention,
-            now,
             &mut report,
         )?;
         global_remaining = global_remaining.saturating_sub(consumed);
@@ -156,43 +141,25 @@ fn execute_pilot_repo(
     state: &mut MachineState,
     repo: &RepositoryId,
     ids: BTreeSet<WorkItemId>,
-    github_adapter: Option<&AdapterResult>,
     ctx: &GithubObservationContext<'_>,
-    explicit_inspector: Option<&dyn CheckoutInspector>,
-    repo_checkouts: &BTreeMap<RepositoryId, PathBuf>,
-    command_timeout: Duration,
-    herdr: &HerdrSnapshot,
-    active_worktrees: &[ActiveWorktree],
-    policy: &PlanPolicy,
+    rt: &GithubLifecycleRuntime<'_>,
     owner: &CoordinatorId,
     port: &dyn LifecycleExecutionPort,
     dry_run: bool,
     global_remaining: usize,
     remaining_starts: &mut usize,
-    completion_confirm_secs: u64,
     retention: LifecycleRetentionPolicy,
-    now: &Timestamp,
     report: &mut GithubLifecyclePilotReport,
 ) -> Result<usize, RunError> {
-    let repo_cap = policy
+    let repo_cap = ctx
+        .policy
         .repositories
         .get(repo)
         .and_then(|rule| rule.active_cap)
-        .unwrap_or(policy.caps.active_per_repo)
+        .unwrap_or(ctx.policy.caps.active_per_repo)
         .min(1);
     let active_limit = global_remaining.min(repo_cap);
-    let batch_inputs = build_pilot_batch_inputs(
-        state,
-        github_adapter,
-        ctx,
-        explicit_inspector,
-        repo_checkouts,
-        command_timeout,
-        herdr,
-        active_worktrees,
-        ids,
-        now,
-    );
+    let batch_inputs = build_pilot_batch_inputs(state, ctx, rt, ids);
     if dry_run {
         evaluate_pilot_dry_run(
             state,
@@ -200,8 +167,8 @@ fn execute_pilot_repo(
             &batch_inputs,
             active_limit,
             remaining_starts,
-            completion_confirm_secs,
-            now,
+            rt.completion_confirm_secs,
+            ctx.now,
             report,
         );
         return Ok(0);
@@ -210,12 +177,12 @@ fn execute_pilot_repo(
         owner: owner.clone(),
         active_limit,
         new_starts_per_pass: *remaining_starts,
-        completion_confirm_secs,
+        completion_confirm_secs: rt.completion_confirm_secs,
         lease_ttl_secs: DEFAULT_INTENTION_LEASE_TTL_SECS,
         retention,
     };
     let batch_report =
-        execute_github_lifecycle_batch(lock, state, &batch_inputs, port, &config, now)?;
+        execute_github_lifecycle_batch(lock, state, &batch_inputs, port, &config, ctx.now)?;
     Ok(record_live_batch_outcomes(
         state,
         repo,
@@ -225,80 +192,15 @@ fn execute_pilot_repo(
     ))
 }
 
-fn collect_pilot_work_items(
-    state: &MachineState,
-    github_adapter: Option<&AdapterResult>,
-    pilot_repo_set: &BTreeSet<&RepositoryId>,
-    policy: &PlanPolicy,
-) -> BTreeMap<RepositoryId, BTreeSet<WorkItemId>> {
-    let mut work_items_by_repo: BTreeMap<RepositoryId, BTreeSet<WorkItemId>> = BTreeMap::new();
-    for entry in state.lifecycles().items().values() {
-        let id = entry.lifecycle.id();
-        if id.repository().forge() == Forge::Github && pilot_repo_set.contains(id.repository().id())
-        {
-            work_items_by_repo
-                .entry(id.repository().id().clone())
-                .or_default()
-                .insert(id.clone());
-        }
-    }
-    if let Some(adapter) = github_adapter {
-        for ticket in adapter.tickets() {
-            if let Some(id) = github_work_item_id(ticket, state.lifecycles())
-                && pilot_repo_set.contains(id.repository().id())
-            {
-                let work_key = github_ticket_work_key(&id);
-                if policy
-                    .only_work
-                    .as_deref()
-                    .is_some_and(|only| only != work_key)
-                {
-                    continue;
-                }
-                work_items_by_repo
-                    .entry(id.repository().id().clone())
-                    .or_default()
-                    .insert(id);
-            }
-        }
-    }
-    work_items_by_repo
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "projects fresh tri-state observations and checkout state for each pilot work item"
-)]
 fn build_pilot_batch_inputs(
     state: &MachineState,
-    github_adapter: Option<&AdapterResult>,
     ctx: &GithubObservationContext<'_>,
-    explicit_inspector: Option<&dyn CheckoutInspector>,
-    repo_checkouts: &BTreeMap<RepositoryId, PathBuf>,
-    command_timeout: Duration,
-    herdr: &HerdrSnapshot,
-    active_worktrees: &[ActiveWorktree],
+    rt: &GithubLifecycleRuntime<'_>,
     ids: BTreeSet<WorkItemId>,
-    now: &Timestamp,
 ) -> Vec<BatchItemInput> {
     let mut batch_inputs = Vec::with_capacity(ids.len());
     for id in ids {
-        let entry = state.lifecycles().get(&id).cloned().unwrap_or_else(|| {
-            agent_supervisor_store::lifecycle::LifecycleEntry::new(id.clone(), now.clone())
-        });
-        let (expected_branch, expected_head) = expected_branch_and_head(&entry, github_adapter);
-        let checkout = inspect_pass_checkout(
-            explicit_inspector,
-            repo_checkouts,
-            command_timeout,
-            herdr,
-            active_worktrees,
-            &id,
-            &expected_branch,
-            expected_head.as_ref(),
-            true,
-        );
-        let observations = project_github_observations(&entry, ctx, checkout);
+        let (_, expected_branch, observations) = project_pass_item(state, ctx, rt, &id, true);
         batch_inputs.push(BatchItemInput {
             work_item_id: id,
             observations: Ok(observations),
@@ -326,9 +228,6 @@ fn record_live_batch_outcomes(
                 external_effect_attempted,
                 ..
             } => {
-                if command.consumes_start_budget() {
-                    *remaining_starts = remaining_starts.saturating_sub(1);
-                }
                 if state
                     .lifecycles()
                     .get(&work_item_id)
@@ -336,32 +235,20 @@ fn record_live_batch_outcomes(
                 {
                     consumed_in_repo += 1;
                 }
-                report.reconciled_items += 1;
-                if external_effect_attempted {
-                    report.external_effects_attempted += 1;
-                }
-                report.outcomes.push(PilotItemOutcome {
-                    work_key: github_ticket_work_key(&work_item_id),
-                    work_item_id: work_item_id.to_string(),
-                    repository: repo.clone(),
-                    command: Some(command),
+                record_pilot_reconciled(
+                    report,
+                    repo,
+                    &work_item_id,
+                    command,
                     external_effect_attempted,
-                    error: None,
-                });
+                    remaining_starts,
+                );
             }
             ExecutedItemOutcome::Failed {
                 work_item_id,
                 error,
             } => {
-                report.failed_items += 1;
-                report.outcomes.push(PilotItemOutcome {
-                    work_key: github_ticket_work_key(&work_item_id),
-                    work_item_id: work_item_id.to_string(),
-                    repository: repo.clone(),
-                    command: None,
-                    external_effect_attempted: false,
-                    error: Some(error),
-                });
+                record_pilot_failure(report, repo, &work_item_id, error);
             }
         }
     }
@@ -420,35 +307,65 @@ fn evaluate_pilot_dry_run(
                 work_item_id,
                 command,
             } => {
-                if command.consumes_start_budget() {
-                    *remaining_starts = remaining_starts.saturating_sub(1);
-                }
-                report.reconciled_items += 1;
-                report.outcomes.push(PilotItemOutcome {
-                    work_key: github_ticket_work_key(&work_item_id),
-                    work_item_id: work_item_id.to_string(),
-                    repository: repo.clone(),
-                    command: Some(command),
-                    external_effect_attempted: false,
-                    error: None,
-                });
+                record_pilot_reconciled(
+                    report,
+                    repo,
+                    &work_item_id,
+                    command,
+                    false,
+                    remaining_starts,
+                );
             }
             WorkItemOutcome::Failed {
                 work_item_id,
                 error,
             } => {
-                report.failed_items += 1;
-                report.outcomes.push(PilotItemOutcome {
-                    work_key: github_ticket_work_key(&work_item_id),
-                    work_item_id: work_item_id.to_string(),
-                    repository: repo.clone(),
-                    command: None,
-                    external_effect_attempted: false,
-                    error: Some(error.to_string()),
-                });
+                record_pilot_failure(report, repo, &work_item_id, error.to_string());
             }
         }
     }
+}
+
+fn record_pilot_reconciled(
+    report: &mut GithubLifecyclePilotReport,
+    repo: &RepositoryId,
+    work_item_id: &WorkItemId,
+    command: WorkItemCommand,
+    external_effect_attempted: bool,
+    remaining_starts: &mut usize,
+) {
+    if command.consumes_start_budget() {
+        *remaining_starts = remaining_starts.saturating_sub(1);
+    }
+    report.reconciled_items += 1;
+    if external_effect_attempted {
+        report.external_effects_attempted += 1;
+    }
+    report.outcomes.push(PilotItemOutcome {
+        work_key: github_ticket_work_key(work_item_id),
+        work_item_id: work_item_id.to_string(),
+        repository: repo.clone(),
+        command: Some(command),
+        external_effect_attempted,
+        error: None,
+    });
+}
+
+fn record_pilot_failure(
+    report: &mut GithubLifecyclePilotReport,
+    repo: &RepositoryId,
+    work_item_id: &WorkItemId,
+    error: String,
+) {
+    report.failed_items += 1;
+    report.outcomes.push(PilotItemOutcome {
+        work_key: github_ticket_work_key(work_item_id),
+        work_item_id: work_item_id.to_string(),
+        repository: repo.clone(),
+        command: None,
+        external_effect_attempted: false,
+        error: Some(error),
+    });
 }
 
 fn count_non_pilot_active_slots(

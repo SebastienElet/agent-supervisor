@@ -54,6 +54,80 @@ pub fn advance_unlocked(
     Ok(outcome)
 }
 
+struct LockedReview {
+    lock: RunLock,
+    state: MachineState,
+    key: String,
+    progress: Progress,
+}
+
+impl LockedReview {
+    fn acquire(
+        store: &StateStore,
+        now: &Timestamp,
+        lock_wait: Duration,
+        key: &str,
+    ) -> Result<Self> {
+        let lock = acquire_run_lock_briefly(store, lock_wait)?;
+        let state = lock
+            .load_state()
+            .map_err(|error| error.to_string())?
+            .unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
+        let progress = state
+            .planning()
+            .reviews
+            .get(key)
+            .cloned()
+            .unwrap_or_default();
+        Ok(Self {
+            lock,
+            state,
+            key: key.to_owned(),
+            progress,
+        })
+    }
+
+    fn save_progress(&mut self) -> Result<()> {
+        save_review_progress(&self.lock, &mut self.state, &self.key, &self.progress)
+    }
+
+    fn release(self) -> Result<()> {
+        self.lock.release().map_err(|error| error.to_string())
+    }
+
+    fn publish_and_release(
+        mut self,
+        target: &Target,
+        forge: &dyn ForgePort,
+        permissions: &[Permission],
+        evaluation: &Evaluation,
+    ) -> Result<Outcome> {
+        let outcome = publish(
+            target,
+            forge,
+            permissions,
+            evaluation,
+            &mut self.progress,
+            &mut |progress| save_review_progress(&self.lock, &mut self.state, &self.key, progress),
+        )?;
+        self.release()?;
+        Ok(outcome)
+    }
+}
+
+fn save_review_progress(
+    lock: &RunLock,
+    state: &mut MachineState,
+    key: &str,
+    progress: &Progress,
+) -> Result<()> {
+    state
+        .planning_mut()
+        .reviews
+        .insert(key.to_owned(), progress.clone());
+    lock.save_state(state).map_err(|error| error.to_string())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "coordinates unlocked coding evaluation with brief locked state checkpoints"
@@ -69,54 +143,37 @@ fn advance_unlocked_inner(
     key: &str,
 ) -> Result<Outcome> {
     for _ in 0..3 {
-        let lock = acquire_run_lock_briefly(store, lock_wait)?;
-        let mut state = lock
-            .load_state()
-            .map_err(|error| error.to_string())?
-            .unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
-        let mut progress = state
-            .planning()
-            .reviews
-            .get(key)
-            .cloned()
-            .unwrap_or_default();
-        let prepared = prepare_step(config, target, forge, &mut progress, &mut |progress| {
-            state
-                .planning_mut()
-                .reviews
-                .insert(key.to_owned(), progress.clone());
-            lock.save_state(&state).map_err(|error| error.to_string())
-        })?;
+        let mut locked = LockedReview::acquire(store, now, lock_wait, key)?;
+        let prepared = prepare_step(
+            config,
+            target,
+            forge,
+            &mut locked.progress,
+            &mut |progress| {
+                save_review_progress(&locked.lock, &mut locked.state, &locked.key, progress)
+            },
+        )?;
         match prepared {
             StepPreparation::Finished(outcome) => {
-                lock.release().map_err(|error| error.to_string())?;
+                locked.release()?;
                 return Ok(outcome);
             }
             StepPreparation::ReadyToPublish {
                 resolved,
                 evaluation,
             } => {
-                let outcome = publish(
+                let outcome = locked.publish_and_release(
                     target,
                     forge,
                     &resolved.permissions,
                     &evaluation,
-                    &mut progress,
-                    &mut |progress| {
-                        state
-                            .planning_mut()
-                            .reviews
-                            .insert(key.to_owned(), progress.clone());
-                        lock.save_state(&state).map_err(|error| error.to_string())
-                    },
                 )?;
-                lock.release().map_err(|error| error.to_string())?;
                 if outcome != Outcome::Reverify {
                     return Ok(outcome);
                 }
             }
             StepPreparation::NeedsEvaluation { resolved, snapshot } => {
-                lock.release().map_err(|error| error.to_string())?;
+                locked.release()?;
                 let evaluation = match coding.evaluate(config, target, &snapshot) {
                     Ok(evaluation) => evaluation,
                     Err(failure) => return Ok(Outcome::Human(failure)),
@@ -157,50 +214,20 @@ fn publish_after_evaluation(
     lock_wait: Duration,
     key: &str,
 ) -> Result<Outcome> {
-    let lock = acquire_run_lock_briefly(store, lock_wait)?;
-    let mut state = lock
-        .load_state()
-        .map_err(|error| error.to_string())?
-        .unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
-    let mut progress = state
-        .planning()
-        .reviews
-        .get(key)
-        .cloned()
-        .unwrap_or_default();
-    if let Some(intent) = &progress.intent {
-        lock.release().map_err(|error| error.to_string())?;
-        return Ok(Outcome::Human(format!(
-            "Reconcile uncertain {intent} before retrying"
-        )));
+    let mut locked = LockedReview::acquire(store, now, lock_wait, key)?;
+    if let Some(intent) = &locked.progress.intent {
+        let message = format!("Reconcile uncertain {intent} before retrying");
+        locked.release()?;
+        return Ok(Outcome::Human(message));
     }
-    if progress.completed.contains(&Permission::Merge) {
-        lock.release().map_err(|error| error.to_string())?;
+    if locked.progress.completed.contains(&Permission::Merge) {
+        locked.release()?;
         return Ok(Outcome::Done);
     }
-    progress.started = true;
-    progress.evaluation = Some(evaluation.clone());
-    state
-        .planning_mut()
-        .reviews
-        .insert(key.to_owned(), progress.clone());
-    lock.save_state(&state).map_err(|error| error.to_string())?;
-    let outcome = publish(
-        target,
-        forge,
-        permissions,
-        evaluation,
-        &mut progress,
-        &mut |progress| {
-            state
-                .planning_mut()
-                .reviews
-                .insert(key.to_owned(), progress.clone());
-            lock.save_state(&state).map_err(|error| error.to_string())
-        },
-    )?;
-    lock.release().map_err(|error| error.to_string())?;
-    Ok(outcome)
+    locked.progress.started = true;
+    locked.progress.evaluation = Some(evaluation.clone());
+    locked.save_progress()?;
+    locked.publish_and_release(target, forge, permissions, evaluation)
 }
 
 /// Advances a configured review under the current supervisor lock.
@@ -229,13 +256,7 @@ pub fn advance_locked(
             forge,
             coding,
             &mut progress,
-            &mut |progress| {
-                state
-                    .planning_mut()
-                    .reviews
-                    .insert(key.clone(), progress.clone());
-                lock.save_state(state).map_err(|error| error.to_string())
-            },
+            &mut |progress| save_review_progress(lock, state, &key, progress),
         )?;
         if outcome != Outcome::Reverify {
             return Ok(outcome);
