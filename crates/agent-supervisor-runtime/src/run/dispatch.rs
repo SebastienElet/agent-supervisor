@@ -1,5 +1,7 @@
 mod ci;
+mod ci_logs;
 mod command;
+pub(super) use ci_logs::collect_new_log_partial_errors;
 mod direct_review;
 mod dispatcher;
 pub(super) use direct_review::{is_delivered_direct_review, is_review_verdict_wait};

@@ -40,6 +40,8 @@ pub struct PlanState {
     pub profiled_work: BTreeSet<String>,
     pub ci_attempts: BTreeMap<String, u8>,
     pub ci_failures: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ci_log_diagnostics: BTreeMap<String, String>,
     pub step_visits: BTreeMap<String, u32>,
     pub step_results: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing)]
@@ -71,6 +73,7 @@ impl PlanState {
             profiled_work: BTreeSet::new(),
             ci_attempts: BTreeMap::new(),
             ci_failures: BTreeSet::new(),
+            ci_log_diagnostics: BTreeMap::new(),
             step_visits: BTreeMap::new(),
             step_results: BTreeMap::new(),
             reservations: LegacyReservations,

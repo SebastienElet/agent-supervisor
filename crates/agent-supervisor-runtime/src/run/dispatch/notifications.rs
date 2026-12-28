@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use agent_supervisor_domain::PartialError;
 use agent_supervisor_planning::wakeup::{WakeupGate, WakeupPolicy};
 use agent_supervisor_process::route::Agent;
 use agent_supervisor_store::store::{
@@ -25,6 +26,7 @@ pub(in crate::run) struct NotificationDispatch {
     pub obsoleted_decisions: Vec<DecisionId>,
     pub webhook_deliveries: Vec<WebhookDelivery>,
     pub blocked_webhooks: Vec<BlockedWebhookDelivery>,
+    pub partial_errors: Vec<PartialError>,
     pub wakeups: usize,
 }
 
@@ -50,29 +52,16 @@ pub(in crate::run) fn notify(
     let route = &inputs.route_decision;
     let now = &inputs.now;
     let mut summary = NotificationDispatch::default();
-    for decision in eligible {
-        if decision.kind().as_str() != crate::run::KIND_CI_INTERVENTION
-            || state.mode() != RunMode::Live
-        {
-            continue;
-        }
-        if let CiInterventionAction::Obsolete { reason } =
-            dispatcher.evaluate_ci_intervention(decision, state, herdr, plan_policy, eligible)?
-        {
-            state
-                .mark_decision_obsolete(
-                    decision.id(),
-                    now.clone(),
-                    agent_supervisor_domain::NonEmptyText::parse(reason)
-                        .map_err(RunError::Validation)?,
-                )
-                .map_err(RunError::Store)?;
-            summary.obsoleted_decisions.push(decision.id().clone());
-        }
-    }
-    if !summary.obsoleted_decisions.is_empty() {
-        lock.save_state(state).map_err(RunError::Store)?;
-    }
+    recheck_ci_interventions(
+        lock,
+        state,
+        herdr,
+        now,
+        dispatcher,
+        plan_policy,
+        eligible,
+        &mut summary,
+    )?;
     if !matches!(
         evaluate_state_wakeup_gate(state, now, policy)?,
         WakeupGate::Allow { .. }
@@ -134,6 +123,69 @@ pub(in crate::run) fn notify(
         group_notification_targets(lock, state, herdr, now, dispatcher, decisions, &mut summary)?;
     deliver_notification_groups(lock, state, now, route, dispatcher, grouped, &mut summary)?;
     Ok(summary)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "CI intervention recheck updates state, diagnostics and summary under the run lock"
+)]
+fn recheck_ci_interventions(
+    lock: &RunLock,
+    state: &mut MachineState,
+    herdr: &agent_supervisor_process::herdr::HerdrSnapshot,
+    now: &agent_supervisor_domain::Timestamp,
+    dispatcher: &dyn WakeupDispatcher,
+    plan_policy: &PlanPolicy,
+    eligible: &[DecisionRecord],
+    summary: &mut NotificationDispatch,
+) -> Result<(), RunError> {
+    let mut state_dirty = false;
+    for decision in eligible {
+        if decision.kind().as_str() != crate::run::KIND_CI_INTERVENTION
+            || state.mode() != RunMode::Live
+        {
+            continue;
+        }
+        match dispatcher.evaluate_ci_intervention(decision, state, herdr, plan_policy, eligible)? {
+            CiInterventionAction::Obsolete { reason } => {
+                state
+                    .mark_decision_obsolete(
+                        decision.id(),
+                        now.clone(),
+                        agent_supervisor_domain::NonEmptyText::parse(reason)
+                            .map_err(RunError::Validation)?,
+                    )
+                    .map_err(RunError::Store)?;
+                summary.obsoleted_decisions.push(decision.id().clone());
+                state_dirty = true;
+            }
+            CiInterventionAction::DeliverLogUnavailable {
+                fingerprint,
+                diagnostic,
+            } => {
+                let inserted = state
+                    .planning_mut()
+                    .ci_log_diagnostics
+                    .insert(fingerprint, diagnostic.clone())
+                    .as_deref()
+                    != Some(diagnostic.as_str());
+                if inserted {
+                    state_dirty = true;
+                    if let Some(partial) =
+                        super::ci_logs::log_unavailable_partial_error(state, decision, &diagnostic)?
+                        && !summary.partial_errors.contains(&partial)
+                    {
+                        summary.partial_errors.push(partial);
+                    }
+                }
+            }
+            CiInterventionAction::Deliver | CiInterventionAction::SuppressLocallyHandled => {}
+        }
+    }
+    if state_dirty {
+        lock.save_state(state).map_err(RunError::Store)?;
+    }
+    Ok(())
 }
 
 fn group_notification_targets(

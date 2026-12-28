@@ -146,6 +146,8 @@ pub(super) fn dispatch_deliveries(
         .blocked_webhooks
         .extend(result.blocked_webhooks);
     result.blocked_webhooks = notifications.blocked_webhooks;
+    notifications.partial_errors.extend(result.partial_errors);
+    result.partial_errors = notifications.partial_errors;
     result.budget_deferral = budget_deferral;
     Ok(result)
 }

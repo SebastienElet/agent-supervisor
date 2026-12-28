@@ -1377,17 +1377,33 @@ fn assert_github_actions_log_case(mode: &str, log_result: Result<String, String>
             .any(|(prog, args)| prog == "gh" && args == &expected_args),
         "{mode}: expected gh run view --log-failed call"
     );
+    assert_gh_log_outcome(mode, outcome, &h, &dispatcher, &failing, &policies)
+}
+
+fn assert_gh_log_outcome(
+    mode: &str,
+    outcome: Result<
+        agent_supervisor_runtime::run::RunReport,
+        agent_supervisor_runtime::run::RunError,
+    >,
+    h: &Harness,
+    dispatcher: &WorkflowDispatcher<Commands>,
+    failing: &run_tests::Source,
+    policies: &agent_supervisor_runtime::run::RunPolicies,
+) -> TestResult {
     match mode {
         "in_progress_run" => {
-            assert!(outcome?.sent_decisions.is_empty(), "{mode}");
+            let report = outcome?;
+            assert!(report.sent_decisions.is_empty(), "{mode}");
+            assert!(report.partial_errors.is_empty(), "{mode}");
             let follow_up = agent_supervisor_runtime::run::run_pass_with_planning(
                 &h.store,
                 agent_supervisor_domain::Timestamp::parse("2026-12-15T14:04:00Z")?,
                 &dispatcher.commands,
-                &[&failing],
+                &[failing],
                 &Quota,
-                &dispatcher,
-                &policies,
+                dispatcher,
+                policies,
             )?;
             assert!(follow_up.sent_decisions.is_empty(), "{mode} follow-up");
             let prompted = dispatcher
@@ -1400,15 +1416,36 @@ fn assert_github_actions_log_case(mode: &str, log_result: Result<String, String>
         }
         "completed_job_logs" => assert_eq!(outcome?.sent_decisions.len(), 1, "{mode}"),
         _ => {
-            let err = outcome.err().ok_or("expected gh failure to abort pass")?;
-            assert!(err.to_string().contains("HTTP 500"), "{mode}: {err}");
+            let report = outcome?;
+            assert!(report.sent_decisions.is_empty(), "{mode}");
+            let diag = report
+                .partial_errors
+                .iter()
+                .find(|err| {
+                    err.code().map(agent_supervisor_domain::ErrorCode::as_str)
+                        == Some("ci_log_unavailable")
+                })
+                .ok_or("expected ci_log_unavailable diagnostic for gh HTTP 500")?;
+            assert!(
+                diag.message().as_str().contains("view_failed_check_logs")
+                    && diag.message().as_str().contains("HTTP 500"),
+                "{mode}: {}",
+                diag.message()
+            );
+            let prompted = dispatcher
+                .commands
+                .calls
+                .borrow()
+                .iter()
+                .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"));
+            assert!(!prompted, "{mode}");
         }
     }
     Ok(())
 }
 
 #[test]
-fn github_actions_failed_job_logs_skip_in_progress_runs_use_completed_logs_and_keep_other_errors()
+fn github_actions_failed_job_logs_skip_in_progress_runs_use_completed_logs_and_record_other_errors()
 -> TestResult {
     for (mode, log_result) in [
         (

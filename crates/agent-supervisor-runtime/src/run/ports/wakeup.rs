@@ -47,8 +47,14 @@ pub enum WakeupOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CiInterventionAction {
     Deliver,
+    DeliverLogUnavailable {
+        fingerprint: String,
+        diagnostic: String,
+    },
     SuppressLocallyHandled,
-    Obsolete { reason: String },
+    Obsolete {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

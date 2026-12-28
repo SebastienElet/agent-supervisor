@@ -181,6 +181,64 @@ fn bitbucket_adapter_reads_status_pipeline_step_and_step_logs_and_rejects_bad_in
 }
 
 #[test]
+fn bitbucket_step_log_request_sends_raw_accept_header_while_metadata_uses_defaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    let repo = RepositoryId::parse("acme-corp/service")?;
+    let step_id = "step/%7Bpipe-1%7D/%7Bstep-1%7D/2026-12-16T11%3A00%3A00Z";
+    for context in [None, Some("work-bkt")] {
+        let runner = StubRunner {
+            calls: RefCell::new(Vec::new()),
+            json: Box::new(|_, args| {
+                assert!(
+                    !args.iter().any(|arg| arg == "--header" || arg == "-H"),
+                    "metadata call should keep default JSON Accept header: {args:?}"
+                );
+                match args.get(1).map(String::as_str) {
+                    Some("/repositories/acme-corp/service/pipelines/%7Bpipe-1%7D") => Ok(json!({
+                        "target": { "commit": { "hash": FULL_SHA } },
+                        "state": { "name": "COMPLETED", "result": { "name": "FAILED" } }
+                    })),
+                    Some(
+                        "/repositories/acme-corp/service/pipelines/%7Bpipe-1%7D/steps/%7Bstep-1%7D",
+                    ) => Ok(json!({
+                        "name": "Build",
+                        "state": { "name": "COMPLETED", "result": { "name": "FAILED" } }
+                    })),
+                    other => Err(format!("unexpected path: {other:?}")),
+                }
+            }),
+            text: Box::new(|program, args| {
+                assert_eq!(program, "bkt");
+                let has_raw_accept = args.windows(2).any(|pair| {
+                    matches!(pair.first().map(String::as_str), Some("--header" | "-H"))
+                        && pair.get(1).map(String::as_str) == Some("Accept: */*")
+                });
+                if !has_raw_accept {
+                    return Err("bkt rejected operation: Error: 406 Not Acceptable".to_owned());
+                }
+                Ok("error[E0308]: mismatched types\n".to_owned())
+            }),
+        };
+
+        let adapter = BitbucketDispatchAdapter {
+            commands: &runner,
+            context,
+        };
+        let step = adapter.view_check_run(&repo, FULL_SHA, step_id)?;
+        assert_eq!(step.conclusion.as_deref(), Some("failure"));
+        let logs = adapter.view_failed_check_logs(&repo, step_id, None)?;
+        assert_eq!(logs.as_deref(), Some("error[E0308]: mismatched types\n"));
+        if let Some(expected_context) = context {
+            assert!(runner.calls.borrow().iter().all(|(_, args)| {
+                args.windows(2)
+                    .any(|pair| pair == ["--context", expected_context])
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn linear_adapter_reads_issue_passes_workspace_and_fails_closed_on_errors()
 -> Result<(), Box<dyn std::error::Error>> {
     let runner = StubRunner {
