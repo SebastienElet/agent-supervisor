@@ -28,17 +28,14 @@ fn write_pass_history(
         RunMode::Live,
         Timestamp::parse(updated_at)?,
     ))?;
-    lock.release()?;
     let observations = serde_json::json!({
         "passes": passes,
         "state_updated_at": updated_at,
         "queue": [],
         "sources": {}
     });
-    fs::write(
-        root.join("observations.json"),
-        serde_json::to_vec_pretty(&observations)?,
-    )?;
+    lock.save_observations(&observations)?;
+    lock.release()?;
     Ok(())
 }
 

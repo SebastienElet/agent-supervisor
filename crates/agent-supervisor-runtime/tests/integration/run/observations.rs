@@ -36,9 +36,8 @@ fn cancelled_ci_observation_records_why_no_decision_was_created() -> Result<(), 
         .first()
         .ok_or("cancelled event")?
         .to_string();
-    let observations: serde_json::Value = serde_json::from_slice(&fs::read(
-        store.paths().state_dir().join("observations.json"),
-    )?)?;
+    let observations: serde_json::Value =
+        store.load_observations()?.ok_or("expected observations")?;
     let reasons = observations
         .pointer("/passes/1/event_reasons")
         .ok_or("evaluation reasons")?;

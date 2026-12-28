@@ -71,8 +71,7 @@ fn review_then_merge_counts_once_across_restart_and_ignores_unknown_history()
         &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
         &unknown.policies,
     )?;
-    let observations: Value =
-        serde_json::from_slice(&fs::read(unknown.root.join("observations.json"))?)?;
+    let observations: Value = unknown.store.load_observations()?.ok_or("observations")?;
     assert_eq!(observations.get("reviewed_then_merged"), Some(&json!([])));
     Ok(())
 }

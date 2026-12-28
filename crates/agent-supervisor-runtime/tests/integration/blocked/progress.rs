@@ -460,11 +460,12 @@ fn operator_notifications_never_reserve_an_agent() -> Result<(), Box<dyn Error>>
                 }
             }),
         );
+    fs::remove_file(store.paths().database_file())?;
     fs::write(store.paths().state_file(), serde_json::to_vec(&raw)?)?;
     lock.release()?;
     clock.advance(Duration::from_mins(1))?;
     assert_eq!(pass()?.plan.ok_or("plan")?.capacity.active.used, 0);
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(store.paths().state_file())?)?;
+    let saved: serde_json::Value = serde_json::to_value(store.load_state()?.ok_or("state")?)?;
     assert!(saved.pointer("/planning/reservations").is_none());
     assert!(dispatcher.batches().is_empty());
     Ok(())

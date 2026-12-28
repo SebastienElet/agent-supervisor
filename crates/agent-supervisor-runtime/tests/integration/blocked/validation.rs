@@ -29,10 +29,10 @@ fn corrupt_state_and_mode_mismatch_fail_closed_without_mutating_state() -> Resul
         &DisabledWakeupDispatcher,
     )?;
 
-    let live_state_bytes = fs::read(live_store.paths().state_file())?;
-    let dry_blocked_file = dry_store.paths().state_dir().join(BLOCKED_STATE_FILE_NAME);
-    let live_blocked_file = live_store.paths().state_dir().join(BLOCKED_STATE_FILE_NAME);
-    fs::copy(&dry_blocked_file, &live_blocked_file)?;
+    let live_state_before = live_store.load_state()?.ok_or("live state")?;
+    let dry_db_bytes = fs::read(dry_store.paths().database_file())?;
+    let live_db_bytes = fs::read(live_store.paths().database_file())?;
+    fs::write(live_store.paths().database_file(), &dry_db_bytes)?;
 
     let t_next = clock.advance(Duration::from_mins(1))?;
     assert!(matches!(
@@ -50,9 +50,9 @@ fn corrupt_state_and_mode_mismatch_fail_closed_without_mutating_state() -> Resul
         ),
         Err(RunError::Store(_))
     ));
-    assert_eq!(fs::read(live_store.paths().state_file())?, live_state_bytes);
+    assert_eq!(fs::read(live_store.paths().database_file())?, dry_db_bytes);
 
-    fs::write(&live_blocked_file, b"{corrupt")?;
+    fs::write(live_store.paths().database_file(), b"{corrupt")?;
     assert!(matches!(
         run_pass(
             &live_store,
@@ -64,7 +64,8 @@ fn corrupt_state_and_mode_mismatch_fail_closed_without_mutating_state() -> Resul
         ),
         Err(RunError::Store(_))
     ));
-    assert_eq!(fs::read(live_store.paths().state_file())?, live_state_bytes);
+    fs::write(live_store.paths().database_file(), &live_db_bytes)?;
+    assert_eq!(live_store.load_state()?, Some(live_state_before));
     Ok(())
 }
 

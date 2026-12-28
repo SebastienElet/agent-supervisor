@@ -21,7 +21,7 @@ pub fn preview_pass(
         previous.as_ref(),
         store.mode(),
         now.clone(),
-        store.paths().state_file().display().to_string(),
+        store.paths().database_file().display().to_string(),
         herdr,
         adapters,
         codexbar,

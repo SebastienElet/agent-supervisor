@@ -45,8 +45,8 @@ fn status_and_top_do_not_take_the_run_lock_or_change_existing_state() -> Result<
         RunMode::Live,
         Timestamp::parse("2026-12-01T10:00:00Z")?,
     ))?;
-    let before = fs::read(store.paths().state_file())?;
-    let metadata = fs::metadata(store.paths().state_file())?.modified()?;
+    let before = fs::read(store.paths().database_file())?;
+    let metadata = fs::metadata(store.paths().database_file())?.modified()?;
     for (view, flag) in [("status", "--json"), ("top", "--snapshot")] {
         let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
             .args([view, flag, "--state-dir"])
@@ -60,9 +60,9 @@ fn status_and_top_do_not_take_the_run_lock_or_change_existing_state() -> Result<
                 assert!(text.contains(panel), "missing {panel}: {text}");
             }
         }
-        assert_eq!(fs::read(store.paths().state_file())?, before);
+        assert_eq!(fs::read(store.paths().database_file())?, before);
         assert_eq!(
-            fs::metadata(store.paths().state_file())?.modified()?,
+            fs::metadata(store.paths().database_file())?.modified()?,
             metadata
         );
     }
@@ -330,7 +330,7 @@ fn human_readable_status_digest_works_without_json_and_never_takes_run_lock()
         RunMode::Live,
         Timestamp::parse("2026-12-01T10:00:00Z")?,
     ))?;
-    let before = fs::read(store.paths().state_file())?;
+    let before = fs::read(store.paths().database_file())?;
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args(["status", "--state-dir"])
         .arg(&root)
@@ -339,7 +339,7 @@ fn human_readable_status_digest_works_without_json_and_never_takes_run_lock()
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout)?;
     assert!(text.contains("AGENT SUPERVISOR [LIVE]"), "{text}");
-    assert_eq!(fs::read(store.paths().state_file())?, before);
+    assert_eq!(fs::read(store.paths().database_file())?, before);
     lock.release()?;
     fs::remove_dir_all(root)?;
     Ok(())

@@ -9,8 +9,11 @@ use agent_supervisor_domain::{
 use agent_supervisor_process::{herdr::AgentSnapshot, route::Agent};
 use agent_supervisor_store::{
     cleanup::CleanupRecord,
+    journal::PassJournalEntry,
+    retention::{StoreCompactionStats, StoreRetentionPolicy},
     store::{
-        DecisionId, MachineState, RunLock, StatePaths, StateStore, StoreError, load_observations,
+        DecisionId, MachineState, PassCommit, RunLock, StatePaths, StateStore, StoreError,
+        load_observations,
     },
 };
 use agent_supervisor_webhook::WebhookDelivery;
@@ -202,7 +205,7 @@ pub(crate) fn record_pass_with_self_update(
             lock.save_observations(&observations)?;
         }
     }
-    if let Some(mut state) = store.load_state()? {
+    let journal_intentions = if let Some(mut state) = store.load_state()? {
         if !observations.adapters.is_empty() {
             state.set_live_adapters(&observations.adapters);
         }
@@ -219,9 +222,67 @@ pub(crate) fn record_pass_with_self_update(
         }
         observations.queue = queue_rows(&state, &decision_rows(&state, store, now, &observations)?);
         observations.state_updated_at = Some(state.updated_at().clone());
-    }
-    lock.save_observations(&observations)?;
+        PassJournalEntry::snapshot_intentions(state.lifecycles())
+    } else {
+        Vec::new()
+    };
+    let journal_entry = build_pass_journal_entry(
+        lock.mode(),
+        now,
+        result,
+        observations.state_updated_at.clone(),
+        journal_intentions,
+    );
+    let commit = PassCommit::new()
+        .with_observations(&observations)?
+        .with_journal(journal_entry)
+        .with_retention(StoreRetentionPolicy::default())
+        .with_now(now.clone());
+    let _ = lock.commit_pass(commit)?;
     Ok(())
+}
+
+fn build_pass_journal_entry(
+    mode: agent_supervisor_store::store::RunMode,
+    now: &Timestamp,
+    result: &Result<RunReport, RunError>,
+    state_updated_at: Option<Timestamp>,
+    intentions: Vec<agent_supervisor_store::journal::PassJournalIntention>,
+) -> PassJournalEntry {
+    match result {
+        Ok(report) => PassJournalEntry {
+            pass_seq: None,
+            pass_id: format!("pass:{mode}:{}", now.as_str()),
+            mode,
+            recorded_at: now.clone(),
+            status: report.status.to_string(),
+            state_updated_at,
+            decisions_created: report.counters.decisions_created,
+            decisions_obsoleted: report.counters.decisions_obsoleted,
+            intentions_in_flight: intentions.len(),
+            intentions,
+            errors: report
+                .partial_errors
+                .iter()
+                .map(partial_error_code)
+                .collect(),
+            compaction: StoreCompactionStats::default(),
+        },
+        Err(error) => PassJournalEntry {
+            pass_seq: None,
+            pass_id: format!("pass:{mode}:{}", now.as_str()),
+            mode,
+            recorded_at: now.clone(),
+            status: "failed".to_owned(),
+            state_updated_at,
+            decisions_created: 0,
+            decisions_obsoleted: 0,
+            intentions_in_flight: intentions.len(),
+            intentions,
+            errors: vec![error_code(error)],
+            compaction: StoreCompactionStats::default(),
+        },
+    }
 }
 
 fn build_pass_observation(

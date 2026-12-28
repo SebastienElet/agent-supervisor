@@ -310,8 +310,18 @@ fn assert_dispatch_inspect_surfaces(
         "{status_json}"
     );
 
-    let state_disk = fs::read_to_string(state_root.join("state.json"))?;
-    let obs_disk = fs::read_to_string(state_root.join("observations.json"))?;
+    let store = agent_supervisor_store::store::StateStore::new(
+        state_root,
+        agent_supervisor_store::store::RunMode::Live,
+    );
+    let state_disk = serde_json::to_string(&store.load_state()?.ok_or("state")?)?;
+    let obs_disk = serde_json::to_string(
+        &store
+            .load_observations::<serde_json::Value>()?
+            .ok_or("observations")?,
+    )?;
+    let journal_disk = serde_json::to_string(&store.load_pass_journal(None)?)?;
+    let raw_db = String::from_utf8_lossy(&fs::read(store.paths().database_file())?).into_owned();
     for surface in pass_outputs.iter().copied().chain([
         explain_human.as_str(),
         top_webhooks.as_str(),
@@ -319,6 +329,8 @@ fn assert_dispatch_inspect_surfaces(
         status_json.as_str(),
         state_disk.as_str(),
         obs_disk.as_str(),
+        journal_disk.as_str(),
+        raw_db.as_str(),
     ]) {
         for secret in forbidden {
             assert!(!surface.contains(secret), "leaked sensitive value");

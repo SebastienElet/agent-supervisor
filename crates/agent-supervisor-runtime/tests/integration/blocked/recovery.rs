@@ -334,11 +334,9 @@ fn dry_run_isolation_threshold_raise_and_crash_recovery_preserve_invariants()
         cfg_1h,
         &DisabledWakeupDispatcher,
     )?;
-    let dry_blocked_file = dry_store.paths().state_dir().join(BLOCKED_STATE_FILE_NAME);
-    let live_blocked_file = live_store.paths().state_dir().join(BLOCKED_STATE_FILE_NAME);
-    assert!(dry_blocked_file.exists());
-    assert!(!live_blocked_file.exists());
-    let blocked_before_1h = fs::read(&dry_blocked_file)?;
+    assert!(dry_store.paths().database_file().exists());
+    assert!(!live_store.paths().database_file().exists());
+    let blocked_before_1h = read_blocked_state(dry_store.paths())?.ok_or("expected blocked")?;
 
     let p1 = run_pr_pass(
         &dry_store,
@@ -352,7 +350,13 @@ fn dry_run_isolation_threshold_raise_and_crash_recovery_preserve_invariants()
     assert_eq!(p1.counters.decisions_created, 0);
     let d1 = diagnostic_stall(&dry_store, &key)?.ok_or("first diagnostic")?;
 
-    fs::write(&dry_blocked_file, &blocked_before_1h)?;
+    {
+        let RunLockAcquisition::Acquired(lock) = dry_store.try_acquire_run_lock()? else {
+            return Err("expected dry lock".into());
+        };
+        lock.save_blocked_file(RunMode::DryRun, &blocked_before_1h)?;
+        lock.release()?;
+    }
     let p_recover = run_pr_pass(
         &dry_store,
         clock.advance(Duration::from_mins(1))?,

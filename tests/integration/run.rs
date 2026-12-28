@@ -232,8 +232,8 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
     assert_eq!(report1.mode, RunMode::DryRun);
     assert_eq!(report1.status, RunStatus::BaselineInitialized);
     assert_eq!(report1.route.as_ref().map(|r| r.agent), Some(Agent::Codex));
-    assert!(state_root.join("dry-run").join("state.json").exists());
-    assert!(!state_root.join("state.json").exists());
+    assert!(state_root.join("dry-run").join("state.sqlite3").exists());
+    assert!(!state_root.join("state.sqlite3").exists());
 
     let mut modified_gh: serde_json::Value = serde_json::from_slice(&fs::read(&gh_fixture_file)?)?;
     let comments = modified_gh
@@ -271,7 +271,7 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
     assert_eq!(report2.counters.decisions_created, 1);
     assert_eq!(report2.counters.decisions_needed, 0);
     assert_eq!(report2.counters.wakeups, 0);
-    assert!(!state_root.join("state.json").exists());
+    assert!(!state_root.join("state.sqlite3").exists());
 
     let live_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args([
@@ -410,7 +410,11 @@ fn health_keeps_http_status_but_never_copies_raw_error_bodies() -> Result<(), Bo
         )
         .is_err()
     );
-    let observed = fs::read_to_string(tmp.path().join("observations.json"))?;
+    let observed = serde_json::to_string(
+        &store
+            .load_observations::<serde_json::Value>()?
+            .ok_or("observations")?,
+    )?;
     assert!(observed.contains("http_401"));
     assert!(!observed.contains("synthetic-private-diagnostic"));
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))

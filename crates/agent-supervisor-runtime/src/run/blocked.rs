@@ -4,8 +4,8 @@ pub use progress::{
     WorkObservation,
 };
 mod persistence;
+pub(super) use persistence::load_blocked_state;
 pub use persistence::{blocked_state_path, read_blocked_state};
-pub(super) use persistence::{load_blocked_state, save_blocked_state};
 mod scope;
 pub use scope::{BlockedScope, parse_work_repository, resolve_agent_repository};
 mod pass;

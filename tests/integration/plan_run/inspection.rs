@@ -28,14 +28,21 @@ fn inspection_recomputes_instead_of_trusting_cached_queue_and_counts() -> Result
     };
     let report = h.pass(0, &source, &dispatcher)?;
     let expected = report.plan.ok_or("plan")?;
-    let path = h.root.join("observations.json");
-    let mut observations: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut observations: Value = h.store.load_observations()?.ok_or("observations")?;
     *observations.pointer_mut("/plan/items").ok_or("items")? = json!([]);
     *observations
         .pointer_mut("/plan/capacity/active/used")
         .ok_or("used")? = json!(999);
-    fs::write(&path, serde_json::to_vec(&observations)?)?;
-    let before = fs::read(&path)?;
+    {
+        let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
+            h.store.try_acquire_run_lock()?
+        else {
+            return Err("busy".into());
+        };
+        lock.save_observations(&observations)?;
+        lock.release()?;
+    }
+    let before = fs::read(h.store.paths().database_file())?;
     let status: Value = serde_json::from_str(&inspect(&h, &["status", "--json"])?)?;
     assert_eq!(
         status.pointer("/plan/items").ok_or("status items")?,
@@ -64,7 +71,7 @@ fn inspection_recomputes_instead_of_trusting_cached_queue_and_counts() -> Result
         "unexpected zero wait: {top}"
     );
     assert!(!top.contains("WAIT 0s"), "unexpected zero wait: {top}");
-    assert_eq!(fs::read(path)?, before);
+    assert_eq!(fs::read(h.store.paths().database_file())?, before);
     Ok(())
 }
 
@@ -84,10 +91,17 @@ fn top_snapshot_omits_exclusions_from_attention_and_its_badge() -> Result<(), Bo
     blocked.work_id = "acme-corp/service#2".into();
     blocked.readiness = agent_supervisor_planning::Readiness::Blocked;
     input.snapshot.candidates.push(blocked);
-    let path = h.root.join("observations.json");
-    let mut observations: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut observations: Value = h.store.load_observations()?.ok_or("observations")?;
     *observations.pointer_mut("/plan/input").ok_or("input")? = serde_json::to_value(input)?;
-    fs::write(path, serde_json::to_vec(&observations)?)?;
+    {
+        let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
+            h.store.try_acquire_run_lock()?
+        else {
+            return Err("busy".into());
+        };
+        lock.save_observations(&observations)?;
+        lock.release()?;
+    }
 
     let attention = inspect(&h, &["top", "--snapshot"])?;
     assert!(attention.contains("Attention (1)"), "{attention}");
@@ -187,8 +201,7 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
     }
     input.snapshot.candidates = candidates;
     input.snapshot.workload = mixed_workloads(template.repository.as_ref());
-    let path = h.root.join("observations.json");
-    let mut observations: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut observations: Value = h.store.load_observations()?.ok_or("observations")?;
     *observations.get_mut("plan").ok_or("plan")? =
         serde_json::to_value(agent_supervisor_runtime::plan::plan(
             &input.snapshot,
@@ -196,7 +209,15 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
             &input.state,
             &input.evaluated_at,
         )?)?;
-    fs::write(&path, serde_json::to_vec(&observations)?)?;
+    {
+        let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
+            h.store.try_acquire_run_lock()?
+        else {
+            return Err("busy".into());
+        };
+        lock.save_observations(&observations)?;
+        lock.release()?;
+    }
     let frame = inspect(&h, &["top", "--snapshot", "--view", "queue"])?;
     for text in [
         "ACTIVE 2/3",

@@ -195,13 +195,22 @@ user = "work-bot"
         extra_outputs: &[&str],
         forbidden: &[&str],
     ) -> Result<(), Box<dyn Error>> {
-        let state_disk = fs::read_to_string(self.state_root.join("state.json"))?;
-        let obs_disk = fs::read_to_string(self.state_root.join("observations.json"))?;
-        for surface in extra_outputs
-            .iter()
-            .copied()
-            .chain([state_disk.as_str(), obs_disk.as_str()])
-        {
+        let store = StateStore::new(&self.state_root, RunMode::Live);
+        let state_disk = serde_json::to_string(&store.load_state()?.ok_or("state")?)?;
+        let obs_disk = serde_json::to_string(
+            &store
+                .load_observations::<serde_json::Value>()?
+                .ok_or("observations")?,
+        )?;
+        let journal_disk = serde_json::to_string(&store.load_pass_journal(None)?)?;
+        let raw_db =
+            String::from_utf8_lossy(&fs::read(store.paths().database_file())?).into_owned();
+        for surface in extra_outputs.iter().copied().chain([
+            state_disk.as_str(),
+            obs_disk.as_str(),
+            journal_disk.as_str(),
+            raw_db.as_str(),
+        ]) {
             for secret in forbidden {
                 assert!(!surface.contains(secret), "leaked sensitive value");
             }

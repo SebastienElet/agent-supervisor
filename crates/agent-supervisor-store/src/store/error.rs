@@ -14,6 +14,16 @@ pub enum StoreError {
         path: String,
         source: serde_json::Error,
     },
+    Sqlite {
+        operation: &'static str,
+        path: String,
+        message: String,
+    },
+    Migration {
+        operation: &'static str,
+        path: String,
+        reason: String,
+    },
     ModeMismatch {
         expected: RunMode,
         found: RunMode,
@@ -59,6 +69,19 @@ impl fmt::Display for StoreError {
             Self::InvalidJson { path, source } => {
                 write!(f, "invalid state JSON in `{path}`: {source}")
             }
+            Self::Sqlite {
+                operation,
+                path,
+                message,
+            } => write!(f, "SQLite failed to {operation} `{path}`: {message}"),
+            Self::Migration {
+                operation,
+                path,
+                reason,
+            } => write!(
+                f,
+                "state migration failed to {operation} `{path}`: {reason}"
+            ),
             Self::ModeMismatch { expected, found } => write!(
                 f,
                 "state mode mismatch: store expects `{expected}`, found `{found}`"
@@ -95,6 +118,8 @@ impl Error for StoreError {
             Self::Io { source, .. } => Some(source),
             Self::InvalidJson { source, .. } => Some(source),
             Self::MissingHomeDirectory
+            | Self::Sqlite { .. }
+            | Self::Migration { .. }
             | Self::ModeMismatch { .. }
             | Self::UnsupportedSchemaVersion { .. }
             | Self::InvalidField { .. }

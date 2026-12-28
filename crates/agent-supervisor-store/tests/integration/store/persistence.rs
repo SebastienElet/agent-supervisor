@@ -14,19 +14,15 @@ fn staged_write_leaves_previous_state_intact_until_commit_and_cleans_up_on_abort
     lock.save_state(&state_v1)?;
 
     let staged = lock.stage_state(&state_v2)?;
-    let temp_path = staged.temp_path().to_path_buf();
-    assert_eq!(temp_path.parent(), store.paths().state_file().parent());
-    assert!(temp_path.exists());
+    assert_eq!(staged.database_path(), store.paths().database_file());
+    assert!(staged.database_path().exists());
     assert_eq!(store.load_state()?, Some(state_v1.clone()));
 
     staged.abort()?;
-    assert!(!temp_path.exists());
     assert_eq!(store.load_state()?, Some(state_v1));
 
     let staged_commit = lock.stage_state(&state_v2)?;
-    let commit_temp_path = staged_commit.temp_path().to_path_buf();
     staged_commit.commit()?;
-    assert!(!commit_temp_path.exists());
     assert_eq!(store.load_state()?, Some(state_v2));
 
     lock.release()?;
@@ -148,12 +144,9 @@ fn killed_process_mid_write_leaves_state_intact_and_releases_orphan_lock()
         .take()
         .ok_or("missing staged_child stdout")?;
     let mut reader = BufReader::new(stdout);
-    let staged_temp_str = wait_for_marker(&mut reader, "STAGED:")?;
-    let staged_temp_path = PathBuf::from(&staged_temp_str);
-    assert!(
-        staged_temp_path.exists(),
-        "expected staged temp file `{staged_temp_str}` to exist before kill"
-    );
+    let staged_db_str = wait_for_marker(&mut reader, "STAGED:")?;
+    let staged_db_path = PathBuf::from(&staged_db_str);
+    assert_eq!(staged_db_path, store_a.paths().database_file());
     assert!(!truncated_tmp.exists());
 
     let mut raw_child = staged_child.take()?;
@@ -166,10 +159,6 @@ fn killed_process_mid_write_leaves_state_intact_and_releases_orphan_lock()
     let RunLockAcquisition::Acquired(recovery_lock) = store_a.try_acquire_run_lock()? else {
         return Err("expected immediate recovery of orphan lock after SIGKILL".into());
     };
-    assert!(
-        !staged_temp_path.exists(),
-        "expected stale temp file `{staged_temp_str}` to be cleaned up on lock recovery"
-    );
     let recovered = sample_large_state(RunMode::Live, "2026-12-15T14:10:00Z", "recovered", 10)?;
     recovery_lock.save_state(&recovered)?;
     recovery_lock.release()?;

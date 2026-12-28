@@ -13,7 +13,7 @@ fn run_pass_recovers_from_pre_rename_state_and_observations_and_rewrites_canonic
     };
     h.pass(0, &source, &dispatcher)?;
 
-    let mut legacy_state: Value = serde_json::from_slice(&fs::read(h.store.paths().state_file())?)?;
+    let mut legacy_state: Value = serde_json::to_value(h.store.load_state()?.ok_or("state")?)?;
     let planning = legacy_state
         .get_mut("planning")
         .and_then(Value::as_object_mut)
@@ -36,20 +36,24 @@ fn run_pass_recovers_from_pre_rename_state_and_observations_and_rewrites_canonic
             }
         }),
     );
-    fs::write(
-        h.store.paths().state_file(),
-        serde_json::to_vec_pretty(&legacy_state)?,
-    )?;
 
-    let obs_path = h.store.paths().observations_file();
-    let mut legacy_obs: Value = serde_json::from_slice(&fs::read(&obs_path)?)?;
+    let mut legacy_obs: Value = h.store.load_observations()?.ok_or("observations")?;
     let obs_state = legacy_obs
         .pointer_mut("/plan/input/state")
         .and_then(Value::as_object_mut)
         .ok_or("observations plan input state")?;
     obs_state.remove("reviews");
     obs_state.insert("pr_fixes".to_owned(), json!({}));
-    fs::write(&obs_path, serde_json::to_vec_pretty(&legacy_obs)?)?;
+
+    fs::remove_file(h.store.paths().database_file())?;
+    fs::write(
+        h.store.paths().state_file(),
+        serde_json::to_vec_pretty(&legacy_state)?,
+    )?;
+    fs::write(
+        h.store.paths().observations_file(),
+        serde_json::to_vec_pretty(&legacy_obs)?,
+    )?;
 
     let report = h.pass(14, &source, &dispatcher)?;
     assert_eq!(report.status.as_str(), "evaluated");
@@ -64,7 +68,7 @@ fn run_pass_recovers_from_pre_rename_state_and_observations_and_rewrites_canonic
     assert_eq!(review.completed, vec![Permission::Publish]);
     assert_eq!(review.intent.as_deref(), Some("approve"));
 
-    let saved_state: Value = serde_json::from_slice(&fs::read(h.store.paths().state_file())?)?;
+    let saved_state: Value = serde_json::to_value(&persisted)?;
     assert!(saved_state.pointer("/planning/pr_fixes").is_none());
     assert_eq!(
         saved_state
@@ -73,7 +77,10 @@ fn run_pass_recovers_from_pre_rename_state_and_observations_and_rewrites_canonic
         Some("approve")
     );
 
-    let saved_obs: Value = serde_json::from_slice(&fs::read(&obs_path)?)?;
+    let saved_obs: Value = h
+        .store
+        .load_observations()?
+        .ok_or("expected observations")?;
     assert!(saved_obs.pointer("/plan/input/state/pr_fixes").is_none());
     assert!(saved_obs.pointer("/plan/input/state/reviews").is_some());
 

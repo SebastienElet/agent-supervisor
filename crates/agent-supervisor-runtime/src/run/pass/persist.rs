@@ -2,7 +2,10 @@ use super::{
     DispatchSources, PassInputs, RunError, RunPassOptions, WakeupDispatcher, blocked,
     delivery::stamp_decision_contexts,
 };
-use agent_supervisor_store::store::{MachineState, RunLock};
+use agent_supervisor_store::{
+    retention::StoreRetentionPolicy,
+    store::{MachineState, PassCommit, RunLock},
+};
 
 pub(super) fn persist_baseline(
     lock: &RunLock,
@@ -26,8 +29,15 @@ pub(super) fn persist_baseline(
         &inputs.active_worktrees,
         dispatcher,
     )?;
-    lock.save_state(baseline).map_err(RunError::Store)?;
-    blocked::save_blocked_state(lock, blocked_baseline)?;
+    let retention = StoreRetentionPolicy::default();
+    let _ = baseline.compact(&inputs.now, &retention);
+    let commit = PassCommit::new()
+        .with_state(baseline)
+        .with_blocked(blocked_baseline.mode(), blocked_baseline)
+        .map_err(RunError::Store)?
+        .with_retention(retention)
+        .with_now(inputs.now.clone());
+    let _ = lock.commit_pass(commit).map_err(RunError::Store)?;
     Ok(())
 }
 
@@ -46,10 +56,17 @@ pub(super) fn persist_diff_pass(
         options.planning,
         &inputs.now,
     );
-    lock.save_state(state).map_err(RunError::Store)?;
+    let retention = StoreRetentionPolicy::default();
+    let _ = state.compact(&inputs.now, &retention);
+    let commit = PassCommit::new()
+        .with_state(state)
+        .with_blocked(prepared.blocked_state.mode(), &prepared.blocked_state)
+        .map_err(RunError::Store)?
+        .with_retention(retention)
+        .with_now(inputs.now.clone());
+    let _ = lock.commit_pass(commit).map_err(RunError::Store)?;
     crate::control::acknowledge(lock.paths(), &prepared.applied_controls)
         .map_err(RunError::Store)?;
-    blocked::save_blocked_state(lock, &prepared.blocked_state)?;
     Ok(())
 }
 

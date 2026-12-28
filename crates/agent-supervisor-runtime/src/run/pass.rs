@@ -81,7 +81,7 @@ pub fn execute_run_pass_with_lifecycle(
         ..options
     };
     let mode = store.mode();
-    let state_path = store.paths().state_file().display().to_string();
+    let state_path = store.paths().database_file().display().to_string();
 
     let lock = match store.try_acquire_run_lock().map_err(RunError::Store) {
         Ok(RunLockAcquisition::Acquired(lock)) => lock,
@@ -176,7 +176,7 @@ fn execute_locked_pass_core(
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let mode = lock.mode();
-    let state_path = lock.paths().state_file().display().to_string();
+    let state_path = lock.paths().database_file().display().to_string();
     let previous_state = lock.load_state().map_err(RunError::Store)?;
     let pass_inputs = collect_inputs(
         previous_state.as_ref(),

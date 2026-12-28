@@ -341,7 +341,14 @@ fn blocked_incident_without_a_decision_can_be_joined_and_arbitrated() -> Result<
 {
     let h = Harness::new()?;
     h.observe_session()?;
-    fs::write(h.root.join("blocked.json"), json!({"schema_version":1,"mode":"live","updated_at":"2026-12-15T14:00:00Z","works":{"herdr:terminal-work-bot":{"progress":{"herdr":{"status":"blocked","state_change_seq":1,"completion_seq":null},"pr":null},"last_progress_at":"2026-12-15T13:00:00Z","declared_decision_id":null}}}).to_string())?;
+    let RunLockAcquisition::Acquired(lock) = h.store.try_acquire_run_lock()? else {
+        return Err("busy".into());
+    };
+    lock.save_blocked_file(
+        RunMode::Live,
+        &json!({"schema_version":1,"mode":"live","updated_at":"2026-12-15T14:00:00Z","works":{"herdr:terminal-work-bot":{"progress":{"herdr":{"status":"blocked","state_change_seq":1,"completion_seq":null},"pr":null},"last_progress_at":"2026-12-15T13:00:00Z","declared_decision_id":null}}}),
+    )?;
+    lock.release()?;
     let snapshot = Snapshot::read_at(&h.store, h.args.state.at.as_deref())?;
     let view = super::super::super::tui::View::Attention;
     let index = view

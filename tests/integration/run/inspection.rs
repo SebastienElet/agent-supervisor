@@ -33,7 +33,7 @@ fn legacy_handled_files_on_disk_are_ignored_and_pass_observations_stay_intact()
     let record = json!({"decision_id":"legacy","handled_at":"2026-12-15T14:00:00Z"}).to_string();
     fs::write(&legacy_file, &record)?;
 
-    let before = fs::read(store.paths().state_file())?;
+    let before = store.load_state()?.ok_or("state before")?;
     let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args([
             "status",
@@ -88,8 +88,7 @@ fn legacy_handled_files_on_disk_are_ignored_and_pass_observations_stay_intact()
             &RecordingDispatcher::failing("must not dispatch"),
         )?;
         assert_eq!(report.status, RunStatus::Paused);
-        let observations: Value =
-            serde_json::from_slice(&fs::read(tmp.path().join("observations.json"))?)?;
+        let observations: Value = store.load_observations()?.ok_or("observations")?;
         let passes = observations
             .get("passes")
             .and_then(Value::as_array)
@@ -100,7 +99,7 @@ fn legacy_handled_files_on_disk_are_ignored_and_pass_observations_stay_intact()
             Some(&json!(format!("2026-12-15T14:0{minute}:00Z")))
         );
     }
-    assert_eq!(fs::read(store.paths().state_file())?, before);
+    assert_eq!(store.load_state()?.as_ref(), Some(&before));
     assert_eq!(fs::read_to_string(&legacy_file)?, record);
     Ok(())
 }

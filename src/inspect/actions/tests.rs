@@ -232,7 +232,7 @@ fn observe_execution_guards_block_every_mutation_even_with_a_stale_writable_fram
     let h = Harness::new()?;
     h.sources("observe")?;
     let commands = Commands::default();
-    let before = fs::read(h.store.paths().state_file())?;
+    let before = fs::read(h.store.paths().database_file())?;
     for action in [
         Action::Pause,
         Action::Priority,
@@ -247,7 +247,7 @@ fn observe_execution_guards_block_every_mutation_even_with_a_stale_writable_fram
         assert!(error.contains("DISABLED: observe"), "{error}");
     }
     assert!(write_priority(&h.args, &h.target, Priority::P0, &commands).is_err());
-    assert_eq!(before, fs::read(h.store.paths().state_file())?);
+    assert_eq!(before, fs::read(h.store.paths().database_file())?);
     assert!(!h.root.join("paused").exists());
     assert!(!h.root.join("ignored").exists());
     assert!(!h.root.join("relaunch").exists());
