@@ -6,7 +6,7 @@ use std::{
 use agent_supervisor_planning::{CapacityCaps, RepositoryPolicy, budget::BudgetPolicy};
 
 use super::{
-    ConfigError, ResolvedWorkflowConfig, WorkflowConfig, fail,
+    ConfigError, GithubLifecycleMode, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge, fail,
     model::Settings,
     resolve::apply,
     sources::{exact_repo, identifier, valid_bot_id},
@@ -123,6 +123,7 @@ fn validate_contexts(config: &WorkflowConfig) -> Result<(), ConfigError> {
                     "repository {repo_name:?}: dispatch policies require a non-empty user"
                 ));
             }
+            validate_repository_lifecycle_mode(config, repo_name, repo)?;
             if let Some(bot) = &repo.bot
                 && !valid_bot_id(bot)
             {
@@ -160,6 +161,29 @@ fn validate_contexts(config: &WorkflowConfig) -> Result<(), ConfigError> {
         && (linear.workspace.is_some() || linear.assignee_id.is_some())
     {
         return fail("Linear workspace and assignee require a Linear team");
+    }
+    Ok(())
+}
+
+fn validate_repository_lifecycle_mode(
+    config: &WorkflowConfig,
+    repo_name: &str,
+    repo: &super::RepositoryConfig,
+) -> Result<(), ConfigError> {
+    let lifecycle_mode = config.github_lifecycle_mode(repo_name);
+    if lifecycle_mode.is_legacy() {
+        return Ok(());
+    }
+    if repo.forge != WorkflowForge::Github {
+        return fail(format!(
+            "repository {repo_name:?}: lifecycle_mode {:?} is only supported for GitHub repositories",
+            lifecycle_mode.as_str()
+        ));
+    }
+    if lifecycle_mode == GithubLifecycleMode::Pilot && repo.checkout.is_none() {
+        return fail(format!(
+            "repository {repo_name:?}: lifecycle_mode \"pilot\" requires a configured checkout"
+        ));
     }
     Ok(())
 }

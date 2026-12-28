@@ -13,7 +13,7 @@ pub(crate) use human::{REVIEW_REQUESTED, redact_question};
 mod inputs;
 use inputs::collect_inputs;
 mod pass;
-pub use pass::execute_run_pass_with_self_update_runner;
+pub use pass::{execute_run_pass_with_lifecycle, execute_run_pass_with_self_update_runner};
 mod reconcile;
 use reconcile::{
     classify_pending_decisions, obsolete_unjustified_decisions, pending_decision_ids, prepare_pass,
@@ -74,6 +74,14 @@ pub use evaluate::{
     evaluate_pending_decision, evaluate_pending_decision_with_herdr,
 };
 pub(crate) use personal::{has_active_session, is_personal, may_dispatch};
+
+pub(crate) fn planning_work_id_for_decision(
+    decision: &agent_supervisor_store::store::DecisionRecord,
+    state: &agent_supervisor_store::store::MachineState,
+    herdr: &HerdrSnapshot,
+) -> Option<String> {
+    planning::decision_work_id(decision, state, herdr)
+}
 pub use ports::{
     AdapterSource, BitbucketAdapterSource, CiInterventionAction, DisabledWakeupDispatcher,
     FinishedWithoutPrAction, GithubAdapterSource, HerdrSource, LinearAdapterSource, WakeupBatch,

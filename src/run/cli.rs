@@ -25,12 +25,13 @@ use agent_supervisor_planning::budget::{
 use agent_supervisor_process::{herdr::HerdrSnapshotReader, route::SystemCodexbarRunner};
 use agent_supervisor_runtime::{
     cleanup::CleanupConfig,
+    lifecycle::GithubLifecycleRuntime,
     run::{
         AdapterSource, BitbucketAdapterSource, BlockedConfig, DEFAULT_BLOCKED_THRESHOLD_SECS,
         DisabledWakeupDispatcher, GithubAdapterSource, LinearAdapterSource, RunError,
         RunPassOptions, RunPolicies, WakeupDispatcher,
         dispatch::{SystemDispatchCommand, WorkflowDispatcher},
-        execute_run_pass_with_self_update_runner, preview_pass_with_session_events,
+        execute_run_pass_with_lifecycle, preview_pass_with_session_events,
         sources::{RunSources, SourceOverrides},
     },
     self_update::{DEFAULT_BUILD_TIMEOUT_SECS, SelfUpdateReport, SelfUpdateRunConfig},
@@ -287,7 +288,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
             self_update: self_update.as_ref(),
             session_events: sources.session_events,
         };
-        let outcome = execute_run_pass_with_self_update_runner(
+        let outcome = execute_run_pass_with_lifecycle(
             &store,
             now,
             &herdr,
@@ -295,6 +296,12 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
             &codexbar,
             dispatcher.as_ref(),
             None,
+            Some(&GithubLifecycleRuntime::from_dispatch_config(
+                sources.dispatch.as_ref(),
+                mode,
+                args.delivery.observation_only,
+                args.timeout_secs,
+            )),
             options,
         );
         outcome.result.map_err(|error| {
@@ -305,14 +312,21 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
         })?
     };
 
-    if args.json {
-        serde_json::to_string(&report).map_err(|err| {
+    format_run_output(args.json, &report)
+}
+
+fn format_run_output(
+    json: bool,
+    report: &agent_supervisor_runtime::run::RunReport,
+) -> Result<String, Box<CliError>> {
+    if json {
+        serde_json::to_string(report).map_err(|err| {
             Box::from(RunError::InvalidJson {
                 message: format!("failed to serialize RunReport: {err}"),
             })
         })
     } else {
-        Ok(format_human_summary(&report))
+        Ok(format_human_summary(report))
     }
 }
 

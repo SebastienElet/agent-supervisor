@@ -95,6 +95,9 @@ pub fn run_with_ports(
         recover_close(lock, state, ports, &terminal, None)?;
     }
     for (work, terminal) in candidates {
+        if crate::lifecycle::legacy_cleanup_excluded_by_pilot(&work, inputs.policy) {
+            continue;
+        }
         let Some(mut record) = state.planning().session_cleanups.get(&terminal).cloned() else {
             continue;
         };

@@ -1,6 +1,10 @@
 mod crash_and_probing;
 mod identity_and_observations;
+mod pilot_fixtures;
+mod pilot_mode;
+mod pilot_rollback;
 mod regressions;
+mod shadow_mode;
 mod workload_capacity;
 
 use std::{

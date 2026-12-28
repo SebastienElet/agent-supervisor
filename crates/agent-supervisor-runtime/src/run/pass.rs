@@ -1,7 +1,7 @@
 mod persist;
 mod self_update;
 pub(super) use persist::{cleanup_finished_workspaces, record_incidents};
-use persist::{persist_baseline, persist_diff_pass};
+use persist::{persist_baseline, persist_diff_pass, run_github_lifecycle_stages};
 use self_update::run_post_lock_self_update;
 
 use super::{
@@ -19,7 +19,7 @@ use agent_supervisor_store::store::{
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
-use crate::self_update::SelfUpdateRunner;
+use crate::{lifecycle::GithubLifecycleRuntime, self_update::SelfUpdateRunner};
 
 const fn err_outcome(error: RunError) -> RunPassOutcome {
     RunPassOutcome {
@@ -42,6 +42,36 @@ pub fn execute_run_pass_with_self_update_runner(
     codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
     self_update_runner: Option<&dyn SelfUpdateRunner>,
+    options: RunPassOptions<'_>,
+) -> RunPassOutcome {
+    execute_run_pass_with_lifecycle(
+        store,
+        now,
+        herdr,
+        adapters,
+        codexbar,
+        dispatcher,
+        self_update_runner,
+        None,
+        options,
+    )
+}
+
+/// Executes one locked supervisor pass with optional custom self-update and unified GitHub
+/// lifecycle runtime hooks, releasing [`RunLock`] before running any self-update.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "injects runtime ports alongside lifecycle and pass options for deterministic testing"
+)]
+pub fn execute_run_pass_with_lifecycle(
+    store: &StateStore,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    self_update_runner: Option<&dyn SelfUpdateRunner>,
+    github_lifecycle: Option<&GithubLifecycleRuntime<'_>>,
     options: RunPassOptions<'_>,
 ) -> RunPassOutcome {
     let mut planning_policy = options.planning.clone();
@@ -86,6 +116,7 @@ pub fn execute_run_pass_with_self_update_runner(
                         adapters,
                         codexbar,
                         dispatcher,
+                        github_lifecycle,
                         options,
                     ),
                     self_update: None,
@@ -130,6 +161,10 @@ pub fn execute_run_pass_with_self_update_runner(
     outcome
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads locked pass ports and optional lifecycle runtime into baseline or diff pass"
+)]
 fn execute_locked_pass_core(
     lock: &RunLock,
     now: Timestamp,
@@ -137,6 +172,7 @@ fn execute_locked_pass_core(
     adapters: &[&dyn AdapterSource],
     codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
+    github_lifecycle: Option<&GithubLifecycleRuntime<'_>>,
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let mode = lock.mode();
@@ -155,7 +191,7 @@ fn execute_locked_pass_core(
         options.planning,
     )?;
     match previous_state {
-        None => initialize_baseline_pass(lock, pass_inputs, dispatcher, options),
+        None => initialize_baseline_pass(lock, pass_inputs, dispatcher, github_lifecycle, options),
         Some(state) => evaluate_diff_pass(
             lock,
             state,
@@ -166,6 +202,7 @@ fn execute_locked_pass_core(
                 codexbar,
             },
             dispatcher,
+            github_lifecycle,
             options,
         ),
     }
@@ -175,6 +212,7 @@ pub(super) fn initialize_baseline_pass(
     lock: &RunLock,
     inputs: PassInputs,
     dispatcher: &dyn WakeupDispatcher,
+    github_lifecycle: Option<&GithubLifecycleRuntime<'_>>,
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = inputs.rate_limit_skipped();
@@ -234,6 +272,16 @@ pub(super) fn initialize_baseline_pass(
         dispatcher,
         options,
     )?;
+    let (github_lifecycle_shadow, github_lifecycle_pilot) = run_github_lifecycle_stages(
+        lock,
+        &mut baseline,
+        &inputs.herdr_snapshot,
+        &inputs,
+        &planned,
+        &[],
+        github_lifecycle,
+        options,
+    )?;
     let scoped_terminals = inputs.scoped_terminals(inputs.herdr_snapshot.agents(), &baseline);
     Ok(RunReport {
         preview: false,
@@ -260,6 +308,8 @@ pub(super) fn initialize_baseline_pass(
         scoped_terminals,
         scoped_repositories: Some(inputs.blocked_scope.repositories),
         session_events: prepared_session_events.report,
+        github_lifecycle_shadow,
+        github_lifecycle_pilot,
         ..locked_busy_report(inputs.mode, baseline.updated_at().clone(), String::new())
     })
 }
@@ -270,6 +320,7 @@ pub(super) fn evaluate_diff_pass(
     inputs: PassInputs,
     sources: DispatchSources<'_>,
     dispatcher: &dyn WakeupDispatcher,
+    github_lifecycle: Option<&GithubLifecycleRuntime<'_>>,
     options: RunPassOptions<'_>,
 ) -> Result<RunReport, RunError> {
     let rate_limit_skipped = inputs.rate_limit_skipped();
@@ -314,6 +365,16 @@ pub(super) fn evaluate_diff_pass(
         options,
     )?;
     let observed_herdr = dispatch.herdr.as_ref().unwrap_or(&inputs.herdr_snapshot);
+    let (github_lifecycle_shadow, github_lifecycle_pilot) = run_github_lifecycle_stages(
+        lock,
+        &mut state,
+        observed_herdr,
+        &inputs,
+        dispatch.plan.as_ref().unwrap_or(&prepared.planned),
+        &dispatch.sent_decisions,
+        github_lifecycle,
+        options,
+    )?;
     prepared
         .obsoleted_decisions
         .extend(dispatch.obsoleted_decisions);
@@ -323,11 +384,12 @@ pub(super) fn evaluate_diff_pass(
         deferred_count,
         dispatch.wakeups,
     );
+    let effective_plan = dispatch.plan.unwrap_or(prepared.planned);
     super::inputs::merge_herdr_partial_errors(&mut partial_errors, dispatch.herdr.as_ref());
     let scoped_terminals = inputs.scoped_terminals(observed_herdr.agents(), &state);
     Ok(RunReport {
         preview: false,
-        plan: Some(dispatch.plan.unwrap_or(prepared.planned)),
+        plan: Some(effective_plan),
         mode: inputs.mode,
         status: RunStatus::Evaluated,
         evaluated_at: inputs.now,
@@ -357,6 +419,8 @@ pub(super) fn evaluate_diff_pass(
         budget_deferral: dispatch.budget_deferral,
         self_update: None,
         session_events: prepared.session_events_report,
+        github_lifecycle_shadow,
+        github_lifecycle_pilot,
     })
 }
 

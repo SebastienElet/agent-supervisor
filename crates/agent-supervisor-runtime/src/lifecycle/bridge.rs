@@ -83,6 +83,9 @@ pub fn sync_github_pass_lifecycles(
         stale_budget_secs: retention.observation_stale_budget_secs,
     };
     for id in work_items {
+        if policy.is_github_pilot(id.repository().id()) {
+            continue;
+        }
         let work_key = github_ticket_work_key(&id);
         let entry = state.lifecycles_mut().entry_or_create(id, now.clone());
         let mut observations = project_github_observations(
