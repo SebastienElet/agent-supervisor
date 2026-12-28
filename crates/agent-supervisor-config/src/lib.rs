@@ -1,4 +1,5 @@
 mod document;
+mod lifecycle;
 mod model;
 mod paths;
 mod profile;
@@ -21,6 +22,7 @@ pub use document::{
     DEFAULT_COMPLETION_CONFIRM_SECS, DefaultSettings, DispatchSettings, LinearSettings,
     OwnerOverride, RepositoryConfig,
 };
+pub use lifecycle::GithubLifecycleMode;
 pub use model::{
     Action, BudgetConfig, CapOverrides, Permission, ProviderPoolPolicy, ProviderPoolQuota,
     ResolvedWorkflowConfig, ReviewConfig, SelfUpdateConfig, Step, Workflow, WorkflowForge,
@@ -56,6 +58,7 @@ fn fail<T>(message: impl Into<String>) -> Result<T, ConfigError> {
 pub struct WorkflowConfig {
     document: ConfigDocument,
     source_contexts: SourceContexts,
+    github_lifecycle_modes: BTreeMap<String, GithubLifecycleMode>,
     directory: TrustedDirectory,
 }
 
@@ -119,8 +122,13 @@ impl WorkflowConfig {
         file_name: &str,
     ) -> Result<Self, ConfigError> {
         let body = directory.read(file_name)?;
-        let mut document: ConfigDocument =
+        let mut raw_table: toml::Table =
             toml::from_str(&body).map_err(|error| ConfigError(format!("{file_name}: {error}")))?;
+        let github_lifecycle_modes =
+            lifecycle::extract_github_lifecycle_modes(&mut raw_table, file_name)?;
+        let mut document: ConfigDocument = toml::Value::Table(raw_table)
+            .try_into()
+            .map_err(|error| ConfigError(format!("{file_name}: {error}")))?;
         directory.exclude_worktrees(&document.contexts)?;
         for (name, profile) in &mut document.profiles {
             profile::validate_definition(name, profile)?;
@@ -132,6 +140,7 @@ impl WorkflowConfig {
         let config = Self {
             document,
             source_contexts,
+            github_lifecycle_modes,
             directory,
         };
         config.validate()?;
@@ -215,6 +224,19 @@ impl WorkflowConfig {
     #[must_use]
     pub const fn source_contexts(&self) -> &SourceContexts {
         &self.source_contexts
+    }
+
+    #[must_use]
+    pub fn github_lifecycle_mode(&self, repository: &str) -> GithubLifecycleMode {
+        self.github_lifecycle_modes
+            .get(repository)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub const fn github_lifecycle_modes(&self) -> &BTreeMap<String, GithubLifecycleMode> {
+        &self.github_lifecycle_modes
     }
 
     /// Finds the declaring `(context_name, forge)` for `repository`, if declared.

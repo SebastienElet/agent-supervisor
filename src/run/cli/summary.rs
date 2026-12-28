@@ -85,6 +85,7 @@ pub(super) fn format_human_summary(report: &RunReport) -> String {
     if let Some(update) = &report.self_update {
         let _ = write!(summary, "\nself_update: {}", format_self_update(update));
     }
+    append_github_lifecycle(&mut summary, report);
     summary
 }
 
@@ -111,6 +112,42 @@ fn append_webhook_summary(summary: &mut String, report: &RunReport) {
             summary,
             "\nwebhook_blocked: decision={} reason={}",
             blocked.decision_id, blocked.reason
+        );
+    }
+}
+
+fn append_github_lifecycle(summary: &mut String, report: &RunReport) {
+    if let Some(shadow) = &report.github_lifecycle_shadow {
+        let _ = write!(
+            summary,
+            "\ngithub_lifecycle_shadow: repos={} items={} matching={} divergences={} critical={}",
+            shadow.repositories.len(),
+            shadow.evaluated_items,
+            shadow.matching_items,
+            shadow.divergence_count,
+            shadow.critical_divergence_count,
+        );
+        for divergence in &shadow.divergences {
+            let _ = write!(
+                summary,
+                "\n  shadow_divergence: {} legacy={}({}) unified={}",
+                divergence.work_key,
+                divergence.legacy_action.as_str(),
+                divergence.legacy_detail,
+                divergence.unified_action.as_str(),
+            );
+        }
+    }
+    if let Some(pilot) = &report.github_lifecycle_pilot {
+        let _ = write!(
+            summary,
+            "\ngithub_lifecycle_pilot: repos={} dry_run={} evaluated={} reconciled={} failed={} effects={}",
+            pilot.repositories.len(),
+            pilot.dry_run,
+            pilot.evaluated_items,
+            pilot.reconciled_items,
+            pilot.failed_items,
+            pilot.external_effects_attempted,
         );
     }
 }

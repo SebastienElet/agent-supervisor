@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use agent_supervisor_config::WorkflowResolution;
+use agent_supervisor_config::{GithubLifecycleMode, WorkflowResolution};
 use agent_supervisor_domain::{ProviderPoolPolicy, RepositoryId};
 use agent_supervisor_planning::{
     self as planning, Candidate, CapacityCaps, CapacityCounters, Reason, RepositoryRule,
@@ -56,6 +56,8 @@ pub struct PlanPolicy {
     pub repositories: BTreeMap<RepositoryId, RepositoryRule>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub repository_forges: BTreeMap<RepositoryId, agent_supervisor_domain::Forge>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub github_lifecycle_modes: BTreeMap<RepositoryId, GithubLifecycleMode>,
     pub caps: CapacityCaps,
     #[serde(skip)]
     pub new_starts_per_pass_origin: Option<String>,
@@ -74,6 +76,38 @@ pub struct PlanPolicy {
 }
 
 impl PlanPolicy {
+    #[must_use]
+    pub fn github_lifecycle_mode(&self, repository: &RepositoryId) -> GithubLifecycleMode {
+        self.github_lifecycle_modes
+            .get(repository)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn is_github_shadow(&self, repository: &RepositoryId) -> bool {
+        self.github_lifecycle_mode(repository) == GithubLifecycleMode::Shadow
+    }
+
+    #[must_use]
+    pub fn is_github_pilot(&self, repository: &RepositoryId) -> bool {
+        self.github_lifecycle_mode(repository) == GithubLifecycleMode::Pilot
+    }
+
+    #[must_use]
+    pub fn has_github_shadow_repos(&self) -> bool {
+        self.github_lifecycle_modes
+            .values()
+            .any(|mode| *mode == GithubLifecycleMode::Shadow)
+    }
+
+    #[must_use]
+    pub fn has_github_pilot_repos(&self) -> bool {
+        self.github_lifecycle_modes
+            .values()
+            .any(|mode| *mode == GithubLifecycleMode::Pilot)
+    }
+
     #[must_use]
     pub fn new_starts_per_pass(&self) -> ResolvedCap {
         ResolvedCap {

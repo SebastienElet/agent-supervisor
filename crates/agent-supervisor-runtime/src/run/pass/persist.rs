@@ -105,6 +105,55 @@ pub(super) fn persist_diff_pass(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs opt-in pilot and shadow GitHub lifecycle stages under the active pass lock"
+)]
+pub(super) fn run_github_lifecycle_stages(
+    lock: &RunLock,
+    state: &mut MachineState,
+    observed_herdr: &agent_supervisor_process::herdr::HerdrSnapshot,
+    inputs: &PassInputs,
+    legacy_plan: &crate::plan::Plan,
+    sent_decisions: &[agent_supervisor_store::store::DecisionId],
+    github_lifecycle: Option<&crate::lifecycle::GithubLifecycleRuntime<'_>>,
+    options: RunPassOptions<'_>,
+) -> Result<
+    (
+        Option<crate::lifecycle::GithubLifecycleShadowReport>,
+        Option<crate::lifecycle::GithubLifecyclePilotReport>,
+    ),
+    RunError,
+> {
+    let github_adapter = state
+        .adapter(agent_supervisor_domain::AdapterId::Github)
+        .cloned();
+    let pilot = crate::lifecycle::execute_github_pilot_pass(
+        lock,
+        state,
+        github_adapter.as_ref(),
+        observed_herdr,
+        &inputs.active_worktrees,
+        &inputs.degraded,
+        options.planning,
+        &inputs.now,
+        github_lifecycle,
+    )?;
+    let shadow = crate::lifecycle::evaluate_github_shadow_pass(
+        state,
+        github_adapter.as_ref(),
+        observed_herdr,
+        &inputs.active_worktrees,
+        &inputs.degraded,
+        legacy_plan,
+        sent_decisions,
+        options.planning,
+        &inputs.now,
+        github_lifecycle,
+    );
+    Ok((shadow, pilot))
+}
+
 pub(in crate::run) fn cleanup_finished_workspaces(
     lock: &RunLock,
     state: &mut MachineState,

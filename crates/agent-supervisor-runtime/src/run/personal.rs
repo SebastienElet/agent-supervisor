@@ -63,7 +63,9 @@ pub(super) fn enqueue_open_issues(
             candidate.repository = Some(repo.clone());
         }
         super::pr_links::apply_ticket_publication(&mut candidate, state, policy, degraded);
-        if crate::plan::eligibility(&candidate, policy).is_some() {
+        if crate::plan::eligibility(&candidate, policy).is_some()
+            || crate::lifecycle::legacy_ticket_excluded_by_lifecycle(state, &ticket, policy)
+        {
             continue;
         }
         let work = ticket.key().as_str();
@@ -308,16 +310,12 @@ pub fn is_personal(decision: &DecisionRecord, state: &MachineState, policy: &Pla
 }
 
 pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {
-    is_personal(decision, state, policy) && no_conflicting_active_issue_start(decision, state)
+    is_personal(decision, state, policy)
+        && no_conflicting_active_issue_start(decision, state)
+        && !crate::lifecycle::legacy_decision_excluded_by_pilot(decision, state, policy)
 }
 
-pub(super) fn may_dispatch_for_policy(
-    decision: &DecisionRecord,
-    state: &MachineState,
-    policy: &PlanPolicy,
-) -> bool {
-    may_dispatch(decision, state, policy)
-}
+pub(super) use may_dispatch as may_dispatch_for_policy;
 
 fn event_allows_dispatch(
     decision: &DecisionRecord,

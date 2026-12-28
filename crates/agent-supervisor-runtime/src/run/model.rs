@@ -247,6 +247,10 @@ pub struct RunReport {
     pub self_update: Option<crate::self_update::SelfUpdateReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_events: Option<super::SessionEventsPassReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_lifecycle_shadow: Option<crate::lifecycle::GithubLifecycleShadowReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_lifecycle_pilot: Option<crate::lifecycle::GithubLifecyclePilotReport>,
 }
 
 #[must_use]
@@ -290,5 +294,7 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         budget_deferral: None,
         self_update: None,
         session_events: None,
+        github_lifecycle_shadow: None,
+        github_lifecycle_pilot: None,
     }
 }

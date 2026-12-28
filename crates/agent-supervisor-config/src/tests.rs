@@ -140,3 +140,135 @@ fn legacy_outcome_metrics_config_section_is_discarded_on_load() -> Result<(), Bo
     assert!(!rendered.contains("outcome_metrics"), "{rendered}");
     Ok(())
 }
+
+fn load_lifecycle_test_config(
+    label: &str,
+    body: &str,
+) -> Result<Result<super::WorkflowConfig, super::ConfigError>, Box<dyn Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "agent-supervisor-config-lifecycle-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("config.toml");
+    std::fs::write(&path, body)?;
+    let loaded = super::WorkflowConfig::load_file(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(loaded)
+}
+
+#[test]
+fn github_lifecycle_mode_defaults_to_legacy_and_supports_shadow_pilot_and_rollback()
+-> Result<(), Box<dyn Error>> {
+    use super::GithubLifecycleMode;
+
+    let legacy_cfg = load_lifecycle_test_config(
+        "default-legacy",
+        r#"
+version = 1
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
+"#,
+    )??;
+    assert_eq!(
+        legacy_cfg.github_lifecycle_mode("acme/service"),
+        GithubLifecycleMode::Legacy
+    );
+    assert!(legacy_cfg.github_lifecycle_modes().is_empty());
+
+    let shadow_cfg = load_lifecycle_test_config(
+        "shadow",
+        r#"
+version = 1
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
+lifecycle_mode = "shadow"
+"#,
+    )??;
+    assert_eq!(
+        shadow_cfg.github_lifecycle_mode("acme/service"),
+        GithubLifecycleMode::Shadow
+    );
+
+    let pilot_cfg = load_lifecycle_test_config(
+        "pilot",
+        r#"
+version = 1
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
+checkout = "/tmp/acme-service"
+lifecycle_mode = "pilot"
+"#,
+    )??;
+    assert_eq!(
+        pilot_cfg.github_lifecycle_mode("acme/service"),
+        GithubLifecycleMode::Pilot
+    );
+
+    let rollback_cfg = load_lifecycle_test_config(
+        "rollback",
+        r#"
+version = 1
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
+checkout = "/tmp/acme-service"
+lifecycle_mode = "legacy"
+"#,
+    )??;
+    assert_eq!(
+        rollback_cfg.github_lifecycle_mode("acme/service"),
+        GithubLifecycleMode::Legacy
+    );
+    Ok(())
+}
+
+#[test]
+fn github_lifecycle_mode_rejects_missing_checkout_non_github_and_invalid_values()
+-> Result<(), Box<dyn Error>> {
+    let pilot_no_checkout = load_lifecycle_test_config(
+        "pilot-no-checkout",
+        r#"
+version = 1
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "trusted"
+user = "work-bot"
+lifecycle_mode = "pilot"
+"#,
+    )?;
+    assert!(pilot_no_checkout.is_err());
+
+    let bitbucket_shadow = load_lifecycle_test_config(
+        "bitbucket-shadow",
+        r#"
+version = 1
+[contexts.work.repositories."team/repo"]
+forge = "bitbucket"
+policy = "observe"
+lifecycle_mode = "shadow"
+"#,
+    )?;
+    assert!(bitbucket_shadow.is_err());
+
+    let invalid_mode = load_lifecycle_test_config(
+        "invalid-mode",
+        r#"
+version = 1
+[contexts.work.repositories."acme/service"]
+forge = "github"
+policy = "observe"
+lifecycle_mode = "bogus"
+"#,
+    )?;
+    assert!(invalid_mode.is_err());
+    Ok(())
+}

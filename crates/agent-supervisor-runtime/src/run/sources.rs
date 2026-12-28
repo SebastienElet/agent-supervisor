@@ -9,8 +9,8 @@ use std::{
 };
 
 use agent_supervisor_config::{
-    CONFIG_FILE_NAME, LinearSettings, SelfUpdateConfig, SourceContexts, WebhookDestinationConfig,
-    WorkflowConfig, WorkflowForge,
+    CONFIG_FILE_NAME, GithubLifecycleMode, LinearSettings, SelfUpdateConfig, SourceContexts,
+    WebhookDestinationConfig, WorkflowConfig, WorkflowForge,
 };
 use agent_supervisor_domain::{ProviderPoolPolicy, ProviderPoolQuota, RepositoryId};
 use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule, budget::BudgetPolicy};
@@ -169,6 +169,7 @@ impl RunSources {
             only_work: None,
             repositories: extracted.planning_repos,
             repository_forges: extracted.repository_forges,
+            github_lifecycle_modes: extracted.github_lifecycle_modes,
             caps: doc.effective_caps(),
             new_starts_per_pass_origin: doc
                 .caps
@@ -319,6 +320,7 @@ struct ExtractedRepositories {
     bitbucket_repos: Vec<String>,
     planning_repos: BTreeMap<RepositoryId, RepositoryRule>,
     repository_forges: BTreeMap<RepositoryId, agent_supervisor_domain::Forge>,
+    github_lifecycle_modes: BTreeMap<RepositoryId, GithubLifecycleMode>,
     dispatch_repos: BTreeMap<RepositoryId, DispatchRepository>,
     active_contexts: BTreeSet<String>,
 }
@@ -332,6 +334,7 @@ fn extract_context_repositories(
     let mut bitbucket_repos = Vec::new();
     let mut planning_repos = BTreeMap::new();
     let mut repository_forges = BTreeMap::new();
+    let mut github_lifecycle_modes = BTreeMap::new();
     let mut dispatch_repos = BTreeMap::new();
     let mut active_contexts = BTreeSet::new();
 
@@ -340,6 +343,10 @@ fn extract_context_repositories(
         for (repo_name, repo) in &context.repositories {
             let repo_id = RepositoryId::parse(repo_name).map_err(RunError::Validation)?;
             repository_forges.insert(repo_id.clone(), repo.forge.into());
+            let lifecycle_mode = loaded.github_lifecycle_mode(repo_name);
+            if !lifecycle_mode.is_legacy() {
+                github_lifecycle_modes.insert(repo_id.clone(), lifecycle_mode);
+            }
             if repo.collect {
                 context_active = true;
                 match repo.forge {
@@ -387,6 +394,7 @@ fn extract_context_repositories(
         bitbucket_repos,
         planning_repos,
         repository_forges,
+        github_lifecycle_modes,
         dispatch_repos,
         active_contexts,
     })
