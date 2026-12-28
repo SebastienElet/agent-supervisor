@@ -1,3 +1,4 @@
+mod process_group;
 mod runner;
 
 use std::{
@@ -14,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use process_group::{configure_process_group, kill_and_reap, terminate_process_group};
 pub use runner::{
     CommandOutput, CommandRunner, JsonCommandRunner, RunnerError, SystemJsonCommandRunner,
     TextCommandRunner, execute_command,
@@ -139,8 +141,10 @@ pub fn execute_command_raw(
         })
         .stdout(stdio_for_policy(options.stdout))
         .stderr(stdio_for_policy(options.stderr));
+    configure_process_group(command);
 
     let mut child = command.spawn().map_err(ProcessError::SpawnFailed)?;
+    let pgid = child.id();
 
     let stdout_overflowed = Arc::new(AtomicBool::new(false));
     let stderr_overflowed = Arc::new(AtomicBool::new(false));
@@ -209,15 +213,18 @@ pub fn execute_command_raw(
     };
 
     if let Some(rx) = stdin_rx {
-        receive_stdin(&rx, deadline, options.timeout)?;
+        receive_stdin(&rx, deadline, options.timeout)
+            .inspect_err(|_| terminate_process_group(pgid))?;
     }
 
     let stdout = match stdout_rx {
-        Some(rx) => receive_stream(&rx, deadline, options.timeout)?,
+        Some(rx) => receive_stream(&rx, deadline, options.timeout)
+            .inspect_err(|_| terminate_process_group(pgid))?,
         None => Vec::new(),
     };
     let stderr = match stderr_rx {
-        Some(rx) => receive_stream(&rx, deadline, options.timeout)?,
+        Some(rx) => receive_stream(&rx, deadline, options.timeout)
+            .inspect_err(|_| terminate_process_group(pgid))?,
         None => Vec::new(),
     };
 
@@ -384,11 +391,9 @@ fn receive_stream(
     }
 }
 
-fn kill_and_reap(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 pub(super) fn duration_to_ms(timeout: Duration) -> u64 {
     u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)
 }
+
+#[cfg(test)]
+mod tests;
