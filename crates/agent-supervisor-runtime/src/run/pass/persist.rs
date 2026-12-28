@@ -45,8 +45,10 @@ pub(in crate::run) fn record_incidents(
     RunError,
 > {
     inputs.collect_incidents(state, planned)?;
-    lock.save_state(state).map_err(RunError::Store)?;
-    publish_incidents(lock, state, options)?;
+    if options.incidents.is_some() && lock.mode() == RunMode::Live {
+        lock.save_state(state).map_err(RunError::Store)?;
+        publish_incidents(lock, state, options)?;
+    }
     evaluate_advisories(
         state,
         inputs,

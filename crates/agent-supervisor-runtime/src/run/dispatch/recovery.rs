@@ -103,6 +103,8 @@ pub(super) fn recover(
     {
         return Ok(());
     }
+    let before = serde_json::to_vec(state).ok();
+    let reservations_before = state.planning().reservations.len();
     let snapshot = herdr.snapshot().map_err(error)?;
     prune(state, now, |terminal| {
         herdr::session_status(&snapshot, terminal)
@@ -141,7 +143,13 @@ pub(super) fn recover(
     prune(state, now, |terminal| {
         herdr::session_status(&snapshot, terminal)
     })?;
-    lock.save_state(state).map_err(RunError::Store)
+    if before.is_none()
+        || state.planning().reservations.len() != reservations_before
+        || serde_json::to_vec(state).ok() != before
+    {
+        lock.save_state(state).map_err(RunError::Store)?;
+    }
+    Ok(())
 }
 
 fn observe_finishes(

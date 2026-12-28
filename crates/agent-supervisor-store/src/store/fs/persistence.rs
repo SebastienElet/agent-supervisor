@@ -35,8 +35,6 @@ pub(super) fn write_lock_metadata(file: &mut File, lock_path: &Path) -> Result<(
         .map_err(|source| io_err("seek lock file", lock_path, source))?;
     writeln!(file, "pid={}", std::process::id())
         .map_err(|source| io_err("write lock metadata", lock_path, source))?;
-    file.sync_all()
-        .map_err(|source| io_err("sync lock file", lock_path, source))?;
     Ok(())
 }
 
