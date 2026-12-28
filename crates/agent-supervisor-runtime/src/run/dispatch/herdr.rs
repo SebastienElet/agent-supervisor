@@ -1,7 +1,10 @@
+mod prepare;
+pub(super) use prepare::{WorkspacePreparation, prepare_workspace, verify_and_start_session};
+
 use std::path::{Path, PathBuf};
 
 use agent_supervisor_config::ResolvedProfile;
-use agent_supervisor_domain::{Forge, HerdrId, sha256};
+use agent_supervisor_domain::{Forge, sha256};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
@@ -39,13 +42,20 @@ pub(super) fn terminal_checkout(
         .agents
         .iter()
         .filter(|agent| agent.terminal_id == expected.terminal_id);
-    let observed = agents.next()?;
-    if agents.next().is_some()
-        || observed.pane_id != expected.pane_id
-        || !matches!(observed.status.as_str(), "idle" | "done")
-    {
-        return None;
-    }
+    let session = match (expected.agent.is_some(), agents.next()) {
+        (_, Some(observed)) => {
+            if agents.next().is_some()
+                || observed.pane_id != expected.pane_id
+                || (expected.agent.is_none() && observed.agent.is_some())
+                || !matches!(observed.status.as_str(), "idle" | "done")
+            {
+                return None;
+            }
+            to_session(observed.clone())
+        }
+        (true, None) => return None,
+        (false, None) => expected.clone(),
+    };
     let mut panes = snapshot
         .panes
         .iter()
@@ -68,7 +78,7 @@ pub(super) fn terminal_checkout(
         .as_deref()
         .filter(|path| !path.is_empty() && Path::new(path).is_absolute())?;
     Some(VerifiedTerminal {
-        session: to_session(observed.clone()),
+        session,
         checkout_path: checkout_path.to_owned(),
     })
 }
@@ -266,99 +276,6 @@ pub(super) fn start_agent(
         return Err(error("session is not ready for a controlled prompt"));
     }
     Ok(session)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "session preparation joins Herdr/Git ports, launch target, checkout and state"
-)]
-pub(super) fn prepare_session(
-    herdr_port: &dyn HerdrControlPort,
-    git_port: &dyn GitDispatchPort,
-    candidate: &Candidate,
-    batch: &WakeupBatch,
-    launch: &super::workflow::Launch,
-    existing: Option<Session>,
-    forge: Forge,
-    cwd: &Path,
-    state: &agent_supervisor_store::store::MachineState,
-) -> Result<(Session, Option<WorkspaceLaunch>), RunError> {
-    if let Some(session) = existing {
-        return start_agent(
-            herdr_port,
-            candidate,
-            batch,
-            &session,
-            launch.profile.as_ref(),
-        )
-        .map(|session| (session, None));
-    }
-    let open = git_port
-        .worktree_exists(cwd, &launch.branch)
-        .unwrap_or(true);
-    let base = super::ci::pull_request(batch, state)
-        .map(|pr| pr.head_sha().as_str())
-        .filter(|_| !open);
-    let prepared = herdr_port
-        .prepare_worktree(
-            open,
-            cwd,
-            &launch.branch,
-            workspace_label(&candidate.work_id),
-            base,
-        )
-        .map_err(error)?;
-    let session = prepared_session(
-        herdr_port,
-        git_port,
-        &prepared,
-        candidate,
-        forge,
-        &launch.branch,
-    )
-    .and_then(|(session, checkout)| {
-        super::recovery::verify_session_profile(
-            state,
-            candidate,
-            Some(&session),
-            launch.profile.as_ref(),
-        )?;
-        let session = start_agent(
-            herdr_port,
-            candidate,
-            batch,
-            &session,
-            launch.profile.as_ref(),
-        )?;
-        let created = candidate
-            .repository
-            .as_ref()
-            .filter(|_| !prepared.already_open)
-            .and_then(|repository| {
-                Some(WorkspaceLaunch {
-                    workspace: prepared.workspace_id.clone(),
-                    root_pane: HerdrId::parse(&session.pane_id).ok()?,
-                    checkout: checkout?,
-                    legacy_agent_name: None,
-                    repository: repository.clone(),
-                    forge,
-                    branch: launch.branch.clone(),
-                })
-            });
-        Ok((session, created))
-    });
-    if !prepared.created_checkout {
-        return session;
-    }
-    session.map_err(
-        |failure| match herdr_port.remove_worktree(&prepared.workspace_id) {
-            Ok(()) => failure,
-            Err(cleanup) => error(format!(
-                "{failure}. Cleanup of {} failed: {cleanup}",
-                prepared.workspace_id
-            )),
-        },
-    )
 }
 
 #[expect(
