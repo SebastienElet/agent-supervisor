@@ -3,8 +3,8 @@ use serde_json::Value;
 
 use agent_supervisor_domain::{
     ActorId, AdapterResult, Comment, CoordinatorId, Dependency, DependencyResolution, ErrorCode,
-    ExternalId, NonEmptyText, PartialError, PartialErrorScope, PullRequestState, Ticket,
-    TicketInput, TicketKey, TicketState, Timestamp, Tracker,
+    ExternalId, NonEmptyText, PartialError, PartialErrorScope, PullRequestKey, PullRequestState,
+    Ticket, TicketInput, TicketKey, TicketState, Timestamp, Tracker,
 };
 
 use super::{
@@ -353,42 +353,10 @@ fn dependencies(
     id: &ExternalId,
     relations: Option<Connection<Relation>>,
 ) -> Result<Vec<Dependency>, LinearError> {
-    discovery
-        .complete(id, DiscoveryConnection::Relations, relations)?
-        .into_iter()
-        .filter(|relation| relation.r#type.eq_ignore_ascii_case("blocks"))
-        .map(|relation| {
-            let issue = relation.issue;
-            let mut forge_lookup = false;
-            let resolution = match issue.state.r#type.as_str() {
-                "completed" => DependencyResolution::Completed,
-                "canceled" | "duplicate" => DependencyResolution::NotPlanned,
-                "triage" | "backlog" | "unstarted" | "started" => {
-                    let requests = discovery.pull_requests(&issue.id, Some(issue.attachments))?;
-                    let has_open = requests
-                        .iter()
-                        .any(|(_, status)| *status == Some(PullRequestState::Open));
-                    let merged = requests
-                        .iter()
-                        .any(|(_, status)| *status == Some(PullRequestState::Merged));
-                    if requests.iter().any(|(_, status)| status.is_none()) {
-                        DependencyResolution::Unknown
-                    } else if merged && !has_open {
-                        DependencyResolution::Completed
-                    } else {
-                        forge_lookup = !has_open;
-                        DependencyResolution::Open
-                    }
-                }
-                _ => DependencyResolution::Unknown,
-            };
-            Ok(Dependency {
-                key: issue.identifier.to_string(),
-                resolution,
-                forge_lookup,
-            })
-        })
-        .collect()
+    let relations = discovery.complete(id, DiscoveryConnection::Relations, relations)?;
+    resolve_dependencies(relations, |issue_id, attachments| {
+        discovery.pull_requests(issue_id, Some(attachments))
+    })
 }
 
 fn inline_dependencies(relations: Connection<Relation>) -> Result<Vec<Dependency>, LinearError> {
@@ -397,8 +365,31 @@ fn inline_dependencies(relations: Connection<Relation>) -> Result<Vec<Dependency
             "Linear inverseRelations pagination is incomplete",
         ));
     }
+    resolve_dependencies(relations.nodes, |_issue_id, attachments| {
+        if attachments.page_info.has_next_page {
+            return Err(LinearError::new(
+                "Linear attachments pagination is incomplete",
+            ));
+        }
+        Ok(attachments
+            .nodes
+            .iter()
+            .filter_map(Attachment::pull_request_inline_status)
+            .collect())
+    })
+}
+
+fn resolve_dependencies(
+    relations: Vec<Relation>,
+    mut resolve_pull_requests: impl FnMut(
+        &ExternalId,
+        Connection<Attachment>,
+    ) -> Result<
+        Vec<(PullRequestKey, Option<PullRequestState>)>,
+        LinearError,
+    >,
+) -> Result<Vec<Dependency>, LinearError> {
     relations
-        .nodes
         .into_iter()
         .filter(|relation| relation.r#type.eq_ignore_ascii_case("blocks"))
         .map(|relation| {
@@ -408,24 +399,14 @@ fn inline_dependencies(relations: Connection<Relation>) -> Result<Vec<Dependency
                 "completed" => DependencyResolution::Completed,
                 "canceled" | "duplicate" => DependencyResolution::NotPlanned,
                 "triage" | "backlog" | "unstarted" | "started" => {
-                    if issue.attachments.page_info.has_next_page {
-                        return Err(LinearError::new(
-                            "Linear attachments pagination is incomplete",
-                        ));
-                    }
-                    let statuses: Vec<_> = issue
-                        .attachments
-                        .nodes
-                        .iter()
-                        .filter_map(Attachment::pull_request_inline_status)
-                        .collect();
-                    let has_open = statuses
+                    let requests = resolve_pull_requests(&issue.id, issue.attachments)?;
+                    let has_open = requests
                         .iter()
                         .any(|(_, status)| *status == Some(PullRequestState::Open));
-                    let merged = statuses
+                    let merged = requests
                         .iter()
                         .any(|(_, status)| *status == Some(PullRequestState::Merged));
-                    if statuses.iter().any(|(_, status)| status.is_none()) {
+                    if requests.iter().any(|(_, status)| status.is_none()) {
                         DependencyResolution::Unknown
                     } else if merged && !has_open {
                         DependencyResolution::Completed

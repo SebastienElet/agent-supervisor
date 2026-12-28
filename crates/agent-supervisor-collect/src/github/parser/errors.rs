@@ -22,13 +22,10 @@ pub(super) fn classify_errors(repos: &[GithubRepo], errors: &[GraphqlErrorEntry]
 
         match path.get(1) {
             Some(PathSegment::Field(field)) if field == "pullRequests" => {
-                if let (Some(PathSegment::Field(nodes_field)), Some(PathSegment::Index(node_idx))) =
-                    (path.get(2), path.get(3))
-                    && nodes_field == "nodes"
-                {
+                if let Some(node_idx) = node_index(path) {
                     taint
                         .pr_nodes
-                        .entry((repo_idx, *node_idx))
+                        .entry((repo_idx, node_idx))
                         .or_default()
                         .push((super::GRAPHQL_PARTIAL_CODE, entry.message.clone()));
                 } else {
@@ -40,13 +37,10 @@ pub(super) fn classify_errors(repos: &[GithubRepo], errors: &[GraphqlErrorEntry]
                 }
             }
             Some(PathSegment::Field(field)) if field == "issues" => {
-                if let (Some(PathSegment::Field(nodes_field)), Some(PathSegment::Index(node_idx))) =
-                    (path.get(2), path.get(3))
-                    && nodes_field == "nodes"
-                {
+                if let Some(node_idx) = node_index(path) {
                     taint
                         .issue_nodes
-                        .entry((repo_idx, *node_idx))
+                        .entry((repo_idx, node_idx))
                         .or_default()
                         .push(entry.message.clone());
                 } else {
@@ -68,4 +62,15 @@ pub(super) fn classify_errors(repos: &[GithubRepo], errors: &[GraphqlErrorEntry]
     }
 
     taint
+}
+
+fn node_index(path: &[PathSegment]) -> Option<usize> {
+    if let (Some(PathSegment::Field(nodes_field)), Some(PathSegment::Index(node_idx))) =
+        (path.get(2), path.get(3))
+        && nodes_field == "nodes"
+    {
+        Some(*node_idx)
+    } else {
+        None
+    }
 }
