@@ -13,6 +13,7 @@ use super::{
 
 const CLOUD_PULLREQUESTS_PAGELEN: usize = 50;
 const CLOUD_PULLREQUESTS_MAX_PAGES: usize = 10;
+const CLOUD_REVIEW_FIELDS: &str = "&fields=%2Bvalues.reviewers%2C%2Bvalues.participants";
 
 pub(super) struct Pass<'a, T> {
     pub transport: &'a T,
@@ -31,6 +32,14 @@ pub(super) struct CorePullRequest {
 }
 
 impl<T: super::BktTransport> Pass<'_, T> {
+    fn reads_reviewers(&self, repository: &RepositoryId) -> bool {
+        self.edition == BitbucketEdition::Cloud
+            && self
+                .review_repositories
+                .iter()
+                .any(|repo| repo.as_str().eq_ignore_ascii_case(repository.as_str()))
+    }
+
     fn get(&mut self, path: &str) -> Result<Value, BitbucketError> {
         if self.consumed >= self.budget {
             return Err(BitbucketError::BudgetExhausted);
@@ -183,9 +192,16 @@ impl<T: super::BktTransport> Pass<'_, T> {
             repository: repository.clone(),
         };
         let list_result = match self.edition {
-            BitbucketEdition::Cloud => self.list_cloud_pull_requests(&format!(
-                "{root}/pullrequests?state=OPEN&pagelen={CLOUD_PULLREQUESTS_PAGELEN}"
-            )),
+            BitbucketEdition::Cloud => {
+                let fields = if self.reads_reviewers(repository) {
+                    CLOUD_REVIEW_FIELDS
+                } else {
+                    ""
+                };
+                self.list_cloud_pull_requests(&format!(
+                    "{root}/pullrequests?state=OPEN&pagelen={CLOUD_PULLREQUESTS_PAGELEN}{fields}"
+                ))
+            }
             BitbucketEdition::DataCenter => {
                 self.list(&format!("{root}/pull-requests?state=OPEN&limit=100"))
             }
@@ -297,24 +313,10 @@ impl<T: super::BktTransport> Pass<'_, T> {
             parser::check_pipeline_head(pipeline, sha)?;
             input.ci_runs.extend(parser::pipeline(pipeline, &[])?);
         }
-        if edition == BitbucketEdition::Cloud
-            && self
-                .review_repositories
-                .iter()
-                .any(|repo| repo.as_str().eq_ignore_ascii_case(repository.as_str()))
+        if self.reads_reviewers(repository)
+            && input.state == agent_supervisor_domain::PullRequestState::Open
         {
-            let path = format!("{root}/pullrequests/{number}");
-            let mut detail = self.get(&path)?;
-            if let Some(raw_head) = detail.pointer_mut("/source/commit/hash")
-                && let Some(short) = raw_head
-                    .as_str()
-                    .filter(|raw| parser::is_abbreviated_cloud_sha(raw))
-                && let Ok(resolved) =
-                    self.resolve_cloud_commit_sha(repository, number, &root, short)
-            {
-                *raw_head = Value::String(resolved.to_string());
-            }
-            input.requested_reviewers = parser::requested_reviewers(&detail, number, sha)?;
+            input.requested_reviewers = parser::requested_reviewers(raw)?;
             input.review_viewer.clone_from(&self.review_viewer);
         }
         PullRequest::new(input.clone())?;

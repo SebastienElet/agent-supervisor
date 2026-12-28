@@ -50,9 +50,9 @@ fn cloud_abbreviated_pr_hash_resolves_full_sha_for_statuses_and_pipelines()
             COMMIT_DETAIL,
             SHORT_STATUSES,
             SHORT_PIPELINES,
-            STEPS,
             COMMENTS,
             TASKS,
+            STEPS,
         ]
     );
     assert!(events(&result).contains(
