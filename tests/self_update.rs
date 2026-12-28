@@ -19,6 +19,7 @@ struct SelfUpdateCliEnv {
     checkout: PathBuf,
     writer: PathBuf,
     symlink_bin: PathBuf,
+    installed_bin: PathBuf,
     path_env: String,
     cargo_bin: PathBuf,
 }
@@ -87,6 +88,8 @@ impl SelfUpdateCliEnv {
             &symlink_bin,
         )?;
 
+        let installed_bin = bin_dir.join(format!("agent-supervisor{}", env::consts::EXE_SUFFIX));
+        fs::copy(env!("CARGO_BIN_EXE_agent-supervisor"), &installed_bin)?;
         write_fake_tools(&root, &bin_dir)?;
         let path_env = format!(
             "{}:{}",
@@ -101,6 +104,7 @@ impl SelfUpdateCliEnv {
             checkout,
             writer,
             symlink_bin,
+            installed_bin,
             path_env,
             cargo_bin,
         };
@@ -174,7 +178,7 @@ policy = "observe"
     }
 
     fn cli(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"));
+        let mut command = Command::new(&self.installed_bin);
         for (key, _) in env::vars_os() {
             let name = key.to_string_lossy();
             if name.starts_with("AGENT_SUPERVISOR_") || name.starts_with("GIT_") {
@@ -459,6 +463,25 @@ fn verify_up_to_date_and_rebuild(env: &SelfUpdateCliEnv) -> Result<String, Box<d
     assert_eq!(update.status, SelfUpdateStatus::Updated, "{update:?}");
     assert_eq!(update.to_commit.as_deref(), Some(after_v2.as_str()));
     assert_eq!(env.checkout_head()?, after_v2);
+    let installed_bin = env.installed_bin.canonicalize()?;
+    let next = Command::new(&installed_bin).arg("--version").output()?;
+    assert!(next.status.success());
+    assert_eq!(
+        String::from_utf8(next.stdout)?.trim(),
+        "agent-supervisor 2.0.0-rebuilt"
+    );
+    assert_eq!(update.binary_path.as_deref(), installed_bin.to_str());
+    let backup = installed_bin.with_added_extension("self-update-backup");
+    let previous = Command::new(&backup).arg("--version").output()?;
+    assert!(previous.status.success());
+    assert_eq!(
+        previous.stdout,
+        Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .arg("--version")
+            .output()?
+            .stdout
+    );
+    fs::rename(backup, &installed_bin)?;
     assert_eq!(
         env.run_installed_binary()?,
         "agent-supervisor 2.0.0-rebuilt"
