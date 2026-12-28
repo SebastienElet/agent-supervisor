@@ -4,6 +4,7 @@ mod entities;
 mod error;
 mod event_id;
 mod herdr;
+pub mod lifecycle;
 mod primitives;
 pub mod profile;
 pub mod provider_pool;
