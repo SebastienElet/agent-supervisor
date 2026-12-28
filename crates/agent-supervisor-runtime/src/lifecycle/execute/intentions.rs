@@ -12,7 +12,11 @@ use agent_supervisor_store::{
 
 use super::{
     ExecutedItemOutcome, LifecyclePassConfig,
-    finalize::{absorb_probe_evidence, finalize_cleanup_outcome, finalize_launch_outcome},
+    finalize::{
+        absorb_probe_evidence, finalize_cleanup_outcome, finalize_launch_outcome,
+        mark_uncertain_and_fail, mark_uncertain_and_reconcile, reconciled_outcome,
+        save_or_reconcile,
+    },
 };
 use crate::lifecycle::{
     observe::default_github_branch,
@@ -93,11 +97,7 @@ pub(super) fn dispatch_pending_intention(
     port: &dyn LifecycleExecutionPort,
     now: &Timestamp,
 ) -> ExecutedItemOutcome {
-    let target = state
-        .lifecycles()
-        .outbox_entry(&idempotency_key)
-        .map(|entry| entry.target.clone())
-        .unwrap_or_default();
+    let target = outbox_target(state, &idempotency_key);
     if let Some(short_circuit) = pre_dispatch_probe(
         lock,
         state,
@@ -209,33 +209,29 @@ fn pre_dispatch_probe(
                 now.clone(),
             );
             let _ = lock.save_state(state);
-            Some(ExecutedItemOutcome::Reconciled {
-                work_item_id: work_item_id.clone(),
-                command: command.clone(),
-                intention_key: Some(idempotency_key.clone()),
-                fencing_token: Some(fencing_token),
-                external_effect_attempted: false,
-            })
+            Some(reconciled_outcome(
+                work_item_id,
+                command.clone(),
+                Some((idempotency_key.clone(), fencing_token)),
+                false,
+            ))
         }
         ProbeOutcome::StillUnknown { .. } => {
             let reason = parse_non_empty(
                 "external pre-dispatch probe inconclusive; deferring until verified",
                 "probe inconclusive",
             );
-            let _ = state.lifecycles_mut().mark_intention_uncertain(
+            Some(mark_uncertain_and_reconcile(
+                lock,
+                state,
                 work_item_id,
+                command.clone(),
+                idempotency_key.clone(),
                 fencing_token,
                 reason,
-                now.clone(),
-            );
-            let _ = lock.save_state(state);
-            Some(ExecutedItemOutcome::Reconciled {
-                work_item_id: work_item_id.clone(),
-                command: command.clone(),
-                intention_key: Some(idempotency_key.clone()),
-                fencing_token: Some(fencing_token),
-                external_effect_attempted: false,
-            })
+                false,
+                now,
+            ))
         }
         ProbeOutcome::EffectConfirmedAbsent => None,
     }
@@ -299,17 +295,14 @@ fn invoke_dispatched_effect(
             }) else {
                 let reason =
                     parse_non_empty("cleanup intention missing terminal_id", "missing terminal");
-                let _ = state.lifecycles_mut().mark_intention_uncertain(
+                return mark_uncertain_and_fail(
+                    lock,
+                    state,
                     work_item_id,
                     fencing_token,
-                    reason.clone(),
-                    now.clone(),
+                    reason,
+                    now,
                 );
-                let _ = lock.save_state(state);
-                return ExecutedItemOutcome::Failed {
-                    work_item_id: work_item_id.clone(),
-                    error: reason.to_string(),
-                };
             };
             let outcome = port.execute_cleanup(&CleanupEffectRequest {
                 work_item_id: work_item_id.clone(),
@@ -347,11 +340,7 @@ pub(super) fn execute_probe_uncertain(
     port: &dyn LifecycleExecutionPort,
     now: &Timestamp,
 ) -> ExecutedItemOutcome {
-    let target = state
-        .lifecycles()
-        .outbox_entry(&idempotency_key)
-        .map(|entry| entry.target.clone())
-        .unwrap_or_default();
+    let target = outbox_target(state, &idempotency_key);
     let probe = port.probe_external(&ProbeRequest {
         work_item_id: work_item_id.clone(),
         idempotency_key: idempotency_key.clone(),
@@ -398,17 +387,20 @@ pub(super) fn execute_probe_uncertain(
         };
         entry.lifecycle.set_session(reset);
     }
-    if let Err(err) = lock.save_state(state) {
-        return ExecutedItemOutcome::Failed {
-            work_item_id: work_item_id.clone(),
-            error: err.to_string(),
-        };
-    }
-    ExecutedItemOutcome::Reconciled {
-        work_item_id: work_item_id.clone(),
+    save_or_reconcile(
+        lock,
+        state,
+        work_item_id,
         command,
-        intention_key: Some(idempotency_key),
-        fencing_token: Some(fencing_token),
-        external_effect_attempted: false,
-    }
+        Some((idempotency_key, fencing_token)),
+        false,
+    )
+}
+
+fn outbox_target(state: &MachineState, idempotency_key: &IdempotencyKey) -> IntentionTarget {
+    state
+        .lifecycles()
+        .outbox_entry(idempotency_key)
+        .map(|entry| entry.target.clone())
+        .unwrap_or_default()
 }

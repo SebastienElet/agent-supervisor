@@ -17,7 +17,9 @@ use agent_supervisor_store::lifecycle::{
 
 use crate::plan::PlanPolicy;
 
-use super::{CheckoutInspection, GithubObservationContext, github_ticket_work_key};
+use super::{
+    CheckoutInspection, GithubObservationContext, find_linked_pull_request, github_ticket_work_key,
+};
 
 pub(super) fn project_ticket(
     id: &WorkItemId,
@@ -348,18 +350,7 @@ fn find_matching_pr<'a>(
     {
         return Some(pr);
     }
-    if let Some(ticket) = ticket {
-        for linked in &ticket.scheduling().linked_pull_requests {
-            if let Some(pr) = adapter
-                .pull_requests()
-                .iter()
-                .find(|pr| pr.key().to_string() == *linked)
-            {
-                return Some(pr);
-            }
-        }
-    }
-    None
+    ticket.and_then(|ticket| find_linked_pull_request(adapter, ticket))
 }
 
 fn find_matching_agent<'a>(

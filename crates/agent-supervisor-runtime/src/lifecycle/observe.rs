@@ -5,12 +5,14 @@ pub use checkout::{
     CheckoutInspection, CheckoutInspector, GitCheckoutInspector, inspect_git_checkout,
 };
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use agent_supervisor_domain::{
-    AdapterResult, DegradedScopes, ExternalId, Forge, NonEmptyText, RepositoryId, Ticket,
-    Timestamp, Tracker,
+    AdapterResult, DegradedScopes, ExternalId, Forge, NonEmptyText, PullRequest, RepositoryId,
+    Ticket, Timestamp, Tracker,
     lifecycle::{
-        Observation, ObservedPullRequest, ObservedSession, Repository, SessionLifecycle,
-        TicketIdentity, WorkItemEpoch, WorkItemId, WorkItemObservations,
+        EpochPullRequest, Observation, ObservedPullRequest, ObservedSession, Repository,
+        SessionLifecycle, TicketIdentity, WorkItemEpoch, WorkItemId, WorkItemObservations,
     },
 };
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
@@ -34,6 +36,77 @@ pub struct GithubObservationContext<'a> {
 #[must_use]
 pub fn default_github_branch(id: &WorkItemId) -> String {
     format!("issue-{}-workflow", id.ticket().id().as_str())
+}
+
+pub(super) fn expected_github_branch(entry: &LifecycleEntry) -> String {
+    entry
+        .lifecycle
+        .pull_request()
+        .published()
+        .and_then(|pr| pr.source_branch().map(|b| b.as_str().to_owned()))
+        .unwrap_or_else(|| default_github_branch(entry.lifecycle.id()))
+}
+
+pub(super) fn find_linked_pull_request<'a>(
+    adapter: &'a AdapterResult,
+    ticket: &Ticket,
+) -> Option<&'a PullRequest> {
+    for linked in &ticket.scheduling().linked_pull_requests {
+        if let Some(pr) = adapter
+            .pull_requests()
+            .iter()
+            .find(|pr| pr.key().to_string() == *linked)
+        {
+            return Some(pr);
+        }
+    }
+    None
+}
+
+pub(super) fn collect_github_work_items_by_repo(
+    lifecycles: &LifecycleState,
+    github_adapter: Option<&AdapterResult>,
+    repos: &BTreeSet<&RepositoryId>,
+    only_work: Option<&str>,
+) -> BTreeMap<RepositoryId, BTreeSet<WorkItemId>> {
+    let mut work_items_by_repo: BTreeMap<RepositoryId, BTreeSet<WorkItemId>> = BTreeMap::new();
+    for entry in lifecycles.items().values() {
+        let id = entry.lifecycle.id();
+        if id.repository().forge() == Forge::Github && repos.contains(id.repository().id()) {
+            work_items_by_repo
+                .entry(id.repository().id().clone())
+                .or_default()
+                .insert(id.clone());
+        }
+    }
+    if let Some(adapter) = github_adapter {
+        for ticket in adapter.tickets() {
+            if let Some(id) = github_work_item_id(ticket, lifecycles)
+                && repos.contains(id.repository().id())
+            {
+                if only_work.is_some_and(|only| only != github_ticket_work_key(&id)) {
+                    continue;
+                }
+                work_items_by_repo
+                    .entry(id.repository().id().clone())
+                    .or_default()
+                    .insert(id);
+            }
+        }
+    }
+    work_items_by_repo
+}
+
+pub(super) fn absorb_observed_pull_request(entry: &mut LifecycleEntry, pr: &EpochPullRequest) {
+    if entry
+        .lifecycle
+        .id()
+        .repository()
+        .matches_pull_request_key(pr.key())
+        && pr.epoch() == entry.lifecycle.id().epoch()
+    {
+        let _ = entry.lifecycle.set_pull_request(pr.to_lifecycle());
+    }
 }
 
 #[must_use]
@@ -83,15 +156,8 @@ pub fn absorb_observations(
     if let Observation::Fresh { value, observed_at } = &observations.pull_request {
         entry.retained.pull_request =
             Some(RetainedDimension::new(value.clone(), observed_at.clone()));
-        if let ObservedPullRequest::Present(pr) = value
-            && entry
-                .lifecycle
-                .id()
-                .repository()
-                .matches_pull_request_key(pr.key())
-            && pr.epoch() == entry.lifecycle.id().epoch()
-        {
-            let _ = entry.lifecycle.set_pull_request(pr.to_lifecycle());
+        if let ObservedPullRequest::Present(pr) = value {
+            absorb_observed_pull_request(entry, pr);
         }
     }
     if let Observation::Fresh { value, observed_at } = &observations.session {

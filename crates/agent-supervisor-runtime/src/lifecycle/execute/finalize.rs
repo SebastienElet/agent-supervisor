@@ -1,18 +1,19 @@
 use agent_supervisor_domain::{
-    Timestamp,
+    NonEmptyText, Timestamp,
     lifecycle::{
         EscalationResolution, FencingToken, IdempotencyKey, IntentionKind, ObservedSession,
         WorkItemCommand, WorkItemId,
     },
 };
 use agent_supervisor_store::{
-    lifecycle::LifecycleStoreError,
+    lifecycle::{LifecycleEntry, LifecycleStoreError},
     store::{DecisionId, DecisionStatus, MachineState, RunLock},
 };
 
 use super::ExecutedItemOutcome;
-use crate::lifecycle::ports::{
-    CleanupEffectOutcome, ExternalProbeResult, LaunchEffectOutcome, parse_non_empty,
+use crate::lifecycle::{
+    observe::absorb_observed_pull_request,
+    ports::{CleanupEffectOutcome, ExternalProbeResult, LaunchEffectOutcome, parse_non_empty},
 };
 
 pub(super) fn execute_local_state_command(
@@ -32,58 +33,30 @@ pub(super) fn execute_local_state_command(
                 entry.updated_at = now.clone();
             }
             park_linked_decision(state, decision_id, &question.to_string(), now);
-            save_or_fail(lock, state, work_item_id, command)
+            save_or_reconcile(lock, state, work_item_id, command, None, false)
         }
         WorkItemCommand::ResolveObsoleteEscalation { proof } => {
             let resolution = EscalationResolution::ProvenObsolete {
                 proof: proof.clone(),
                 verified_at: now.clone(),
             };
-            let result = state
-                .lifecycles_mut()
-                .get_mut(work_item_id)
-                .ok_or_else(|| LifecycleStoreError::NotFound {
-                    id: work_item_id.clone(),
-                })
-                .and_then(|entry| {
-                    entry.lifecycle.resolve_human_escalation(&resolution)?;
-                    entry.updated_at = now.clone();
-                    Ok(())
-                });
-            if let Err(err) = result {
-                return ExecutedItemOutcome::Failed {
-                    work_item_id: work_item_id.clone(),
-                    error: err.to_string(),
-                };
-            }
-            save_or_fail(lock, state, work_item_id, command)
+            apply_local_entry_update(lock, state, work_item_id, command, now, |entry| {
+                entry.lifecycle.resolve_human_escalation(&resolution)
+            })
         }
         WorkItemCommand::ConfirmSessionCompletion {
             terminal_id,
             completion_seq,
         } => {
-            let result = state
-                .lifecycles_mut()
-                .get_mut(work_item_id)
-                .ok_or_else(|| LifecycleStoreError::NotFound {
-                    id: work_item_id.clone(),
-                })
-                .and_then(|entry| {
-                    entry.lifecycle.confirm_session_completion(
-                        terminal_id,
-                        *completion_seq,
-                        now.clone(),
-                    )?;
-                    entry.updated_at = now.clone();
-                    Ok(())
-                });
-            if let Err(err) = result {
-                return ExecutedItemOutcome::Failed {
-                    work_item_id: work_item_id.clone(),
-                    error: err.to_string(),
-                };
-            }
-            save_or_fail(lock, state, work_item_id, command)
+            let terminal_id = terminal_id.clone();
+            let completion_seq = *completion_seq;
+            apply_local_entry_update(lock, state, work_item_id, command, now, |entry| {
+                entry.lifecycle.confirm_session_completion(
+                    &terminal_id,
+                    completion_seq,
+                    now.clone(),
+                )
+            })
         }
         WorkItemCommand::Suspend { .. }
         | WorkItemCommand::NoOp { .. }
@@ -92,21 +65,66 @@ pub(super) fn execute_local_state_command(
         | WorkItemCommand::DispatchPendingIntention { .. }
         | WorkItemCommand::StartSession
         | WorkItemCommand::ResumeSession
-        | WorkItemCommand::CleanupWorkspace { .. } => ExecutedItemOutcome::Reconciled {
-            work_item_id: work_item_id.clone(),
-            command,
-            intention_key: None,
-            fencing_token: None,
-            external_effect_attempted: false,
-        },
+        | WorkItemCommand::CleanupWorkspace { .. } => {
+            reconciled_outcome(work_item_id, command, None, false)
+        }
     }
 }
 
-fn save_or_fail(
+fn apply_local_entry_update<E: Into<LifecycleStoreError>>(
+    lock: &RunLock,
+    state: &mut MachineState,
+    work_item_id: &WorkItemId,
+    command: WorkItemCommand,
+    now: &Timestamp,
+    update: impl FnOnce(&mut LifecycleEntry) -> Result<(), E>,
+) -> ExecutedItemOutcome {
+    let result = state
+        .lifecycles_mut()
+        .get_mut(work_item_id)
+        .ok_or_else(|| LifecycleStoreError::NotFound {
+            id: work_item_id.clone(),
+        })
+        .and_then(|entry| {
+            update(entry).map_err(Into::into)?;
+            entry.updated_at = now.clone();
+            Ok(())
+        });
+    if let Err(err) = result {
+        return ExecutedItemOutcome::Failed {
+            work_item_id: work_item_id.clone(),
+            error: err.to_string(),
+        };
+    }
+    save_or_reconcile(lock, state, work_item_id, command, None, false)
+}
+
+pub(super) fn reconciled_outcome(
+    work_item_id: &WorkItemId,
+    command: WorkItemCommand,
+    intention: Option<(IdempotencyKey, FencingToken)>,
+    external_effect_attempted: bool,
+) -> ExecutedItemOutcome {
+    let (intention_key, fencing_token) = match intention {
+        Some((key, token)) => (Some(key), Some(token)),
+        None => (None, None),
+    };
+    ExecutedItemOutcome::Reconciled {
+        work_item_id: work_item_id.clone(),
+        command,
+        intention_key,
+        fencing_token,
+        external_effect_attempted,
+    }
+}
+
+pub(super) fn save_or_reconcile(
     lock: &RunLock,
     state: &MachineState,
     work_item_id: &WorkItemId,
     command: WorkItemCommand,
+    intention: Option<(IdempotencyKey, FencingToken)>,
+    external_effect_attempted: bool,
 ) -> ExecutedItemOutcome {
     if let Err(err) = lock.save_state(state) {
         return ExecutedItemOutcome::Failed {
@@ -114,13 +132,74 @@ fn save_or_fail(
             error: err.to_string(),
         };
     }
-    ExecutedItemOutcome::Reconciled {
-        work_item_id: work_item_id.clone(),
+    reconciled_outcome(work_item_id, command, intention, external_effect_attempted)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "marks an intention uncertain, persists state, and returns a reconciled outcome"
+)]
+pub(super) fn mark_uncertain_and_reconcile(
+    lock: &RunLock,
+    state: &mut MachineState,
+    work_item_id: &WorkItemId,
+    command: WorkItemCommand,
+    idempotency_key: IdempotencyKey,
+    fencing_token: FencingToken,
+    reason: NonEmptyText,
+    external_effect_attempted: bool,
+    now: &Timestamp,
+) -> ExecutedItemOutcome {
+    let _ = state.lifecycles_mut().mark_intention_uncertain(
+        work_item_id,
+        fencing_token,
+        reason,
+        now.clone(),
+    );
+    let _ = lock.save_state(state);
+    reconciled_outcome(
+        work_item_id,
         command,
-        intention_key: None,
-        fencing_token: None,
-        external_effect_attempted: false,
+        Some((idempotency_key, fencing_token)),
+        external_effect_attempted,
+    )
+}
+
+pub(super) fn mark_uncertain_and_fail(
+    lock: &RunLock,
+    state: &mut MachineState,
+    work_item_id: &WorkItemId,
+    fencing_token: FencingToken,
+    reason: NonEmptyText,
+    now: &Timestamp,
+) -> ExecutedItemOutcome {
+    let error = reason.to_string();
+    let _ = state.lifecycles_mut().mark_intention_uncertain(
+        work_item_id,
+        fencing_token,
+        reason,
+        now.clone(),
+    );
+    let _ = lock.save_state(state);
+    ExecutedItemOutcome::Failed {
+        work_item_id: work_item_id.clone(),
+        error,
     }
+}
+
+fn confirm_and_clear_intention(
+    state: &mut MachineState,
+    work_item_id: &WorkItemId,
+    fencing_token: FencingToken,
+    now: &Timestamp,
+) {
+    let _ = state
+        .lifecycles_mut()
+        .confirm_intention(work_item_id, fencing_token, now.clone());
+    let _ =
+        state
+            .lifecycles_mut()
+            .clear_confirmed_intention(work_item_id, fencing_token, now.clone());
 }
 
 fn park_linked_decision(
@@ -179,57 +258,29 @@ pub(super) fn finalize_launch_outcome(
                 );
                 entry.lifecycle.set_session(next_session);
             }
-            let _ =
-                state
-                    .lifecycles_mut()
-                    .confirm_intention(work_item_id, fencing_token, now.clone());
-            let _ = state.lifecycles_mut().clear_confirmed_intention(
+            confirm_and_clear_intention(state, work_item_id, fencing_token, now);
+            save_or_reconcile(
+                lock,
+                state,
                 work_item_id,
-                fencing_token,
-                now.clone(),
-            );
-            if let Err(err) = lock.save_state(state) {
-                return ExecutedItemOutcome::Failed {
-                    work_item_id: work_item_id.clone(),
-                    error: err.to_string(),
-                };
-            }
-            ExecutedItemOutcome::Reconciled {
-                work_item_id: work_item_id.clone(),
                 command,
-                intention_key: Some(idempotency_key),
-                fencing_token: Some(fencing_token),
-                external_effect_attempted: true,
-            }
+                Some((idempotency_key, fencing_token)),
+                true,
+            )
         }
-        LaunchEffectOutcome::Uncertain { reason, .. } => {
-            let _ = state.lifecycles_mut().mark_intention_uncertain(
-                work_item_id,
-                fencing_token,
-                reason,
-                now.clone(),
-            );
-            let _ = lock.save_state(state);
-            ExecutedItemOutcome::Reconciled {
-                work_item_id: work_item_id.clone(),
-                command,
-                intention_key: Some(idempotency_key),
-                fencing_token: Some(fencing_token),
-                external_effect_attempted: true,
-            }
-        }
+        LaunchEffectOutcome::Uncertain { reason, .. } => mark_uncertain_and_reconcile(
+            lock,
+            state,
+            work_item_id,
+            command,
+            idempotency_key,
+            fencing_token,
+            reason,
+            true,
+            now,
+        ),
         LaunchEffectOutcome::FailedBeforeEffect { reason } => {
-            let _ = state.lifecycles_mut().mark_intention_uncertain(
-                work_item_id,
-                fencing_token,
-                reason.clone(),
-                now.clone(),
-            );
-            let _ = lock.save_state(state);
-            ExecutedItemOutcome::Failed {
-                work_item_id: work_item_id.clone(),
-                error: reason.to_string(),
-            }
+            mark_uncertain_and_fail(lock, state, work_item_id, fencing_token, reason, now)
         }
     }
 }
@@ -250,40 +301,26 @@ pub(super) fn finalize_cleanup_outcome(
 ) -> ExecutedItemOutcome {
     match outcome {
         CleanupEffectOutcome::Removed => {
-            let _ =
-                state
-                    .lifecycles_mut()
-                    .confirm_intention(work_item_id, fencing_token, now.clone());
-            let _ = state.lifecycles_mut().clear_confirmed_intention(
-                work_item_id,
-                fencing_token,
-                now.clone(),
-            );
+            confirm_and_clear_intention(state, work_item_id, fencing_token, now);
             let _ = lock.save_state(state);
-            ExecutedItemOutcome::Reconciled {
-                work_item_id: work_item_id.clone(),
-                command,
-                intention_key: Some(idempotency_key),
-                fencing_token: Some(fencing_token),
-                external_effect_attempted: true,
-            }
-        }
-        CleanupEffectOutcome::Uncertain { reason } => {
-            let _ = state.lifecycles_mut().mark_intention_uncertain(
+            reconciled_outcome(
                 work_item_id,
-                fencing_token,
-                reason,
-                now.clone(),
-            );
-            let _ = lock.save_state(state);
-            ExecutedItemOutcome::Reconciled {
-                work_item_id: work_item_id.clone(),
                 command,
-                intention_key: Some(idempotency_key),
-                fencing_token: Some(fencing_token),
-                external_effect_attempted: true,
-            }
+                Some((idempotency_key, fencing_token)),
+                true,
+            )
         }
+        CleanupEffectOutcome::Uncertain { reason } => mark_uncertain_and_reconcile(
+            lock,
+            state,
+            work_item_id,
+            command,
+            idempotency_key,
+            fencing_token,
+            reason,
+            true,
+            now,
+        ),
     }
 }
 
@@ -297,15 +334,8 @@ pub(super) fn absorb_probe_evidence(
     let Some(entry) = state.lifecycles_mut().get_mut(work_item_id) else {
         return;
     };
-    if let Some(pr) = &probe.observed_pr
-        && entry
-            .lifecycle
-            .id()
-            .repository()
-            .matches_pull_request_key(pr.key())
-        && pr.epoch() == entry.lifecycle.id().epoch()
-    {
-        let _ = entry.lifecycle.set_pull_request(pr.to_lifecycle());
+    if let Some(pr) = &probe.observed_pr {
+        absorb_observed_pull_request(entry, pr);
     }
     if let (
         Some(ObservedSession::Live {

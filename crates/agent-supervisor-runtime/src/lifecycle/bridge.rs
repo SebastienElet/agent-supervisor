@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_supervisor_domain::{
-    AdapterId, DegradedScopes, Timestamp,
+    AdapterId, AdapterResult, DegradedScopes, Timestamp,
     lifecycle::{PullRequestLifecycle, WorkItemId},
 };
 use agent_supervisor_planning::Workload;
@@ -23,7 +23,7 @@ use super::{
     },
     observe::{
         CheckoutInspection, CheckoutInspector, GithubObservationContext, absorb_observations,
-        default_github_branch, github_ticket_work_key, github_work_item_id,
+        expected_github_branch, github_ticket_work_key, github_work_item_id,
         project_github_observations,
     },
     ports::LifecycleExecutionPort,
@@ -51,17 +51,7 @@ pub fn sync_github_pass_lifecycles(
     let github_degraded = degraded.get(&AdapterId::Github);
     let retention = LifecycleRetentionPolicy::default();
 
-    let mut work_items: BTreeSet<WorkItemId> = state
-        .lifecycles()
-        .items()
-        .values()
-        .map(|entry| entry.lifecycle.id().clone())
-        .collect();
-    for ticket in github_adapter.tickets() {
-        if let Some(id) = github_work_item_id(ticket, state.lifecycles()) {
-            work_items.insert(id);
-        }
-    }
+    let work_items = collect_github_work_items(state, &github_adapter);
     if work_items.is_empty() {
         return;
     }
@@ -251,17 +241,7 @@ fn collect_github_batch_inputs(
     state.upsert_adapter(github_result.clone());
     state.set_live_adapters(std::slice::from_ref(&github_result));
 
-    let mut work_items: BTreeSet<WorkItemId> = state
-        .lifecycles()
-        .items()
-        .values()
-        .map(|entry| entry.lifecycle.id().clone())
-        .collect();
-    for ticket in github_result.tickets() {
-        if let Some(id) = github_work_item_id(ticket, state.lifecycles()) {
-            work_items.insert(id);
-        }
-    }
+    let work_items = collect_github_work_items(state, &github_result);
 
     let ctx = GithubObservationContext {
         github_adapter: Some(&github_result),
@@ -282,12 +262,7 @@ fn collect_github_batch_inputs(
             .lifecycles_mut()
             .entry_or_create(id.clone(), now.clone())
             .clone();
-        let expected_branch = entry
-            .lifecycle
-            .pull_request()
-            .published()
-            .and_then(|pr| pr.source_branch().map(|b| b.as_str().to_owned()))
-            .unwrap_or_else(|| default_github_branch(&id));
+        let expected_branch = expected_github_branch(&entry);
         let expected_head = match entry.lifecycle.pull_request() {
             PullRequestLifecycle::Open { pr, .. } => Some(pr.head_sha()),
             PullRequestLifecycle::None
@@ -304,6 +279,24 @@ fn collect_github_batch_inputs(
         });
     }
     Ok(batch_inputs)
+}
+
+fn collect_github_work_items(
+    state: &MachineState,
+    github_adapter: &AdapterResult,
+) -> BTreeSet<WorkItemId> {
+    let mut work_items: BTreeSet<WorkItemId> = state
+        .lifecycles()
+        .items()
+        .values()
+        .map(|entry| entry.lifecycle.id().clone())
+        .collect();
+    for ticket in github_adapter.tickets() {
+        if let Some(id) = github_work_item_id(ticket, state.lifecycles()) {
+            work_items.insert(id);
+        }
+    }
+    work_items
 }
 
 fn run_optional_self_update(

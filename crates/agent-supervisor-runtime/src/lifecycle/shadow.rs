@@ -5,11 +5,7 @@ pub use model::{
     ShadowAction, ShadowDivergence, ShadowDivergenceSeverity, ShadowItemComparison,
 };
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AgentStatus, DegradedScopes, Forge, RepositoryId, Timestamp,
@@ -28,10 +24,10 @@ use agent_supervisor_store::{
 use crate::plan::{Plan, PlanPolicy};
 
 use super::{
-    live_ports::{expected_branch_and_head, inspect_pass_checkout},
+    live_ports::project_pass_item,
     observe::{
-        CheckoutInspector, GithubObservationContext, absorb_observations, github_ticket_work_key,
-        github_work_item_id, project_github_observations,
+        GithubObservationContext, absorb_observations, collect_github_work_items_by_repo,
+        github_ticket_work_key,
     },
     pilot::GithubLifecycleRuntime,
 };
@@ -62,21 +58,19 @@ pub fn evaluate_github_shadow_pass(
         .map(|(repo, _)| repo.clone())
         .collect();
     let shadow_repo_set: BTreeSet<&RepositoryId> = shadow_repos.iter().collect();
-    let work_items_by_repo = collect_shadow_work_items(state, github_adapter, &shadow_repo_set);
+    let work_items_by_repo = collect_github_work_items_by_repo(
+        state.lifecycles(),
+        github_adapter,
+        &shadow_repo_set,
+        None,
+    );
 
     let retention = LifecycleRetentionPolicy::default();
-    let github_degraded = degraded.get(&AdapterId::Github);
-    let completion_confirm_secs = runtime.map_or_else(
-        || u64::from(crate::run::dispatch::DEFAULT_COMPLETION_CONFIRM_SECS),
-        |rt| rt.completion_confirm_secs,
-    );
-    let empty_checkouts = BTreeMap::new();
-    let repo_checkouts = runtime.map_or(&empty_checkouts, |rt| &rt.repo_checkouts);
-    let explicit_inspector = runtime.and_then(|rt| rt.checkout_inspector);
-    let command_timeout = runtime.map_or(Duration::from_secs(15), |rt| rt.command_timeout);
+    let default_runtime = GithubLifecycleRuntime::default();
+    let rt = runtime.unwrap_or(&default_runtime);
     let ctx = GithubObservationContext {
         github_adapter,
-        degraded: github_degraded,
+        degraded: degraded.get(&AdapterId::Github),
         include_issues: true,
         herdr,
         active_worktrees,
@@ -96,53 +90,16 @@ pub fn evaluate_github_shadow_pass(
             &repo,
             ids,
             state,
-            github_adapter,
             &ctx,
-            explicit_inspector,
-            repo_checkouts,
-            command_timeout,
+            rt,
             legacy_plan,
             sent_decisions,
-            policy,
-            completion_confirm_secs,
             &mut remaining_starts,
             &mut report,
         );
     }
 
     Some(report)
-}
-
-fn collect_shadow_work_items(
-    state: &MachineState,
-    github_adapter: Option<&AdapterResult>,
-    shadow_repo_set: &BTreeSet<&RepositoryId>,
-) -> BTreeMap<RepositoryId, BTreeSet<WorkItemId>> {
-    let mut work_items_by_repo: BTreeMap<RepositoryId, BTreeSet<WorkItemId>> = BTreeMap::new();
-    for entry in state.lifecycles().items().values() {
-        let id = entry.lifecycle.id();
-        if id.repository().forge() == Forge::Github
-            && shadow_repo_set.contains(id.repository().id())
-        {
-            work_items_by_repo
-                .entry(id.repository().id().clone())
-                .or_default()
-                .insert(id.clone());
-        }
-    }
-    if let Some(adapter) = github_adapter {
-        for ticket in adapter.tickets() {
-            if let Some(id) = github_work_item_id(ticket, state.lifecycles())
-                && shadow_repo_set.contains(id.repository().id())
-            {
-                work_items_by_repo
-                    .entry(id.repository().id().clone())
-                    .or_default()
-                    .insert(id);
-            }
-        }
-    }
-    work_items_by_repo
 }
 
 #[expect(
@@ -153,43 +110,24 @@ fn evaluate_shadow_repo(
     repo: &RepositoryId,
     ids: BTreeSet<WorkItemId>,
     state: &MachineState,
-    github_adapter: Option<&AdapterResult>,
     ctx: &GithubObservationContext<'_>,
-    explicit_inspector: Option<&dyn CheckoutInspector>,
-    repo_checkouts: &BTreeMap<RepositoryId, PathBuf>,
-    command_timeout: Duration,
+    rt: &GithubLifecycleRuntime<'_>,
     legacy_plan: &Plan,
     sent_decisions: &[DecisionId],
-    policy: &PlanPolicy,
-    completion_confirm_secs: u64,
     remaining_starts: &mut usize,
     report: &mut GithubLifecycleShadowReport,
 ) {
-    let repo_cap = policy
+    let repo_cap = ctx
+        .policy
         .repositories
         .get(repo)
         .and_then(|rule| rule.active_cap)
-        .unwrap_or(policy.caps.active_per_repo);
+        .unwrap_or(ctx.policy.caps.active_per_repo);
     let mut cloned_entries = Vec::with_capacity(ids.len());
     let mut projected_observations = Vec::with_capacity(ids.len());
 
     for id in ids {
-        let mut entry = state.lifecycles().get(&id).cloned().unwrap_or_else(|| {
-            agent_supervisor_store::lifecycle::LifecycleEntry::new(id.clone(), ctx.now.clone())
-        });
-        let (expected_branch, expected_head) = expected_branch_and_head(&entry, github_adapter);
-        let checkout = inspect_pass_checkout(
-            explicit_inspector,
-            repo_checkouts,
-            command_timeout,
-            ctx.herdr,
-            ctx.active_worktrees,
-            &id,
-            &expected_branch,
-            expected_head.as_ref(),
-            false,
-        );
-        let observations = project_github_observations(&entry, ctx, checkout);
+        let (mut entry, _, observations) = project_pass_item(state, ctx, rt, &id, false);
         absorb_observations(&mut entry, &observations, ctx.now);
         cloned_entries.push(entry);
         projected_observations.push(observations);
@@ -204,7 +142,7 @@ fn evaluate_shadow_repo(
         .active
         .used
         .saturating_sub(repo_active_used);
-    let remaining_global = policy.caps.active_agents.saturating_sub(other_active);
+    let remaining_global = ctx.policy.caps.active_agents.saturating_sub(other_active);
     let batch_items: Vec<BatchWorkItem<'_>> = cloned_entries
         .iter()
         .zip(projected_observations.iter())
@@ -217,7 +155,7 @@ fn evaluate_shadow_repo(
         active_limit: remaining_global.min(repo_cap),
         new_starts_per_pass: *remaining_starts,
         now: ctx.now.clone(),
-        completion_confirm_secs,
+        completion_confirm_secs: rt.completion_confirm_secs,
     };
 
     for outcome in reconcile_batch(&batch_items, &budget) {
