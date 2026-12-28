@@ -11,6 +11,7 @@ use agent_supervisor_domain::{
     AgentStatus, HerdrId, NonEmptyText, PartialError, SCHEMA_VERSION, ValidationError,
 };
 
+use counters::AgentStatusCounts;
 pub use counters::SnapshotCounters;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -197,11 +198,7 @@ impl HerdrSnapshot {
         let mut seen_panes = BTreeSet::new();
         let mut distinct_workspaces = BTreeSet::new();
         let mut distinct_tabs = BTreeSet::new();
-        let mut idle: u64 = 0;
-        let mut working: u64 = 0;
-        let mut blocked: u64 = 0;
-        let mut done: u64 = 0;
-        let mut unknown: u64 = 0;
+        let mut status_counts = AgentStatusCounts::default();
 
         for agent in &input.agents {
             if !seen_terminals.insert(agent.terminal_id()) {
@@ -219,13 +216,7 @@ impl HerdrSnapshot {
             distinct_workspaces.insert(agent.workspace_id());
             distinct_tabs.insert(agent.tab_id());
 
-            match agent.status() {
-                AgentStatus::Idle => idle = idle.saturating_add(1),
-                AgentStatus::Working => working = working.saturating_add(1),
-                AgentStatus::Blocked => blocked = blocked.saturating_add(1),
-                AgentStatus::Done => done = done.saturating_add(1),
-                AgentStatus::Unknown => unknown = unknown.saturating_add(1),
-            }
+            status_counts.record(agent.status());
         }
 
         let total_agents =
@@ -245,11 +236,11 @@ impl HerdrSnapshot {
 
         let counters = input.counters;
         if counters.agents != total_agents
-            || counters.idle != idle
-            || counters.working != working
-            || counters.blocked != blocked
-            || counters.done != done
-            || counters.unknown != unknown
+            || counters.idle != status_counts.idle
+            || counters.working != status_counts.working
+            || counters.blocked != status_counts.blocked
+            || counters.done != status_counts.done
+            || counters.unknown != status_counts.unknown
         {
             return Err(ValidationError::InvalidCombination {
                 reason: "snapshot agent counters do not match agent statuses",
@@ -367,25 +358,12 @@ impl HerdrSnapshot {
     }
 
     fn recompute_agent_counters(&mut self) {
-        let mut idle: u64 = 0;
-        let mut working: u64 = 0;
-        let mut blocked: u64 = 0;
-        let mut done: u64 = 0;
-        let mut unknown: u64 = 0;
-        for agent in &self.agents {
-            match agent.status {
-                AgentStatus::Idle => idle = idle.saturating_add(1),
-                AgentStatus::Working => working = working.saturating_add(1),
-                AgentStatus::Blocked => blocked = blocked.saturating_add(1),
-                AgentStatus::Done => done = done.saturating_add(1),
-                AgentStatus::Unknown => unknown = unknown.saturating_add(1),
-            }
-        }
-        self.counters.idle = idle;
-        self.counters.working = working;
-        self.counters.blocked = blocked;
-        self.counters.done = done;
-        self.counters.unknown = unknown;
+        let counts = AgentStatusCounts::tally(self.agents.iter().map(AgentSnapshot::status));
+        self.counters.idle = counts.idle;
+        self.counters.working = counts.working;
+        self.counters.blocked = counts.blocked;
+        self.counters.done = counts.done;
+        self.counters.unknown = counts.unknown;
     }
 
     #[must_use]

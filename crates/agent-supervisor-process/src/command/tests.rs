@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw};
+use super::{CommandOptions, ProcessError, RunnerError, StreamPolicy, execute_command_raw};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -268,4 +268,25 @@ fn output_limit_cancellation_kills_grandchild_process() -> TestResult {
         "grandchild {grandchild_pid} survived OutputTooLarge cancellation"
     );
     Ok(())
+}
+
+#[test]
+fn runner_error_as_code_maps_all_variants() {
+    assert_eq!(
+        RunnerError::TimedOut { timeout_ms: 10 }.as_code(),
+        "command_timeout"
+    );
+    assert_eq!(
+        RunnerError::OutputTooLarge { limit_bytes: 16 }.as_code(),
+        "command_output_too_large"
+    );
+    assert_eq!(RunnerError::InvalidUtf8.as_code(), "command_invalid_utf8");
+    assert_eq!(
+        RunnerError::SpawnFailed("missing".to_owned()).as_code(),
+        "command_unavailable"
+    );
+    assert_eq!(
+        RunnerError::Io("broken".to_owned()).as_code(),
+        "command_unavailable"
+    );
 }

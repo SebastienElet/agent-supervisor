@@ -20,6 +20,18 @@ pub enum RunnerError {
     Io(String),
 }
 
+impl RunnerError {
+    #[must_use]
+    pub const fn as_code(&self) -> &'static str {
+        match self {
+            Self::TimedOut { .. } => "command_timeout",
+            Self::OutputTooLarge { .. } => "command_output_too_large",
+            Self::InvalidUtf8 => "command_invalid_utf8",
+            Self::SpawnFailed(_) | Self::Io(_) => "command_unavailable",
+        }
+    }
+}
+
 impl fmt::Display for RunnerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

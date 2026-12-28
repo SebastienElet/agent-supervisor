@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::command::execute_command;
 pub use agent_supervisor_domain::Agent;
+pub(crate) use parse::{find_extra_rate_window, parse_percent_field};
 pub use runner::{CodexbarRunner, CommandOutput, RunnerError, SystemCodexbarRunner};
 
 pub const MAX_USED_PERCENT_EXCLUSIVE: f64 = 90.0;
