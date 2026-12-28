@@ -313,7 +313,10 @@ unconfirmed—or if the agent resumes `working` or completes a newer turn with a
 higher `completion_seq`—cleanup keeps the workspace open and records
 `skipped:completion_unconfirmed` when the agent is `idle` or `done` until
 reconfirmed. A non-draft published PR qualifies when the repository, branch,
-author and HEAD match. The checkout and branches remain available.
+author and HEAD match. Direct review workspaces instead verify the configured
+reviewer, bound PR and workspace binding, and retain cleanup evidence across PR
+closure and state reload until workspace closure is confirmed. The checkout and
+branches remain available.
 
 A newer completion can supersede an earlier human question when publication
 is independently verified. Cleanup archives the superseded decision with its

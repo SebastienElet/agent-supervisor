@@ -12,6 +12,8 @@ const FIXTURE_V0_5_0_INCIDENT_GAPS: &str =
     include_str!("../fixtures/state_v0_5_0_incident_gaps.json");
 const FIXTURE_V0_5_0_COMPLETION_CONFIRM: &str =
     include_str!("../fixtures/state_v0_5_0_completion_confirm.json");
+const FIXTURE_V0_5_0_RETAINED_CLEANUP: &str =
+    include_str!("../fixtures/state_v0_5_0_retained_cleanup.json");
 const FIXTURE_V0_5_0_WEBHOOK_ROUTE: &str =
     include_str!("../fixtures/state_v0_5_0_webhook_route.json");
 const FIXTURE_BITBUCKET_OPEN_PR: &str = include_str!("../fixtures/state_bitbucket_open_pr.json");
@@ -425,6 +427,97 @@ fn webhook_route_fixture_loads_round_trips_and_rejects_inconsistent_metadata()
             .mark_direct_completed(t1, NonEmptyText::parse("Completed")?)
             .is_err()
     );
+
+    Ok(())
+}
+
+#[test]
+fn retained_cleanup_fixture_loads_round_trips_and_rejects_invalid_bindings()
+-> Result<(), Box<dyn Error>> {
+    type MutationCase = (&'static str, fn(&mut Value));
+
+    let state: MachineState = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    let cleanup = state
+        .planning()
+        .session_cleanups
+        .get("term_rc_1")
+        .ok_or("retained cleanup record")?;
+    let retained = cleanup.retained.as_ref().ok_or("retained execution")?;
+    assert_eq!(retained.decision_id, "v050-rc-1");
+    assert_eq!(retained.before_completion, Some(1));
+    let completion = retained.completion.as_ref().ok_or("retained completion")?;
+    assert_eq!(completion.completion_seq, 2);
+    assert!(completion.confirmed);
+
+    let round_tripped: MachineState = serde_json::from_str(&serde_json::to_string_pretty(&state)?)?;
+    assert_eq!(round_tripped, state);
+
+    let mut legacy_raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    if let Some(obj) = legacy_raw
+        .pointer_mut("/planning/session_cleanups/term_rc_1")
+        .and_then(Value::as_object_mut)
+    {
+        obj.remove("retained");
+    }
+    let legacy: MachineState = serde_json::from_value(legacy_raw)?;
+    let legacy_cleanup = legacy
+        .planning()
+        .session_cleanups
+        .get("term_rc_1")
+        .ok_or("legacy cleanup record")?;
+    assert!(legacy_cleanup.retained.is_none());
+    let serialized: Value = serde_json::to_value(&legacy)?;
+    assert!(
+        serialized
+            .pointer("/planning/session_cleanups/term_rc_1/retained")
+            .is_none()
+    );
+
+    let cases: [MutationCase; 5] = [
+        ("future observed_at", |v| {
+            if let Some(slot) = v
+                .pointer_mut("/planning/session_cleanups/term_rc_1/retained/completion/observed_at")
+            {
+                *slot = json!("2026-12-15T14:01:00Z");
+            }
+        }),
+        ("completion_seq not exceeding before_completion", |v| {
+            if let Some(slot) = v.pointer_mut(
+                "/planning/session_cleanups/term_rc_1/retained/completion/completion_seq",
+            ) {
+                *slot = json!(1);
+            }
+        }),
+        ("invalid decision_id", |v| {
+            if let Some(slot) =
+                v.pointer_mut("/planning/session_cleanups/term_rc_1/retained/decision_id")
+            {
+                *slot = json!("   ");
+            }
+        }),
+        ("empty work_id", |v| {
+            if let Some(slot) = v.pointer_mut("/planning/session_cleanups/term_rc_1/work_id") {
+                *slot = json!(" ");
+            }
+        }),
+        ("unknown field in retained", |v| {
+            if let Some(obj) = v
+                .pointer_mut("/planning/session_cleanups/term_rc_1/retained")
+                .and_then(Value::as_object_mut)
+            {
+                obj.insert("unexpected".to_owned(), json!(true));
+            }
+        }),
+    ];
+
+    for (label, mutate) in cases {
+        let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+        mutate(&mut raw);
+        assert!(
+            serde_json::from_value::<MachineState>(raw).is_err(),
+            "expected invalid retained cleanup execution to be rejected: {label}"
+        );
+    }
 
     Ok(())
 }

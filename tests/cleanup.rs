@@ -1,5 +1,7 @@
 #[path = "cleanup/completion_confirm.rs"]
 mod completion_confirm;
+#[path = "cleanup/review_merge.rs"]
+mod review_merge;
 #[path = "cleanup/stale_decisions.rs"]
 mod stale_decisions;
 

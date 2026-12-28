@@ -1,5 +1,9 @@
+mod retained;
 mod steps;
 mod submissions;
+use retained::{
+    has_retained_cleanup_executions, observe_retained_finishes, prune_retained_cleanups,
+};
 pub(super) use steps::{record_human_steps, silence_waits};
 use submissions::reconcile_legacy_reservations;
 pub(super) use submissions::{
@@ -91,7 +95,10 @@ pub(super) fn recover(
     now: &Timestamp,
     confirm_secs: NonZeroU32,
 ) -> Result<(), RunError> {
-    if state.planning().executions.is_empty() && state.planning().reservations.is_empty() {
+    if state.planning().executions.is_empty()
+        && state.planning().reservations.is_empty()
+        && !has_retained_cleanup_executions(state)
+    {
         return Ok(());
     }
     let snapshot = herdr.snapshot().map_err(error)?;
@@ -128,6 +135,7 @@ pub(super) fn recover(
         }
     }
     observe_finishes(&snapshot, state, now, confirm_secs)?;
+    observe_retained_finishes(&snapshot, state, now, confirm_secs);
     prune(state, now, |terminal| {
         herdr::session_status(&snapshot, terminal)
     })?;
@@ -372,6 +380,7 @@ pub(super) fn prune(
             retired.push((origin.id().clone(), SESSION_INACTIVE_REASON));
         }
     }
+    prune_retained_cleanups(state, &session_status);
     let mut legacy_retired = Vec::new();
     reconcile_legacy_reservations(state, now, &dead_works, &mut legacy_retired)?;
     for id in legacy_retired {
@@ -434,6 +443,16 @@ pub(super) fn prune(
             retired.push((decision.id().clone(), SESSION_INACTIVE_REASON));
         }
     }
+    retire_decisions(state, now, retired, &mut retired_ids)?;
+    Ok(retired_ids)
+}
+
+fn retire_decisions(
+    state: &mut MachineState,
+    now: &Timestamp,
+    retired: Vec<(DecisionId, &str)>,
+    retired_ids: &mut Vec<DecisionId>,
+) -> Result<(), RunError> {
     for (id, reason) in retired {
         if state.active_decision(&id).is_some() {
             state
@@ -446,5 +465,5 @@ pub(super) fn prune(
             retired_ids.push(id);
         }
     }
-    Ok(retired_ids)
+    Ok(())
 }

@@ -399,6 +399,7 @@ pub(super) fn record_launch(
                     None,
                 )
             });
+        record.retained = None;
         if record.launch.is_none() {
             record.legacy_recovery_blocked = true;
         }

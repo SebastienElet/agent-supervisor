@@ -66,9 +66,33 @@ pub struct WorkspaceLaunch {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RetainedExecution {
+    pub decision_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_completion: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<crate::planning::CompletionConfirmation>,
+}
+
+impl RetainedExecution {
+    pub(crate) fn valid_binding(&self, work: &str, updated_at: &Timestamp) -> bool {
+        let valid_completion = self.completion.as_ref().is_none_or(|completion| {
+            &completion.observed_at <= updated_at
+                && Some(completion.completion_seq) > self.before_completion
+        });
+        !work.trim().is_empty()
+            && crate::store::DecisionId::parse(&self.decision_id).is_ok()
+            && valid_completion
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionCleanup {
     pub work_id: String,
     pub launch: Option<WorkspaceLaunch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained: Option<RetainedExecution>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub legacy_recovery_blocked: bool,
     pub request: Option<CloseRequest>,
@@ -109,6 +133,7 @@ impl SessionCleanup {
         Self {
             work_id,
             launch,
+            retained: None,
             legacy_recovery_blocked: false,
             request: None,
             closed: false,

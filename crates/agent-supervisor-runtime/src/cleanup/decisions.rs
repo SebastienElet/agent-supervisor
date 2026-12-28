@@ -1,10 +1,13 @@
 use std::collections::BTreeSet;
 
 use agent_supervisor_store::{
+    cleanup::SessionCleanup,
     control::work_key,
     planning::CompletionConfirmation,
     store::{DecisionId, DecisionRecord, DecisionStatus, MachineState},
 };
+
+use super::binding;
 
 pub(super) struct CompletionDecisions<'a> {
     state: &'a MachineState,
@@ -16,17 +19,15 @@ pub(super) struct CompletionDecisions<'a> {
 impl<'a> CompletionDecisions<'a> {
     pub(super) fn new(
         state: &'a MachineState,
+        record: &'a SessionCleanup,
         work: &'a str,
         terminal: &str,
         completion_seq: Option<u64>,
     ) -> Result<Self, String> {
-        let execution = state
-            .planning()
-            .executions
-            .get(work)
-            .filter(|execution| execution.terminal_id == terminal);
+        let execution = binding::bound_execution(state, record, work, terminal);
         let launch = execution
-            .and_then(|execution| DecisionId::parse(&execution.decision_id).ok())
+            .as_ref()
+            .and_then(|execution| DecisionId::parse(execution.decision_id).ok())
             .and_then(|id| state.find_decision(&id));
         if launch.is_some_and(|decision| {
             decision.status().is_active()
@@ -36,11 +37,12 @@ impl<'a> CompletionDecisions<'a> {
         }) {
             return Err("pending_human_decision".to_owned());
         }
-        let completion = execution
-            .and_then(|execution| execution.completion.as_ref())
-            .filter(|completion| {
-                completion.confirmed && Some(completion.completion_seq) == completion_seq
-            });
+        let completion =
+            execution
+                .and_then(|execution| execution.completion)
+                .filter(|completion| {
+                    completion.confirmed && Some(completion.completion_seq) == completion_seq
+                });
         Ok(Self {
             state,
             work,
