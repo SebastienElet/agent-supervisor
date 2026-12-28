@@ -33,13 +33,64 @@ fn right_indicator(row: &PipelineRow) -> String {
     compact_status(&row.status).to_owned()
 }
 
+#[derive(Clone, Copy)]
+struct RailRowStyles {
+    base: Style,
+    glyph: Style,
+    label: Style,
+    right: Style,
+}
+
+fn rail_row_styles(
+    is_selected: bool,
+    glyph_color: Color,
+    unselected_label_color: Option<Color>,
+    unselected_right_color: Color,
+) -> RailRowStyles {
+    if is_selected {
+        let selected = selection_style();
+        RailRowStyles {
+            base: selected,
+            glyph: selected.fg(glyph_color).add_modifier(Modifier::BOLD),
+            label: selected.add_modifier(Modifier::BOLD),
+            right: selected.fg(glyph_color),
+        }
+    } else {
+        RailRowStyles {
+            base: Style::default(),
+            glyph: Style::default().fg(glyph_color),
+            label: unselected_label_color
+                .map_or_else(Style::default, |color| Style::default().fg(color)),
+            right: Style::default().fg(unselected_right_color),
+        }
+    }
+}
+
+fn build_rail_line(
+    is_selected: bool,
+    glyph: &'static str,
+    label: String,
+    padding: usize,
+    right: String,
+    styles: RailRowStyles,
+) -> Line<'static> {
+    let prefix = if is_selected { "› " } else { "  " };
+    Line::from(vec![
+        Span::styled(prefix, styles.base),
+        Span::styled(glyph, styles.glyph),
+        Span::styled(" ", styles.base),
+        Span::styled(label, styles.label),
+        Span::styled(" ".repeat(padding), styles.base),
+        Span::styled(right, styles.right),
+    ])
+}
+
 pub(super) fn format_pipeline_line(
     row: &PipelineRow,
     is_selected: bool,
     multi_repo: bool,
     width: usize,
 ) -> Line<'static> {
-    let prefix = if is_selected { "› " } else { "  " };
     let (glyph, glyph_color) = row_glyph_and_color(row);
     let right = right_indicator(row);
     let right_display = format!(" {right}");
@@ -51,45 +102,19 @@ pub(super) fn format_pipeline_line(
     let label_len = label.chars().count();
     let padding = width.saturating_sub(left_chrome + label_len + right_len);
 
-    let base_style = if is_selected {
-        selection_style()
+    let closed = is_closed_status(&row.status);
+    let unselected_right_color = if row.badge_hint.is_some() && !closed {
+        Color::Gray
     } else {
-        Style::default()
+        glyph_color
     };
-    let glyph_style = if is_selected {
-        selection_style()
-            .fg(glyph_color)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(glyph_color)
-    };
-    let label_style = if is_selected {
-        selection_style().add_modifier(Modifier::BOLD)
-    } else if is_closed_status(&row.status) {
-        Style::default().fg(Color::DarkGray)
-    } else {
-        Style::default()
-    };
-    let right_style = if is_selected {
-        selection_style().fg(glyph_color)
-    } else {
-        Style::default().fg(
-            if row.badge_hint.is_some() && !is_closed_status(&row.status) {
-                Color::Gray
-            } else {
-                glyph_color
-            },
-        )
-    };
-
-    Line::from(vec![
-        Span::styled(prefix, base_style),
-        Span::styled(glyph, glyph_style),
-        Span::styled(" ", base_style),
-        Span::styled(label, label_style),
-        Span::styled(" ".repeat(padding), base_style),
-        Span::styled(right_display, right_style),
-    ])
+    let styles = rail_row_styles(
+        is_selected,
+        glyph_color,
+        closed.then_some(Color::DarkGray),
+        unselected_right_color,
+    );
+    build_rail_line(is_selected, glyph, label, padding, right_display, styles)
 }
 
 fn short_descriptor(row: &PipelineRow) -> String {
@@ -202,7 +227,6 @@ pub(super) fn format_queue_line(
     multi_repo: bool,
     width: usize,
 ) -> Line<'static> {
-    let prefix = if is_selected { "› " } else { "  " };
     let status = if item.reason == Reason::Selected {
         "READY"
     } else {
@@ -224,34 +248,6 @@ pub(super) fn format_queue_line(
     let pad =
         width.saturating_sub(left_chrome + left.chars().count() + right_trimmed.chars().count());
 
-    let base = if is_selected {
-        selection_style()
-    } else {
-        Style::default()
-    };
-    let glyph_style = if is_selected {
-        selection_style()
-            .fg(glyph_color)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(glyph_color)
-    };
-    let left_style = if is_selected {
-        selection_style().add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-    };
-    let right_style = if is_selected {
-        selection_style().fg(glyph_color)
-    } else {
-        Style::default().fg(glyph_color)
-    };
-    Line::from(vec![
-        Span::styled(prefix, base),
-        Span::styled(glyph, glyph_style),
-        Span::styled(" ", base),
-        Span::styled(left, left_style),
-        Span::styled(" ".repeat(pad), base),
-        Span::styled(right_trimmed, right_style),
-    ])
+    let styles = rail_row_styles(is_selected, glyph_color, None, glyph_color);
+    build_rail_line(is_selected, glyph, left, pad, right_trimmed, styles)
 }

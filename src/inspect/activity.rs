@@ -3,12 +3,12 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Padding, Paragraph},
+    widgets::Paragraph,
 };
 
 use super::{
     Snapshot,
-    format::{terminal_text, truncate},
+    format::{panel_block, panel_title, terminal_text, truncate},
     timeline::{self, ActivityFilter},
 };
 
@@ -76,16 +76,7 @@ pub(super) fn render(
             .collect()
     };
 
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Color::DarkGray))
-        .padding(Padding::horizontal(1))
-        .title(Line::styled(
-            title,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ));
+    let block = panel_block(panel_title(title));
 
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block), area);
 }

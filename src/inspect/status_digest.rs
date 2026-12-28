@@ -7,7 +7,8 @@ use agent_supervisor_runtime::self_update::SelfUpdateStatus;
 use super::{
     Snapshot,
     format::{
-        capacity_bar, compact_status, human_duration, normalize_work_key, short_work_id,
+        append_provider_pool_details, capacity_bar, compact_status, human_duration,
+        normalize_work_key, provider_pool_circuit, provider_pool_usage, short_work_id,
         terminal_text, truncate, truncate_preserving_number,
     },
     pipeline::PipelineRow,
@@ -141,21 +142,12 @@ fn render_status_build(out: &mut String, status: &serde_json::Value) {
 
 fn render_provider_pools(out: &mut String, snapshot: &Snapshot) {
     for (name, pool) in &snapshot.planned.capacity.provider_pools {
-        let limit = pool
-            .limit
-            .map_or_else(|| "-".to_owned(), |value| value.to_string());
-        let circuit = if pool.probe_ready {
-            "probe_ready"
-        } else {
-            pool.circuit.as_str()
-        };
-        let mut line = format!("Pool       {name} {}/{limit} {circuit}", pool.used);
-        if let Some(reason) = &pool.reason {
-            let _ = write!(line, " reason={reason}");
-        }
-        if let Some(next_retry) = &pool.next_retry_at {
-            let _ = write!(line, " next retry {next_retry}");
-        }
+        let mut line = format!(
+            "Pool       {name} {} {}",
+            provider_pool_usage(pool),
+            provider_pool_circuit(pool)
+        );
+        append_provider_pool_details(&mut line, pool, "next retry ", false);
         let _ = writeln!(out, "{line}");
     }
 }
