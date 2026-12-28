@@ -164,41 +164,27 @@ fn dispatch_wakeups_if_allowed(
     }
     let mut result = DispatchResult::default();
     let VerifiedDispatch {
-        plan: mut planned,
+        plan: planned,
         route,
         adapters: fresh_adapters,
         herdr: fresh_herdr,
-    } = verify_dispatch(state, sources, options.planning, &inputs.now, lock.paths())?;
+    } = verify_dispatch(
+        state,
+        sources,
+        options.planning,
+        &inputs.now,
+        lock.paths(),
+        justified_pending,
+        dispatcher.uses_webhook_for_planned_dispatch(),
+    )?;
     if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
         return Ok(result);
     }
-    if inputs.mode == RunMode::Live {
-        for item in &mut planned.items {
-            if item.reason == agent_supervisor_planning::Reason::Selected
-                && (dispatcher.uses_webhook_for_planned_dispatch()
-                    && item.candidate.kind == agent_supervisor_planning::CandidateKind::Review
-                    || !super::human::can_resume_stopped_agent(
-                        state,
-                        &fresh_herdr,
-                        sources.herdr,
-                        &item.candidate,
-                    ))
-            {
-                item.reason = agent_supervisor_planning::Reason::Blocked;
-                "BLOCKED".clone_into(&mut item.explanation);
-            }
-        }
-    }
-    result.plan = Some(planned.clone());
-    result.herdr = Some(fresh_herdr.clone());
-    result.adapters = Some(fresh_adapters.clone());
-    if dispatcher.uses_webhook_for_planned_dispatch() && inputs.mode == RunMode::Live {
-        planned
-            .items
-            .retain(|item| item.candidate.kind != agent_supervisor_planning::CandidateKind::Review);
-    }
     let (selected_items, selected, decisions) =
         select_dispatch_batch(&planned, justified_pending, dispatcher.batch_limit());
+    result.plan = Some(planned);
+    result.herdr = Some(fresh_herdr.clone());
+    result.adapters = Some(fresh_adapters.clone());
     if decisions.is_empty() {
         return Ok(result);
     }
@@ -365,6 +351,8 @@ pub(super) fn verify_dispatch(
     policy: &PlanPolicy,
     now: &Timestamp,
     paths: &StatePaths,
+    justified_pending: &[DecisionRecord],
+    uses_webhook: bool,
 ) -> Result<VerifiedDispatch, RunError> {
     let fresh_herdr = sources.herdr.read_snapshot().map_err(RunError::Herdr)?;
     let mut verified = state.clone();
@@ -397,15 +385,18 @@ pub(super) fn verify_dispatch(
     super::dispatch::prune_bindings(&mut verified, &fresh_herdr, now)?;
     planning::refresh_ignored(&mut verified, &fresh_herdr, paths)?;
     let route = route_for_policy(sources.codexbar, policy);
-    let planned = planning::evaluate(
+    let mut snapshot =
+        planning::resolved_snapshot(&verified, &fresh_herdr, &route, &refreshed, policy);
+    planning::guard_dispatch(
+        &mut snapshot,
         &verified,
         &fresh_herdr,
-        &route,
-        &refreshed,
-        policy,
-        now,
-        paths,
-    )?;
+        sources.herdr,
+        justified_pending,
+        uses_webhook,
+    );
+    let planned =
+        planning::evaluate_snapshot(&verified, &fresh_herdr, policy, now, paths, &snapshot)?;
     Ok(VerifiedDispatch {
         plan: planned,
         route,

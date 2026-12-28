@@ -111,7 +111,7 @@ pub fn pre_provider_reason<P>(
     match candidate.readiness {
         super::Readiness::WaitingForCi => return Some(Reason::WaitingForCi),
         super::Readiness::Blocked => return Some(Reason::Blocked),
-        super::Readiness::Ready => {}
+        super::Readiness::Ready | super::Readiness::DispatchBlocked => {}
     }
     if candidate.kind == CandidateKind::Review
         && !matches!(
@@ -166,6 +166,9 @@ pub fn pre_provider_reason<P>(
             super::NonLaunchingAction::Wait => Reason::WorkflowWait,
             super::NonLaunchingAction::Human => Reason::WorkflowHuman,
         });
+    }
+    if candidate.readiness == super::Readiness::DispatchBlocked {
+        return Some(Reason::Blocked);
     }
     None
 }

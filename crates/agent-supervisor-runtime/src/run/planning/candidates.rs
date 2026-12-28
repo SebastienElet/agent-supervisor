@@ -138,6 +138,15 @@ pub(in crate::run) fn decision_candidate(
     } else if decision.kind().as_str() != crate::run::KIND_TICKET_UPDATE {
         candidate.kind = CandidateKind::Resume;
     }
+    if candidate.is_ticket_start()
+        && crate::run::personal::completed_ticket_revision(
+            state,
+            &candidate.work_id,
+            decision.event_ids(),
+        )
+    {
+        candidate.readiness = Readiness::DispatchBlocked;
+    }
     Some(candidate)
 }
 

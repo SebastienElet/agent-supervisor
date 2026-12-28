@@ -334,7 +334,14 @@ impl HerdrSnapshot {
         self.active_issue_sessions = self
             .agents
             .iter()
-            .filter(|agent| agent.agent.is_some() && agent.status != AgentStatus::Done)
+            .filter(|agent| {
+                agent.agent.is_some()
+                    && match agent.status {
+                        AgentStatus::Done => false,
+                        AgentStatus::Idle => agent.completion_seq.is_none(),
+                        AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown => true,
+                    }
+            })
             .filter_map(|agent| agent.issue_key.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()

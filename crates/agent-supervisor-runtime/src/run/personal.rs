@@ -67,18 +67,16 @@ pub(super) fn enqueue_open_issues(
         }
         let work = ticket.key().as_str();
         let execution = state.planning().executions.get(work);
+        let event = ticket.event_id();
         if state.planning().session_cleanups.values().any(|record| {
             record.work_id == work
                 && record.blocks_ticket_start()
                 && !record.requires_publication_check()
         }) || sessions.contains(ticket.key())
             || execution.is_some_and(|execution| {
-                !execution.verified
-                    || !execution
-                        .completion
-                        .as_ref()
-                        .is_some_and(|completion| completion.confirmed)
+                !execution.verified || !execution.is_completion_confirmed()
             })
+            || completed_ticket_revision(state, work, std::slice::from_ref(&event))
             || candidate.dependencies.iter().any(|dependency| {
                 dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
             })
@@ -90,7 +88,6 @@ pub(super) fn enqueue_open_issues(
             Tracker::Linear => AdapterId::Linear,
             Tracker::GitlabIssues => continue,
         };
-        let event = ticket.event_id();
         let key = crate::control::work_key(&event);
         if ignored.contains(&key)
             || degraded.get(&adapter_id).is_none_or(|scopes| {
@@ -129,6 +126,27 @@ pub(super) fn enqueue_open_issues(
         created.push(id);
     }
     Ok(created)
+}
+
+pub(super) fn completed_ticket_revision(
+    state: &MachineState,
+    work: &str,
+    events: &[EventId],
+) -> bool {
+    state
+        .planning()
+        .executions
+        .get(work)
+        .filter(|execution| {
+            execution.submitted && execution.verified && execution.is_completion_confirmed()
+        })
+        .and_then(|execution| DecisionId::parse(&execution.decision_id).ok())
+        .and_then(|id| state.find_decision(&id))
+        .is_some_and(|origin| {
+            events.iter().any(|event| {
+                matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
+            })
+        })
 }
 
 fn is_unresolved_pending_comment(

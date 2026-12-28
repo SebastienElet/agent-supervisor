@@ -109,6 +109,8 @@ pub fn preview_pass_with_session_events(
             &policy,
             &now,
             store.paths(),
+            &justified,
+            false,
         )?
         .plan
     } else {
