@@ -42,10 +42,9 @@ Requires authenticated local CLIs (`gh`, `bkt`, or `linear`, plus `herdr` and
 `~/.config/agent-supervisor/` outside any Git repository or worktree. Configure
 each webhook destination in `config.toml` with `url` and its own `0600` `secret_file`
 (`0400` also accepted): `[webhook]` for a single default destination, or
-`[webhooks.<name>]` when routing contexts to separate destinations (see
-[workflow-config.md](docs/workflow-config.md#per-context-webhook-destinations)).
+`[webhooks.<name>]` when routing contexts to separate destinations.
 Scheduled jobs invoke `agent-supervisor run` directly with no shell wrapper or
-webhook environment variables (see [run-sources.md](docs/run-sources.md#scheduled-execution-launchd-and-systemd)).
+webhook environment variables.
 
 ```toml
 # ~/.config/agent-supervisor/config.toml (repos default to `observe`: no dispatch or forge writes)
@@ -84,15 +83,12 @@ agent-supervisor top                    # interactive console over saved state
   launches, and incident publication, but still allows live merged GitHub PR
   cleanup on `assigned`/`trusted` repos.
 
-## Commands and guides
+## Commands and service units
 
 Run `cargo run --locked -- --help` for all 13 subcommands (`tick --help`,
 `run --help` for pass flags).
 
-- **Workflows & sources**: [run-sources.md](docs/run-sources.md) · [workflow-config.md](docs/workflow-config.md) · [direct-dispatch.md](docs/direct-dispatch.md) · [common-queue.md](docs/common-queue.md) · [planning-inspection.md](docs/planning-inspection.md)
 - **Service units**: [com.example.agent-supervisor.plist](docs/examples/com.example.agent-supervisor.plist) · [agent-supervisor.service](docs/examples/agent-supervisor.service) · [agent-supervisor.timer](docs/examples/agent-supervisor.timer)
-- **Console, incidents & PRs**: [operator-console.md](docs/operator-console.md) · [incidents.md](docs/incidents.md) · [review.md](docs/review.md)
-- **More**: [session-events.md](docs/session-events.md) · [outcome-metrics.md](docs/outcome-metrics.md) · [state-schema.md](docs/state-schema.md)
 
 ## Development
 
