@@ -1,6 +1,9 @@
 use std::{fs, path::Path, process::Command, time::Duration};
 
-use crate::command::{CommandOutput, RunnerError, execute_command};
+use crate::{
+    command::{CommandOutput, RunnerError, execute_command},
+    git::git_command_in,
+};
 
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_DETAIL_CHARS: usize = 300;
@@ -35,20 +38,7 @@ pub struct SystemSelfUpdateRunner {
 
 impl SelfUpdateRunner for SystemSelfUpdateRunner {
     fn git(&self, root: &Path, args: &[&str]) -> Result<CommandOutput, String> {
-        let mut command = Command::new("git");
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_")
-                && key != "GIT_CONFIG_GLOBAL"
-                && key != "GIT_CONFIG_NOSYSTEM"
-            {
-                command.env_remove(key);
-            }
-        }
-        command
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
-            .arg(root)
-            .args(args);
+        let mut command = git_command_in(root, args);
         run_bounded(&mut command, "git", self.git_timeout)
     }
 

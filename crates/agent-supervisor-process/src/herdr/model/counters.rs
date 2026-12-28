@@ -73,3 +73,32 @@ impl SnapshotCounters {
         }
     }
 }
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AgentStatusCounts {
+    pub idle: u64,
+    pub working: u64,
+    pub blocked: u64,
+    pub done: u64,
+    pub unknown: u64,
+}
+
+impl AgentStatusCounts {
+    pub(super) fn tally(statuses: impl IntoIterator<Item = AgentStatus>) -> Self {
+        let mut counts = Self::default();
+        for status in statuses {
+            counts.record(status);
+        }
+        counts
+    }
+
+    pub(super) const fn record(&mut self, status: AgentStatus) {
+        match status {
+            AgentStatus::Idle => self.idle = self.idle.saturating_add(1),
+            AgentStatus::Working => self.working = self.working.saturating_add(1),
+            AgentStatus::Blocked => self.blocked = self.blocked.saturating_add(1),
+            AgentStatus::Done => self.done = self.done.saturating_add(1),
+            AgentStatus::Unknown => self.unknown = self.unknown.saturating_add(1),
+        }
+    }
+}

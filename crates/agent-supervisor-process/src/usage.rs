@@ -1,7 +1,7 @@
 pub use agent_supervisor_domain::{GrokBotUsageProbe, GrokBotUsageReading};
 use serde_json::{Map, Value};
 
-use crate::route::{CodexbarRunner, Provider};
+use crate::route::{CodexbarRunner, Provider, find_extra_rate_window, parse_percent_field};
 
 pub const GROK_BOT_WINDOW_ID: &str = "cursor-grok-bot";
 
@@ -82,33 +82,8 @@ pub fn read_grok_bot_usage(runner: &dyn CodexbarRunner) -> GrokBotUsageProbe {
 }
 
 fn extract_grok_bot_window(usage: &Map<String, Value>) -> Result<GrokBotUsageReading, String> {
-    let extras = usage
-        .get("extraRateWindows")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "missing required array `usage.extraRateWindows`".to_owned())?;
-
-    let mut matched: Option<&Map<String, Value>> = None;
-    for entry in extras {
-        let Some(entry_obj) = entry.as_object() else {
-            return Err("invalid non-object entry in `usage.extraRateWindows`".to_owned());
-        };
-        if entry_obj.get("id").and_then(Value::as_str) == Some(GROK_BOT_WINDOW_ID) {
-            if matched.is_some() {
-                return Err(format!(
-                    "duplicate extra rate window `{GROK_BOT_WINDOW_ID}` in `usage.extraRateWindows`"
-                ));
-            }
-            matched = Some(entry_obj);
-        }
-    }
-
-    let entry = matched.ok_or_else(|| format!("missing required window `{GROK_BOT_WINDOW_ID}`"))?;
-    let window = entry
-        .get("window")
-        .and_then(Value::as_object)
-        .ok_or_else(|| format!("window `{GROK_BOT_WINDOW_ID}` is missing object field `window`"))?;
-
-    let used_percent = parse_non_negative_percent(window, "usedPercent", GROK_BOT_WINDOW_ID)?;
+    let window = find_extra_rate_window(usage, GROK_BOT_WINDOW_ID)?;
+    let used_percent = parse_percent_field(window, "usedPercent", GROK_BOT_WINDOW_ID)?;
     let window_minutes = window.get("windowMinutes").and_then(Value::as_u64);
     let resets_at = window
         .get("resetsAt")
@@ -120,25 +95,4 @@ fn extract_grok_bot_window(usage: &Map<String, Value>) -> Result<GrokBotUsageRea
         window_minutes,
         resets_at,
     })
-}
-
-fn parse_non_negative_percent(
-    obj: &Map<String, Value>,
-    field: &str,
-    context: &str,
-) -> Result<f64, String> {
-    let value = obj
-        .get(field)
-        .ok_or_else(|| format!("missing required numeric field `{context}.{field}`"))?;
-    let Some(number) = value.as_f64() else {
-        return Err(format!(
-            "field `{context}.{field}` must be a finite JSON number"
-        ));
-    };
-    if !number.is_finite() || number < 0.0 {
-        return Err(format!(
-            "field `{context}.{field}` must be finite and >= 0, got {number}"
-        ));
-    }
-    Ok(number)
 }

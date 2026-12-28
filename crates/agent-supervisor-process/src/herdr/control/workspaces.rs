@@ -4,7 +4,7 @@ use agent_supervisor_domain::{AgentStatus, HerdrId};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::command::{CommandOutput, RunnerError, execute_command};
+use crate::command::{CommandOutput, execute_command};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceSummary {
@@ -48,15 +48,7 @@ pub struct SystemHerdrWorkspaceAdapter {
 
 impl SystemHerdrWorkspaceAdapter {
     fn execute(&self, command: &mut Command) -> Result<CommandOutput, String> {
-        execute_command(command, self.timeout).map_err(|error| {
-            match error {
-                RunnerError::TimedOut { .. } => "command_timeout",
-                RunnerError::OutputTooLarge { .. } => "command_output_too_large",
-                RunnerError::InvalidUtf8 => "command_invalid_utf8",
-                RunnerError::SpawnFailed(_) | RunnerError::Io(_) => "command_unavailable",
-            }
-            .to_owned()
-        })
+        execute_command(command, self.timeout).map_err(|error| error.as_code().to_owned())
     }
 
     pub(super) fn close_workspace_with(

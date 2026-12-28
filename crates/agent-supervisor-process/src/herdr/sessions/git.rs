@@ -7,7 +7,10 @@ use std::{
 
 use agent_supervisor_domain::{RepositoryId, TicketKey};
 
-use crate::command::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw};
+use crate::{
+    command::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw},
+    git::{sanitized_git_command, strip_https_host},
+};
 
 use super::super::{HerdrError, HerdrId};
 use super::GitReadOptions;
@@ -92,20 +95,6 @@ fn parse_remote_repository(remote: &str) -> Option<(RepositoryId, bool)> {
     }
     let repository = RepositoryId::parse(repo).ok()?;
     Some((repository, is_github))
-}
-
-fn strip_https_host<'a>(remote: &'a str, host: &str) -> Option<&'a str> {
-    let rest = remote.strip_prefix("https://")?;
-    let (authority, path) = rest.split_once('/')?;
-    if authority == host {
-        return Some(path);
-    }
-    let (userinfo, actual_host) = authority.rsplit_once('@')?;
-    if !userinfo.is_empty() && actual_host == host {
-        Some(path)
-    } else {
-        None
-    }
 }
 
 fn issue_number(branch: &str) -> Option<u64> {
@@ -209,25 +198,11 @@ fn git_read(
 }
 
 fn build_git_command(program: &Path, path: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_")
-            && key != "GIT_CONFIG_GLOBAL"
-            && key != "GIT_CONFIG_NOSYSTEM"
-        {
-            command.env_remove(key);
-        }
-    }
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1");
+    let mut command = sanitized_git_command(program);
+    command.env("GIT_CONFIG_NOSYSTEM", "1");
     #[cfg(unix)]
     command.env("GIT_CONFIG_GLOBAL", "/dev/null");
-    command
-        .arg("--no-optional-locks")
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(path)
-        .args(args);
+    command.arg("-C").arg(path).args(args);
     command
 }
 

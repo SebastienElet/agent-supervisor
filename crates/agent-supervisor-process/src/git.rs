@@ -38,7 +38,7 @@ pub fn bitbucket_repository(remote: &str) -> Option<&str> {
         .then_some(repository)
 }
 
-fn strip_https_host<'a>(remote: &'a str, host: &str) -> Option<&'a str> {
+pub(crate) fn strip_https_host<'a>(remote: &'a str, host: &str) -> Option<&'a str> {
     let rest = remote.strip_prefix("https://")?;
     let (authority, path) = rest.split_once('/')?;
     if authority == host {
@@ -79,34 +79,49 @@ pub struct SystemGitAdapter {
     pub timeout: Duration,
 }
 
+pub(crate) fn sanitized_git_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_")
+            && key != "GIT_CONFIG_GLOBAL"
+            && key != "GIT_CONFIG_NOSYSTEM"
+        {
+            command.env_remove(key);
+        }
+    }
+    command.env("GIT_TERMINAL_PROMPT", "0").args([
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+    ]);
+    command
+}
+
+pub(crate) fn git_command_in(root: &Path, args: &[&str]) -> Command {
+    let mut command = sanitized_git_command(Path::new("git"));
+    command.arg("-C").arg(root).args(args);
+    command
+}
+
+fn parse_porcelain_worktree_entries(
+    raw: &str,
+) -> impl Iterator<Item = Option<(&str, std::str::Split<'_, char>)>> {
+    raw.split("\0\0")
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let mut fields = entry.split('\0');
+            let path = fields.next()?.strip_prefix("worktree ")?;
+            Some((path, fields))
+        })
+}
+
 impl SystemGitAdapter {
     fn execute(&self, command: &mut Command) -> Result<CommandOutput, String> {
-        execute_command(command, self.timeout).map_err(|error| {
-            match error {
-                RunnerError::TimedOut { .. } => "command_timeout",
-                RunnerError::OutputTooLarge { .. } => "command_output_too_large",
-                RunnerError::InvalidUtf8 => "command_invalid_utf8",
-                RunnerError::SpawnFailed(_) | RunnerError::Io(_) => "command_unavailable",
-            }
-            .to_owned()
-        })
+        execute_command(command, self.timeout).map_err(|error| error.as_code().to_owned())
     }
 
     fn git(&self, root: &Path, args: &[&str]) -> Result<CommandOutput, String> {
-        let mut command = Command::new("git");
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_")
-                && key != "GIT_CONFIG_GLOBAL"
-                && key != "GIT_CONFIG_NOSYSTEM"
-            {
-                command.env_remove(key);
-            }
-        }
-        command
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
-            .arg(root)
-            .args(args);
+        let mut command = git_command_in(root, args);
         self.execute(&mut command)
     }
 
@@ -127,12 +142,8 @@ impl GitRepositoryPort for SystemGitAdapter {
     fn worktrees(&self, root: &Path) -> Result<Vec<GitWorktree>, String> {
         let raw = self.read(root, &["worktree", "list", "--porcelain", "-z"])?;
         let mut worktrees = Vec::new();
-        for entry in raw.split("\0\0").filter(|entry| !entry.is_empty()) {
-            let mut fields = entry.split('\0');
-            let path = fields
-                .next()
-                .and_then(|field| field.strip_prefix("worktree "))
-                .ok_or("invalid_worktree_list")?;
+        for parsed in parse_porcelain_worktree_entries(&raw) {
+            let (path, fields) = parsed.ok_or("invalid_worktree_list")?;
             let mut worktree = GitWorktree {
                 path: PathBuf::from(path),
                 branch: None,
@@ -198,21 +209,9 @@ pub trait GitDiffReadPort {
 
 impl GitDiffReadPort for SystemGitAdapter {
     fn read(&self, root: &Path, args: &[&str]) -> Result<String, &'static str> {
-        let mut command = Command::new("git");
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_")
-                && key != "GIT_CONFIG_GLOBAL"
-                && key != "GIT_CONFIG_NOSYSTEM"
-            {
-                command.env_remove(key);
-            }
-        }
+        let mut command = sanitized_git_command(Path::new("git"));
         command
-            .env("GIT_TERMINAL_PROMPT", "0")
             .args([
-                "--no-optional-locks",
-                "-c",
-                "core.fsmonitor=false",
                 "-c",
                 "core.quotepath=false",
                 "-c",
@@ -308,12 +307,8 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
             return Err("invalid Git worktree listing".to_owned());
         }
         let expected = format!("branch refs/heads/{branch}");
-        for entry in listing.split("\0\0").filter(|entry| !entry.is_empty()) {
-            let mut fields = entry.split('\0');
-            let path = fields
-                .next()
-                .and_then(|field| field.strip_prefix("worktree "))
-                .ok_or("invalid Git worktree entry")?;
+        for parsed in parse_porcelain_worktree_entries(&listing) {
+            let (path, mut fields) = parsed.ok_or("invalid Git worktree entry")?;
             if fields.any(|field| field == expected)
                 || (Path::new(path).is_dir()
                     && self

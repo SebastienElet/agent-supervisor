@@ -165,6 +165,14 @@ fn extract_named_window(usage: &Map<String, Value>, key: &str) -> Result<f64, St
 }
 
 fn extract_extra_window(usage: &Map<String, Value>, target_id: &str) -> Result<f64, String> {
+    let window = find_extra_rate_window(usage, target_id)?;
+    parse_percent_field(window, "usedPercent", target_id)
+}
+
+pub fn find_extra_rate_window<'a>(
+    usage: &'a Map<String, Value>,
+    target_id: &str,
+) -> Result<&'a Map<String, Value>, String> {
     let extras = usage
         .get("extraRateWindows")
         .and_then(Value::as_array)
@@ -186,14 +194,13 @@ fn extract_extra_window(usage: &Map<String, Value>, target_id: &str) -> Result<f
     }
 
     let entry = matched.ok_or_else(|| format!("missing required window `{target_id}`"))?;
-    let window = entry
+    entry
         .get("window")
         .and_then(Value::as_object)
-        .ok_or_else(|| format!("window `{target_id}` is missing object field `window`"))?;
-    parse_percent_field(window, "usedPercent", target_id)
+        .ok_or_else(|| format!("window `{target_id}` is missing object field `window`"))
 }
 
-fn parse_percent_field(
+pub fn parse_percent_field(
     obj: &Map<String, Value>,
     field: &str,
     context: &str,
