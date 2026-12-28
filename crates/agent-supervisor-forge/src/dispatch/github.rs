@@ -34,6 +34,26 @@ impl GithubDispatchAdapter<'_> {
                 && matches!(pr.state.as_str(), "OPEN" | "MERGED")
         }))
     }
+    fn view_json(
+        &self,
+        resource: &str,
+        repository: &RepositoryId,
+        number: String,
+        fields: &str,
+    ) -> Result<Value> {
+        self.commands.run(
+            "gh",
+            &[
+                resource.to_owned(),
+                "view".to_owned(),
+                number,
+                "--repo".to_owned(),
+                repository.as_str().to_owned(),
+                "--json".to_owned(),
+                fields.to_owned(),
+            ],
+        )
+    }
 }
 
 impl DispatchForgePort for GithubDispatchAdapter<'_> {
@@ -42,17 +62,11 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
         repository: &RepositoryId,
         number: u64,
     ) -> Result<DispatchPullRequest> {
-        let value = self.commands.run(
-            "gh",
-            &[
-                "pr".to_owned(),
-                "view".to_owned(),
-                number.to_string(),
-                "--repo".to_owned(),
-                repository.as_str().to_owned(),
-                "--json".to_owned(),
-                "number,title,body,url,headRefOid,headRefName,baseRefName,author".to_owned(),
-            ],
+        let value = self.view_json(
+            "pr",
+            repository,
+            number.to_string(),
+            "number,title,body,url,headRefOid,headRefName,baseRefName,author",
         )?;
         Ok(DispatchPullRequest {
             number: value.get("number").and_then(string_or_u64),
@@ -76,17 +90,11 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
     }
 
     fn view_issue(&self, repository: &RepositoryId, number: &str) -> Result<DispatchIssue> {
-        let value = self.commands.run(
-            "gh",
-            &[
-                "issue".to_owned(),
-                "view".to_owned(),
-                number.to_owned(),
-                "--repo".to_owned(),
-                repository.as_str().to_owned(),
-                "--json".to_owned(),
-                "number,title,body,url".to_owned(),
-            ],
+        let value = self.view_json(
+            "issue",
+            repository,
+            number.to_owned(),
+            "number,title,body,url",
         )?;
         Ok(DispatchIssue {
             title: value.get("title").and_then(string_or_u64),
@@ -101,18 +109,7 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
         repository: &RepositoryId,
         number: u64,
     ) -> Result<Option<String>> {
-        let current = self.commands.run(
-            "gh",
-            &[
-                "pr".to_owned(),
-                "view".to_owned(),
-                number.to_string(),
-                "--repo".to_owned(),
-                repository.as_str().to_owned(),
-                "--json".to_owned(),
-                "headRefOid".to_owned(),
-            ],
-        )?;
+        let current = self.view_json("pr", repository, number.to_string(), "headRefOid")?;
         Ok(current
             .get("headRefOid")
             .and_then(Value::as_str)

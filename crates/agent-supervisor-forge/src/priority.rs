@@ -137,21 +137,7 @@ fn write_github(
         "}}}}",
     ]
     .concat();
-    let native_response = commands.run(
-        "gh",
-        &[
-            "api".into(),
-            "graphql".into(),
-            "-f".into(),
-            format!("query={query}"),
-            "-f".into(),
-            format!("owner={owner}"),
-            "-f".into(),
-            format!("name={name}"),
-            "-F".into(),
-            format!("number={number}"),
-        ],
-    )?;
+    let native_response = query_github_priority(owner, name, number, &query, commands)?;
     if native_response.get("errors").is_some() {
         return Err("Priority metadata unavailable; no write performed".to_owned());
     }
@@ -195,6 +181,30 @@ fn write_github(
     write_labels(repo, number, priority, commands)
 }
 
+fn query_github_priority(
+    owner: &str,
+    name: &str,
+    number: u64,
+    query: &str,
+    commands: &dyn JsonCommandRunner,
+) -> Result<serde_json::Value> {
+    commands.run(
+        "gh",
+        &[
+            "api".into(),
+            "graphql".into(),
+            "-f".into(),
+            format!("query={query}"),
+            "-f".into(),
+            format!("owner={owner}"),
+            "-f".into(),
+            format!("name={name}"),
+            "-F".into(),
+            format!("number={number}"),
+        ],
+    )
+}
+
 fn verify_native(
     owner: &str,
     name: &str,
@@ -203,22 +213,7 @@ fn verify_native(
     priority: Priority,
     commands: &dyn JsonCommandRunner,
 ) -> Result<()> {
-    let verified = commands
-        .run(
-            "gh",
-            &[
-                "api".into(),
-                "graphql".into(),
-                "-f".into(),
-                format!("query={query}"),
-                "-f".into(),
-                format!("owner={owner}"),
-                "-f".into(),
-                format!("name={name}"),
-                "-F".into(),
-                format!("number={number}"),
-            ],
-        )
+    let verified = query_github_priority(owner, name, number, query, commands)
         .map_err(|error| format!("Native Priority read-back failed: {error}"))?;
     if verified.get("errors").is_some() {
         return Err("Native Priority read-back incomplete".to_owned());
