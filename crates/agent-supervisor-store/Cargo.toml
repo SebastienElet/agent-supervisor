@@ -3,6 +3,7 @@ name = "agent-supervisor-store"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Local state and decision persistence for agent-supervisor."
 repository.workspace = true
 publish.workspace = true

@@ -3,6 +3,7 @@ name = "agent-supervisor-planning"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Deterministic planning and policy calculations for agent-supervisor."
 repository.workspace = true
 publish.workspace = true

@@ -3,6 +3,7 @@ name = "agent-supervisor-process"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Subprocess execution, Herdr snapshot reading and Codexbar quota routing for agent-supervisor."
 repository.workspace = true
 publish.workspace = true

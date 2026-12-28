@@ -3,6 +3,7 @@ name = "agent-supervisor-collect"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Forge and ticket collection adapters for agent-supervisor."
 repository.workspace = true
 publish.workspace = true
