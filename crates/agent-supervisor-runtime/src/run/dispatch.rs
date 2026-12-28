@@ -18,9 +18,11 @@ pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
 mod scope;
 pub(crate) use recovery::has_confirmed_missing_pr;
-pub(super) use recovery::is_incompatible_session_profile_wait;
+pub(super) use recovery::is_dispatch_human_wait;
 pub(in crate::run) use recovery::prune_bindings;
-use recovery::{park_incompatible_session_profile, session_profile_compatible};
+use recovery::{
+    park_decision_for_human, park_incompatible_session_profile, session_profile_compatible,
+};
 pub(super) use scope::{direct_review_step, planning_allows_pr};
 mod start_alerts;
 pub(crate) use start_alerts::matches_start_unverified_alert;
@@ -322,6 +324,9 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             herdr::WorkspacePreparation::Ready(prepared) => prepared,
             herdr::WorkspacePreparation::IncompatibleProfile => {
                 return park_incompatible_session_profile(lock, state, batch, candidate);
+            }
+            herdr::WorkspacePreparation::CheckoutCollision(reason) => {
+                return park_decision_for_human(lock, state, batch, candidate, &reason);
             }
         };
         let expected_local_head = ci
