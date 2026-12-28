@@ -166,6 +166,7 @@ impl Drop for Harness {
 pub struct Commands {
     pub pane_output: Cell<Option<&'static str>>,
     pub calls: RefCell<Vec<(String, Vec<String>)>>,
+    pub detached_calls: RefCell<Vec<(String, Vec<String>)>>,
     pub exists: Cell<bool>,
     pub has_agent: Cell<bool>,
     pub reject_start: Cell<bool>,
@@ -200,6 +201,7 @@ impl Default for Commands {
         Self {
             pane_output: Cell::new(None),
             calls: RefCell::new(vec![]),
+            detached_calls: RefCell::new(vec![]),
             exists: Cell::new(true),
             has_agent: Cell::new(true),
             reject_start: Cell::new(false),
@@ -443,6 +445,13 @@ impl DispatchCommand for Commands {
                 message: format!("unexpected fixture text command {program} {words:?}"),
             }),
         }
+    }
+
+    fn spawn_detached(&self, program: &str, args: &[String]) -> Result<(), RunError> {
+        self.detached_calls
+            .borrow_mut()
+            .push((program.to_owned(), args.to_vec()));
+        Ok(())
     }
 }
 

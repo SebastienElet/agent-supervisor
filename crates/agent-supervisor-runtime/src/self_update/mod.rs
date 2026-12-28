@@ -1,5 +1,11 @@
 mod git;
 mod install;
+mod lock;
+
+pub use lock::{
+    SELF_UPDATE_LOCK_FILE_NAME, SelfUpdateLock, SelfUpdateLockAcquisition, self_update_lock_path,
+    try_acquire_lock,
+};
 
 use std::{
     fmt::{self, Write as _},

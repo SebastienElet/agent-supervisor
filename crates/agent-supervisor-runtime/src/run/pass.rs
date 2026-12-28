@@ -1,6 +1,8 @@
 mod persist;
+mod self_update;
 pub(super) use persist::{cleanup_finished_workspaces, record_incidents};
 use persist::{persist_baseline, persist_diff_pass};
+use self_update::run_post_lock_self_update;
 
 use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, RunCounters, RunError, RunPassOptions,
@@ -19,7 +21,7 @@ use agent_supervisor_store::store::{
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
-use crate::self_update::{SelfUpdateReport, SelfUpdateRunConfig, SelfUpdateRunner};
+use crate::self_update::SelfUpdateRunner;
 
 const fn err_outcome(error: RunError) -> RunPassOutcome {
     RunPassOutcome {
@@ -28,8 +30,8 @@ const fn err_outcome(error: RunError) -> RunPassOutcome {
     }
 }
 
-/// Executes one locked supervisor pass with an optional custom self-update runner, returning both
-/// the pass result and any self-update outcome executed under the run lock.
+/// Executes one locked supervisor pass with an optional custom self-update runner, releasing
+/// [`RunLock`] before executing any self-update under its own dedicated lock.
 #[expect(
     clippy::too_many_arguments,
     reason = "injects runtime ports alongside pass options for deterministic testing"
@@ -64,33 +66,45 @@ pub fn execute_run_pass_with_self_update_runner(
         Err(error) => return err_outcome(error),
     };
 
-    let mut outcome = match crate::control::is_paused(store.paths()).map_err(RunError::Store) {
-        Ok(true) => {
-            let mut report = locked_busy_report(mode, now.clone(), state_path);
-            report.status = RunStatus::Paused;
-            RunPassOutcome {
-                result: Ok(report),
-                self_update: None,
+    let (mut outcome, paused) =
+        match crate::control::is_paused(store.paths()).map_err(RunError::Store) {
+            Ok(true) => {
+                let mut report = locked_busy_report(mode, now.clone(), state_path);
+                report.status = RunStatus::Paused;
+                (
+                    RunPassOutcome {
+                        result: Ok(report),
+                        self_update: None,
+                    },
+                    true,
+                )
             }
-        }
-        Ok(false) => execute_locked_pass(
-            &lock,
-            now.clone(),
-            herdr,
-            adapters,
-            codexbar,
-            dispatcher,
-            self_update_runner,
-            options,
-        ),
-        Err(error) => err_outcome(error),
-    };
+            Ok(false) => (
+                RunPassOutcome {
+                    result: execute_locked_pass_core(
+                        &lock,
+                        now.clone(),
+                        herdr,
+                        adapters,
+                        codexbar,
+                        dispatcher,
+                        options,
+                    ),
+                    self_update: None,
+                },
+                false,
+            ),
+            Err(error) => (err_outcome(error), false),
+        };
+    let preserve_last_self_update =
+        mode == RunMode::Live && options.self_update.is_some() && !paused;
     if let Err(error) = crate::observations::record_pass_with_self_update(
         &lock,
         store,
         &now,
         &outcome.result,
-        outcome.self_update.as_ref(),
+        None,
+        preserve_last_self_update,
         dispatcher,
     ) {
         let _ = writeln!(
@@ -98,56 +112,24 @@ pub fn execute_run_pass_with_self_update_runner(
             "run: could not persist inspection observations: {error}"
         );
     }
-    if outcome.result.is_ok()
-        && let Err(error) = lock.release().map_err(RunError::Store)
-    {
-        outcome.result = Err(error);
+    if let Err(error) = lock.release().map_err(RunError::Store) {
+        if outcome.result.is_ok() {
+            outcome.result = Err(error);
+        }
+        return outcome;
+    }
+
+    let allow_self_update = !paused
+        && mode == RunMode::Live
+        && (outcome.result.is_ok()
+            || outcome
+                .result
+                .as_ref()
+                .is_err_and(RunError::is_wakeup_failure));
+    if allow_self_update && let Some(config) = options.self_update {
+        run_post_lock_self_update(store, &now, config, self_update_runner, &mut outcome);
     }
     outcome
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "executes locked pass with runtime ports and optional self-update runner"
-)]
-pub(super) fn execute_locked_pass(
-    lock: &RunLock,
-    now: Timestamp,
-    herdr: &dyn HerdrSource,
-    adapters: &[&dyn AdapterSource],
-    codexbar: &dyn CodexbarRunner,
-    dispatcher: &dyn WakeupDispatcher,
-    self_update_runner: Option<&dyn SelfUpdateRunner>,
-    options: RunPassOptions<'_>,
-) -> RunPassOutcome {
-    let mode = lock.mode();
-    match execute_locked_pass_core(lock, now, herdr, adapters, codexbar, dispatcher, options) {
-        Ok(mut report) => {
-            match run_self_update_if_allowed(lock, mode, options.self_update, self_update_runner) {
-                Ok(self_update) => {
-                    report.self_update.clone_from(&self_update);
-                    RunPassOutcome {
-                        result: Ok(report),
-                        self_update,
-                    }
-                }
-                Err(error) => err_outcome(error),
-            }
-        }
-        Err(error) => {
-            let self_update = if error.is_wakeup_failure() {
-                run_self_update_if_allowed(lock, mode, options.self_update, self_update_runner)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            RunPassOutcome {
-                result: Err(error),
-                self_update,
-            }
-        }
-    }
 }
 
 fn execute_locked_pass_core(
@@ -189,24 +171,6 @@ fn execute_locked_pass_core(
             options,
         ),
     }
-}
-
-fn run_self_update_if_allowed(
-    lock: &RunLock,
-    mode: RunMode,
-    config: Option<&SelfUpdateRunConfig>,
-    runner: Option<&dyn SelfUpdateRunner>,
-) -> Result<Option<SelfUpdateReport>, RunError> {
-    let Some(config) = config.filter(|_| mode == RunMode::Live) else {
-        return Ok(None);
-    };
-    if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
-        return Ok(None);
-    }
-    Ok(Some(runner.map_or_else(
-        || crate::self_update::run(config),
-        |runner| crate::self_update::run_with_runner(config, runner),
-    )))
 }
 
 pub(super) fn initialize_baseline_pass(

@@ -498,3 +498,148 @@ fn stale_clean_checkout_fast_forwards_and_reverifies_the_remote_head() -> TestRe
     assert!(fs::read_to_string(harness.root.join("agent/prompts"))?.contains(&head));
     Ok(())
 }
+
+fn spawn_gated_review(harness: &Harness) -> Result<std::process::Child, Box<dyn Error>> {
+    let path = std::env::join_paths(std::iter::once(harness.root.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH")?),
+    ))?;
+    Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["review", "--config-dir"])
+        .arg(harness.root.join("trusted"))
+        .args([
+            "--context",
+            "work",
+            "--repo",
+            "acme-corp/service",
+            "--bot",
+            "1001",
+            "--pr",
+            "7",
+            "--state-dir",
+        ])
+        .arg(harness.root.join("state"))
+        .env("HOME", harness.root.join("engine"))
+        .env("PATH", path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?)
+}
+
+#[test]
+fn review_cli_releases_run_lock_during_codex_and_deduplicates_concurrent_review() -> TestResult {
+    use agent_supervisor_store::store::{RunLockAcquisition, RunMode, StateStore};
+    use std::time::{Duration, Instant};
+
+    let harness = Harness::new(false)?;
+    script(
+        &harness.root.join("bin/codex"),
+        r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$HOME/prompts"
+: > "$HOME/codex-started"
+i=0
+while [ ! -e "$HOME/codex-release" ] && [ "$i" -lt 200 ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"needs_fix\":false,\"changes\":\"Reviewed service\",\"caveats\":\"None\"}"}}'
+printf '{"type":"turn.completed"}\n'
+"#,
+    )?;
+    let child = spawn_gated_review(&harness)?;
+
+    let started_flag = harness.root.join("agent/codex-started");
+    let release_flag = harness.root.join("agent/codex-release");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started_flag.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if !started_flag.exists() {
+        let _ = fs::write(&release_flag, "1");
+        let output = child.wait_with_output()?;
+        return Err(format!(
+            "codex did not start in time: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+
+    let store = StateStore::new(harness.root.join("state"), RunMode::Live);
+    let lock_acquired = match store.try_acquire_run_lock()? {
+        RunLockAcquisition::Acquired(lock) => {
+            lock.release()?;
+            true
+        }
+        RunLockAcquisition::Busy => false,
+    };
+    let concurrent = harness.run()?;
+    fs::write(&release_flag, "1")?;
+    let first = child.wait_with_output()?;
+
+    assert!(lock_acquired, "RunLock must be free while CodexAgent runs");
+    assert!(concurrent.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&concurrent.stdout)?
+            .get("status")
+            .cloned()
+            .ok_or("concurrent status")?,
+        "in_progress"
+    );
+    assert!(first.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&first.stdout)?
+            .get("status")
+            .cloned()
+            .ok_or("first status")?,
+        "done"
+    );
+    assert_eq!(
+        fs::read_to_string(harness.root.join("agent/prompts"))?
+            .matches("--sandbox read-only")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn review_cli_accepts_explicit_config_file_argument() -> TestResult {
+    let harness = Harness::new(false)?;
+    let path = std::env::join_paths(std::iter::once(harness.root.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH")?),
+    ))?;
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["review", "--config"])
+        .arg(harness.root.join("trusted/config.toml"))
+        .args([
+            "--context",
+            "work",
+            "--repo",
+            "acme-corp/service",
+            "--bot",
+            "1001",
+            "--pr",
+            "7",
+            "--state-dir",
+        ])
+        .arg(harness.root.join("state"))
+        .env("HOME", harness.root.join("engine"))
+        .env("PATH", path)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout)?
+            .get("status")
+            .cloned()
+            .ok_or("status")?,
+        "done",
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    Ok(())
+}

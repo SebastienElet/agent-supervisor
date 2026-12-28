@@ -166,7 +166,7 @@ pub fn record_pass(
         .as_ref()
         .ok()
         .and_then(|report| report.self_update.as_ref());
-    record_pass_with_self_update(lock, store, now, result, self_update, dispatcher)
+    record_pass_with_self_update(lock, store, now, result, self_update, false, dispatcher)
 }
 
 pub(crate) fn record_pass_with_self_update(
@@ -175,6 +175,7 @@ pub(crate) fn record_pass_with_self_update(
     now: &Timestamp,
     result: &Result<RunReport, RunError>,
     self_update: Option<&SelfUpdateReport>,
+    preserve_last_self_update: bool,
     dispatcher: &dyn crate::run::WakeupDispatcher,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut observations = Observations::load(store.paths())?;
@@ -182,7 +183,9 @@ pub(crate) fn record_pass_with_self_update(
         .passes
         .push(build_pass_observation(now, result, self_update));
     match result {
-        Ok(report) => apply_report_observations(&mut observations, report, now),
+        Ok(report) => {
+            apply_report_observations(&mut observations, report, now, preserve_last_self_update);
+        }
         Err(_) => {
             if let Some(update) = self_update {
                 observations.last_self_update = Some(SelfUpdateObservation {
@@ -299,7 +302,12 @@ fn build_pass_observation(
     }
 }
 
-fn apply_report_observations(observations: &mut Observations, report: &RunReport, now: &Timestamp) {
+fn apply_report_observations(
+    observations: &mut Observations,
+    report: &RunReport,
+    now: &Timestamp,
+    preserve_last_self_update: bool,
+) {
     if report.plan.is_some() {
         observations.plan.clone_from(&report.plan);
     }
@@ -317,14 +325,16 @@ fn apply_report_observations(observations: &mut Observations, report: &RunReport
     observations
         .active_issue_sessions
         .clone_from(&report.active_issue_sessions);
-    observations.last_self_update =
-        report
-            .self_update
-            .as_ref()
-            .map(|update| SelfUpdateObservation {
-                at: now.clone(),
-                report: update.clone(),
-            });
+    if report.self_update.is_some() || !preserve_last_self_update {
+        observations.last_self_update =
+            report
+                .self_update
+                .as_ref()
+                .map(|update| SelfUpdateObservation {
+                    at: now.clone(),
+                    report: update.clone(),
+                });
+    }
     if matches!(
         report.status,
         RunStatus::BaselineInitialized | RunStatus::Evaluated
