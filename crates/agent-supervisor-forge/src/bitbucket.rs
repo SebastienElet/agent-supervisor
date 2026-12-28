@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use agent_supervisor_config::Permission;
 use agent_supervisor_domain::{CommitSha, RepositoryId};
 use agent_supervisor_process::command::JsonCommandRunner;
 use serde_json::Value;
 
 use super::{
-    Evaluation, ForgePort, Result, Snapshot, Target,
+    Evaluation, ForgePort, Result, Snapshot, Target, WithdrawReviewOutcome,
     github::{text, verdict_body},
 };
 
@@ -53,6 +55,7 @@ impl ForgePort for Bitbucket<'_> {
             head,
             bot: text(&user, "/uuid")?.into(),
             requested_reviewers: reviewers,
+            reviewer_logins: BTreeMap::new(),
             open: text(&pr, "/state")? == "OPEN",
             ci_green: false,
             protections_satisfied: false,
@@ -88,5 +91,15 @@ impl ForgePort for Bitbucket<'_> {
             return Err("Comment was not confirmed".into());
         }
         Ok(())
+    }
+
+    fn withdraw_review_request(
+        &self,
+        _target: &Target,
+        _reviewer_login: &str,
+    ) -> Result<WithdrawReviewOutcome> {
+        // Bitbucket Cloud PR updates (PUT /repositories/{workspace}/{repo_slug}/pullrequests/{id})
+        // replace the full reviewers list without a single-reviewer DELETE or concurrency precondition.
+        Ok(WithdrawReviewOutcome::Unsupported)
     }
 }

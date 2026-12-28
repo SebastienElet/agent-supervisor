@@ -5,7 +5,8 @@ use super::{
 };
 use agent_supervisor_domain::{
     ActorId, CommitSha, Forge, NonEmptyText, PartialError, PartialErrorScope, PullRequest,
-    PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId, Timestamp,
+    PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId, ReviewerAssignment,
+    Timestamp,
 };
 use serde_json::{Map, Value};
 
@@ -187,6 +188,9 @@ fn parse_pull_request(
     let comments = parse_comments(raw.comments, "pull request comments")?;
     let threads = parse_review_threads(raw.review_threads)?;
 
+    let (requested_reviewers, reviewer_assignments) =
+        parse_requested_reviewers(raw.review_requests);
+
     PullRequest::new(PullRequestInput {
         forge: Forge::Github,
         repository: repository.clone(),
@@ -205,7 +209,8 @@ fn parse_pull_request(
         updated_at,
         ci_runs,
         reviews,
-        requested_reviewers: requested_reviewers(raw.review_requests),
+        requested_reviewers,
+        reviewer_assignments,
         review_viewer: None,
         comments,
         threads,
@@ -229,23 +234,95 @@ fn parse_pr_state(raw: &str) -> Result<PullRequestState, EntityFailure> {
     }
 }
 
-fn requested_reviewers(connection: Option<RawConnection>) -> Option<Vec<ActorId>> {
-    let connection = connection?;
-    if connection.page_info?.has_next_page {
-        return None;
+fn parse_requested_reviewers(
+    connection: Option<RawConnection>,
+) -> (Option<Vec<ActorId>>, Option<Vec<ReviewerAssignment>>) {
+    let Some(connection) = connection else {
+        return (None, None);
+    };
+    let Some(page_info) = connection.page_info else {
+        return (None, None);
+    };
+    if page_info.has_next_page {
+        return (None, None);
     }
+    let Some(nodes) = connection.nodes else {
+        return (None, None);
+    };
     let mut reviewers = Vec::new();
-    for node in connection.nodes? {
-        let reviewer = node.get("requestedReviewer")?;
-        if reviewer.is_null() || reviewer.get("__typename")?.as_str()? != "User" {
-            continue;
-        }
-        reviewers.push(ActorId::parse(reviewer.get("login")?.as_str()?).ok()?);
-        if let Some(id) = reviewer.get("databaseId").and_then(Value::as_u64) {
-            reviewers.push(ActorId::parse(id.to_string()).ok()?);
+    let mut assignments = Vec::new();
+    for node in nodes {
+        let Some(reviewer) = node.get("requestedReviewer").filter(|val| !val.is_null()) else {
+            return (None, None);
+        };
+        let Some(typename) = reviewer.get("__typename").and_then(Value::as_str) else {
+            return (None, None);
+        };
+        match typename {
+            "User" => {
+                let Some(login) = reviewer
+                    .get("login")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| ActorId::parse(raw).ok())
+                else {
+                    return (None, None);
+                };
+                reviewers.push(login.clone());
+                let mut aliases = vec![login.clone()];
+                if let Some(id) = reviewer
+                    .get("databaseId")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| ActorId::parse(id.to_string()).ok())
+                {
+                    reviewers.push(id.clone());
+                    aliases.push(id);
+                }
+                assignments.push(ReviewerAssignment {
+                    aliases,
+                    login: Some(login),
+                });
+            }
+            "Team" => {
+                let slug = reviewer
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("unknown");
+                let Ok(alias) = ActorId::parse(format!("team:{slug}")) else {
+                    return (None, None);
+                };
+                assignments.push(ReviewerAssignment {
+                    aliases: vec![alias],
+                    login: None,
+                });
+            }
+            "Bot" | "Mannequin" => {
+                let label = reviewer
+                    .get("login")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("unknown");
+                let prefix = typename.to_ascii_lowercase();
+                let Ok(alias) = ActorId::parse(format!("{prefix}:{label}")) else {
+                    return (None, None);
+                };
+                assignments.push(ReviewerAssignment {
+                    aliases: vec![alias],
+                    login: None,
+                });
+            }
+            other => {
+                let Ok(alias) = ActorId::parse(format!("reviewer:{other}")) else {
+                    return (None, None);
+                };
+                assignments.push(ReviewerAssignment {
+                    aliases: vec![alias],
+                    login: None,
+                });
+            }
         }
     }
-    Some(reviewers)
+    (Some(reviewers), Some(assignments))
 }
 
 pub(in crate::github) fn parse_merged_pr_node(
@@ -275,6 +352,7 @@ pub(in crate::github) fn parse_merged_pr_node(
         ci_runs: Vec::new(),
         reviews: Vec::new(),
         requested_reviewers: None,
+        reviewer_assignments: None,
         review_viewer: None,
         comments: Vec::new(),
         threads: Vec::new(),

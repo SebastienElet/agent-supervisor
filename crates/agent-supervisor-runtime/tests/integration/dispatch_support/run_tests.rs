@@ -12,6 +12,8 @@ mod new_starts;
 mod planning;
 #[path = "run_tests/pr_guards.rs"]
 mod pr_guards;
+#[path = "run_tests/review_yield.rs"]
+mod review_yield;
 #[path = "run_tests/session_profile.rs"]
 mod session_profile;
 #[path = "run_tests/stale_pr_worktree.rs"]

@@ -166,6 +166,7 @@ impl Scenario {
             ci_runs: Vec::new(),
             reviews: Vec::new(),
             requested_reviewers: None,
+            reviewer_assignments: None,
             review_viewer: None,
             comments,
             threads: Vec::new(),

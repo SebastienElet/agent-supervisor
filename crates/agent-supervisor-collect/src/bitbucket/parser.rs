@@ -4,7 +4,8 @@ use serde_json::Value;
 
 use agent_supervisor_domain::{
     ActorId, Comment, CommitSha, ExternalId, Forge, NonEmptyText, PullRequestInput,
-    PullRequestNumber, PullRequestState, PullRequestTask, RepositoryId, TaskState, Timestamp,
+    PullRequestNumber, PullRequestState, PullRequestTask, RepositoryId, ReviewerAssignment,
+    TaskState, Timestamp,
 };
 
 pub(super) use super::parser_ci::{check_pipeline_head, commit_status, pipeline};
@@ -234,6 +235,7 @@ pub(super) fn pull_request(
         ci_runs: Vec::new(),
         reviews: Vec::new(),
         requested_reviewers: None,
+        reviewer_assignments: None,
         review_viewer: None,
         comments: Vec::new(),
         threads: Vec::new(),
@@ -282,6 +284,25 @@ pub(super) fn requested_reviewers(pr: &Value) -> Result<Option<Vec<ActorId>>, Bi
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(pending))
+}
+
+pub(super) fn reviewer_assignments(
+    pr: &Value,
+) -> Result<Option<Vec<ReviewerAssignment>>, BitbucketError> {
+    let Some(reviewers) = pr.get("reviewers").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let assignments = reviewers
+        .iter()
+        .map(|reviewer| {
+            let uuid = actor(reviewer, BitbucketEdition::Cloud)?;
+            Ok(ReviewerAssignment {
+                aliases: vec![uuid],
+                login: None,
+            })
+        })
+        .collect::<Result<Vec<_>, BitbucketError>>()?;
+    Ok(Some(assignments))
 }
 
 pub(super) fn pull_request_updated_at(

@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     BudgetConfig, CapOverrides, DecisionRetryPolicy, Permission, Profile, ProviderPoolPolicy,
-    ReviewConfig, SelfUpdateConfig, Step, WebhookDestinationConfig, Workflow, WorkflowForge,
-    WorktreeOverlapConfig, model::Settings,
+    ReviewConfig, ReviewYieldPolicy, SelfUpdateConfig, Step, WebhookDestinationConfig, Workflow,
+    WorkflowForge, WorktreeOverlapConfig,
+    model::{Settings, is_disabled_review_yield},
 };
 
 pub const DEFAULT_COMPLETION_CONFIRM_SECS: u32 = 300;
@@ -194,6 +195,8 @@ pub struct RepositoryConfig {
     pub ci_fix_only_own_pull_requests: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_ci_check_keys: Vec<NonEmptyText>,
+    #[serde(default, skip_serializing_if = "is_disabled_review_yield")]
+    pub review_yield: ReviewYieldPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflows: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "CapOverrides::is_empty")]

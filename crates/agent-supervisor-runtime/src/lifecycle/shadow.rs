@@ -357,11 +357,14 @@ const fn classify_legacy_reason(reason: Reason) -> ShadowAction {
     match reason {
         Reason::Selected => ShadowAction::Launch,
         Reason::Degraded => ShadowAction::Suspend,
-        Reason::Blocked | Reason::WorkflowHuman | Reason::ReviewVerdictHuman => {
-            ShadowAction::Escalate
-        }
+        Reason::Blocked
+        | Reason::WorkflowHuman
+        | Reason::ReviewVerdictHuman
+        | Reason::ReviewOverlap => ShadowAction::Escalate,
         Reason::WaitingForCi
         | Reason::ReviewNotRequested
+        | Reason::ReviewYielded
+        | Reason::ReviewersIncomplete
         | Reason::Observe
         | Reason::NotAssigned
         | Reason::AssignedElsewhere

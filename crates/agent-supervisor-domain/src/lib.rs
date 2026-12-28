@@ -23,8 +23,8 @@ pub use build_id::{
 };
 pub use entities::{
     CiConclusion, CiRun, CiStatus, Comment, CommentThread, PullRequest, PullRequestInput,
-    PullRequestState, PullRequestTask, Review, ReviewDecision, TaskState, ThreadStatus, Ticket,
-    TicketInput,
+    PullRequestState, PullRequestTask, Review, ReviewDecision, ReviewerAssignment, TaskState,
+    ThreadStatus, Ticket, TicketInput,
 };
 pub use error::ValidationError;
 pub use event_id::{EventId, EventSubject};

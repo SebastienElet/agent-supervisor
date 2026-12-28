@@ -440,3 +440,92 @@ fn bitbucket_verdicts_use_pr_comments_or_commit_comments_scoped_to_the_pr() -> T
     assert_eq!(commands.calls.borrow().len(), 1);
     Ok(())
 }
+
+#[test]
+fn github_withdraw_review_request_removes_only_configured_reviewer_and_verifies_confirmation()
+-> TestResult {
+    use agent_supervisor_forge::WithdrawReviewOutcome;
+
+    let commands = Commands::new(vec![
+        json!({"requested_reviewers":[{"login":"casey"}]}),
+        json!({"requested_reviewers":[{"login":"work-bot"},{"login":"casey"}]}),
+    ]);
+    let forge = Github {
+        commands: &commands,
+    };
+    assert_eq!(
+        forge.withdraw_review_request(&target(), "work-bot")?,
+        WithdrawReviewOutcome::Withdrawn
+    );
+    let first = commands
+        .calls
+        .borrow()
+        .first()
+        .cloned()
+        .ok_or("first call")?;
+    assert_eq!(
+        first,
+        vec![
+            "api",
+            "--hostname",
+            "github.com",
+            "repos/acme-corp/service/pulls/7/requested_reviewers",
+            "--method",
+            "DELETE",
+            "-f",
+            "reviewers[]=work-bot",
+        ]
+    );
+    assert!(
+        forge
+            .withdraw_review_request(&target(), "work-bot")
+            .is_err()
+    );
+    assert!(
+        forge
+            .withdraw_review_request(&target(), " bad login")
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn bitbucket_withdraw_review_request_is_unsupported_without_writing() -> TestResult {
+    use agent_supervisor_forge::WithdrawReviewOutcome;
+
+    let commands = Commands::new(vec![]);
+    let mut bb_target = target();
+    bb_target.forge = WorkflowForge::Bitbucket;
+    let forge = Bitbucket {
+        commands: &commands,
+        context: "work",
+    };
+    assert_eq!(
+        forge.withdraw_review_request(&bb_target, "{bot-uuid}")?,
+        WithdrawReviewOutcome::Unsupported
+    );
+    assert!(commands.calls.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn github_snapshot_captures_logins_and_non_user_reviewers_without_dropping_them() -> TestResult {
+    let mut data = evidence();
+    *data
+        .pointer_mut("/data/repository/pullRequest/reviewRequests/nodes")
+        .ok_or("nodes")? = json!([
+        {"requestedReviewer":{"__typename":"User","login":"work-bot","databaseId":2001}},
+        {"requestedReviewer":{"__typename":"Team","slug":"security"}}
+    ]);
+    let commands = Commands::new(vec![json!({"id":1001}), data]);
+    let snapshot = Github {
+        commands: &commands,
+    }
+    .snapshot(&target())?;
+    assert_eq!(snapshot.requested_reviewers, ["2001", "team:security"]);
+    assert_eq!(
+        snapshot.reviewer_logins.get("2001").map(String::as_str),
+        Some("work-bot")
+    );
+    Ok(())
+}

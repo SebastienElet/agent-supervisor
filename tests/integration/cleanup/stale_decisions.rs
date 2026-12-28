@@ -95,6 +95,7 @@ fn add_ready_pr(fixture: &mut Fixture, draft: bool) -> TestResult {
             ci_runs: Vec::new(),
             reviews: Vec::new(),
             requested_reviewers: None,
+            reviewer_assignments: None,
             review_viewer: None,
             comments: Vec::new(),
             threads: Vec::new(),

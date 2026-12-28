@@ -89,6 +89,8 @@ pub(super) fn classify_row(row: &PipelineRow) -> Section {
         | "PAUSED"
         | "DEGRADED"
         | "REVIEW_NOT_REQUESTED"
+        | "REVIEW_YIELDED"
+        | "REVIEWERS_INCOMPLETE"
         | "UNRESOLVED_WORKFLOW_STEP"
         | "PROVIDER_CAPACITY" => Section::AgentsAndQueue,
         _ if row.title.starts_with("Agent · ") => Section::AgentsAndQueue,

@@ -147,6 +147,7 @@ fn write_outage_fixture(root: &Path) -> Result<(), Box<dyn Error>> {
         ]),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let planned = plan(&snapshot, &policy, state.planning(), &t0)?;
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {

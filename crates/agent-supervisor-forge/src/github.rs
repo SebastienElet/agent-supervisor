@@ -1,9 +1,14 @@
+use std::collections::BTreeMap;
+
 use agent_supervisor_config::Permission;
 use agent_supervisor_domain::{CommitSha, RepositoryId};
 use agent_supervisor_process::command::JsonCommandRunner;
 use serde_json::Value;
 
-use super::{Evaluation, ForgePort, Result, Snapshot, Target};
+use super::{
+    Evaluation, ForgePort, Result, Snapshot, Target, WithdrawReviewOutcome,
+    review_withdrawal::{parse_github_review_requests, withdraw_github_review_request},
+};
 
 pub struct Github<'a> {
     pub commands: &'a dyn JsonCommandRunner,
@@ -22,7 +27,7 @@ const QUERY: &str = r"query($owner:String!,$name:String!,$number:Int!) {
   nameWithOwner viewerPermission
   pullRequest(number:$number) {
    headRefOid headRefName title body state isDraft mergeable mergeStateStatus reviewDecision viewerCanUpdate
-   reviewRequests(first:100) { nodes { requestedReviewer { ... on User { databaseId } } } pageInfo { hasNextPage } }
+   reviewRequests(first:100) { nodes { requestedReviewer { __typename ... on User { login databaseId } ... on Team { slug } ... on Bot { login } ... on Mannequin { login } } } pageInfo { hasNextPage } }
    commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
   }
  }
@@ -66,24 +71,25 @@ impl ForgePort for Github<'_> {
             .get("pullRequest")
             .filter(|p| !p.is_null())
             .ok_or("Missing PR")?;
-        if pr
-            .pointer("/reviewRequests/pageInfo/hasNextPage")
-            .and_then(Value::as_bool)
-            != Some(false)
-        {
-            return Err("Incomplete review requests".into());
+        let review_requests = pr.get("reviewRequests").ok_or("Missing review requests")?;
+        let parsed_reviewers = parse_github_review_requests(review_requests)?;
+        let mut requested_reviewers = Vec::with_capacity(parsed_reviewers.len());
+        let mut reviewer_logins = BTreeMap::new();
+        for reviewer in parsed_reviewers {
+            if let Some(id) = reviewer.database_id {
+                if let Some(login) = reviewer.login {
+                    reviewer_logins.insert(id.clone(), login);
+                }
+                requested_reviewers.push(id);
+            } else if let Some(alias) = reviewer.aliases.into_iter().next() {
+                if let Some(login) = reviewer.login {
+                    reviewer_logins.insert(alias.clone(), login);
+                }
+                requested_reviewers.push(alias);
+            } else {
+                return Err("Incomplete review requests".into());
+            }
         }
-        let requested_reviewers = pr
-            .pointer("/reviewRequests/nodes")
-            .and_then(Value::as_array)
-            .ok_or("Missing review requests")?
-            .iter()
-            .filter_map(|r| {
-                r.pointer("/requestedReviewer/databaseId")
-                    .and_then(Value::as_u64)
-                    .map(|id| id.to_string())
-            })
-            .collect();
         let head = CommitSha::parse(text(pr, "/headRefOid")?).map_err(|e| e.to_string())?;
         let commit = pr
             .pointer("/commits/nodes")
@@ -111,6 +117,7 @@ impl ForgePort for Github<'_> {
             head,
             bot,
             requested_reviewers,
+            reviewer_logins,
             open: text(pr, "/state")? == "OPEN",
             ci_green,
             protections_satisfied,
@@ -168,6 +175,20 @@ impl ForgePort for Github<'_> {
             }
         }
         Ok(())
+    }
+
+    fn withdraw_review_request(
+        &self,
+        target: &Target,
+        reviewer_login: &str,
+    ) -> Result<WithdrawReviewOutcome> {
+        RepositoryId::parse(&target.repository).map_err(|e| e.to_string())?;
+        withdraw_github_review_request(
+            self.commands,
+            &target.repository,
+            target.number,
+            reviewer_login,
+        )
     }
 }
 

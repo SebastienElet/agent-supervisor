@@ -2,10 +2,11 @@ use agent_supervisor_domain::{CommitSha, RepositoryId};
 use agent_supervisor_process::command::CommandRunner;
 use serde_json::Value;
 
-use crate::Result;
+use crate::{Result, WithdrawReviewOutcome};
 
 use super::{
-    CheckRunEvidence, DispatchForgePort, DispatchIssue, DispatchPullRequest, string_or_u64,
+    CheckRunEvidence, DispatchForgePort, DispatchIssue, DispatchPullRequest,
+    DispatchReviewerAssignment, PullRequestReviewersSnapshot, string_or_u64,
 };
 
 pub struct BitbucketDispatchAdapter<'a> {
@@ -231,6 +232,66 @@ impl DispatchForgePort for BitbucketDispatchAdapter<'_> {
             .and_then(Value::as_str)
             .map(|raw| self.resolve_commit_sha(repository, raw))
             .transpose()
+    }
+
+    fn view_pull_request_reviewers(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+    ) -> Result<PullRequestReviewersSnapshot> {
+        let value = self.api_json(&format!("/repositories/{repository}/pullrequests/{number}"))?;
+        verify_destination_repository(&value, repository)?;
+        let head_ref_oid = value
+            .pointer("/source/commit/hash")
+            .and_then(Value::as_str)
+            .map(|raw| self.resolve_commit_sha(repository, raw))
+            .transpose()?;
+        let reviewers = value
+            .get("reviewers")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|entry| {
+                        let uuid = entry
+                            .get("uuid")
+                            .and_then(Value::as_str)
+                            .filter(|raw| !raw.trim().is_empty())?;
+                        Some(DispatchReviewerAssignment {
+                            aliases: vec![uuid.to_owned()],
+                            withdraw_login: None,
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+        let author = value
+            .pointer("/author/uuid")
+            .or_else(|| value.pointer("/author/nickname"))
+            .or_else(|| value.pointer("/author/account_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(PullRequestReviewersSnapshot {
+            head_ref_oid,
+            base_ref_name: value
+                .pointer("/destination/branch/name")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            author,
+            is_open: value.get("state").and_then(Value::as_str) == Some("OPEN"),
+            is_draft: value.get("draft").and_then(Value::as_bool) == Some(true),
+            reviewers,
+        })
+    }
+
+    fn withdraw_review_request(
+        &self,
+        _repository: &RepositoryId,
+        _number: u64,
+        _reviewer_login: &str,
+    ) -> Result<WithdrawReviewOutcome> {
+        // Bitbucket Cloud PR updates (PUT /repositories/{workspace}/{repo_slug}/pullrequests/{id})
+        // replace the full reviewers list without a single-reviewer DELETE or concurrency precondition.
+        Ok(WithdrawReviewOutcome::Unsupported)
     }
 
     fn view_check_run(

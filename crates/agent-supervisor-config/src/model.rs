@@ -212,6 +212,41 @@ impl Default for SelfUpdateConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewYieldPolicy {
+    #[default]
+    Disabled,
+    Defer,
+    Withdraw,
+}
+
+impl ReviewYieldPolicy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Defer => "defer",
+            Self::Withdraw => "withdraw",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_disabled(self) -> bool {
+        matches!(self, Self::Disabled)
+    }
+
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        !self.is_disabled()
+    }
+
+    #[must_use]
+    pub const fn allows_withdrawal(self) -> bool {
+        matches!(self, Self::Withdraw)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolvedWorkflowConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -232,4 +267,14 @@ pub struct ResolvedWorkflowConfig {
     pub ci_fix_only_own_pull_requests: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude_ci_check_keys: Vec<agent_supervisor_domain::NonEmptyText>,
+    #[serde(skip_serializing_if = "is_disabled_review_yield")]
+    pub review_yield: ReviewYieldPolicy,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes field references"
+)]
+pub const fn is_disabled_review_yield(policy: &ReviewYieldPolicy) -> bool {
+    policy.is_disabled()
 }

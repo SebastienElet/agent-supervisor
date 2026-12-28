@@ -2,10 +2,17 @@ use agent_supervisor_domain::RepositoryId;
 use agent_supervisor_process::command::CommandRunner;
 use serde_json::Value;
 
-use crate::Result;
+use crate::{
+    Result, WithdrawReviewOutcome,
+    review_withdrawal::{
+        GITHUB_REVIEW_REQUESTS_SELECTION, parse_github_review_requests,
+        withdraw_github_review_request,
+    },
+};
 
 use super::{
-    CheckRunEvidence, DispatchForgePort, DispatchIssue, DispatchPullRequest, string_or_u64,
+    CheckRunEvidence, DispatchForgePort, DispatchIssue, DispatchPullRequest,
+    DispatchReviewerAssignment, PullRequestReviewersSnapshot, string_or_u64,
 };
 
 const IN_PROGRESS_LOGS_ERROR: &str =
@@ -114,6 +121,94 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
             .get("headRefOid")
             .and_then(Value::as_str)
             .map(str::to_owned))
+    }
+
+    fn view_pull_request_reviewers(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+    ) -> Result<PullRequestReviewersSnapshot> {
+        let (owner, name) = repository
+            .as_str()
+            .split_once('/')
+            .ok_or("Invalid GitHub repository")?;
+        let query = format!(
+            "query($owner:String!,$name:String!,$number:Int!) {{ repository(owner:$owner,name:$name) {{ nameWithOwner pullRequest(number:$number) {{ headRefOid baseRefName state isDraft author {{ login }} {GITHUB_REVIEW_REQUESTS_SELECTION} }} }} }}"
+        );
+        let result = self.commands.run(
+            "gh",
+            &[
+                "api".into(),
+                "--hostname".into(),
+                "github.com".into(),
+                "graphql".into(),
+                "-f".into(),
+                format!("query={query}"),
+                "-f".into(),
+                format!("owner={owner}"),
+                "-f".into(),
+                format!("name={name}"),
+                "-F".into(),
+                format!("number={number}"),
+            ],
+        )?;
+        if result.get("errors").is_some_and(|errors| {
+            !errors.is_null() && errors.as_array().is_none_or(|a| !a.is_empty())
+        }) {
+            return Err("Incomplete GitHub reviewer evidence".into());
+        }
+        let repo_obj = result
+            .pointer("/data/repository")
+            .ok_or("Missing GitHub repository in reviewer recheck")?;
+        if repo_obj
+            .get("nameWithOwner")
+            .and_then(Value::as_str)
+            .is_none_or(|actual| !actual.eq_ignore_ascii_case(repository.as_str()))
+        {
+            return Err("GitHub repository identity mismatch during reviewer recheck".into());
+        }
+        let pr = repo_obj
+            .get("pullRequest")
+            .filter(|value| !value.is_null())
+            .ok_or("Missing GitHub pull request in reviewer recheck")?;
+        let reviewers = pr
+            .get("reviewRequests")
+            .and_then(|connection| parse_github_review_requests(connection).ok())
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| DispatchReviewerAssignment {
+                        aliases: entry.aliases,
+                        withdraw_login: entry.login,
+                    })
+                    .collect()
+            });
+        Ok(PullRequestReviewersSnapshot {
+            head_ref_oid: pr
+                .get("headRefOid")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            base_ref_name: pr
+                .get("baseRefName")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            author: pr
+                .pointer("/author/login")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            is_open: pr.get("state").and_then(Value::as_str) == Some("OPEN"),
+            is_draft: pr.get("isDraft").and_then(Value::as_bool) != Some(false),
+            reviewers,
+        })
+    }
+
+    fn withdraw_review_request(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        reviewer_login: &str,
+    ) -> Result<WithdrawReviewOutcome> {
+        withdraw_github_review_request(self.commands, repository.as_str(), number, reviewer_login)
     }
 
     fn view_check_run(

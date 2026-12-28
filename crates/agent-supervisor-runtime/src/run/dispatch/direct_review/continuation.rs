@@ -1,7 +1,12 @@
-use agent_supervisor_domain::EventId;
-use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState};
+use agent_supervisor_domain::{EventId, Timestamp};
+use agent_supervisor_store::{
+    derive_decision_id,
+    store::{DecisionKind, DecisionRecord, DecisionStatus, MachineState},
+};
 
-use crate::run::human;
+use crate::run::{RunError, human};
+
+use super::{LEGACY_COMPLETION, has_final_reason, is_delivered_direct_review, note};
 
 pub(in crate::run) fn is_direct_review_continuation(
     state: &MachineState,
@@ -68,4 +73,45 @@ pub(in crate::run::dispatch) fn append_continuation_note(
     prompt.push('\n');
     prompt.push_str(&fence);
     prompt.push('\n');
+}
+
+pub(super) fn legacy_review<'a>(
+    state: &'a MachineState,
+    event: &EventId,
+) -> Option<&'a DecisionRecord> {
+    state.history().iter().rev().find(|previous| {
+        is_delivered_direct_review(previous)
+            && previous.status() == DecisionStatus::Handled
+            && previous.event_ids() == std::slice::from_ref(event)
+            && has_final_reason(previous, &[LEGACY_COMPLETION])
+    })
+}
+
+pub(super) fn recheck_legacy_review(
+    state: &mut MachineState,
+    previous: &DecisionRecord,
+    work: &str,
+    step_result: &str,
+    now: &Timestamp,
+) -> Result<Option<DecisionRecord>, RunError> {
+    let kind = DecisionKind::parse("review_recheck").map_err(RunError::Store)?;
+    let id = derive_decision_id(&kind, previous.event_ids()).map_err(RunError::Store)?;
+    if state.find_decision(&id).is_some() {
+        return Ok(None);
+    }
+    let recheck = DecisionRecord::new_pending(
+        id,
+        previous.kind().clone(),
+        previous.event_ids().to_vec(),
+        note("Previously completed review has no verified verdict")?,
+        now.clone(),
+    )
+    .map_err(RunError::Store)?;
+    state
+        .insert_pending_decision(recheck.clone())
+        .map_err(RunError::Store)?;
+    if let Some(results) = state.planning_mut().step_results.get_mut(work) {
+        results.remove(step_result);
+    }
+    Ok(Some(recheck))
 }

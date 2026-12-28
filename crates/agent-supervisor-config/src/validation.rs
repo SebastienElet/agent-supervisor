@@ -300,6 +300,7 @@ fn validate_settings(
         exclude_destination_branches: Vec::new(),
         ci_fix_only_own_pull_requests: false,
         exclude_ci_check_keys: Vec::new(),
+        review_yield: super::ReviewYieldPolicy::Disabled,
     };
     apply(&mut resolved, &mut Vec::new(), settings)?;
     validate_resolved(config, &resolved)

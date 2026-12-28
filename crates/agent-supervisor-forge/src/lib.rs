@@ -4,11 +4,15 @@ mod coding;
 pub mod dispatch;
 mod github;
 pub mod priority;
+mod review_withdrawal;
 
 pub use agent_supervisor_store::planning::Evaluation;
 pub use bitbucket::Bitbucket;
 pub use coding::CodexAgent;
 pub use github::Github;
+pub use review_withdrawal::WithdrawReviewOutcome;
+
+use std::collections::BTreeMap;
 
 use agent_supervisor_config::{Permission, WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::CommitSha;
@@ -33,6 +37,7 @@ pub struct Snapshot {
     pub head: CommitSha,
     pub bot: String,
     pub requested_reviewers: Vec<String>,
+    pub reviewer_logins: BTreeMap<String, String>,
     pub open: bool,
     pub ci_green: bool,
     pub protections_satisfied: bool,
@@ -52,6 +57,19 @@ pub trait ForgePort {
     /// # Errors
     /// Reports an uncertain or rejected write; callers must reconcile before retrying.
     fn write(&self, target: &Target, permission: Permission, verdict: &Evaluation) -> Result<()>;
+
+    /// Withdraws only the configured reviewer assignment when the forge provides a
+    /// concurrency-safe single-reviewer removal contract.
+    ///
+    /// # Errors
+    /// Reports a rejected or unconfirmed withdrawal attempt.
+    fn withdraw_review_request(
+        &self,
+        _target: &Target,
+        _reviewer_login: &str,
+    ) -> Result<WithdrawReviewOutcome> {
+        Ok(WithdrawReviewOutcome::Unsupported)
+    }
 }
 
 pub trait CodingAgent {

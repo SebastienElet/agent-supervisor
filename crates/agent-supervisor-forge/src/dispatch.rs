@@ -6,12 +6,28 @@ pub(crate) mod review_verdict;
 use agent_supervisor_domain::RepositoryId;
 use serde_json::Value;
 
-use crate::Result;
+use crate::{Result, WithdrawReviewOutcome};
 
 pub use bitbucket::BitbucketDispatchAdapter;
 pub use github::GithubDispatchAdapter;
 pub use linear::LinearDispatchAdapter;
 pub use review_verdict::{ReviewVerdict, review_verdict};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchReviewerAssignment {
+    pub aliases: Vec<String>,
+    pub withdraw_login: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestReviewersSnapshot {
+    pub head_ref_oid: Option<String>,
+    pub base_ref_name: Option<String>,
+    pub author: Option<String>,
+    pub is_open: bool,
+    pub is_draft: bool,
+    pub reviewers: Option<Vec<DispatchReviewerAssignment>>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchPullRequest {
@@ -63,6 +79,26 @@ pub trait DispatchForgePort {
         repository: &RepositoryId,
         number: u64,
     ) -> Result<Option<String>>;
+
+    /// # Errors
+    /// Returns an error if reading the live pull request head and reviewer assignments fails.
+    fn view_pull_request_reviewers(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+    ) -> Result<PullRequestReviewersSnapshot>;
+
+    /// Withdraws only the configured reviewer assignment when the forge provides a
+    /// concurrency-safe single-reviewer removal contract.
+    ///
+    /// # Errors
+    /// Returns an error if a supported withdrawal attempt fails or is unconfirmed.
+    fn withdraw_review_request(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        reviewer_login: &str,
+    ) -> Result<WithdrawReviewOutcome>;
 
     /// # Errors
     /// Returns an error if reading check-run evidence fails.

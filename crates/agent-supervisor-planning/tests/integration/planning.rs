@@ -51,6 +51,7 @@ fn blocked_priority_preserves_capacity_and_diagnostics() -> Result<(), Box<dyn s
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let policy = PlanPolicy {
         only_work: None,
@@ -170,6 +171,7 @@ fn manual_sessions_are_reported_separately_and_never_reduce_supervisor_capacity(
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let repositories = BTreeMap::from([(
         repo.clone(),
@@ -379,6 +381,7 @@ fn shared_provider_cap_blocks_same_pool_and_keeps_other_providers_eligible()
         ]),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let result = plan(&snapshot, &policy, &state, &now)?;
     let reasons: Vec<_> = result
@@ -481,6 +484,7 @@ fn running_session_and_reservation_for_same_work_are_counted_once()
         )]),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
 
     let result = plan(&snapshot, &policy, &state, &now)?;
@@ -545,6 +549,7 @@ fn provider_circuit_blocks_during_cooldown_and_allows_single_probe()
         ]),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let during = plan(&snapshot, &policy, &state, &t_during)?;
     assert!(during.items.iter().all(|item| {
@@ -682,6 +687,7 @@ fn ordered_fallback_skips_tripped_pool_with_next_retry_and_selects_healthy_provi
         )]),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
 
     let fallback = plan(&snapshot, &policy, &state, &t_during)?;
@@ -834,6 +840,7 @@ fn non_launching_workflow_steps_stay_visible_without_consuming_slots()
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: fixture.steps,
+        review_yield_details: BTreeMap::new(),
     };
 
     let result = plan(&snapshot, &policy, &state, &now)?;
@@ -924,10 +931,6 @@ fn static_exclusions_and_handled_state_take_precedence_over_degraded_availabilit
     let mut linked_pr = make("issue:acme/service#6", "acme/service#6");
     linked_pr.linked_pr = true;
 
-    let handled = make("issue:acme/service#7", "acme/service#7");
-    let ignored = make("issue:acme/service#8", "acme/service#8");
-    let eligible_degraded = make("issue:acme/service#9", "acme/service#9");
-
     let snapshot = PlanSnapshot::<()> {
         candidates: vec![
             unassigned,
@@ -936,9 +939,9 @@ fn static_exclusions_and_handled_state_take_precedence_over_degraded_availabilit
             no_agent,
             needs_design,
             linked_pr,
-            handled,
-            ignored,
-            eligible_degraded,
+            make("issue:acme/service#7", "acme/service#7"),
+            make("issue:acme/service#8", "acme/service#8"),
+            make("issue:acme/service#9", "acme/service#9"),
         ],
         workload: Vec::new(),
         quota_used_percent: Some(20.0),
@@ -946,6 +949,7 @@ fn static_exclusions_and_handled_state_take_precedence_over_degraded_availabilit
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let (empty_ts, empty_circuits, empty_repos) =
         (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());

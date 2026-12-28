@@ -6,6 +6,14 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewerAssignment {
+    pub aliases: Vec<ActorId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<ActorId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PullRequestInput {
@@ -26,6 +34,8 @@ pub struct PullRequestInput {
     pub reviews: Vec<Review>,
     #[serde(default)]
     pub requested_reviewers: Option<Vec<ActorId>>,
+    #[serde(default)]
+    pub reviewer_assignments: Option<Vec<ReviewerAssignment>>,
     #[serde(default)]
     pub review_viewer: Option<ActorId>,
     pub comments: Vec<Comment>,
@@ -53,6 +63,8 @@ pub struct PullRequest {
     reviews: Vec<Review>,
     #[serde(skip_serializing_if = "Option::is_none")]
     requested_reviewers: Option<Vec<ActorId>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewer_assignments: Option<Vec<ReviewerAssignment>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review_viewer: Option<ActorId>,
     comments: Vec<Comment>,
@@ -116,6 +128,15 @@ impl PullRequest {
             }
         }
 
+        if let Some(assignments) = &input.reviewer_assignments
+            && assignments.iter().any(|entry| entry.aliases.is_empty())
+        {
+            return Err(ValidationError::InvalidField {
+                field: "reviewer_assignments",
+                reason: "reviewer assignment must include at least one identifier alias",
+            });
+        }
+
         Ok(Self {
             forge: input.forge,
             repository: input.repository,
@@ -131,6 +152,7 @@ impl PullRequest {
             ci_runs: input.ci_runs,
             reviews: input.reviews,
             requested_reviewers: input.requested_reviewers,
+            reviewer_assignments: input.reviewer_assignments,
             review_viewer: input.review_viewer,
             comments: input.comments,
             threads: input.threads,
@@ -211,6 +233,11 @@ impl PullRequest {
     #[must_use]
     pub fn requested_reviewers(&self) -> Option<&[ActorId]> {
         self.requested_reviewers.as_deref()
+    }
+
+    #[must_use]
+    pub fn reviewer_assignments(&self) -> Option<&[ReviewerAssignment]> {
+        self.reviewer_assignments.as_deref()
     }
 
     #[must_use]

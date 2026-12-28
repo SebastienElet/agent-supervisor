@@ -3,7 +3,7 @@ pub use checks::{CiRun, Review};
 mod discussion;
 pub use discussion::{Comment, CommentThread, PullRequestTask};
 mod pull_request;
-pub use pull_request::{PullRequest, PullRequestInput};
+pub use pull_request::{PullRequest, PullRequestInput, ReviewerAssignment};
 mod ticket;
 pub use ticket::{Ticket, TicketInput};
 

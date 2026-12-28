@@ -186,6 +186,7 @@ fn seed_correlated_state(store: &StateStore) -> Result<(), Box<dyn Error>> {
             profile_routes: std::collections::BTreeMap::new(),
             unresolved_workflow_events: std::collections::BTreeMap::new(),
             non_launching_steps: std::collections::BTreeMap::new(),
+            review_yield_details: std::collections::BTreeMap::new(),
         },
         &policy,
         &PlanState::default(),
