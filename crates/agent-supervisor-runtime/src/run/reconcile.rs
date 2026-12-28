@@ -5,12 +5,8 @@ use super::{
 };
 use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, NonEmptyText, Timestamp};
 use agent_supervisor_process::herdr::HerdrSnapshot;
-use agent_supervisor_store::{
-    claims::{ActionTrace, ClaimStore},
-    store::{
-        DecisionId, DecisionRecord, DecisionStatus, HandledRecord, MachineState, RunMode,
-        StatePaths,
-    },
+use agent_supervisor_store::store::{
+    DecisionId, DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,10 +44,10 @@ pub(super) fn prepare_pass(
         .collect();
     obsoleted_decisions.extend(super::human::reconcile(state, inputs, policy)?);
     let operator_questions = super::human::surface_questions(state, inputs, paths, policy)?;
-    let (requeued_decisions, recovered_handled) = if inputs.mode == RunMode::Live {
+    let requeued_decisions = if inputs.mode == RunMode::Live {
         reconcile_sent_decisions(state, inputs, paths, policy.webhook_retry)?
     } else {
-        (Vec::new(), Vec::new())
+        Vec::new()
     };
     let evaluate::DecisionDerivation {
         decisions: mut candidates,
@@ -125,7 +121,6 @@ pub(super) fn prepare_pass(
         event_reasons,
         applied_controls,
         consumed_session_events: prepared_session_events.consumed,
-        recovered_handled,
         session_events_report: prepared_session_events.report,
         planned,
     })
@@ -192,71 +187,21 @@ fn reconcile_sent_decisions(
     inputs: &PassInputs,
     paths: &StatePaths,
     policy: crate::webhook::DecisionRetryPolicy,
-) -> Result<(Vec<DecisionId>, Vec<HandledRecord>), RunError> {
+) -> Result<Vec<DecisionId>, RunError> {
     let summary =
         crate::webhook::reconcile_decisions(state, paths, &inputs.now, policy).map_err(|err| {
             RunError::WakeupDispatch {
                 message: err.to_string(),
             }
         })?;
-    let mut recovered_handled = Vec::new();
     let mut still_requeued = Vec::new();
     for id in summary.requeued_decisions {
-        if let Some(trace) = detect_marked_workspace_trace(inputs, &id) {
-            let claim = trace
-                .marker()
-                .map(|marker| marker.claim_number().as_non_zero());
-            let note = trace
-                .summary_note()
-                .map_err(|err| RunError::WakeupDispatch {
-                    message: err.to_string(),
-                })?;
-            state
-                .mark_decision_handled(&id, inputs.now.clone(), claim, Some(note.clone()))
-                .map_err(RunError::Store)?;
-            recovered_handled.push(HandledRecord::new(
-                id,
-                inputs.now.clone(),
-                claim,
-                Some(note),
-            ));
-            continue;
-        }
         if escalate_if_unmarked_trace(state, inputs, &id)? {
             continue;
         }
         still_requeued.push(id);
     }
-    Ok((still_requeued, recovered_handled))
-}
-
-fn detect_marked_workspace_trace(inputs: &PassInputs, id: &DecisionId) -> Option<ActionTrace> {
-    for agent in inputs.herdr_snapshot.agents() {
-        let Ok(workspace_id) = NonEmptyText::parse(agent.workspace_id().as_str()) else {
-            continue;
-        };
-        if let Some(trace) =
-            ActionTrace::detect_workspace(workspace_id.clone(), agent.workspace_id().as_str(), id)
-                .or_else(|| {
-                    ActionTrace::detect_workspace(workspace_id, agent.terminal_id().as_str(), id)
-                })
-        {
-            return Some(trace);
-        }
-    }
-    for worktree in &inputs.active_worktrees {
-        let Ok(workspace_id) = NonEmptyText::parse(worktree.workspace_id.as_str()) else {
-            continue;
-        };
-        let path_text = worktree.checkout_path.to_string_lossy();
-        if let Some(trace) =
-            ActionTrace::detect_workspace(workspace_id.clone(), worktree.workspace_id.as_str(), id)
-                .or_else(|| ActionTrace::detect_workspace(workspace_id, &path_text, id))
-        {
-            return Some(trace);
-        }
-    }
-    None
+    Ok(still_requeued)
 }
 
 fn escalate_if_unmarked_trace(
@@ -381,12 +326,10 @@ pub(super) fn obsolete_unjustified_decisions(
 
 pub(super) fn classify_pending_decisions(
     state: &MachineState,
-    paths: &StatePaths,
     refreshed: &BTreeMap<AdapterId, DegradedScopes>,
     herdr: &HerdrSnapshot,
     policy: &PlanPolicy,
-) -> Result<(Vec<DecisionRecord>, usize), RunError> {
-    let claims = ClaimStore::new(paths.clone());
+) -> (Vec<DecisionRecord>, usize) {
     let mut justified = Vec::new();
     let mut deferred: usize = 0;
 
@@ -395,15 +338,6 @@ pub(super) fn classify_pending_decisions(
         .iter()
         .filter(|d| d.status() == DecisionStatus::Pending && !d.has_unverified_direct_submission())
     {
-        if claims
-            .read_lease(decision.id())
-            .map_err(|err| RunError::WakeupDispatch {
-                message: err.to_string(),
-            })?
-            .is_some()
-        {
-            continue;
-        }
         if decision.kind().as_str() == super::human::REVIEW_REQUESTED {
             if super::human::review_is_justified(state, refreshed, decision, policy) {
                 justified.push(decision.clone());
@@ -428,7 +362,7 @@ pub(super) fn classify_pending_decisions(
         }
     }
 
-    Ok((justified, deferred))
+    (justified, deferred)
 }
 
 fn obsolete_closed_pr_decisions(

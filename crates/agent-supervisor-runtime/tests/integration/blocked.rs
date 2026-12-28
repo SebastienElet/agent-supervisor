@@ -35,7 +35,7 @@ use agent_supervisor_runtime::run::{
     HerdrSource, KIND_DECLARED_BLOCKED, RunError, RunReport, RunStatus, WakeupBatch,
     WakeupDispatcher, WakeupOutcome, WorkKey, WorkObservation, read_blocked_state,
 };
-use agent_supervisor_store::claims::{Clock, ManualClock};
+use agent_supervisor_store::clock::{Clock, ManualClock};
 use agent_supervisor_store::store::{DecisionStatus, RunLockAcquisition, RunMode, StateStore};
 use serde_json::json;
 

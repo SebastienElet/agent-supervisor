@@ -310,15 +310,6 @@ fn machine_state_deserialization_rejects_corrupt_or_inconsistent_json() -> Resul
     )?;
     assert!(serde_json::from_value::<MachineState>(pending_in_history).is_err());
 
-    let record = HandledRecord::new(
-        DecisionId::parse("dec-1")?,
-        ts("2026-12-15T14:30:00Z")?,
-        Some(nz(2)?),
-        Some(text("Merged PR")?),
-    );
-    let parsed: HandledRecord = serde_json::from_str(&serde_json::to_string(&record)?)?;
-    assert_eq!(parsed, record);
-
     Ok(())
 }
 

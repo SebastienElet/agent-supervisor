@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use crate::{claims::ClaimError, store::StoreError};
+use crate::store::StoreError;
 
 const MAX_TEMP_FILE_ATTEMPTS: usize = 64;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -18,16 +18,6 @@ pub struct FsIoError {
 }
 
 impl From<FsIoError> for StoreError {
-    fn from(err: FsIoError) -> Self {
-        Self::Io {
-            operation: err.operation,
-            path: err.path,
-            source: err.source,
-        }
-    }
-}
-
-impl From<FsIoError> for ClaimError {
     fn from(err: FsIoError) -> Self {
         Self::Io {
             operation: err.operation,

@@ -43,9 +43,6 @@ pub enum StoreError {
     DecisionNotFound {
         id: String,
     },
-    HandledRecordConflict {
-        id: String,
-    },
 }
 
 impl fmt::Display for StoreError {
@@ -88,12 +85,6 @@ impl fmt::Display for StoreError {
             ),
             Self::DuplicateDecision { id } => write!(f, "duplicate decision id `{id}`"),
             Self::DecisionNotFound { id } => write!(f, "active decision `{id}` not found"),
-            Self::HandledRecordConflict { id } => {
-                write!(
-                    f,
-                    "conflicting handled record already exists for decision `{id}`"
-                )
-            }
         }
     }
 }
@@ -111,8 +102,7 @@ impl Error for StoreError {
             | Self::InvalidTransition { .. }
             | Self::ClaimNumberNotIncreasing { .. }
             | Self::DuplicateDecision { .. }
-            | Self::DecisionNotFound { .. }
-            | Self::HandledRecordConflict { .. } => None,
+            | Self::DecisionNotFound { .. } => None,
         }
     }
 }

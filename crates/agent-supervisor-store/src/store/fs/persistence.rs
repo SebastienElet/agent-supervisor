@@ -8,10 +8,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::atomic_fs;
 
-use super::{
-    BLOCKED_TEMP_PREFIX, DecisionId, HandledRecord, MachineState, STATE_TEMP_PREFIX, StatePaths,
-    StoreError,
-};
+use super::{BLOCKED_TEMP_PREFIX, MachineState, STATE_TEMP_PREFIX, StatePaths, StoreError};
 
 pub(super) fn io_err(operation: &'static str, path: &Path, source: io::Error) -> StoreError {
     atomic_fs::io_err(operation, path, source).into()
@@ -23,8 +20,6 @@ pub(super) fn create_dir_all_checked(path: &Path) -> Result<(), StoreError> {
 
 pub(super) fn ensure_layout_for(paths: &StatePaths) -> Result<(), StoreError> {
     create_dir_all_checked(paths.state_dir())?;
-    create_dir_all_checked(paths.claims_dir())?;
-    create_dir_all_checked(paths.handled_dir())?;
     Ok(())
 }
 
@@ -58,29 +53,6 @@ pub(super) fn load_state_for(paths: &StatePaths) -> Result<Option<MachineState>,
         });
     }
     Ok(Some(state))
-}
-
-pub(super) fn read_handled_record_for(
-    paths: &StatePaths,
-    id: &DecisionId,
-) -> Result<Option<HandledRecord>, StoreError> {
-    let path = paths.handled_path(id);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(io_err("read handled record", &path, source)),
-    };
-    let record: HandledRecord =
-        serde_json::from_slice(&bytes).map_err(|source| StoreError::InvalidJson {
-            path: path.display().to_string(),
-            source,
-        })?;
-    if record.decision_id() != id {
-        return Err(StoreError::InvalidCombination {
-            reason: "handled record decision_id does not match filename",
-        });
-    }
-    Ok(Some(record))
 }
 
 pub(super) fn read_json_file<T: DeserializeOwned>(

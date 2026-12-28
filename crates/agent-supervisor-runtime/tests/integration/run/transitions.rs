@@ -265,7 +265,6 @@ fn dry_run_then_switch_to_live_starts_from_current_snapshot_with_zero_simulated_
     let live_state = live_store.load_state()?.ok_or("expected live state")?;
     assert!(live_state.decisions().is_empty());
     assert!(live_state.history().is_empty());
-    assert!(live_store.list_handled_ids()?.is_empty());
     assert_eq!(
         live_state
             .adapter_memory(AdapterId::Github)

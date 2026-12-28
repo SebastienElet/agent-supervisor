@@ -72,10 +72,6 @@ fn dry_run_distinguishes_events_decisions_and_wakeups_and_writes_only_dry_run_st
     assert!(dispatcher.batches().is_empty());
     assert!(!live_store.paths().state_file().exists());
     assert!(!live_store.paths().lock_file().exists());
-    assert!(!live_store.paths().claims_dir().exists());
-    assert!(!live_store.paths().handled_dir().exists());
-    assert!(!dry_store.paths().claims_dir().exists());
-    assert!(!dry_store.paths().handled_dir().exists());
 
     let persisted = dry_store.load_state()?.ok_or("expected dry-run state")?;
     let kinds: Vec<&str> = persisted
@@ -310,7 +306,6 @@ fn dry_run_sent_decisions_are_not_replayed_and_are_obsoleted_when_unjustified()
             .all(|decision| decision.status() == DecisionStatus::Obsolete)
     );
     assert!(dispatcher.batches().is_empty());
-    assert!(!store.paths().handled_dir().exists());
     Ok(())
 }
 

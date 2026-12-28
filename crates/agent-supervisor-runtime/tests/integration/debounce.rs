@@ -33,9 +33,9 @@ use agent_supervisor_runtime::run::{
     WakeupOutcome, evaluate_state_wakeup_gate, evaluate_wakeup_gate, extract_wakeup_timestamps,
     is_within_weekday_window,
 };
-use agent_supervisor_store::claims::{Clock, ManualClock};
+use agent_supervisor_store::clock::{Clock, ManualClock};
 use agent_supervisor_store::store::{
-    DecisionId, DecisionStatus, HandledRecord, RunLockAcquisition, RunMode, StateStore,
+    DecisionId, DecisionStatus, RunLockAcquisition, RunMode, StateStore,
 };
 
 const HERDR_EMPTY_FIXTURE: &str =
@@ -377,8 +377,11 @@ impl RunHarness {
         let RunLockAcquisition::Acquired(lock) = self.store.try_acquire_run_lock()? else {
             return Err("expected run lock to record handled decision".into());
         };
-        for id in ids {
-            lock.write_handled_record(&HandledRecord::new(id.clone(), at.clone(), None, None))?;
+        if let Some(mut state) = lock.load_state()? {
+            for id in ids {
+                state.mark_decision_handled(id, at.clone(), None, None)?;
+            }
+            lock.save_state(&state)?;
         }
         lock.release()?;
         Ok(())

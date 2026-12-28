@@ -1,9 +1,8 @@
 use super::*;
 use agent_supervisor_runtime::run::RunStatus;
-use agent_supervisor_store::claims::{ClaimAcquisition, ClaimStore, ExecutionId, ManualClock};
 use std::{
     process::{Command, Stdio},
-    sync::{Arc, Barrier, atomic::AtomicUsize, mpsc},
+    sync::{Arc, atomic::AtomicUsize, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -302,73 +301,5 @@ fn transient_disconnects_preserve_state_then_recover() -> Result<(), Box<dyn Err
     }
     h.pass(16, &Source::new(), &dispatcher)?;
     assert_eq!(dispatcher.calls.get(), 1);
-    Ok(())
-}
-
-#[test]
-fn concurrent_verdict_consumers_and_restart_publish_one_verdict() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    h.pass(0, &Source::new(), &dispatcher)?;
-    h.pass(2, &Source::new(), &dispatcher)?;
-    let decision = h
-        .store
-        .load_state()?
-        .ok_or("state")?
-        .decisions()
-        .first()
-        .ok_or("decision")?
-        .clone();
-    let verdicts = Arc::new(AtomicUsize::new(0));
-    let barrier = Arc::new(Barrier::new(2));
-    let mut workers = Vec::new();
-    for index in 0..2 {
-        let store = h.store.clone();
-        let decision = decision.clone();
-        let verdicts = Arc::clone(&verdicts);
-        let barrier = Arc::clone(&barrier);
-        workers.push(thread::spawn(move || -> Result<(), String> {
-            let clock = ManualClock::new(
-                Timestamp::parse("2026-12-15T14:03:00Z").map_err(|error| error.to_string())?,
-            );
-            let execution = ExecutionId::parse(format!("work-bot-{index}"))
-                .map_err(|error| error.to_string())?;
-            let claims = ClaimStore::from_store(&store);
-            barrier.wait();
-            if let ClaimAcquisition::Acquired(lease) = claims
-                .try_acquire_for_decision(&decision, &execution, &clock)
-                .map_err(|error| error.to_string())?
-            {
-                claims
-                    .execute_guarded(&lease.token(), &clock, |_| {
-                        verdicts.fetch_add(1, Ordering::SeqCst);
-                        Ok::<_, String>(())
-                    })
-                    .map_err(|error| error.to_string())?;
-                claims
-                    .complete_lease(&lease.token(), None, &clock)
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        }));
-    }
-    for worker in workers {
-        worker.join().map_err(|_| "verdict consumer failed")??;
-    }
-    let restart = ClaimStore::from_store(&StateStore::new(&h.root, RunMode::Live));
-    assert!(matches!(
-        restart.try_acquire_for_decision(
-            &decision,
-            &ExecutionId::parse("work-bot-restarted")?,
-            &ManualClock::new(Timestamp::parse("2026-12-15T14:04:00Z")?)
-        )?,
-        ClaimAcquisition::AlreadyHandled(_)
-    ));
-    assert_eq!(verdicts.load(Ordering::SeqCst), 1);
-    assert!(h.store.read_handled_record(decision.id())?.is_some());
     Ok(())
 }

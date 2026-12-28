@@ -9,7 +9,6 @@ use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp, sha256};
 
 use crate::{
     atomic_fs::{self, ExclusivePublish},
-    claims::ClaimStore,
     store::{DecisionId, DecisionRecord, MachineState, StatePaths, StateStore, StoreError},
 };
 
@@ -90,7 +89,7 @@ pub fn ignore(store: &StateStore, id: &DecisionId) -> Result<(), StoreError> {
     publish_request(&store.paths().ignored_dir(), id, &payload)
 }
 
-/// Requests a fresh evaluation and delivery without bypassing existing leases.
+/// Requests a fresh evaluation and delivery.
 ///
 /// # Errors
 /// Returns a store error for missing decisions, duplicate requests, or filesystem failure.
@@ -192,7 +191,6 @@ pub fn apply(
     now: &Timestamp,
 ) -> Result<Vec<DecisionId>, StoreError> {
     let ignored = ignored(paths)?;
-    let claims = ClaimStore::new(paths.clone());
     let ids: Vec<_> = state
         .decisions()
         .iter()
@@ -205,15 +203,6 @@ pub fn apply(
         .map(|decision| decision.id().clone())
         .collect();
     for id in ids {
-        if claims
-            .read_lease(&id)
-            .map_err(|_| StoreError::InvalidCombination {
-                reason: "cannot inspect lease for ignore",
-            })?
-            .is_some()
-        {
-            continue;
-        }
         state.mark_decision_obsolete(
             &id,
             now.clone(),
@@ -233,15 +222,6 @@ pub fn apply(
         let Some(decision) = state.find_decision(&id).cloned() else {
             return Err(StoreError::DecisionNotFound { id: id.to_string() });
         };
-        if claims
-            .read_lease(&id)
-            .map_err(|_| StoreError::InvalidCombination {
-                reason: "cannot inspect lease for relaunch",
-            })?
-            .is_some()
-        {
-            continue;
-        }
         let requested = fs::read_to_string(&path)
             .map_err(|source| atomic_fs::io_err("read relaunch control marker", &path, source))?;
         let requested = Timestamp::parse(requested).map_err(|_| StoreError::InvalidField {

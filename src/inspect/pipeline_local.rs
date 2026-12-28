@@ -1,11 +1,11 @@
-use agent_supervisor_domain::{Forge, PullRequestKey};
+use agent_supervisor_domain::{Forge, PullRequestKey, elapsed_seconds};
 use agent_supervisor_process::herdr::{AgentSnapshot, AgentStatus};
 use agent_supervisor_runtime::{
     observations::Observations,
     projection::{DecisionRow, pr_source},
     run::{BlockedTrackerState, RunError, WorkKey},
 };
-use agent_supervisor_store::{claims::elapsed_seconds, store::MachineState};
+use agent_supervisor_store::store::MachineState;
 
 use super::{
     format::{clock_time, human_duration},

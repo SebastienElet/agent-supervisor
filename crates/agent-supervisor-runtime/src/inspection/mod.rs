@@ -5,11 +5,12 @@ mod scope;
 pub use actions::{check_start_candidate, is_writable, join_session, write_priority};
 use events::collect_events;
 
-use agent_supervisor_domain::{AdapterResult, Timestamp, current_build, now_utc_timestamp};
+use agent_supervisor_domain::{
+    AdapterResult, Timestamp, current_build, elapsed_seconds, now_utc_timestamp,
+};
 use agent_supervisor_planning::CandidateKind;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
-    claims::elapsed_seconds,
     incidents::IncidentMetrics,
     planning::PlanState,
     store::{MachineState, StateStore},

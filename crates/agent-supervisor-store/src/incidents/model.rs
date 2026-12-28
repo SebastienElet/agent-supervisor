@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use agent_supervisor_domain::{RepositoryId, Timestamp};
-
-use crate::claims::elapsed_seconds;
+use agent_supervisor_domain::{RepositoryId, Timestamp, elapsed_seconds};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

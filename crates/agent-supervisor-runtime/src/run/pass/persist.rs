@@ -90,9 +90,6 @@ pub(super) fn persist_diff_pass(
         options.planning,
         &inputs.now,
     );
-    for record in &prepared.recovered_handled {
-        lock.write_handled_record(record).map_err(RunError::Store)?;
-    }
     lock.save_state(state).map_err(RunError::Store)?;
     crate::control::acknowledge(lock.paths(), &prepared.applied_controls)
         .map_err(RunError::Store)?;
