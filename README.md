@@ -85,7 +85,7 @@ agent-supervisor top                    # interactive console over saved state
 
 ## Commands and service units
 
-Run `cargo run --locked -- --help` for all 13 subcommands (`tick --help`,
+Run `cargo run --locked -- --help` for all 12 subcommands (`tick --help`,
 `run --help` for pass flags).
 
 - **Service units**: [com.example.agent-supervisor.plist](docs/examples/com.example.agent-supervisor.plist) · [agent-supervisor.service](docs/examples/agent-supervisor.service) · [agent-supervisor.timer](docs/examples/agent-supervisor.timer)

@@ -10,7 +10,7 @@ use std::{
 
 use agent_supervisor_config::{
     CONFIG_FILE_NAME, LinearSettings, SelfUpdateConfig, SourceContexts, WebhookDestinationConfig,
-    WorkflowConfig, WorkflowForge, detect_legacy_files, legacy_migration_hint,
+    WorkflowConfig, WorkflowForge,
 };
 use agent_supervisor_domain::{ProviderPoolPolicy, ProviderPoolQuota, RepositoryId};
 use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule, budget::BudgetPolicy};
@@ -74,8 +74,8 @@ impl RunSources {
     /// selection or applying CLI overrides.
     ///
     /// # Errors
-    /// Returns [`RunError`] if `path` is a legacy config file, cannot be read, contains invalid
-    /// TOML, or fails configuration validation.
+    /// Returns [`RunError`] if `path` cannot be read, contains invalid TOML, or fails
+    /// configuration validation.
     pub fn load_file(path: &Path) -> Result<Self, RunError> {
         let loaded = WorkflowConfig::load_file(path).map_err(|error| RunError::SourceConfig {
             message: error.to_string(),
@@ -86,8 +86,7 @@ impl RunSources {
     /// Loads source configuration from `config.toml` and applies explicit CLI/caller overrides.
     ///
     /// # Errors
-    /// Returns [`RunError`] if configuration files cannot be read, legacy files exist without
-    /// `config.toml`, or validation fails.
+    /// Returns [`RunError`] if configuration files cannot be read or validation fails.
     pub fn load(overrides: &SourceOverrides) -> Result<Self, RunError> {
         let mut sources = if let Some(path) = &overrides.config {
             Self::load_file(path)?
@@ -106,12 +105,6 @@ impl RunSources {
                 })?;
                 Self::from_loaded(loaded, path)?
             } else {
-                let legacy = detect_legacy_files(&dir);
-                if !legacy.is_empty() {
-                    return Err(RunError::SourceConfig {
-                        message: legacy_migration_hint(&dir, &legacy),
-                    });
-                }
                 Self {
                     config_dir: Some(dir),
                     ..Self::default()

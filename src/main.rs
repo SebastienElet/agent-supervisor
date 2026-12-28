@@ -48,10 +48,6 @@ enum SupervisorCommand {
     Top(TopArgs),
     #[command(about = "Validate trusted config.toml, webhook secrets, workflows and prompts")]
     Validate(config::ValidateArgs),
-    #[command(
-        about = "Migrate legacy sources.toml, workflows.toml, sources.json and webhook files to config.toml"
-    )]
-    Migrate(config::MigrateArgs),
     #[command(about = "Run an opted-in review workflow with revision-bound forge gates")]
     Review(forge::ReviewArgs),
     #[command(about = "Diagnose blocked incidents and publish sanitized harness evidence")]
@@ -71,7 +67,6 @@ fn main() -> ExitCode {
         SupervisorCommand::Status(args) => run_status(&args),
         SupervisorCommand::Top(args) => run_top(&args),
         SupervisorCommand::Validate(args) => config::run_validate(&args),
-        SupervisorCommand::Migrate(args) => config::run_migrate(&args),
         SupervisorCommand::Review(args) => forge::run_cli(&args),
         SupervisorCommand::Incidents(args) => incidents::run_cli(&args),
         SupervisorCommand::Events(args) => events::run_cli(&args),
