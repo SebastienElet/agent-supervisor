@@ -28,6 +28,7 @@ resolver = "3"
 version = "0.5.0"
 edition = "2024"
 rust-version = "1.98.1"
+license = "MIT"
 repository = "https://github.com/SebastienElet/agent-supervisor"
 publish = false
 
@@ -36,6 +37,7 @@ name = "agent-supervisor"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Local deterministic supervisor for coding agents."
 repository.workspace = true
 publish.workspace = true

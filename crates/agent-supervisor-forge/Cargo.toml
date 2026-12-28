@@ -3,6 +3,7 @@ name = "agent-supervisor-forge"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Revision-bound forge and coding-agent review/fix adapters for agent-supervisor."
 repository.workspace = true
 publish.workspace = true
