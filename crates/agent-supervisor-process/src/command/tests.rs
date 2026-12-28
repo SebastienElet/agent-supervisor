@@ -1,0 +1,271 @@
+#![cfg(unix)]
+
+use std::{
+    error::Error,
+    fs,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
+
+use super::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
+        let sequence = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "agent-supervisor-process-{label}-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct ProcessCleanupGuard {
+    pid: Option<u32>,
+}
+
+impl ProcessCleanupGuard {
+    const fn new() -> Self {
+        Self { pid: None }
+    }
+
+    const fn track(&mut self, pid: u32) {
+        self.pid = Some(pid);
+    }
+}
+
+impl Drop for ProcessCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid
+            && pid > 1
+        {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", "--", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn parse_shell_and_grandchild_pids(path: &PathBuf) -> Result<(u32, u32), Box<dyn Error>> {
+    let raw = fs::read_to_string(path)?;
+    let mut parts = raw.split_whitespace();
+    let shell_pid: u32 = parts
+        .next()
+        .ok_or("missing shell pid in witness file")?
+        .parse()?;
+    let grandchild_pid: u32 = parts
+        .next()
+        .ok_or("missing grandchild pid in witness file")?
+        .parse()?;
+    Ok((shell_pid, grandchild_pid))
+}
+
+#[test]
+fn timeout_kills_grandchild_process_spawned_via_shell() -> TestResult {
+    let dir = TempDirGuard::new("timeout-grandchild")?;
+    let tmp_file = dir.path.join("pids.tmp");
+    let ready_file = dir.path.join("pids.ready");
+
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "sleep 60 & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > \"$PIDS_TMP\"; mv \"$PIDS_TMP\" \"$PIDS_READY\"; wait \"$child\"",
+        ])
+        .env("PIDS_TMP", &tmp_file)
+        .env("PIDS_READY", &ready_file);
+
+    let result = execute_command_raw(
+        &mut command,
+        None,
+        CommandOptions::new(Duration::from_millis(350)),
+    );
+    assert!(matches!(result, Err(ProcessError::TimedOut { .. })));
+
+    let (shell_pid, grandchild_pid) = parse_shell_and_grandchild_pids(&ready_file)?;
+    let mut cleanup = ProcessCleanupGuard::new();
+    cleanup.track(grandchild_pid);
+
+    assert_ne!(shell_pid, grandchild_pid);
+    assert!(
+        !process_is_alive(grandchild_pid),
+        "grandchild process {grandchild_pid} survived parent timeout"
+    );
+    Ok(())
+}
+
+#[test]
+fn timeout_escalates_to_sigkill_for_term_resistant_grandchild() -> TestResult {
+    let dir = TempDirGuard::new("term-resistant-grandchild")?;
+    let tmp_file = dir.path.join("pids.tmp");
+    let ready_file = dir.path.join("pids.ready");
+
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "trap '' TERM; (trap '' TERM; exec sleep 60) & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > \"$PIDS_TMP\"; mv \"$PIDS_TMP\" \"$PIDS_READY\"; wait \"$child\"",
+        ])
+        .env("PIDS_TMP", &tmp_file)
+        .env("PIDS_READY", &ready_file);
+
+    let started = Instant::now();
+    let result = execute_command_raw(
+        &mut command,
+        None,
+        CommandOptions::new(Duration::from_millis(350)),
+    );
+    let elapsed = started.elapsed();
+    assert!(matches!(result, Err(ProcessError::TimedOut { .. })));
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "SIGKILL escalation took too long: {elapsed:?}"
+    );
+
+    let (shell_pid, grandchild_pid) = parse_shell_and_grandchild_pids(&ready_file)?;
+    let mut cleanup = ProcessCleanupGuard::new();
+    cleanup.track(grandchild_pid);
+
+    assert_ne!(shell_pid, grandchild_pid);
+    assert!(
+        !process_is_alive(grandchild_pid),
+        "SIGTERM-resistant grandchild {grandchild_pid} survived timeout"
+    );
+    Ok(())
+}
+
+#[test]
+fn timeout_escalates_when_parent_exits_on_sigterm_but_grandchild_ignores_it() -> TestResult {
+    let dir = TempDirGuard::new("term-resistant-grandchild-only")?;
+    let tmp_file = dir.path.join("pids.tmp");
+    let ready_file = dir.path.join("pids.ready");
+
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "(trap '' TERM; exec sleep 60) & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > \"$PIDS_TMP\"; mv \"$PIDS_TMP\" \"$PIDS_READY\"; wait \"$child\"",
+        ])
+        .env("PIDS_TMP", &tmp_file)
+        .env("PIDS_READY", &ready_file);
+
+    let result = execute_command_raw(
+        &mut command,
+        None,
+        CommandOptions::new(Duration::from_millis(350)),
+    );
+    assert!(matches!(result, Err(ProcessError::TimedOut { .. })));
+
+    let (shell_pid, grandchild_pid) = parse_shell_and_grandchild_pids(&ready_file)?;
+    let mut cleanup = ProcessCleanupGuard::new();
+    cleanup.track(grandchild_pid);
+
+    assert_ne!(shell_pid, grandchild_pid);
+    assert!(
+        !process_is_alive(grandchild_pid),
+        "SIGTERM-resistant grandchild {grandchild_pid} survived after parent exited on SIGTERM"
+    );
+    Ok(())
+}
+
+#[test]
+fn stream_timeout_after_shell_exit_kills_pipe_holding_grandchild() -> TestResult {
+    let dir = TempDirGuard::new("pipe-holding-grandchild")?;
+    let tmp_file = dir.path.join("pids.tmp");
+    let ready_file = dir.path.join("pids.ready");
+
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "sleep 60 & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > \"$PIDS_TMP\"; mv \"$PIDS_TMP\" \"$PIDS_READY\"",
+        ])
+        .env("PIDS_TMP", &tmp_file)
+        .env("PIDS_READY", &ready_file);
+
+    let result = execute_command_raw(
+        &mut command,
+        None,
+        CommandOptions::new(Duration::from_millis(350)),
+    );
+    assert!(matches!(result, Err(ProcessError::TimedOut { .. })));
+
+    let (shell_pid, grandchild_pid) = parse_shell_and_grandchild_pids(&ready_file)?;
+    let mut cleanup = ProcessCleanupGuard::new();
+    cleanup.track(grandchild_pid);
+
+    assert_ne!(shell_pid, grandchild_pid);
+    assert!(
+        !process_is_alive(grandchild_pid),
+        "pipe-holding grandchild {grandchild_pid} survived stream read timeout"
+    );
+    Ok(())
+}
+
+#[test]
+fn output_limit_cancellation_kills_grandchild_process() -> TestResult {
+    let dir = TempDirGuard::new("output-limit-grandchild")?;
+    let tmp_file = dir.path.join("pids.tmp");
+    let ready_file = dir.path.join("pids.ready");
+
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "sleep 60 & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > \"$PIDS_TMP\"; mv \"$PIDS_TMP\" \"$PIDS_READY\"; printf '0123456789'; wait \"$child\"",
+        ])
+        .env("PIDS_TMP", &tmp_file)
+        .env("PIDS_READY", &ready_file);
+
+    let result = execute_command_raw(
+        &mut command,
+        None,
+        CommandOptions::new(Duration::from_secs(2))
+            .with_stdout(StreamPolicy::Reject { max_bytes: 4 }),
+    );
+    assert!(matches!(
+        result,
+        Err(ProcessError::OutputTooLarge { limit_bytes: 4 })
+    ));
+
+    let (shell_pid, grandchild_pid) = parse_shell_and_grandchild_pids(&ready_file)?;
+    let mut cleanup = ProcessCleanupGuard::new();
+    cleanup.track(grandchild_pid);
+
+    assert_ne!(shell_pid, grandchild_pid);
+    assert!(
+        !process_is_alive(grandchild_pid),
+        "grandchild {grandchild_pid} survived OutputTooLarge cancellation"
+    );
+    Ok(())
+}
