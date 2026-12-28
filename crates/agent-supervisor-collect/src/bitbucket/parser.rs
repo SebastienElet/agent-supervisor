@@ -261,24 +261,11 @@ pub(super) fn pull_request_branch(
         .and_then(|name| NonEmptyText::parse(name).ok())
 }
 
-pub(super) fn requested_reviewers(
-    detail: &Value,
-    number: PullRequestNumber,
-    head: &CommitSha,
-) -> Result<Option<Vec<ActorId>>, BitbucketError> {
-    if integer(detail, "id")? != number.get()
-        || string(detail, "state")? != "OPEN"
-        || detail
-            .pointer("/source/commit/hash")
-            .and_then(Value::as_str)
-            != Some(head.as_str())
-    {
-        return Ok(None);
-    }
-    let Some(reviewers) = detail.get("reviewers").and_then(Value::as_array) else {
+pub(super) fn requested_reviewers(pr: &Value) -> Result<Option<Vec<ActorId>>, BitbucketError> {
+    let Some(reviewers) = pr.get("reviewers").and_then(Value::as_array) else {
         return Ok(None);
     };
-    let Some(participants) = detail.get("participants").and_then(Value::as_array) else {
+    let Some(participants) = pr.get("participants").and_then(Value::as_array) else {
         return Ok(None);
     };
     let completed = participants

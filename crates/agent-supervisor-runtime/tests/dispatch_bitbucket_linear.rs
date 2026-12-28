@@ -1720,15 +1720,23 @@ fn bitbucket_reads_pending_reviewers_for_the_selected_account() -> TestResult {
     let mut responses = bitbucket_responses_json("SUCCESSFUL", "SUCCESSFUL", 0);
     let replies = responses.as_object_mut().ok_or("Bitbucket replies")?;
     replies.insert("/user".to_owned(), json!({"uuid": "{reader}"}));
+    let listing = format!("/repositories/{REPO}/pullrequests?state=OPEN&pagelen=50");
+    let mut expanded = replies.remove(&listing).ok_or("PR listing")?;
+    let pr = expanded
+        .pointer_mut("/values/0")
+        .and_then(Value::as_object_mut)
+        .ok_or("listed PR")?;
+    pr.insert(
+        "reviewers".to_owned(),
+        json!([{"uuid": "{reader}"}, {"uuid": "{completed}"}]),
+    );
+    pr.insert(
+        "participants".to_owned(),
+        json!([{"user": {"uuid": "{completed}"}, "state": "approved"}]),
+    );
     replies.insert(
-        format!("/repositories/{REPO}/pullrequests/42"),
-        json!({
-            "id": 42,
-            "state": "OPEN",
-            "source": {"commit": {"hash": FULL_SHA}},
-            "reviewers": [{"uuid": "{reader}"}, {"uuid": "{completed}"}],
-            "participants": [{"user": {"uuid": "{completed}"}, "state": "approved"}],
-        }),
+        format!("{listing}&fields=%2Bvalues.reviewers%2C%2Bvalues.participants"),
+        expanded,
     );
     let repository = RepositoryId::parse(REPO)?;
     let config = BitbucketConfig::cloud_sources(vec![repository.clone()], false)?

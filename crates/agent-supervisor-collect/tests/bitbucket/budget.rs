@@ -499,9 +499,7 @@ fn tight_budget_rotates_fairly_across_repositories_and_marks_budget_exhausted_co
     Ok(())
 }
 
-#[test]
-fn default_budget_refreshes_ci_and_review_before_expensive_discussions()
--> Result<(), Box<dyn Error>> {
+fn review_and_pipeline_fixture() -> Result<ActiveTwoRepoFixture, Box<dyn Error>> {
     let ActiveTwoRepoFixture {
         config,
         mut transport,
@@ -509,75 +507,170 @@ fn default_budget_refreshes_ci_and_review_before_expensive_discussions()
     } = build_active_two_repo_fixture(21)?;
     let repos: BTreeSet<_> = config.repositories().iter().cloned().collect();
     let config = config.with_review_repositories(repos.clone());
+    let mut sample = FixtureTransport::cloud()?;
+    let pipeline = sample.first_mut(PIPELINES)?.clone();
+    let steps = sample.response_mut(STEPS)?.clone();
+    let comments = sample.response_mut(COMMENTS)?.clone();
+    let tasks = sample.response_mut(TASKS)?.clone();
     let replies = transport.responses.as_object_mut().ok_or("response map")?;
     replies.insert("/user".to_owned(), serde_json::json!({"uuid":"{reader}"}));
     for (key, sha) in &all_heads {
         let repo = key.repository();
         let number = key.number();
         let root = format!("/repositories/{repo}/pullrequests/{number}");
+        replies.insert(format!("{root}/comments?pagelen=100"), comments.clone());
+        replies.insert(format!("{root}/tasks?pagelen=100"), tasks.clone());
+        let uuid = format!("pipeline-{number}");
+        let mut pipeline = pipeline.clone();
+        *pipeline.get_mut("uuid").ok_or("pipeline UUID")? = serde_json::json!(uuid);
+        *pipeline
+            .pointer_mut("/target/commit/hash")
+            .ok_or("pipeline head")? = serde_json::json!(sha);
         replies.insert(
-            root.clone(),
-            serde_json::json!({
-                "id": number.get(), "state": "OPEN", "source": {"commit":{"hash":sha}},
-                "reviewers": [{"uuid":"{reader}"}], "participants": [],
-            }),
+            format!("/repositories/{repo}/pipelines?target.commit.hash={sha}&pagelen=100"),
+            serde_json::json!({"values": [pipeline]}),
         );
         replies.insert(
-            format!("{root}/comments?pagelen=100"),
-            serde_json::json!({"values":[]}),
-        );
-        replies.insert(
-            format!("{root}/tasks?pagelen=100"),
-            serde_json::json!({"values":[]}),
+            format!("/repositories/{repo}/pipelines/{uuid}/steps?pagelen=100"),
+            steps.clone(),
         );
     }
     for repo in repos {
         let endpoint = format!("/repositories/{repo}/pullrequests?state=OPEN&pagelen=50");
-        let listed = replies
-            .get_mut(&endpoint)
-            .and_then(|value| value.get_mut("values"))
+        let mut listing = replies.remove(&endpoint).ok_or("PR listing")?;
+        let listed = listing
+            .get_mut("values")
             .and_then(serde_json::Value::as_array_mut)
             .ok_or("listed pull requests")?;
         for pr in listed {
-            let item = pr.as_object_mut().ok_or("pull request")?;
-            item.insert("comment_count".to_owned(), 1.into());
-            item.insert("task_count".to_owned(), 1.into());
+            let pr = pr.as_object_mut().ok_or("listed pull request")?;
+            pr.insert("comment_count".to_owned(), 2.into());
+            pr.insert(
+                "reviewers".to_owned(),
+                serde_json::json!([{"uuid":"{reader}"}]),
+            );
+            pr.insert("participants".to_owned(), serde_json::json!([]));
         }
+        replies.insert(
+            format!("{endpoint}&fields=%2Bvalues.reviewers%2C%2Bvalues.participants"),
+            listing,
+        );
     }
+    Ok(ActiveTwoRepoFixture {
+        config,
+        transport,
+        all_heads,
+    })
+}
+
+#[test]
+fn cloud_budget_keeps_discussions_complete_while_pipeline_steps_rotate()
+-> Result<(), Box<dyn Error>> {
+    let ActiveTwoRepoFixture {
+        config,
+        transport,
+        all_heads,
+    } = review_and_pipeline_fixture()?;
     let hints = BitbucketPassHints {
         known_heads: all_heads,
         ..BitbucketPassHints::default()
     };
-    let result = digest_bitbucket_with_hints(
-        &config,
-        None,
-        &hints,
-        Timestamp::parse("2026-12-16T12:00:00Z")?,
+    let mut previous = None;
+    let mut seen_steps = BTreeSet::new();
+    for time in ["2026-12-16T12:00:00Z", "2026-12-16T12:10:00Z"] {
+        transport.calls.borrow_mut().clear();
+        let result = digest_bitbucket_with_hints(
+            &config,
+            previous.as_ref(),
+            &hints,
+            Timestamp::parse(time)?,
+            &transport,
+        )?;
+        assert_eq!(
+            result.api_consumption().consumed(),
+            DEFAULT_MAX_REQUESTS_PER_PASS
+        );
+        assert_eq!(result.pull_requests().len(), 42);
+        assert!(!result.partial_errors().is_empty());
+        assert!(result.partial_errors().iter().all(|error| {
+            error.code().map(ErrorCode::as_str)
+                == Some(agent_supervisor_domain::BITBUCKET_STEPS_PARTIAL)
+        }));
+        let calls = transport.calls.borrow();
+        let first_step = calls
+            .iter()
+            .position(|path| path.contains("/steps?"))
+            .ok_or("no steps")?;
+        let last_discussion = calls
+            .iter()
+            .rposition(|path| path.contains("/comments?") || path.contains("/tasks?"))
+            .ok_or("no discussion")?;
+        assert!(last_discussion < first_step);
+        let degraded = agent_supervisor_domain::DegradedScopes::from_adapter_result(&result);
+        for pr in result.pull_requests() {
+            assert_eq!(pr.comments().len(), 2);
+            assert_eq!(
+                pr.tasks().len(),
+                usize::from(pr.number().get().is_multiple_of(5))
+            );
+            assert_eq!(pr.requested_reviewers().ok_or("reviewers")?.len(), 1);
+            assert!(!degraded.covers_pr(&pr.key()));
+            for event in pr.event_ids() {
+                if matches!(event, EventId::Comment { .. } | EventId::Task { .. }) {
+                    assert!(!degraded.covers_pr_event(&event, &pr.key()));
+                }
+            }
+            if pr
+                .ci_runs()
+                .iter()
+                .any(|run| run.id().as_str().starts_with("step/"))
+            {
+                seen_steps.insert(pr.key());
+            }
+        }
+        previous = Some(result);
+    }
+    assert_eq!(
+        seen_steps.len(),
+        42,
+        "deferred steps must be read on the next pass"
+    );
+    Ok(())
+}
+
+#[test]
+fn cloud_discussion_is_refreshed_when_pr_head_and_timestamp_are_unchanged()
+-> Result<(), Box<dyn Error>> {
+    let mut transport = FixtureTransport::cloud()?;
+    let previous = collect(&transport)?;
+    *transport
+        .first_mut(COMMENTS)?
+        .get_mut("updated_on")
+        .ok_or("comment timestamp")? = "2026-12-16T12:01:00Z".into();
+    *transport
+        .first_mut(TASKS)?
+        .get_mut("state")
+        .ok_or("task state")? = "RESOLVED".into();
+    let result = digest_bitbucket(
+        &config()?,
+        Some(&previous),
+        Timestamp::parse("2026-12-16T12:10:00Z")?,
         &transport,
     )?;
-    assert_eq!(
-        result.api_consumption().consumed(),
-        DEFAULT_MAX_REQUESTS_PER_PASS
-    );
-    assert_eq!(result.pull_requests().len(), 42);
-    assert!(result.pull_requests().iter().all(|pr| {
-        !pr.ci_runs().is_empty()
-            && pr
-                .requested_reviewers()
-                .is_some_and(|reviewers| reviewers.len() == 1)
+    assert!(!result.is_partial());
+    let pr = result.pull_requests().first().ok_or("PR")?;
+    assert!(pr.comments().iter().any(|comment| {
+        comment.id().as_str() == "9007199254740993"
+            && comment.updated_at().as_str() == "2026-12-16T12:01:00Z"
     }));
-    assert!(!result.partial_errors().is_empty());
-    assert!(result.partial_errors().iter().all(|error| {
-        error.code().map(ErrorCode::as_str)
-            == Some(agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL)
-    }));
-    let degraded = agent_supervisor_domain::DegradedScopes::from_adapter_result(&result);
-    assert!(
-        result
-            .pull_requests()
-            .iter()
-            .all(|pr| !degraded.covers_pr(&pr.key()))
-    );
+    let changes = reconcile_snapshot(&snapshot(&previous), &result).new_events;
+    assert!(changes.iter().any(|event| matches!(
+        event,
+        EventId::Task {
+            state: TaskState::Resolved,
+            ..
+        }
+    )));
     Ok(())
 }
 
