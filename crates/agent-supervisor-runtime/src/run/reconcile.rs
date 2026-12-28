@@ -447,6 +447,7 @@ fn obsolete_closed_pr_decisions(
                 NonEmptyText::parse(reason).map_err(RunError::Validation)?,
             )
             .map_err(RunError::Store)?;
+        retain_obsoleted_cleanup_evidence(state, id.as_str());
         state
             .planning_mut()
             .executions
@@ -454,4 +455,38 @@ fn obsolete_closed_pr_decisions(
         ids.push(id);
     }
     Ok(ids)
+}
+
+fn retain_obsoleted_cleanup_evidence(state: &mut MachineState, decision_id: &str) {
+    let retained: Vec<_> = state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| {
+            execution.decision_id == decision_id && execution.submitted && execution.verified
+        })
+        .map(|(work, execution)| {
+            (
+                work.clone(),
+                execution.terminal_id.clone(),
+                agent_supervisor_store::cleanup::RetainedExecution {
+                    decision_id: execution.decision_id.clone(),
+                    before_completion: execution.before_completion,
+                    completion: execution.completion.clone(),
+                },
+            )
+        })
+        .collect();
+    for (work, terminal, evidence) in retained {
+        let record = state
+            .planning_mut()
+            .session_cleanups
+            .entry(terminal)
+            .or_insert_with(|| {
+                agent_supervisor_store::cleanup::SessionCleanup::new(work.clone(), None)
+            });
+        if !record.closed && record.work_id == work {
+            record.retained = Some(evidence);
+        }
+    }
 }

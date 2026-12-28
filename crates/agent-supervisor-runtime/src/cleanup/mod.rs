@@ -1,8 +1,9 @@
+mod binding;
 mod decisions;
 mod legacy;
 mod publication;
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use agent_supervisor_domain::{AdapterResult, AgentStatus, HerdrId, NonEmptyText};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, GithubCleanupAdapter};
@@ -78,20 +79,7 @@ pub fn run_with_ports(
         return Ok(Vec::new());
     }
 
-    let executions: Vec<_> = state
-        .planning()
-        .executions
-        .iter()
-        .filter(|(_, execution)| execution.submitted && execution.verified)
-        .map(|(work, execution)| (work.clone(), execution.terminal_id.clone()))
-        .collect();
-    for (work, terminal) in &executions {
-        state
-            .planning_mut()
-            .session_cleanups
-            .entry(terminal.clone())
-            .or_insert_with(|| SessionCleanup::new(work.clone(), None));
-    }
+    let candidates = collect_candidates(state);
     let pending: Vec<_> = state
         .planning()
         .session_cleanups
@@ -99,14 +87,14 @@ pub fn run_with_ports(
         .filter(|(_, record)| !record.closed && record.request.is_some())
         .map(|(terminal, _)| terminal.clone())
         .collect();
-    if executions.is_empty() && pending.is_empty() {
+    if candidates.is_empty() && pending.is_empty() {
         return Ok(Vec::new());
     }
     let mut obsoleted = Vec::new();
     for terminal in pending {
         recover_close(lock, state, ports, &terminal, None)?;
     }
-    for (work, terminal) in executions {
+    for (work, terminal) in candidates {
         let Some(mut record) = state.planning().session_cleanups.get(&terminal).cloned() else {
             continue;
         };
@@ -176,6 +164,39 @@ pub fn run_with_ports(
     Ok(obsoleted)
 }
 
+fn collect_candidates(state: &mut MachineState) -> Vec<(String, String)> {
+    let mut candidates: Vec<_> = state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| execution.submitted && execution.verified)
+        .map(|(work, execution)| (work.clone(), execution.terminal_id.clone()))
+        .collect();
+    for (work, terminal) in &candidates {
+        state
+            .planning_mut()
+            .session_cleanups
+            .entry(terminal.clone())
+            .or_insert_with(|| SessionCleanup::new(work.clone(), None));
+    }
+    let execution_terminals: BTreeSet<String> = state
+        .planning()
+        .executions
+        .values()
+        .map(|execution| execution.terminal_id.clone())
+        .collect();
+    for (terminal, record) in &state.planning().session_cleanups {
+        if !record.closed
+            && record.request.is_none()
+            && record.retained.is_some()
+            && !execution_terminals.contains(terminal)
+        {
+            candidates.push((record.work_id.clone(), terminal.clone()));
+        }
+    }
+    candidates
+}
+
 fn recover_close(
     lock: &RunLock,
     state: &mut MachineState,
@@ -197,6 +218,7 @@ fn recover_close(
                 .all(|workspace| workspace.id != launch.workspace) =>
         {
             record.closed = true;
+            record.retained = None;
             record.event(&at, format!("closed:{}", request.reason));
         }
         Ok(_) => {
@@ -239,7 +261,8 @@ fn prepare(
         return Err("workspace_unknown".to_owned());
     }
     require_done(agent.status())?;
-    let confirmed_seq = confirmed_completion_seq(state, work, terminal, agent.completion_seq())?;
+    let confirmed_seq =
+        confirmed_completion_seq(state, record, work, terminal, agent.completion_seq())?;
     if agent.issue_key().is_some_and(|key| key.as_str() != work) && !work.starts_with("pr:") {
         return Err("work_item_changed".to_owned());
     }
@@ -295,19 +318,18 @@ fn prepare(
 
 fn confirmed_completion_seq(
     state: &MachineState,
+    record: &SessionCleanup,
     work: &str,
     terminal: &str,
     live_completion_seq: Option<u64>,
 ) -> Result<u64, String> {
-    let Some(execution) = state.planning().executions.get(work).filter(|execution| {
-        execution.terminal_id == terminal && execution.submitted && execution.verified
-    }) else {
+    let Some(execution) = binding::bound_execution(state, record, work, terminal) else {
         return Err("workspace_ownership_unverified".to_owned());
     };
-    if !execution.is_completion_confirmed() {
-        return Err("completion_unconfirmed".to_owned());
-    }
-    let Some(completion) = execution.completion.as_ref() else {
+    let Some(completion) = execution
+        .completion
+        .filter(|completion| completion.confirmed)
+    else {
         return Err("completion_unconfirmed".to_owned());
     };
     if live_completion_seq <= execution.before_completion

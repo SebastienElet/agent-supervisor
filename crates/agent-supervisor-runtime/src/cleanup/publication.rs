@@ -13,7 +13,7 @@ use agent_supervisor_store::{
     store::{DecisionId, MachineState},
 };
 
-use super::{CleanupInputs, decisions::CompletionDecisions};
+use super::{CleanupInputs, binding, decisions::CompletionDecisions};
 
 pub(super) fn completion(
     state: &MachineState,
@@ -29,8 +29,15 @@ pub(super) fn completion(
         .as_ref()
         .ok_or("workspace_ownership_unverified")?;
     let terminal = agent.terminal_id().as_str();
-    let decisions =
-        CompletionDecisions::new(state, &record.work_id, terminal, agent.completion_seq())?;
+    let bound = binding::bound_execution(state, record, &record.work_id, terminal)
+        .ok_or("workspace_ownership_unverified")?;
+    let decisions = CompletionDecisions::new(
+        state,
+        record,
+        &record.work_id,
+        terminal,
+        agent.completion_seq(),
+    )?;
     let rule = inputs
         .policy
         .repositories
@@ -45,10 +52,107 @@ pub(super) fn completion(
     {
         return Err("repository_paused".to_owned());
     }
-    let user = rule.user.as_deref().ok_or("work_owner_unknown")?;
     let work = &record.work_id;
-    let pr_work = work.strip_prefix("pr:");
     let mut keys = BTreeSet::from([work.clone(), format!("herdr:{terminal}")]);
+    let review =
+        binding::verified_review(state, inputs, github, record, launch, bound.decision_id)?;
+    let evidence = if let Some(review) = &review {
+        review_publication(
+            inputs, github, launch, review, &decisions, ignored, head, &mut keys,
+        )?
+    } else {
+        authored_publication(
+            inputs, github, launch, rule, work, &decisions, ignored, head, &mut keys,
+        )?
+    };
+    decisions.check_exclusions(&keys, ignored)?;
+    let publication_verified =
+        evidence.merged.is_some() || evidence.published.is_some() || evidence.ticket_completed;
+    let superseded = decisions.check(&keys, publication_verified)?;
+
+    let reason = if evidence.merged.is_some() {
+        "pull_request_merged"
+    } else if evidence.published.is_some() {
+        "pull_request_ready"
+    } else if evidence.ticket_completed {
+        "ticket_completed"
+    } else {
+        return Err("work_not_published_or_completed".to_owned());
+    };
+    Ok((
+        CloseRequest {
+            reason: reason.to_owned(),
+            merged_pull_request: evidence.merged,
+        },
+        superseded,
+    ))
+}
+
+struct PublicationEvidence {
+    published: Option<PullRequestKey>,
+    merged: Option<PullRequestKey>,
+    ticket_completed: bool,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "review publication joins forge lookup, workspace binding, exclusions and verified head"
+)]
+fn review_publication(
+    inputs: &CleanupInputs<'_>,
+    github: &dyn CleanupForgePort,
+    launch: &agent_supervisor_store::cleanup::WorkspaceLaunch,
+    review: &binding::VerifiedReview<'_>,
+    decisions: &CompletionDecisions<'_>,
+    ignored: &BTreeSet<String>,
+    head: &CommitSha,
+    keys: &mut BTreeSet<String>,
+) -> Result<PublicationEvidence, String> {
+    let key = review.pr.to_string();
+    keys.insert(key.clone());
+    keys.insert(format!("pr:{key}"));
+    decisions.check_exclusions(keys, ignored)?;
+    let mut published = None;
+    let mut merged = None;
+    for pr in pull_requests(
+        inputs,
+        github,
+        launch,
+        Some(&key),
+        head,
+        Some(review.head_sha),
+    )? {
+        keys.insert(pr.key.to_string());
+        if pr.state == PullRequestState::Merged {
+            merged = Some(pr.key);
+        } else if pr.state == PullRequestState::Open && !pr.draft {
+            published = Some(pr.key);
+        }
+    }
+    Ok(PublicationEvidence {
+        published,
+        merged,
+        ticket_completed: false,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "authored publication joins ticket ownership, PR author verification and exclusions"
+)]
+fn authored_publication(
+    inputs: &CleanupInputs<'_>,
+    github: &dyn CleanupForgePort,
+    launch: &agent_supervisor_store::cleanup::WorkspaceLaunch,
+    rule: &agent_supervisor_planning::RepositoryRule,
+    work: &str,
+    decisions: &CompletionDecisions<'_>,
+    ignored: &BTreeSet<String>,
+    head: &CommitSha,
+    keys: &mut BTreeSet<String>,
+) -> Result<PublicationEvidence, String> {
+    let user = rule.user.as_deref().ok_or("work_owner_unknown")?;
+    let pr_work = work.strip_prefix("pr:");
     let ticket_completed = if let Some(key) = pr_work {
         keys.insert(key.to_owned());
         false
@@ -64,16 +168,15 @@ pub(super) fn completion(
         keys.extend(ticket.pull_requests);
         ticket.completed
     };
-    decisions.check_exclusions(&keys, ignored)?;
-
-    let mut published = None;
-    let mut merged = None;
-    let pull_requests = pull_requests(inputs, github, launch, pr_work, head)?;
+    decisions.check_exclusions(keys, ignored)?;
+    let pull_requests = pull_requests(inputs, github, launch, pr_work, head, None)?;
     let owner = if pull_requests.is_empty() || work.contains('#') && pr_work.is_none() {
         user.to_owned()
     } else {
         forge_actor(inputs, github, launch.forge)?
     };
+    let mut published = None;
+    let mut merged = None;
     for pr in pull_requests {
         keys.insert(pr.key.to_string());
         if !pr.author.eq_ignore_ascii_case(&owner) {
@@ -85,26 +188,11 @@ pub(super) fn completion(
             published = Some(pr.key);
         }
     }
-    decisions.check_exclusions(&keys, ignored)?;
-    let publication_verified = merged.is_some() || published.is_some() || ticket_completed;
-    let superseded = decisions.check(&keys, publication_verified)?;
-
-    let reason = if merged.is_some() {
-        "pull_request_merged"
-    } else if published.is_some() {
-        "pull_request_ready"
-    } else if ticket_completed {
-        "ticket_completed"
-    } else {
-        return Err("work_not_published_or_completed".to_owned());
-    };
-    Ok((
-        CloseRequest {
-            reason: reason.to_owned(),
-            merged_pull_request: merged,
-        },
-        superseded,
-    ))
+    Ok(PublicationEvidence {
+        published,
+        merged,
+        ticket_completed,
+    })
 }
 
 struct TicketEvidence {
@@ -253,7 +341,7 @@ fn ticket_evidence(
         .ok_or_else(|| "ticket_unavailable_or_excluded".to_owned())
 }
 
-fn forge_actor(
+pub(super) fn forge_actor(
     inputs: &CleanupInputs<'_>,
     github: &dyn CleanupForgePort,
     forge: Forge,
@@ -285,6 +373,7 @@ fn pull_requests(
     launch: &agent_supervisor_store::cleanup::WorkspaceLaunch,
     pr_work: Option<&str>,
     head: &CommitSha,
+    reviewed_head: Option<&CommitSha>,
 ) -> Result<Vec<Publication>, String> {
     let Some(adapter) = inputs
         .adapters
@@ -294,6 +383,11 @@ fn pull_requests(
         return Ok(Vec::new());
     };
     let allowed_key = |key: &PullRequestKey| pr_work.is_none_or(|work| work == key.to_string());
+    let head_matches = |state: PullRequestState, pr_head: &CommitSha| {
+        pr_head == head
+            || (state == PullRequestState::Merged
+                && reviewed_head.is_some_and(|reviewed| reviewed == head))
+    };
     if launch.forge == Forge::Github {
         return Ok(github
             .list_pull_requests_for_branch(&launch.repository, &launch.branch)?
@@ -301,18 +395,18 @@ fn pull_requests(
             .filter_map(|row| {
                 let key = PullRequestKey::new(Forge::Github, launch.repository.clone(), row.number);
                 let pr = row.pull_request;
-                if !allowed_key(&key)
-                    || pr.is_cross_repository
-                    || pr.head_ref_name != launch.branch
-                    || &pr.head_ref_oid != head
-                {
-                    return None;
-                }
                 let state = match pr.state.as_str() {
                     "OPEN" => PullRequestState::Open,
                     "MERGED" => PullRequestState::Merged,
                     _ => return None,
                 };
+                if !allowed_key(&key)
+                    || pr.is_cross_repository
+                    || pr.head_ref_name != launch.branch
+                    || !head_matches(state, &pr.head_ref_oid)
+                {
+                    return None;
+                }
                 Some(Publication {
                     key,
                     state,
@@ -335,11 +429,11 @@ fn pull_requests(
                 && pr
                     .source_branch()
                     .is_some_and(|branch| branch.as_str() == launch.branch)
-                && pr.head_sha() == head
                 && matches!(
                     pr.state(),
                     PullRequestState::Open | PullRequestState::Merged
-                ))
+                )
+                && head_matches(pr.state(), pr.head_sha()))
             .then(|| Publication {
                 key,
                 state: pr.state(),

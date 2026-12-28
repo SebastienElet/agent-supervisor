@@ -28,7 +28,7 @@ use super::{
 };
 use crate::plan::PlanPolicy;
 
-pub(super) const REVIEW_REQUESTED: &str = "review_requested";
+pub const REVIEW_REQUESTED: &str = "review_requested";
 
 pub(super) fn is_inactive_pr_decision(decision: &DecisionRecord) -> bool {
     matches!(

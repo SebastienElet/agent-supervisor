@@ -53,6 +53,12 @@ pub trait CleanupForgePort {
     fn authenticated_actor(&self) -> Result<ActorId>;
 
     /// # Errors
+    /// Returns a machine-readable reason if the authenticated GitHub actor ID is unavailable.
+    fn authenticated_actor_id(&self) -> Result<Option<ActorId>> {
+        Ok(None)
+    }
+
+    /// # Errors
     /// Returns a machine-readable reason if issue lookup fails or returns malformed data.
     fn view_issue(
         &self,
@@ -98,6 +104,13 @@ impl CleanupForgePort for GithubCleanupAdapter {
     fn authenticated_actor(&self) -> Result<ActorId> {
         let login = self.run_gh(&["api", "--hostname", "github.com", "user", "--jq", ".login"])?;
         ActorId::parse(login.trim()).map_err(|_| "invalid_forge_actor".to_owned())
+    }
+
+    fn authenticated_actor_id(&self) -> Result<Option<ActorId>> {
+        let id = self.run_gh(&["api", "--hostname", "github.com", "user", "--jq", ".id"])?;
+        ActorId::parse(id.trim())
+            .map(Some)
+            .map_err(|_| "invalid_forge_actor".to_owned())
     }
 
     fn view_issue(

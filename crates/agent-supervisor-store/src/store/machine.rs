@@ -329,6 +329,15 @@ fn validate_planning(
             });
         }
     }
+    for record in planning.session_cleanups.values() {
+        if let Some(retained) = &record.retained
+            && !retained.valid_binding(&record.work_id, updated_at)
+        {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted retained cleanup execution",
+            });
+        }
+    }
     if planning.wakeups.iter().any(|at| at > updated_at) {
         return Err(StoreError::InvalidCombination {
             reason: "planning wake-up cannot exceed machine state timestamp",

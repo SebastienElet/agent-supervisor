@@ -1,0 +1,64 @@
+{
+  "planning": {
+    "incidents": {
+      "incidents": {},
+      "active": {},
+      "intents": {},
+      "fix_work": {},
+      "fixes": {},
+      "tasks_by_version": {}
+    },
+    "reviews": {},
+    "executions": {},
+    "direct_reviews": {
+      "github:acme-corp/service#42:head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+        "reviewer": "work-bot",
+        "attempts": 1,
+        "step_result": "steps.review.review.result",
+        "verdict_observed": false
+      }
+    },
+    "session_cleanups": {
+      "term_rc_1": {
+        "work_id": "pr:github:acme-corp/service#42",
+        "launch": {
+          "workspace": "w1",
+          "root_pane": "w1:p1",
+          "checkout": "/tmp/checkouts/service-42",
+          "repository": "acme-corp/service",
+          "forge": "github",
+          "branch": "feature-42"
+        },
+        "retained": {
+          "decision_id": "v050-rc-1",
+          "before_completion": 1,
+          "completion": {
+            "observed_at": "2026-12-15T13:54:00Z",
+            "completion_seq": 2,
+            "confirmed": true
+          }
+        },
+        "request": null,
+        "closed": false,
+        "events": []
+      }
+    },
+    "ci_attempts": {},
+    "ci_failures": [],
+    "step_visits": {},
+    "step_results": {},
+    "cooldowns": {},
+    "retry_after": {},
+    "paused_repositories": [],
+    "handled_events": [],
+    "ignored_work": [],
+    "wakeups": []
+  },
+  "cleanups": [],
+  "schema_version": 1,
+  "mode": "live",
+  "updated_at": "2026-12-15T14:00:00Z",
+  "adapter_memory": {},
+  "decisions": [],
+  "history": []
+}

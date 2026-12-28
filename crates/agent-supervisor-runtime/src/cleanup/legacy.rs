@@ -5,6 +5,7 @@ use agent_supervisor_store::{
     store::MachineState,
 };
 
+use super::binding;
 use crate::{
     plan::PlanPolicy,
     run::dispatch::{agent_name, workspace_label},
@@ -21,12 +22,10 @@ pub(super) fn reused_launch<'a>(
     }
     let planning = state.planning();
     let terminal = agent.terminal_id().as_str();
-    let execution = planning.executions.get(&record.work_id)?;
-    if execution.terminal_id != terminal
-        || !execution.completion.as_ref().is_some_and(|completion| {
-            completion.confirmed && Some(completion.completion_seq) == agent.completion_seq()
-        })
-    {
+    let execution = binding::bound_execution(state, record, &record.work_id, terminal)?;
+    if !execution.completion.is_some_and(|completion| {
+        completion.confirmed && Some(completion.completion_seq) == agent.completion_seq()
+    }) {
         return None;
     }
     let mut verified = None;
@@ -75,17 +74,13 @@ pub(super) fn verify_identity(
     {
         return Err("legacy_terminal_claim_ambiguous".to_owned());
     }
-    let execution = state
-        .planning()
-        .executions
-        .get(&record.work_id)
-        .filter(|execution| execution.terminal_id == terminal)
+    let execution = binding::bound_execution(state, record, &record.work_id, terminal)
         .ok_or("workspace_ownership_unverified")?;
     let expected = record
         .launch
         .as_ref()
         .and_then(|launch| launch.legacy_agent_name.clone())
-        .unwrap_or_else(|| agent_name(&execution.decision_id));
+        .unwrap_or_else(|| agent_name(execution.decision_id));
     if workspace.agent_name.as_deref() != Some(expected.as_str()) {
         return Err("legacy_agent_name_mismatch".to_owned());
     }

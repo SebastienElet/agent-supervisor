@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-struct SnapshotCommand {
+pub struct SnapshotCommand {
     status: RefCell<&'static str>,
     seq: Cell<u64>,
     completion_seq: Cell<Option<u64>>,
@@ -77,7 +77,7 @@ impl DispatchCommand for SnapshotCommand {
     }
 }
 
-fn recovery_dispatcher(
+pub fn recovery_dispatcher(
     fixture: &Fixture,
     confirm_secs: u32,
 ) -> TestResult<WorkflowDispatcher<SnapshotCommand>> {
@@ -118,7 +118,7 @@ fn seed_launch_decision(fixture: &mut Fixture, at: &str) -> TestResult<DecisionI
     Ok(id)
 }
 
-fn run_recovery_and_cleanup_pass(
+pub fn run_recovery_and_cleanup_pass(
     fixture: &mut Fixture,
     dispatcher: &WorkflowDispatcher<SnapshotCommand>,
     at: &str,
