@@ -19,7 +19,6 @@ use agent_supervisor_runtime::{
     plan::PlanPolicy,
     run::{BlockedConfig, RunError, RunPassOptions, WakeupBatch, WakeupDispatcher, WakeupOutcome},
 };
-use agent_supervisor_store::session_events::SessionEventConfig;
 use serde_json::{Value, json};
 
 use super::{github_issues_adapter, trusted_policy};
@@ -90,7 +89,6 @@ pub(super) fn default_options<'a>(
         blocked_config: BlockedConfig::default(),
         blocked_scope: None,
         budget_policy: None,
-        session_events: SessionEventConfig::default(),
     }
 }
 

@@ -141,6 +141,27 @@ fn legacy_outcome_metrics_config_section_is_discarded_on_load() -> Result<(), Bo
     Ok(())
 }
 
+#[test]
+fn legacy_session_events_section_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
+    let document: super::ConfigDocument = toml::from_str(
+        r#"
+        version = 1
+
+        [session_events]
+        enabled = true
+        max_retained_events = 256
+        max_seen_ids = 1024
+        max_sessions = 64
+        max_age_secs = 86400
+        unknown_legacy_key = "ignored"
+    "#,
+    )?;
+    assert_eq!(document.version, 1);
+    let rendered = toml::to_string_pretty(&document)?;
+    assert!(!rendered.contains("session_events"), "{rendered}");
+    Ok(())
+}
+
 fn load_lifecycle_test_config(
     label: &str,
     body: &str,

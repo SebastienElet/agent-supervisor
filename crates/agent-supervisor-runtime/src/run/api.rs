@@ -6,7 +6,7 @@ use crate::plan::PlanPolicy;
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::{budget::BudgetPolicy, wakeup::WakeupPolicy};
 use agent_supervisor_process::route::CodexbarRunner;
-use agent_supervisor_store::{session_events::SessionEventConfig, store::StateStore};
+use agent_supervisor_store::store::StateStore;
 
 /// Executes one locked supervisor pass with explicit options, persisting observations and state.
 ///
@@ -64,7 +64,6 @@ pub fn run_pass(
             blocked_scope: None,
             budget_policy: None,
             planning: &PlanPolicy::default(),
-            session_events: SessionEventConfig::default(),
         },
     )
 }
@@ -102,7 +101,6 @@ pub fn run_pass_with_policy(
             blocked_scope: None,
             budget_policy: None,
             planning: &PlanPolicy::default(),
-            session_events: SessionEventConfig::default(),
         },
     )
 }
@@ -138,7 +136,6 @@ pub fn run_pass_with_blocked_config(
             blocked_scope: None,
             budget_policy: None,
             planning: &PlanPolicy::default(),
-            session_events: SessionEventConfig::default(),
         },
     )
 }
@@ -183,7 +180,6 @@ pub fn run_pass_with_budget(
             blocked_scope: Some(&policies.blocked_scope),
             budget_policy: Some(&policies.budget),
             planning: &policies.planning,
-            session_events: SessionEventConfig::default(),
         },
     )
 }
@@ -217,7 +213,6 @@ pub fn run_pass_with_sources(
             blocked_scope: Some(&policies.blocked_scope),
             budget_policy: Some(&policies.budget),
             planning: &policies.planning,
-            session_events: SessionEventConfig::default(),
         },
     )
 }
@@ -251,7 +246,6 @@ pub fn run_pass_with_planning(
             blocked_scope: Some(&policies.blocked_scope),
             budget_policy: None,
             planning: &policies.planning,
-            session_events: SessionEventConfig::default(),
         },
     )
 }

@@ -12,11 +12,10 @@ use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::{
     ActorId, AdapterId, AdapterResult, AdapterResultInput, AgentStatus, ApiConsumption,
     CiConclusion, CiRun, CiStatus, CircuitStatus, CommitSha, ConsumptionUnit, ExternalId, Forge,
-    HerdrId, NativeEventId, NonEmptyText, Priority, ProviderPoolPolicy, ProviderPoolQuota,
-    PullRequest, PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId,
-    SCHEMA_VERSION, SESSION_EVENT_SCHEMA_VERSION, SafeErrorClass, SchedulingMetadata,
-    SessionEventKind, SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId,
-    Ticket, TicketInput, TicketKey, TicketState, Timestamp, Tracker,
+    HerdrId, NonEmptyText, Priority, ProviderPoolPolicy, ProviderPoolQuota, PullRequest,
+    PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId, SCHEMA_VERSION,
+    SafeErrorClass, SchedulingMetadata, Ticket, TicketInput, TicketKey, TicketState, Timestamp,
+    Tracker,
 };
 use agent_supervisor_planning::{
     CapacityCaps, Reason, RepositoryPolicy, RepositoryRule, wakeup::WakeupPolicy,
@@ -38,7 +37,6 @@ use agent_supervisor_runtime::{
 };
 use agent_supervisor_store::{
     planning::Execution,
-    session_events::{SessionEventConfig, write_record},
     store::{RunLockAcquisition, RunMode, StateStore},
 };
 
@@ -311,28 +309,6 @@ fn make_adapter(collected_at: &str, tickets: Vec<Ticket>) -> Result<AdapterResul
     })?)
 }
 
-fn make_event(
-    event_id: &str,
-    session: &str,
-    terminal_id: Option<&str>,
-    timestamp: &str,
-    kind: SessionEventKind,
-    error_class: SafeErrorClass,
-) -> Result<SessionEventRecord, Box<dyn Error>> {
-    Ok(SessionEventRecord::new(SessionEventRecordInput {
-        schema_version: SESSION_EVENT_SCHEMA_VERSION,
-        event_id: NativeEventId::parse(event_id)?,
-        source: SessionEventSource::ClaudeCode,
-        session: SessionId::parse(session)?,
-        terminal_id: terminal_id.map(HerdrId::parse).transpose()?,
-        attempt: nz32(1)?,
-        timestamp: Timestamp::parse(timestamp)?,
-        kind,
-        error_class,
-        token_usage: None,
-    })?)
-}
-
 const SHARED_POOL_CONFIG_TOML: &str = r#"version = 1
 skills = ["implement"]
 
@@ -469,7 +445,6 @@ fn run_pass(
             blocked_config: BlockedConfig::default(),
             blocked_scope: None,
             budget_policy: None,
-            session_events: SessionEventConfig::default(),
         },
     )
 }
@@ -534,32 +509,22 @@ fn trip_local_circuit(
         policy,
         &DisabledWakeupDispatcher,
     )?;
-    attach_qwen_execution(store, policy, "acme/qwen-repo#99", "term-qwen")?;
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("lock busy".into());
+    };
+    let mut state = lock.load_state()?.ok_or("state")?;
+    let tripped_at = Timestamp::parse("2026-12-15T14:01:00Z")?;
+    state.set_updated_at(tripped_at.clone())?;
+    let circuit = state
+        .planning_mut()
+        .provider_circuits
+        .entry("local".to_owned())
+        .or_default();
+    circuit.record_infrastructure_failure(&tripped_at, SafeErrorClass::ProviderOutage, 2, 300)?;
+    circuit.record_infrastructure_failure(&tripped_at, SafeErrorClass::Timeout, 2, 300)?;
+    lock.save_state(&state)?;
+    lock.release()?;
 
-    for (id, ts, err) in [
-        (
-            "evt-outage-1",
-            "2026-12-15T14:00:30Z",
-            SafeErrorClass::ProviderOutage,
-        ),
-        (
-            "evt-outage-2",
-            "2026-12-15T14:00:45Z",
-            SafeErrorClass::Timeout,
-        ),
-    ] {
-        write_record(
-            store.paths(),
-            &make_event(
-                id,
-                "sess-qwen",
-                Some("term-qwen"),
-                ts,
-                SessionEventKind::ApiError,
-                err,
-            )?,
-        )?;
-    }
     let tripped = run_pass(
         store,
         "2026-12-15T14:01:00Z",
@@ -690,17 +655,7 @@ fn verify_failed_probe_reopens(
     restarted: &StateStore,
     policy: &PlanPolicy,
 ) -> Result<(), Box<dyn Error>> {
-    write_record(
-        restarted.paths(),
-        &make_event(
-            "evt-probe-fail",
-            "sess-qwen",
-            None,
-            "2026-12-15T14:06:30Z",
-            SessionEventKind::ApiError,
-            SafeErrorClass::NetworkError,
-        )?,
-    )?;
+    attach_qwen_execution(restarted, policy, "acme/qwen-repo#1", "term-probe-lost")?;
     let reopened = run_pass(
         restarted,
         "2026-12-15T14:07:00Z",
@@ -803,63 +758,9 @@ fn verify_second_probe_recovers(
     Ok(())
 }
 
-fn write_non_tripping_events(store: &StateStore) -> Result<(), Box<dyn Error>> {
-    for (id, ts, kind, err) in [
-        (
-            "e-perm-1",
-            "2026-12-15T14:00:10Z",
-            SessionEventKind::PermissionWait,
-            SafeErrorClass::None,
-        ),
-        (
-            "e-perm-2",
-            "2026-12-15T14:00:15Z",
-            SessionEventKind::PermissionWait,
-            SafeErrorClass::None,
-        ),
-        (
-            "e-tool-1",
-            "2026-12-15T14:00:20Z",
-            SessionEventKind::ToolFailure,
-            SafeErrorClass::ToolExecutionFailed,
-        ),
-        (
-            "e-tool-2",
-            "2026-12-15T14:00:25Z",
-            SessionEventKind::ToolFailure,
-            SafeErrorClass::Timeout,
-        ),
-        (
-            "e-api-rate",
-            "2026-12-15T14:00:30Z",
-            SessionEventKind::ApiError,
-            SafeErrorClass::RateLimit,
-        ),
-        (
-            "e-api-bad",
-            "2026-12-15T14:00:35Z",
-            SessionEventKind::ApiError,
-            SafeErrorClass::InvalidRequest,
-        ),
-        (
-            "e-infra-once",
-            "2026-12-15T14:00:40Z",
-            SessionEventKind::ApiError,
-            SafeErrorClass::ProviderOutage,
-        ),
-    ] {
-        write_record(
-            store.paths(),
-            &make_event(id, "sess-1", Some("term-qwen"), ts, kind, err)?,
-        )?;
-    }
-    Ok(())
-}
-
 #[test]
-fn permission_waits_tool_failures_and_duplicate_errors_do_not_trip_circuit()
--> Result<(), Box<dyn Error>> {
-    let root = temp_dir("non-tripping")?;
+fn observe_policy_and_measured_quota_guards_remain_enforced() -> Result<(), Box<dyn Error>> {
+    let root = temp_dir("observe-and-quota")?;
     let policy = write_shared_pool_config(&root)?;
     let store = StateStore::new(root.join("state"), RunMode::Live);
     let adapter = make_adapter(
@@ -871,66 +772,14 @@ fn permission_waits_tool_failures_and_duplicate_errors_do_not_trip_circuit()
             Priority::P1,
         )?],
     )?;
-    let herdr = herdr_with_agents(vec![make_agent(
-        "term-qwen",
-        "claude",
-        AgentStatus::Working,
-        "acme/qwen-repo#99",
-        "acme/qwen-repo",
-    )?])?;
     run_pass(
         &store,
         "2026-12-15T14:00:00Z",
-        &herdr,
-        &adapter,
-        &policy,
-        &DisabledWakeupDispatcher,
-    )?;
-    attach_qwen_execution(&store, &policy, "acme/qwen-repo#99", "term-qwen")?;
-    write_non_tripping_events(&store)?;
-    run_pass(
-        &store,
-        "2026-12-15T14:01:00Z",
-        &herdr,
-        &adapter,
-        &policy,
-        &DisabledWakeupDispatcher,
-    )?;
-
-    write_record(
-        store.paths(),
-        &make_event(
-            "e-infra-once",
-            "sess-1",
-            Some("term-qwen"),
-            "2026-12-15T14:00:40Z",
-            SessionEventKind::ApiError,
-            SafeErrorClass::ProviderOutage,
-        )?,
-    )?;
-    let after_dup = run_pass(
-        &store,
-        "2026-12-15T14:02:00Z",
         &empty_herdr()?,
         &adapter,
         &policy,
         &DisabledWakeupDispatcher,
     )?;
-    assert_eq!(
-        after_dup.session_events.as_ref().map(|r| r.duplicate),
-        Some(1)
-    );
-    let persisted = store.load_state()?.ok_or("state")?;
-    let circuit = persisted
-        .planning()
-        .provider_circuits
-        .get("local")
-        .ok_or("expected failure counter")?;
-    assert_eq!(circuit.status, CircuitStatus::Closed);
-    assert_eq!(circuit.consecutive_failures, 1);
-    assert!(after_dup.plan.ok_or("plan")?.items.iter().any(|item| {
-        item.candidate.work_id == "acme/qwen-repo#1" && item.reason == Reason::Selected
-    }));
     assert_observe_and_measured_quota_guards(&store, &adapter, policy)?;
     let _ = fs::remove_dir_all(&root);
     Ok(())

@@ -37,19 +37,15 @@ pub use primitives::{
 };
 pub use provider_pool::{
     CircuitStatus, MAX_COOLDOWN_SECS, MEASURED_PROVIDER_POOLS, ProviderCircuit, ProviderPoolPolicy,
-    ProviderPoolQuota, is_measured_provider_pool, is_provider_infrastructure_failure,
-    validate_pool_policy,
+    ProviderPoolQuota, is_measured_provider_pool, validate_pool_policy,
 };
 pub use scheduling::{
     Dependency, DependencyResolution, ForgePullRequestEvidence, Priority, SchedulingMetadata,
     mentions_ticket_key,
 };
-pub use session_event::{
-    MAX_SESSION_EVENT_BYTES, NativeEventId, SESSION_EVENT_SCHEMA_VERSION, SafeErrorClass,
-    SessionEventKind, SessionEventRecord, SessionEventRecordInput, SessionEventSource, SessionId,
-};
+pub use session_event::{SafeErrorClass, SessionId};
 pub use sha256::sha256;
-pub use usage::{GrokBotUsageProbe, GrokBotUsageReading, ReportedTokenUsage};
+pub use usage::{GrokBotUsageProbe, GrokBotUsageReading};
 
 mod degraded;
 pub use degraded::{

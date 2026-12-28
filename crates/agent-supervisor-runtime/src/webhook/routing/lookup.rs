@@ -289,14 +289,6 @@ fn collect_herdr_terminal_evidence(
             collect_work_id_lookups(routing, &cleanup.work_id, repositories);
         }
     }
-
-    for observation in state.planning().session_events.sessions.values() {
-        if observation.terminal_id.as_ref() == Some(terminal_id)
-            && let Some(work_id) = observation.work_id.as_deref()
-        {
-            collect_work_id_lookups(routing, work_id, repositories);
-        }
-    }
 }
 
 fn collect_execution_evidence(

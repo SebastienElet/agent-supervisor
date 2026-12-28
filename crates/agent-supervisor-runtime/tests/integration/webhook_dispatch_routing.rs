@@ -271,7 +271,6 @@ fn run_blocked_pass(
             blocked_config: BlockedConfig::from_secs(1)?,
             blocked_scope: Some(&blocked_scope),
             budget_policy: None,
-            session_events: agent_supervisor_store::session_events::SessionEventConfig::default(),
         },
     )?)
 }

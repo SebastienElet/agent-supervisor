@@ -103,17 +103,22 @@ fn build_realistic_state(
         });
     }
 
-    state.planning_mut().session_events = serde_json::from_str(
-        r#"{
-        "sessions": {
-            "sess-live": {"session":"sess-live","source":"claude_code","terminal_id":"term_live_1","work_id":"organization-owner/very-long-service-repository#420","current_attempt":1,"last_event_id":"evt-2","last_kind":"permission_wait","last_error_class":"none","last_event_at":"2026-12-23T15:35:00Z","last_ingested_at":"2026-12-23T15:40:00Z","reconciliation":"corroborated","stop_observed":false,"permission_wait_observed":true,"starts":1,"permission_waits":1,"tool_failures":1,"api_errors":0,"stops":0}
-        },
-        "recent_events": [
-            {"event_id":"evt-1","source":"claude_code","session":"sess-live","terminal_id":"term_live_1","attempt":1,"timestamp":"2026-12-23T15:05:00Z","ingested_at":"2026-12-23T15:40:00Z","kind":"tool_failure","error_class":"timeout","reconciliation":"corroborated"},
-            {"event_id":"evt-2","source":"claude_code","session":"sess-live","terminal_id":"term_live_1","attempt":1,"timestamp":"2026-12-23T15:35:00Z","ingested_at":"2026-12-23T15:40:00Z","kind":"permission_wait","error_class":"none","reconciliation":"observed"}
-        ]
-    }"#,
-    )?;
+    state.cleanups_mut().push(CleanupRecord {
+        repository: long_repo,
+        number: PullRequestNumber::new(420)?,
+        target: None,
+        complete: false,
+        events: vec![
+            CleanupEvent {
+                at: Timestamp::parse("2026-12-23T15:05:00Z")?,
+                outcome: "deferred_open_pr".to_owned(),
+            },
+            CleanupEvent {
+                at: Timestamp::parse("2026-12-23T15:35:00Z")?,
+                outcome: "deferred_unpushed".to_owned(),
+            },
+        ],
+    });
     Ok(state)
 }
 

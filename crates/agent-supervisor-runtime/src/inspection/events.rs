@@ -24,7 +24,6 @@ pub(super) fn collect_events(
                 .into_iter()
                 .map(|row| format!("{} {} {}", row.at, row.event, row.decision_id)),
         );
-        append_session_events(state, &mut events);
     }
     events.extend(observations.passes.iter().flat_map(|pass| {
         pass.events
@@ -41,28 +40,6 @@ pub(super) fn collect_events(
     events.sort_by(|a, b| b.cmp(a));
     events.truncate(100);
     Ok((events, cleanups))
-}
-
-fn append_session_events(state: &MachineState, events: &mut Vec<String>) {
-    events.extend(
-        state
-            .planning()
-            .session_events
-            .recent_events
-            .iter()
-            .map(|event| {
-                format!(
-                    "{} session {} {} attempt={} {} error={} [{}]",
-                    event.timestamp,
-                    event.source,
-                    event.session,
-                    event.attempt,
-                    event.kind,
-                    event.error_class,
-                    event.reconciliation.as_str()
-                )
-            }),
-    );
 }
 
 fn self_update_event_line(update: &SelfUpdateObservation) -> String {

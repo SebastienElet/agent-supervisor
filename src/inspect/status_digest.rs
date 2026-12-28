@@ -106,10 +106,6 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         .iter()
         .filter(|pass| !pass.errors.is_empty() || pass.failed_wakeup || pass.outcome == "failed")
         .count();
-    let hooks = snapshot
-        .state
-        .as_ref()
-        .map_or(0, |s| s.planning().session_events.recent_events.len());
     let webhooks = snapshot.deliveries.len();
     let failed_wakeups = snapshot
         .observations
@@ -124,7 +120,7 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
 
     let _ = writeln!(
         out,
-        "Activity   passes {passes} ({pass_errors} err) · hooks {hooks} · webhooks {webhooks} ({failed_wakeups} fail) · cleanups {cleanups}"
+        "Activity   passes {passes} ({pass_errors} err) · webhooks {webhooks} ({failed_wakeups} fail) · cleanups {cleanups}"
     );
     if let Some(state) = &snapshot.state {
         super::incidents::render_status_builds(out, state, &snapshot.status);
@@ -360,25 +356,6 @@ fn append_pass_and_session_sections(sections: &mut Vec<(String, String)>, snapsh
             parts.push(format!("{deferred} deferred"));
         }
         sections.push(("Passes".to_owned(), parts.join(", ")));
-    }
-
-    if let Some(state) = &snapshot.state {
-        let recent = &state.planning().session_events.recent_events;
-        if !recent.is_empty() {
-            let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
-            for event in recent {
-                *by_kind.entry(event.kind.as_str().to_owned()).or_default() += 1;
-            }
-            let detail = by_kind
-                .into_iter()
-                .map(|(kind, count)| format!("{count} {kind}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            sections.push((
-                "Session".to_owned(),
-                format!("{} event(s) ({detail})", recent.len()),
-            ));
-        }
     }
 
     if !snapshot.decisions.is_empty() {

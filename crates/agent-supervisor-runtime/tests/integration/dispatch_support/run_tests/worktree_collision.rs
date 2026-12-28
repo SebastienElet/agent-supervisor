@@ -24,7 +24,6 @@ use agent_supervisor_runtime::{
 };
 use agent_supervisor_store::{
     derive_decision_id,
-    session_events::SessionEventConfig,
     store::{DecisionKind, DecisionRecord, DecisionStatus, RunLockAcquisition, StateStore},
 };
 use serde_json::{Value, json};
@@ -672,7 +671,6 @@ fn pass_options<'a>(
         blocked_config: BlockedConfig::default(),
         blocked_scope: None,
         budget_policy: None,
-        session_events: SessionEventConfig::default(),
     }
 }
 

@@ -44,7 +44,6 @@ pub(in crate::run) fn record_incidents(
 pub(super) fn persist_baseline(
     lock: &RunLock,
     baseline: &mut MachineState,
-    consumed_session_events: &[std::path::PathBuf],
     blocked_baseline: &blocked::BlockedTrackerState,
     inputs: &PassInputs,
     dispatcher: &dyn WakeupDispatcher,
@@ -65,11 +64,6 @@ pub(super) fn persist_baseline(
         dispatcher,
     )?;
     lock.save_state(baseline).map_err(RunError::Store)?;
-    crate::run::session_events::acknowledge_after_commit(
-        lock.paths(),
-        consumed_session_events,
-        options.session_events,
-    )?;
     publish_incidents(lock, baseline, options)?;
     blocked::save_blocked_state(lock, blocked_baseline)?;
     Ok(())
@@ -93,11 +87,6 @@ pub(super) fn persist_diff_pass(
     lock.save_state(state).map_err(RunError::Store)?;
     crate::control::acknowledge(lock.paths(), &prepared.applied_controls)
         .map_err(RunError::Store)?;
-    crate::run::session_events::acknowledge_after_commit(
-        lock.paths(),
-        &prepared.consumed_session_events,
-        options.session_events,
-    )?;
     blocked::save_blocked_state(lock, &prepared.blocked_state)?;
     Ok(())
 }

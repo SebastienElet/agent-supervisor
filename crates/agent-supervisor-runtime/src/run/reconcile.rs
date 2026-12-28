@@ -11,14 +11,12 @@ use agent_supervisor_store::store::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::plan::PlanPolicy;
-use agent_supervisor_store::session_events::SessionEventConfig;
 
 pub(super) fn prepare_pass(
     state: &mut MachineState,
     inputs: &PassInputs,
     paths: &StatePaths,
     policy: &PlanPolicy,
-    session_events_config: SessionEventConfig,
 ) -> Result<PreparedPass, RunError> {
     let mut blocked_state = blocked::load_blocked_state(paths)?
         .unwrap_or_else(|| BlockedTrackerState::empty(inputs.mode, inputs.now.clone()));
@@ -31,7 +29,6 @@ pub(super) fn prepare_pass(
     state.set_live_adapters(&inputs.adapter_results);
     let mut obsoleted_decisions = obsolete_closed_pr_decisions(state, inputs)?;
     personal::preserve_uncertain_ticket_submissions(state, inputs)?;
-    let pre_prune_pools = super::provider_circuits::capture_terminal_pools(state);
     let pre_prune_works: BTreeSet<String> = state.planning().executions.keys().cloned().collect();
     obsoleted_decisions.extend(super::dispatch::prune_bindings(
         state,
@@ -44,11 +41,9 @@ pub(super) fn prepare_pass(
         .collect();
     obsoleted_decisions.extend(super::human::reconcile(state, inputs, policy)?);
     let operator_questions = super::human::surface_questions(state, inputs, paths, policy)?;
-    let requeued_decisions = if inputs.mode == RunMode::Live {
-        reconcile_sent_decisions(state, inputs, paths, policy.webhook_retry)?
-    } else {
-        Vec::new()
-    };
+    if inputs.mode == RunMode::Live {
+        reconcile_sent_decisions(state, inputs, paths, policy.webhook_retry)?;
+    }
     let evaluate::DecisionDerivation {
         decisions: mut candidates,
         reasons: mut event_reasons,
@@ -77,16 +72,6 @@ pub(super) fn prepare_pass(
 
     let applied_controls =
         crate::control::apply(state, paths, &inputs.now).map_err(RunError::Store)?;
-    let prepared_session_events = super::session_events::ingest_and_reconcile(
-        state,
-        &inputs.herdr_snapshot,
-        paths,
-        &inputs.now,
-        session_events_config,
-        policy,
-        &pre_prune_pools,
-    )?;
-    escalate_session_traced_requeued(state, inputs, &requeued_decisions)?;
     super::provider_circuits::reconcile_circuits(
         state,
         &inputs.herdr_snapshot,
@@ -120,8 +105,6 @@ pub(super) fn prepare_pass(
         created_decisions,
         event_reasons,
         applied_controls,
-        consumed_session_events: prepared_session_events.consumed,
-        session_events_report: prepared_session_events.report,
         planned,
     })
 }
@@ -187,21 +170,17 @@ fn reconcile_sent_decisions(
     inputs: &PassInputs,
     paths: &StatePaths,
     policy: crate::webhook::DecisionRetryPolicy,
-) -> Result<Vec<DecisionId>, RunError> {
+) -> Result<(), RunError> {
     let summary =
         crate::webhook::reconcile_decisions(state, paths, &inputs.now, policy).map_err(|err| {
             RunError::WakeupDispatch {
                 message: err.to_string(),
             }
         })?;
-    let mut still_requeued = Vec::new();
     for id in summary.requeued_decisions {
-        if escalate_if_unmarked_trace(state, inputs, &id)? {
-            continue;
-        }
-        still_requeued.push(id);
+        let _ = escalate_if_unmarked_trace(state, inputs, &id)?;
     }
-    Ok(still_requeued)
+    Ok(())
 }
 
 fn escalate_if_unmarked_trace(
@@ -239,7 +218,7 @@ fn escalate_if_unmarked_trace(
                 .as_ref()
                 .is_some_and(|key| key.as_str() == work_id)
         });
-    if has_agent_or_worktree || has_session_event_trace(state, &decision, &work_id) {
+    if has_agent_or_worktree {
         let reason = NonEmptyText::parse(format!(
             "Observed session or worktree trace for {work_id} after delivery timeout; previous result is uncertain; inspect existing session before relaunch"
         ))
@@ -250,35 +229,6 @@ fn escalate_if_unmarked_trace(
         return Ok(true);
     }
     Ok(false)
-}
-
-fn escalate_session_traced_requeued(
-    state: &mut MachineState,
-    inputs: &PassInputs,
-    requeued: &[DecisionId],
-) -> Result<(), RunError> {
-    for id in requeued {
-        let _ = escalate_if_unmarked_trace(state, inputs, id)?;
-    }
-    Ok(())
-}
-
-fn has_session_event_trace(state: &MachineState, decision: &DecisionRecord, work_id: &str) -> bool {
-    let last_sent = decision
-        .transitions()
-        .iter()
-        .rev()
-        .find(|transition| transition.to() == DecisionStatus::Sent)
-        .map(agent_supervisor_store::store::DecisionTransition::at);
-    state
-        .planning()
-        .session_events
-        .sessions
-        .values()
-        .any(|obs| {
-            obs.work_id.as_deref() == Some(work_id)
-                && last_sent.is_none_or(|sent| &obs.last_ingested_at >= sent)
-        })
 }
 
 pub(super) fn should_reevaluate_decision(status: DecisionStatus, mode: RunMode) -> bool {

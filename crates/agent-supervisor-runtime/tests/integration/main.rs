@@ -34,7 +34,6 @@ mod run;
 mod run_sources_polling;
 mod runtime;
 mod self_update;
-mod session_events;
 mod unified_lifecycle;
 mod webhook;
 mod webhook_context_isolation;

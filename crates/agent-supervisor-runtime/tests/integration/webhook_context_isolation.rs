@@ -448,7 +448,6 @@ fn run_pass_with_adapters(
             blocked_config: BlockedConfig::from_secs(1)?,
             blocked_scope,
             budget_policy: None,
-            session_events: agent_supervisor_store::session_events::SessionEventConfig::default(),
         },
     )
 }

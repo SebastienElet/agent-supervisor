@@ -52,7 +52,7 @@ enum SupervisorCommand {
     Review(forge::ReviewArgs),
     #[command(about = "Diagnose blocked incidents and publish sanitized harness evidence")]
     Incidents(incidents::IncidentArgs),
-    #[command(about = "Ingest optional native coding-agent session events")]
+    #[command(about = "Record local agent decision events (questions and Linear update slots)")]
     Events(events::EventsArgs),
 }
 
