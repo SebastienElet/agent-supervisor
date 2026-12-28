@@ -1,0 +1,402 @@
+use std::path::Path;
+
+use agent_supervisor_domain::{
+    AgentStatus, Forge, HerdrId, NonEmptyText, SessionId,
+    lifecycle::{
+        EpochPullRequest, FencingToken, IdempotencyKey, IntentionKind, ObservedSession,
+        ProbeOutcome, UnknownReason, WorkItemId,
+    },
+};
+use agent_supervisor_forge::dispatch::GithubDispatchAdapter;
+use agent_supervisor_process::{
+    git::GitDispatchPort,
+    herdr::{AgentStartRequest, HerdrControlPort, WorktreeCreateOutcome, WorktreeTarget},
+};
+use agent_supervisor_store::lifecycle::IntentionTarget;
+
+use super::observe::{default_github_branch, github_ticket_work_key};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeRequest {
+    pub work_item_id: WorkItemId,
+    pub idempotency_key: IdempotencyKey,
+    pub kind: IntentionKind,
+    pub fencing_token: FencingToken,
+    pub target: IntentionTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalProbeResult {
+    pub outcome: ProbeOutcome,
+    pub observed_session: Option<ObservedSession>,
+    pub observed_pr: Option<EpochPullRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchEffectRequest {
+    pub work_item_id: WorkItemId,
+    pub idempotency_key: IdempotencyKey,
+    pub kind: IntentionKind,
+    pub fencing_token: FencingToken,
+    pub branch: String,
+    pub target: IntentionTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchEffectOutcome {
+    Started {
+        terminal_id: HerdrId,
+        pane_id: Option<String>,
+        session_id: Option<SessionId>,
+        status: AgentStatus,
+        completion_seq: Option<u64>,
+    },
+    Uncertain {
+        reason: NonEmptyText,
+        terminal_id: Option<HerdrId>,
+        pane_id: Option<String>,
+    },
+    FailedBeforeEffect {
+        reason: NonEmptyText,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupEffectRequest {
+    pub work_item_id: WorkItemId,
+    pub idempotency_key: IdempotencyKey,
+    pub fencing_token: FencingToken,
+    pub terminal_id: HerdrId,
+    pub target: IntentionTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CleanupEffectOutcome {
+    Removed,
+    Uncertain { reason: NonEmptyText },
+}
+
+pub trait LifecycleExecutionPort {
+    fn probe_external(&self, request: &ProbeRequest) -> ExternalProbeResult;
+
+    fn execute_launch(&self, request: &LaunchEffectRequest) -> LaunchEffectOutcome;
+
+    fn execute_cleanup(&self, request: &CleanupEffectRequest) -> CleanupEffectOutcome;
+}
+
+pub struct LiveGithubLifecyclePort<'a> {
+    pub herdr: &'a dyn HerdrControlPort,
+    pub git: &'a dyn GitDispatchPort,
+    pub github: &'a GithubDispatchAdapter<'a>,
+    pub repo_root: &'a Path,
+    pub agent_kind: &'a str,
+    pub prompt: &'a str,
+}
+
+impl LiveGithubLifecyclePort<'_> {
+    fn probe_session_effect(
+        &self,
+        snapshot: &agent_supervisor_process::herdr::DispatchSnapshot,
+        request: &ProbeRequest,
+        branch: &str,
+    ) -> ExternalProbeResult {
+        if let Some(terminal) = request.target.terminal_id.as_ref()
+            && let Some(session) = snapshot.session(terminal.as_str())
+            && session.agent.is_some()
+        {
+            let status = session
+                .status
+                .parse::<AgentStatus>()
+                .unwrap_or(AgentStatus::Unknown);
+            return ExternalProbeResult {
+                outcome: ProbeOutcome::EffectObserved,
+                observed_session: Some(ObservedSession::Live {
+                    terminal_id: terminal.clone(),
+                    session_id: None,
+                    status,
+                    completion_seq: session.completion_seq,
+                }),
+                observed_pr: None,
+            };
+        }
+        if let Some(live) = self.find_branch_session(snapshot, request, branch) {
+            return ExternalProbeResult {
+                outcome: ProbeOutcome::EffectObserved,
+                observed_session: Some(live),
+                observed_pr: None,
+            };
+        }
+        match self
+            .github
+            .branch_is_published(request.work_item_id.repository().id(), branch)
+        {
+            Ok(true) => ExternalProbeResult {
+                outcome: ProbeOutcome::EffectObserved,
+                observed_session: None,
+                observed_pr: None,
+            },
+            Ok(false) => ExternalProbeResult {
+                outcome: ProbeOutcome::EffectConfirmedAbsent,
+                observed_session: Some(ObservedSession::Absent),
+                observed_pr: None,
+            },
+            Err(err) => ExternalProbeResult {
+                outcome: ProbeOutcome::StillUnknown {
+                    reason: UnknownReason::SourceUnavailable {
+                        detail: parse_non_empty(&err, "github branch probe unavailable"),
+                    },
+                },
+                observed_session: None,
+                observed_pr: None,
+            },
+        }
+    }
+
+    fn find_branch_session(
+        &self,
+        snapshot: &agent_supervisor_process::herdr::DispatchSnapshot,
+        request: &ProbeRequest,
+        branch: &str,
+    ) -> Option<ObservedSession> {
+        for workspace in &snapshot.workspaces {
+            let path = workspace.checkout_path.as_deref()?;
+            if self.git.current_branch(path).ok().as_deref() != Some(branch) {
+                continue;
+            }
+            if !self
+                .git
+                .repository_matches(
+                    path,
+                    Forge::Github,
+                    request.work_item_id.repository().id().as_str(),
+                )
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if let Some(pane) = snapshot
+                .panes
+                .iter()
+                .find(|p| p.workspace_id == workspace.workspace_id)
+                && let Some(tid) = pane.terminal_id.as_deref()
+                && let Some(session) = snapshot.session(tid)
+                && session.agent.is_some()
+                && let Ok(terminal_id) = HerdrId::parse(tid)
+            {
+                let status = session
+                    .status
+                    .parse::<AgentStatus>()
+                    .unwrap_or(AgentStatus::Unknown);
+                return Some(ObservedSession::Live {
+                    terminal_id,
+                    session_id: None,
+                    status,
+                    completion_seq: session.completion_seq,
+                });
+            }
+        }
+        None
+    }
+
+    fn acquire_launch_pane(
+        &self,
+        request: &LaunchEffectRequest,
+    ) -> Result<String, LaunchEffectOutcome> {
+        let label = format!("#{}", request.work_item_id.ticket().id());
+        let exists = self
+            .git
+            .worktree_exists(self.repo_root, &request.branch)
+            .unwrap_or(false);
+        let prepared = if exists {
+            self.herdr
+                .open_worktree(
+                    self.repo_root,
+                    WorktreeTarget::Branch(&request.branch),
+                    &label,
+                )
+                .map_err(|err| LaunchEffectOutcome::FailedBeforeEffect {
+                    reason: parse_non_empty(&err, "failed to open worktree"),
+                })?
+        } else {
+            match self
+                .herdr
+                .create_worktree(self.repo_root, &request.branch, &label, None)
+            {
+                Ok(WorktreeCreateOutcome::Created(prepared)) => prepared,
+                Ok(WorktreeCreateOutcome::AlreadyExists { failure, .. }) => {
+                    return Err(LaunchEffectOutcome::FailedBeforeEffect {
+                        reason: parse_non_empty(&failure, "worktree already exists"),
+                    });
+                }
+                Err(err) => {
+                    return Err(LaunchEffectOutcome::FailedBeforeEffect {
+                        reason: parse_non_empty(&err, "failed to create worktree"),
+                    });
+                }
+            }
+        };
+        prepared
+            .root_pane_id
+            .ok_or_else(|| LaunchEffectOutcome::Uncertain {
+                reason: parse_non_empty("prepared workspace has no root pane", "missing root pane"),
+                terminal_id: None,
+                pane_id: None,
+            })
+    }
+}
+
+impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
+    fn probe_external(&self, request: &ProbeRequest) -> ExternalProbeResult {
+        let snapshot = match self.herdr.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                return ExternalProbeResult {
+                    outcome: ProbeOutcome::StillUnknown {
+                        reason: UnknownReason::SourceUnavailable {
+                            detail: parse_non_empty(&err, "herdr probe unavailable"),
+                        },
+                    },
+                    observed_session: None,
+                    observed_pr: None,
+                };
+            }
+        };
+        let branch = request
+            .target
+            .branch
+            .clone()
+            .unwrap_or_else(|| default_github_branch(&request.work_item_id));
+        match request.kind {
+            IntentionKind::CleanupWorkspace => {
+                let Some(terminal) = request.target.terminal_id.as_ref() else {
+                    return ExternalProbeResult {
+                        outcome: ProbeOutcome::StillUnknown {
+                            reason: UnknownReason::Unobserved,
+                        },
+                        observed_session: None,
+                        observed_pr: None,
+                    };
+                };
+                if snapshot.session(terminal.as_str()).is_none() {
+                    ExternalProbeResult {
+                        outcome: ProbeOutcome::EffectObserved,
+                        observed_session: Some(ObservedSession::Absent),
+                        observed_pr: None,
+                    }
+                } else {
+                    ExternalProbeResult {
+                        outcome: ProbeOutcome::EffectConfirmedAbsent,
+                        observed_session: None,
+                        observed_pr: None,
+                    }
+                }
+            }
+            IntentionKind::StartSession | IntentionKind::ResumeSession => {
+                self.probe_session_effect(&snapshot, request, &branch)
+            }
+        }
+    }
+
+    fn execute_launch(&self, request: &LaunchEffectRequest) -> LaunchEffectOutcome {
+        let pane_id = match self.acquire_launch_pane(request) {
+            Ok(pane_id) => pane_id,
+            Err(outcome) => return outcome,
+        };
+        let agent_name = crate::run::dispatch::agent_name(request.idempotency_key.as_str());
+        if let Err(err) = self.herdr.start_agent(&AgentStartRequest {
+            name: &agent_name,
+            kind: self.agent_kind,
+            pane_id: &pane_id,
+            model: None,
+            settings: None,
+        }) {
+            return LaunchEffectOutcome::Uncertain {
+                reason: parse_non_empty(&err, "agent start failed"),
+                terminal_id: None,
+                pane_id: Some(pane_id),
+            };
+        }
+        if let Err(err) = self.herdr.prompt_agent(&pane_id, self.prompt) {
+            return LaunchEffectOutcome::Uncertain {
+                reason: parse_non_empty(&err, "agent prompt failed"),
+                terminal_id: None,
+                pane_id: Some(pane_id),
+            };
+        }
+        let Ok(snapshot) = self.herdr.snapshot() else {
+            return LaunchEffectOutcome::Uncertain {
+                reason: parse_non_empty("post-prompt snapshot unavailable", "snapshot failed"),
+                terminal_id: None,
+                pane_id: Some(pane_id),
+            };
+        };
+        let terminal = snapshot
+            .panes
+            .iter()
+            .find(|pane| pane.pane_id.as_deref() == Some(pane_id.as_str()))
+            .and_then(|pane| pane.terminal_id.as_deref())
+            .and_then(|tid| HerdrId::parse(tid).ok());
+        let Some(terminal_id) = terminal else {
+            return LaunchEffectOutcome::Uncertain {
+                reason: parse_non_empty(
+                    &format!(
+                        "unable to resolve terminal for {}",
+                        github_ticket_work_key(&request.work_item_id)
+                    ),
+                    "missing terminal",
+                ),
+                terminal_id: None,
+                pane_id: Some(pane_id),
+            };
+        };
+        let session = snapshot.session(terminal_id.as_str());
+        let status = session
+            .as_ref()
+            .and_then(|s| s.status.parse::<AgentStatus>().ok())
+            .unwrap_or(AgentStatus::Working);
+        LaunchEffectOutcome::Started {
+            terminal_id,
+            pane_id: Some(pane_id),
+            session_id: None,
+            status,
+            completion_seq: session.and_then(|s| s.completion_seq),
+        }
+    }
+
+    fn execute_cleanup(&self, request: &CleanupEffectRequest) -> CleanupEffectOutcome {
+        let Ok(snapshot) = self.herdr.snapshot() else {
+            return CleanupEffectOutcome::Uncertain {
+                reason: parse_non_empty("cleanup snapshot unavailable", "snapshot unavailable"),
+            };
+        };
+        let workspace_id = snapshot
+            .panes
+            .iter()
+            .find(|pane| pane.terminal_id.as_deref() == Some(request.terminal_id.as_str()))
+            .and_then(|pane| pane.workspace_id.as_deref())
+            .and_then(|wid| HerdrId::parse(wid).ok());
+        let Some(workspace_id) = workspace_id else {
+            return CleanupEffectOutcome::Removed;
+        };
+        match self.herdr.remove_worktree(&workspace_id) {
+            Ok(()) => CleanupEffectOutcome::Removed,
+            Err(err) => CleanupEffectOutcome::Uncertain {
+                reason: parse_non_empty(&err, "workspace removal failed"),
+            },
+        }
+    }
+}
+
+pub(super) fn parse_non_empty(raw: &str, fallback: &'static str) -> NonEmptyText {
+    NonEmptyText::parse(raw)
+        .or_else(|_| NonEmptyText::parse(fallback))
+        .unwrap_or_else(|_| unreachable_fallback())
+}
+
+#[expect(
+    clippy::panic,
+    reason = "static ASCII fallback text is guaranteed non-empty"
+)]
+fn unreachable_fallback() -> NonEmptyText {
+    panic!("static non-empty fallback text invalid")
+}

@@ -68,6 +68,14 @@ pub(super) fn persist_baseline(
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
 ) -> Result<Option<WorktreeOverlapReport>, RunError> {
+    crate::lifecycle::sync_github_pass_lifecycles(
+        baseline,
+        &inputs.herdr_snapshot,
+        &inputs.active_worktrees,
+        &inputs.degraded,
+        options.planning,
+        &inputs.now,
+    );
     stamp_decision_contexts(
         baseline,
         &inputs.herdr_snapshot,
@@ -87,10 +95,19 @@ pub(super) fn persist_baseline(
 
 pub(super) fn persist_diff_pass(
     lock: &RunLock,
-    state: &MachineState,
+    state: &mut MachineState,
+    inputs: &PassInputs,
     prepared: &crate::run::PreparedPass,
     options: RunPassOptions<'_>,
 ) -> Result<(), RunError> {
+    crate::lifecycle::sync_github_pass_lifecycles(
+        state,
+        &inputs.herdr_snapshot,
+        &inputs.active_worktrees,
+        &inputs.degraded,
+        options.planning,
+        &inputs.now,
+    );
     for record in &prepared.recovered_handled {
         lock.write_handled_record(record).map_err(RunError::Store)?;
     }
