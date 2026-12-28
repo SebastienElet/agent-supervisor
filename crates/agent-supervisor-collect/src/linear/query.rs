@@ -12,7 +12,7 @@ pub const ISSUE_PAGE_SIZE: usize = 25;
 /// Maximum number of cursor-paginated issue pages fetched in a single pass (up to 500 active issues).
 pub const MAX_ISSUE_PAGES: usize = 20;
 
-pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!, $after: String) {\n  issues(first: 25, after: $after, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type name }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage endCursor }\n  }\n}";
+pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!, $after: String) {\n  issues(first: 25, after: $after, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type name }\n      attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } }\n      inverseRelations(first: 5) { nodes { type issue { id identifier state { type } attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } } } } pageInfo { hasNextPage endCursor } }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage endCursor }\n  }\n}";
 
 #[derive(Debug, Clone)]
 pub struct LinearConfig {
@@ -189,18 +189,12 @@ impl LinearConfig {
             variables.insert("after".to_owned(), Value::String(cursor.to_owned()));
         }
         LinearRequest {
-            query: if self.discover {
-                QUERY.replace("      labels", DISCOVERY_FIELDS)
-            } else {
-                QUERY.to_owned()
-            },
+            query: QUERY.to_owned(),
             variables: Value::Object(variables),
             workspace: self.workspace.clone(),
         }
     }
 }
-
-const DISCOVERY_FIELDS: &str = "      attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } }\n      inverseRelations(first: 5) { nodes { type issue { id identifier state { type } attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } } } } pageInfo { hasNextPage endCursor } }\n      labels";
 
 #[derive(Clone, Copy)]
 pub(super) enum DiscoveryConnection {

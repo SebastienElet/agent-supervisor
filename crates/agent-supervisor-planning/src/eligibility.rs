@@ -103,7 +103,7 @@ pub fn pre_provider_reason<P>(
         .iter()
         .any(|dep| dep.resolution == DependencyResolution::Open)
     {
-        return Some(Reason::DependencyOpen);
+        return Some(Reason::WaitDependency);
     }
     if unresolved {
         return Some(Reason::DependencyConfirmation);

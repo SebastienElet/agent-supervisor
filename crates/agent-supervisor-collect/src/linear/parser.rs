@@ -255,28 +255,14 @@ pub(super) fn parse_issue(
     {
         return Ok(None);
     }
-    if let Some(discovery) = discovery {
-        if raw
-            .state
-            .name
-            .as_ref()
-            .is_none_or(|name| name.trim().is_empty())
-        {
-            return Err(LinearError::new("Linear workflow state name is missing"));
-        }
-        let requests = discovery.pull_requests(&raw.id, raw.attachments)?;
-        scheduling.unresolved_pull_requests = requests
-            .iter()
-            .filter(|(_, status)| status.is_none())
-            .map(|(key, _)| key.clone())
-            .collect();
-        scheduling.linked_pull_requests = requests
-            .into_iter()
-            .filter(|(_, status)| *status == Some(PullRequestState::Open))
-            .map(|(key, _)| key.to_string())
-            .collect();
-        scheduling.dependencies = dependencies(discovery, &raw.id, raw.inverse_relations)?;
-    }
+    apply_issue_links(
+        &mut scheduling,
+        &raw.id,
+        raw.state.name.as_deref(),
+        raw.attachments,
+        raw.inverse_relations,
+        discovery,
+    )?;
     let has_open_pull_request = !scheduling.linked_pull_requests.is_empty();
     let state = match raw.state.r#type.as_str() {
         "triage" => "triage",
@@ -328,6 +314,40 @@ pub(super) fn parse_issue(
     })?))
 }
 
+fn apply_issue_links(
+    scheduling: &mut agent_supervisor_domain::SchedulingMetadata,
+    id: &ExternalId,
+    state_name: Option<&str>,
+    attachments: Option<Connection<Attachment>>,
+    inverse_relations: Option<Connection<Relation>>,
+    discovery: Option<&mut Collection<'_>>,
+) -> Result<(), LinearError> {
+    if let Some(discovery) = discovery {
+        if discovery.is_strict() && state_name.is_none_or(|name| name.trim().is_empty()) {
+            return Err(LinearError::new("Linear workflow state name is missing"));
+        }
+        if discovery.is_strict() || attachments.is_some() {
+            let requests = discovery.pull_requests(id, attachments)?;
+            scheduling.unresolved_pull_requests = requests
+                .iter()
+                .filter(|(_, status)| status.is_none())
+                .map(|(key, _)| key.clone())
+                .collect();
+            scheduling.linked_pull_requests = requests
+                .into_iter()
+                .filter(|(_, status)| *status == Some(PullRequestState::Open))
+                .map(|(key, _)| key.to_string())
+                .collect();
+        }
+        if discovery.is_strict() || inverse_relations.is_some() {
+            scheduling.dependencies = dependencies(discovery, id, inverse_relations)?;
+        }
+    } else if let Some(relations) = inverse_relations {
+        scheduling.dependencies = inline_dependencies(relations)?;
+    }
+    Ok(())
+}
+
 fn dependencies(
     discovery: &mut Collection<'_>,
     id: &ExternalId,
@@ -336,7 +356,7 @@ fn dependencies(
     discovery
         .complete(id, DiscoveryConnection::Relations, relations)?
         .into_iter()
-        .filter(|relation| relation.r#type == "blocks")
+        .filter(|relation| relation.r#type.eq_ignore_ascii_case("blocks"))
         .map(|relation| {
             let issue = relation.issue;
             let mut forge_lookup = false;
@@ -345,19 +365,72 @@ fn dependencies(
                 "canceled" | "duplicate" => DependencyResolution::NotPlanned,
                 "triage" | "backlog" | "unstarted" | "started" => {
                     let requests = discovery.pull_requests(&issue.id, Some(issue.attachments))?;
-                    forge_lookup = requests.is_empty();
+                    let has_open = requests
+                        .iter()
+                        .any(|(_, status)| *status == Some(PullRequestState::Open));
                     let merged = requests
                         .iter()
                         .any(|(_, status)| *status == Some(PullRequestState::Merged));
                     if requests.iter().any(|(_, status)| status.is_none()) {
                         DependencyResolution::Unknown
-                    } else if merged
-                        && requests
-                            .iter()
-                            .all(|(_, status)| *status != Some(PullRequestState::Open))
-                    {
+                    } else if merged && !has_open {
                         DependencyResolution::Completed
                     } else {
+                        forge_lookup = !has_open;
+                        DependencyResolution::Open
+                    }
+                }
+                _ => DependencyResolution::Unknown,
+            };
+            Ok(Dependency {
+                key: issue.identifier.to_string(),
+                resolution,
+                forge_lookup,
+            })
+        })
+        .collect()
+}
+
+fn inline_dependencies(relations: Connection<Relation>) -> Result<Vec<Dependency>, LinearError> {
+    if relations.page_info.has_next_page {
+        return Err(LinearError::new(
+            "Linear inverseRelations pagination is incomplete",
+        ));
+    }
+    relations
+        .nodes
+        .into_iter()
+        .filter(|relation| relation.r#type.eq_ignore_ascii_case("blocks"))
+        .map(|relation| {
+            let issue = relation.issue;
+            let mut forge_lookup = false;
+            let resolution = match issue.state.r#type.as_str() {
+                "completed" => DependencyResolution::Completed,
+                "canceled" | "duplicate" => DependencyResolution::NotPlanned,
+                "triage" | "backlog" | "unstarted" | "started" => {
+                    if issue.attachments.page_info.has_next_page {
+                        return Err(LinearError::new(
+                            "Linear attachments pagination is incomplete",
+                        ));
+                    }
+                    let statuses: Vec<_> = issue
+                        .attachments
+                        .nodes
+                        .iter()
+                        .filter_map(Attachment::pull_request_inline_status)
+                        .collect();
+                    let has_open = statuses
+                        .iter()
+                        .any(|(_, status)| *status == Some(PullRequestState::Open));
+                    let merged = statuses
+                        .iter()
+                        .any(|(_, status)| *status == Some(PullRequestState::Merged));
+                    if statuses.iter().any(|(_, status)| status.is_none()) {
+                        DependencyResolution::Unknown
+                    } else if merged && !has_open {
+                        DependencyResolution::Completed
+                    } else {
+                        forge_lookup = !has_open;
                         DependencyResolution::Open
                     }
                 }

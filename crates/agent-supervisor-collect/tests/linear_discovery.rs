@@ -278,3 +278,59 @@ fn nested_linear_rate_limit_defers_collection() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn single_team_linear_reads_blocking_relations_and_requests_forge_lookup_when_closed_only()
+-> TestResult {
+    let empty = connection(vec![], None);
+    let page = Page {
+        operation: "query SupervisorLinear(",
+        variables: json!({"filter": {
+            "state": {"type": {"nin": ["completed", "canceled"]}},
+            "team": {"key": {"eq": "ENG"}},
+        }}),
+        response: json!({"data": {"issues": connection(vec![
+            issue(
+                14,
+                &empty,
+                &connection(
+                    vec![
+                        relation(9, "blocks", &connection(vec![pull(2)], None)),
+                        relation(10, "blocks", &connection(vec![pull(1)], None)),
+                    ],
+                    None,
+                ),
+            ),
+        ], None)}}),
+    };
+    let transport = Discovery::new([page]);
+    let config = LinearConfig::new("ENG".to_owned())?.with_workspace("example".to_owned())?;
+    let pass = digest_linear(
+        &config,
+        None,
+        Timestamp::parse("2026-12-01T10:00:00Z")?,
+        &transport,
+    )?;
+    assert!(pass.result.partial_errors().is_empty());
+    let ticket = pass.result.tickets().first().ok_or("ticket missing")?;
+    let dependencies = &ticket.scheduling().dependencies;
+    assert_eq!(dependencies.len(), 2);
+    assert_eq!(
+        dependencies.first().map(|dep| dep.key.as_str()),
+        Some("ENG-9")
+    );
+    assert_eq!(
+        dependencies.first().map(|dep| dep.resolution),
+        Some(DependencyResolution::Open)
+    );
+    assert_eq!(dependencies.first().map(|dep| dep.forge_lookup), Some(true));
+    assert_eq!(
+        dependencies.get(1).map(|dep| dep.key.as_str()),
+        Some("ENG-10")
+    );
+    assert_eq!(
+        dependencies.get(1).map(|dep| dep.resolution),
+        Some(DependencyResolution::Completed)
+    );
+    Ok(())
+}

@@ -175,7 +175,7 @@ fn one_bounded_request_per_repository_with_optional_issues() -> TestResult {
             assert_eq!(requests.len(), count);
             for (i, request) in requests.iter().enumerate() {
                 let doc = Document::parse(request)?;
-                assert_eq!(doc.nodes, if issues { 14_330 } else { 1_910 });
+                assert_eq!(doc.nodes, if issues { 14_730 } else { 1_910 });
                 assert_eq!(doc.has("issues"), issues);
                 for field in [
                     "pullRequests",
@@ -279,7 +279,7 @@ fn independent_cursors_request_only_the_unfinished_list() -> TestResult {
     assert_eq!(requests.len(), 4);
     for (index, nodes, list, other) in [
         (1, 1910, "pullRequests", "issues"),
-        (2, 37260, "issues", "pullRequests"),
+        (2, 38460, "issues", "pullRequests"),
     ] {
         let request = requests.get(index).ok_or("missing continuation")?;
         let doc = Document::parse(request)?;

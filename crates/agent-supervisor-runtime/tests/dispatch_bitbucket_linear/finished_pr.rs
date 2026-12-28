@@ -384,8 +384,8 @@ fn an_open_prerequisite_requires_proof_of_a_merge() -> TestResult {
         {"key":"ACME-17","resolution":"open","forge_lookup":true}
     ]);
     for (state, expected) in [
-        ("open", Reason::DependencyOpen),
-        ("closed", Reason::DependencyOpen),
+        ("open", Reason::WaitDependency),
+        ("closed", Reason::WaitDependency),
         ("merged", Reason::Selected),
     ] {
         let h = CompletionHarness::new()?;
@@ -398,6 +398,121 @@ fn an_open_prerequisite_requires_proof_of_a_merge() -> TestResult {
             expected,
             "{state}"
         );
+    }
+    Ok(())
+}
+
+struct GithubMergedTransport {
+    merged_base: &'static str,
+    calls: std::cell::Cell<usize>,
+}
+
+impl agent_supervisor_collect::github::GraphqlTransport for &GithubMergedTransport {
+    fn execute(
+        &self,
+        request: &agent_supervisor_collect::github::GraphqlRequest,
+    ) -> Result<
+        agent_supervisor_collect::github::RawGraphqlResponse,
+        agent_supervisor_collect::github::DigestError,
+    > {
+        self.calls.set(self.calls.get() + 1);
+        let body = if request.query.contains("states: [MERGED]") {
+            json!({
+                "data": {
+                    "rateLimit": {"cost": 1, "remaining": 4990, "limit": 5000, "resetAt": "2026-12-16T12:00:00Z"},
+                    "r0": {
+                        "nameWithOwner": REPO,
+                        "defaultBranchRef": {"name": "main"},
+                        "pullRequests": {
+                            "pageInfo": {"hasNextPage": false, "endCursor": null},
+                            "nodes": [{
+                                "number": 17,
+                                "title": "Implement prerequisite (ACME-17)",
+                                "state": "MERGED",
+                                "isDraft": false,
+                                "headRefOid": FULL_SHA,
+                                "headRefName": "acme-17-prereq",
+                                "baseRefName": self.merged_base,
+                                "updatedAt": "2026-12-16T10:30:00Z",
+                                "author": {"login": "work-bot"}
+                            }]
+                        }
+                    }
+                }
+            })
+        } else {
+            json!({
+                "data": {
+                    "rateLimit": {"cost": 1, "remaining": 4991, "limit": 5000, "resetAt": "2026-12-16T12:00:00Z"},
+                    "r0": {
+                        "nameWithOwner": REPO,
+                        "pullRequests": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []}
+                    }
+                }
+            })
+        };
+        Ok(agent_supervisor_collect::github::RawGraphqlResponse {
+            status_code: 200,
+            body: body.to_string(),
+        })
+    }
+}
+
+#[test]
+fn linear_prerequisite_targeting_github_unblocks_when_merged_into_default_branch() -> TestResult {
+    use agent_supervisor_collect::github::{DigestConfig, GithubRepo};
+    use agent_supervisor_runtime::run::GithubAdapterSource;
+    use std::cell::Cell;
+
+    let now = ts("2026-12-16T11:00:00Z")?;
+    let mut linear_json = serde_json::to_value(linear_snapshot(0, now.clone())?)?;
+    *linear_json
+        .pointer_mut("/tickets/0/scheduling/dependencies")
+        .ok_or("dependencies")? = json!([
+        {"key": "ACME-17", "resolution": "open", "forge_lookup": true}
+    ]);
+    let linear = StaticAdapter {
+        id: AdapterId::Linear,
+        result: serde_json::from_value(linear_json)?,
+    };
+
+    for (merged_base, expected) in [
+        ("feature/other", Reason::WaitDependency),
+        ("main", Reason::Selected),
+    ] {
+        let root = temp_dir(&format!("linear-github-merge-{merged_base}").replace('/', "-"))?;
+        let path = write_bitbucket_linear_config(&root, "github")?;
+        let sources = load_sources(&path)?;
+        let store = StateStore::new(root.join("state"), RunMode::Live);
+        let transport = GithubMergedTransport {
+            merged_base,
+            calls: Cell::new(0),
+        };
+        let github = GithubAdapterSource::new(
+            DigestConfig::new(vec![GithubRepo::parse(REPO)?])?.with_include_issues(false),
+            &transport,
+        );
+        let report = run_pass_with_planning(
+            &store,
+            now.clone(),
+            &EmptyHerdr,
+            &[&linear, &github],
+            &Quota,
+            &DisabledWakeupDispatcher,
+            &RunPolicies {
+                planning: sources.planning,
+                ..RunPolicies::default()
+            },
+        )?;
+        assert_eq!(transport.calls.get(), 2, "{merged_base}");
+        let item = report
+            .plan
+            .ok_or("plan")?
+            .items
+            .into_iter()
+            .find(|item| item.candidate.work_id == "ACME-42")
+            .ok_or("ACME-42")?;
+        assert_eq!(item.reason, expected, "{merged_base}");
     }
     Ok(())
 }

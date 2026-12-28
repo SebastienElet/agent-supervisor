@@ -245,11 +245,16 @@ fn question_is_current(
         return false;
     };
     let work = context.work_id.as_str();
-    context.question.is_some()
-        && !decision
-            .transitions()
-            .iter()
-            .any(|transition| transition.to() == DecisionStatus::Sent)
+    let Some(question) = context.question.as_ref() else {
+        return false;
+    };
+    if crate::run::human::should_auto_resolve_wait_question(state, work, question.as_str()) {
+        return false;
+    }
+    !decision
+        .transitions()
+        .iter()
+        .any(|transition| transition.to() == DecisionStatus::Sent)
         && crate::run::human::linked_agent(state, &inputs.herdr_snapshot, decision).is_some()
         && !state.planning().ignored_work.contains(work)
         && !crate::run::pr_links::work_is_published(state, work, policy)

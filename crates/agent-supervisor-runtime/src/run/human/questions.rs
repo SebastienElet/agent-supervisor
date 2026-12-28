@@ -1,7 +1,8 @@
 use std::fmt::Write as _;
 
 use agent_supervisor_domain::{
-    AdapterId, EventId, NonEmptyText, PartialErrorScope, Tracker, sha256,
+    AdapterId, AdapterResult, DependencyResolution, EventId, NonEmptyText, PartialErrorScope,
+    Timestamp, Tracker, mentions_ticket_key, sha256,
 };
 use agent_supervisor_store::store::{
     DecisionId, DecisionKind, DecisionRecord, MachineState, StatePaths,
@@ -13,6 +14,172 @@ use crate::{
 };
 
 pub(super) const AGENT_QUESTION: &str = "agent_question";
+
+pub(in crate::run) fn unresolved_open_blockers(state: &MachineState, work: &str) -> Vec<String> {
+    state
+        .adapters()
+        .values()
+        .flat_map(AdapterResult::tickets)
+        .filter(|ticket| ticket.key().as_str() == work)
+        .flat_map(|ticket| ticket.scheduling().dependencies.iter())
+        .filter(|dependency| dependency.resolution == DependencyResolution::Open)
+        .map(|dependency| dependency.key.clone())
+        .collect()
+}
+
+pub(in crate::run) fn waitable_dependency_keys(state: &MachineState, work: &str) -> Vec<String> {
+    state
+        .adapters()
+        .values()
+        .flat_map(AdapterResult::tickets)
+        .filter(|ticket| ticket.key().as_str() == work)
+        .flat_map(|ticket| ticket.scheduling().dependencies.iter())
+        .filter(|dependency| {
+            matches!(
+                dependency.resolution,
+                DependencyResolution::Open | DependencyResolution::Completed
+            )
+        })
+        .map(|dependency| dependency.key.clone())
+        .collect()
+}
+
+pub(in crate::run) fn is_prerequisite_wait_question(question: &str, blockers: &[String]) -> bool {
+    if blockers.is_empty() {
+        return false;
+    }
+    let lower = question.to_ascii_lowercase();
+    let asks_about_waiting = [
+        "wait",
+        "waiting",
+        "pause",
+        "defer",
+        "hold off",
+        "proceed anyway",
+        "proceed without",
+        "widen",
+        "same pr",
+        "deliver it",
+        "implement it",
+        "attendre",
+        "patiente",
+        "en attente",
+        "mettre en pause",
+        "reporter",
+        "élargir",
+        "elargir",
+        "même pr",
+        "meme pr",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase));
+    if !asks_about_waiting {
+        return false;
+    }
+    let mentions_blocker_key = blockers.iter().any(|blocker| {
+        mentions_ticket_key(question, blocker)
+            || blocker
+                .rsplit_once('#')
+                .is_some_and(|(_, number)| mentions_ticket_key(question, &format!("#{number}")))
+    });
+    mentions_blocker_key
+        || [
+            "prerequisite",
+            "pre-requisite",
+            "dependency",
+            "dependencies",
+            "blocker",
+            "blocked by",
+            "blocking",
+            "upstream",
+            "prérequis",
+            "prerequis",
+            "dépendance",
+            "dependance",
+            "bloquant",
+            "bloqué par",
+            "bloque par",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+}
+
+pub(in crate::run) fn should_auto_resolve_wait_question(
+    state: &MachineState,
+    work: &str,
+    question: &str,
+) -> bool {
+    let blockers = unresolved_open_blockers(state, work);
+    is_prerequisite_wait_question(question, &blockers)
+}
+
+pub(in crate::run) fn is_known_prerequisite_wait_question(
+    state: &MachineState,
+    work: &str,
+    question: &str,
+) -> bool {
+    let blockers = waitable_dependency_keys(state, work);
+    is_prerequisite_wait_question(question, &blockers)
+}
+
+pub(in crate::run) fn auto_resolve_dependency_wait_questions(
+    state: &mut MachineState,
+    now: &Timestamp,
+) -> Result<Vec<DecisionId>, RunError> {
+    let origin_ids: Vec<_> = state
+        .planning()
+        .executions
+        .iter()
+        .filter_map(|(work, execution)| {
+            let id = DecisionId::parse(&execution.decision_id).ok()?;
+            let question = state
+                .find_decision(&id)?
+                .human_context()?
+                .question
+                .as_ref()?;
+            should_auto_resolve_wait_question(state, work, question.as_str()).then_some(id)
+        })
+        .collect();
+    for id in origin_ids {
+        let _ = state.take_agent_question(&id);
+    }
+    let obsolete: Vec<_> = state
+        .decisions()
+        .iter()
+        .filter(|decision| {
+            matches!(
+                decision.kind().as_str(),
+                AGENT_QUESTION | "declared_blocked" | crate::run::KIND_FINISHED_WITHOUT_PR
+            )
+        })
+        .filter_map(|decision| {
+            let context = decision.human_context()?;
+            let question = context.question.as_ref()?;
+            let blockers = unresolved_open_blockers(state, context.work_id.as_str());
+            is_prerequisite_wait_question(question.as_str(), &blockers).then(|| {
+                (
+                    decision.id().clone(),
+                    format!(
+                        "Auto-resolved as wait: waiting on unresolved blocking dependency {}",
+                        blockers.join(", ")
+                    ),
+                )
+            })
+        })
+        .collect();
+    let mut ids = Vec::with_capacity(obsolete.len());
+    for (id, reason) in obsolete {
+        state
+            .mark_decision_obsolete(
+                &id,
+                now.clone(),
+                NonEmptyText::parse(reason).map_err(RunError::Validation)?,
+            )
+            .map_err(RunError::Store)?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
 
 pub(in crate::run) fn surface_questions(
     state: &mut MachineState,
@@ -76,6 +243,9 @@ pub(in crate::run) fn surface_questions(
         let Some(question) = context.question.as_ref() else {
             continue;
         };
+        if should_auto_resolve_wait_question(state, work, question.as_str()) {
+            continue;
+        }
         let digest = sha256(format!("{}\0{}", origin.id(), question.as_str()).as_bytes());
         let mut id = String::from("agent-question-");
         for byte in digest.iter().take(16) {

@@ -210,7 +210,7 @@ pub(super) fn compact_status(status: &str) -> &str {
         "ACTIVE_SESSION" => "ACTIVE",
         "WAITING_FOR_CI" => "WAIT_CI",
         "WORKFLOW_WAIT" => "WAIT",
-        "DEPENDENCY_OPEN" => "DEP",
+        "WAIT_DEPENDENCY" | "DEPENDENCY_OPEN" => "WAIT_DEP",
         "DEPENDENCY_CONFIRMATION" => "DEP?",
         "RUNNING_DEPENDENCY_CONFLICT" => "CONFL",
         "REPOSITORY_CAPACITY" => "REPOCAP",

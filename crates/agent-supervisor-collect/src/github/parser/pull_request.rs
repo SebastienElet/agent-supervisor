@@ -248,6 +248,41 @@ fn requested_reviewers(connection: Option<RawConnection>) -> Option<Vec<ActorId>
     Some(reviewers)
 }
 
+pub(in crate::github) fn parse_merged_pr_node(
+    repository: &RepositoryId,
+    node_val: Value,
+) -> Option<PullRequest> {
+    let raw: RawPullRequest = serde_json::from_value(node_val).ok()?;
+    if raw.state != "MERGED" {
+        return None;
+    }
+    PullRequest::new(PullRequestInput {
+        forge: Forge::Github,
+        repository: repository.clone(),
+        number: PullRequestNumber::new(raw.number).ok()?,
+        title: NonEmptyText::parse(raw.title).ok()?,
+        source_branch: raw
+            .head_ref_name
+            .and_then(|name| NonEmptyText::parse(name).ok()),
+        destination_branch: raw
+            .base_ref_name
+            .and_then(|name| NonEmptyText::parse(name).ok()),
+        state: PullRequestState::Merged,
+        is_draft: false,
+        head_sha: CommitSha::parse(raw.head_ref_oid?).ok()?,
+        author: parse_actor(raw.author).ok()?,
+        updated_at: Timestamp::parse(raw.updated_at?).ok()?,
+        ci_runs: Vec::new(),
+        reviews: Vec::new(),
+        requested_reviewers: None,
+        review_viewer: None,
+        comments: Vec::new(),
+        threads: Vec::new(),
+        tasks: Vec::new(),
+    })
+    .ok()
+}
+
 pub(super) fn parse_actor(actor: Option<RawActor>) -> Result<ActorId, EntityFailure> {
     let login = actor.map_or_else(|| DELETED_GITHUB_USER_LOGIN.to_owned(), |a| a.login);
     ActorId::parse(login).map_err(|err| EntityFailure {

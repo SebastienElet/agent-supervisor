@@ -52,19 +52,19 @@ fn github(value: &Value) -> Option<SchedulingMetadata> {
         .map(|dep| {
             let repository = dep.pointer("/repository/nameWithOwner")?.as_str()?;
             let number = dep.get("number")?.as_u64().filter(|number| *number > 0)?;
-            let resolution = match (
+            let (resolution, forge_lookup) = match (
                 dep.get("state")?.as_str()?,
                 dep.get("stateReason").and_then(Value::as_str),
             ) {
-                ("OPEN", _) => DependencyResolution::Open,
-                ("CLOSED", Some("COMPLETED")) => DependencyResolution::Completed,
-                ("CLOSED", Some("NOT_PLANNED")) => DependencyResolution::NotPlanned,
-                _ => DependencyResolution::Unknown,
+                ("OPEN", _) => github_open_dependency_resolution(dep),
+                ("CLOSED", Some("COMPLETED")) => (DependencyResolution::Completed, false),
+                ("CLOSED", Some("NOT_PLANNED")) => (DependencyResolution::NotPlanned, false),
+                _ => (DependencyResolution::Unknown, false),
             };
             Some(Dependency {
                 key: format!("{repository}#{number}"),
                 resolution,
-                forge_lookup: false,
+                forge_lookup,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -108,6 +108,45 @@ fn github(value: &Value) -> Option<SchedulingMetadata> {
 #[must_use]
 pub fn github_metadata(value: &Value) -> SchedulingMetadata {
     github(value).unwrap_or_default()
+}
+
+fn github_open_dependency_resolution(dep: &Value) -> (DependencyResolution, bool) {
+    let Some(refs_val) = dep.get("closedByPullRequestsReferences") else {
+        return (DependencyResolution::Open, true);
+    };
+    if refs_val.is_null() {
+        return (DependencyResolution::Unknown, false);
+    }
+    let Some(refs) = nodes(dep, "closedByPullRequestsReferences") else {
+        return (DependencyResolution::Unknown, false);
+    };
+    let default_branch = dep
+        .pointer("/repository/defaultBranchRef/name")
+        .and_then(Value::as_str);
+    let mut has_open = false;
+    let mut has_merged = false;
+    for pr in refs {
+        match pr.get("state").and_then(Value::as_str) {
+            Some("OPEN") => has_open = true,
+            Some("MERGED") => {
+                let merged_into_integration = default_branch.is_none_or(|default| {
+                    pr.get("baseRefName")
+                        .and_then(Value::as_str)
+                        .is_none_or(|base| base == default)
+                });
+                if merged_into_integration {
+                    has_merged = true;
+                }
+            }
+            Some("CLOSED") => {}
+            _ => return (DependencyResolution::Unknown, false),
+        }
+    }
+    if has_merged && !has_open {
+        (DependencyResolution::Completed, false)
+    } else {
+        (DependencyResolution::Open, !has_open)
+    }
 }
 
 fn linear(value: &Value) -> Option<SchedulingMetadata> {

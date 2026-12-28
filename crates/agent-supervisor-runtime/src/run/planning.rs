@@ -1,15 +1,14 @@
 mod candidates;
 mod profiles;
+mod workload;
 
 pub(super) use candidates::{decision_candidate, decision_work_id, issue_candidate, pr_work_id};
 pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_dispatch_target};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_supervisor_domain::{
-    AdapterId, AdapterResult, NonEmptyText, PullRequestState, Timestamp,
-};
-use agent_supervisor_planning::{CandidateKind, Readiness, Reason, Workload};
+use agent_supervisor_domain::{AdapterId, AdapterResult, NonEmptyText, Timestamp};
+use agent_supervisor_planning::{CandidateKind, Readiness, Reason};
 use agent_supervisor_process::{
     herdr::{AgentStatus, HerdrSnapshot},
     route::RouteDecision,
@@ -21,7 +20,8 @@ use agent_supervisor_store::{
 
 use crate::plan::{Plan, PlanPolicy, PlanSnapshot, plan};
 
-use super::{DegradedScopes, RunError, provider_circuits};
+use super::{DegradedScopes, RunError};
+use workload::live_workload;
 
 pub(super) fn resolved_snapshot(
     state: &MachineState,
@@ -201,86 +201,6 @@ fn add_unrepresented_tickets(
     }
 }
 
-fn live_workload(
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
-) -> Vec<Workload> {
-    let mut workload = Vec::new();
-    for adapter in state.adapters().values() {
-        for pr in adapter.pull_requests().iter().filter(|pr| {
-            pr.state() == PullRequestState::Open
-                && refreshed
-                    .get(&adapter.adapter())
-                    .is_some_and(|scope| !scope.covers_pr(&pr.key()))
-        }) {
-            workload.push(Workload {
-                work_id: pr_work_id(&pr.key().to_string(), state),
-                repository: Some(pr.repository().clone()),
-                active_slots: 0,
-                manual_slots: 0,
-                provider_pool: None,
-            });
-        }
-    }
-    let mut active_works = BTreeSet::new();
-    for agent in herdr.agents() {
-        let binding = state
-            .planning()
-            .executions
-            .iter()
-            .find(|(_, execution)| execution.terminal_id == agent.terminal_id().as_str());
-        let managed = binding.is_some();
-        let active = matches!(
-            agent.status(),
-            AgentStatus::Working | AgentStatus::Unknown | AgentStatus::Blocked
-        ) || binding
-            .is_some_and(|(_, execution)| execution.submitted && !execution.verified);
-        if !active && !managed {
-            continue;
-        }
-        let work_id = binding.map_or_else(
-            || {
-                agent.issue_key().map_or_else(
-                    || format!("session:{}", agent.terminal_id()),
-                    ToString::to_string,
-                )
-            },
-            |(work, _)| work.clone(),
-        );
-        let repository = agent
-            .repository()
-            .cloned()
-            .or_else(|| super::parse_work_repository(&work_id));
-        let provider_pool = if active && managed {
-            active_works.insert(work_id.clone());
-            binding.and_then(|(_, exec)| provider_circuits::execution_pool(exec, agent.agent()))
-        } else {
-            None
-        };
-        workload.push(Workload {
-            work_id,
-            repository,
-            active_slots: usize::from(active && managed),
-            manual_slots: usize::from(active && !managed),
-            provider_pool,
-        });
-    }
-    for (work_id, execution) in &state.planning().executions {
-        if execution.submitted && !execution.verified && active_works.insert(work_id.clone()) {
-            let repository = super::parse_work_repository(work_id);
-            workload.push(Workload {
-                work_id: work_id.clone(),
-                repository,
-                active_slots: 1,
-                manual_slots: 0,
-                provider_pool: provider_circuits::execution_pool(execution, None),
-            });
-        }
-    }
-    workload
-}
-
 pub(super) fn evaluate(
     state: &MachineState,
     herdr: &HerdrSnapshot,
@@ -438,6 +358,11 @@ pub(super) fn discard_ineligible_pending(
             let mut candidate = decision_candidate(decision, state, herdr)?;
             if candidate.repository.is_none() {
                 candidate.repository = policy.candidate_repository(&candidate).cloned();
+            }
+            if candidate.dependencies.iter().any(|dependency| {
+                dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
+            }) {
+                return Some((decision.id().clone(), Reason::WaitDependency));
             }
             let reason = crate::plan::eligibility(&candidate, policy)?;
             matches!(

@@ -143,9 +143,10 @@ pub(super) fn completed_ticket_revision(
         .and_then(|execution| DecisionId::parse(&execution.decision_id).ok())
         .and_then(|id| state.find_decision(&id))
         .is_some_and(|origin| {
-            events.iter().any(|event| {
-                matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
-            })
+            origin.status() == DecisionStatus::Handled
+                && events.iter().any(|event| {
+                    matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
+                })
         })
 }
 

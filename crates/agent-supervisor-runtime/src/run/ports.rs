@@ -3,7 +3,9 @@ use agent_supervisor_collect::{
         BitbucketConfig, BitbucketPassHints, BktTransport, digest_bitbucket,
         digest_bitbucket_with_hints,
     },
-    github::{DigestConfig, GithubRepo, GraphqlTransport, digest_github},
+    github::{
+        DigestConfig, GithubRepo, GraphqlTransport, digest_github, digest_github_with_merge_targets,
+    },
     linear::{LinearConfig, LinearTransport, collect_linear, collect_linear_with_previous},
 };
 use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, RepositoryId, Timestamp};
@@ -130,6 +132,29 @@ impl<T: GraphqlTransport> AdapterSource for GithubAdapterSource<T> {
 
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Github
+    }
+
+    fn collect_for_pass(
+        &self,
+        memory: Option<&AdapterMemory>,
+        collected_at: Timestamp,
+        merge_targets: &std::collections::BTreeMap<
+            RepositoryId,
+            std::collections::BTreeSet<String>,
+        >,
+    ) -> Result<AdapterResult, RunError> {
+        let previous = memory
+            .map(|memory| memory.polling_result(AdapterId::Github))
+            .transpose()
+            .map_err(RunError::Validation)?;
+        digest_github_with_merge_targets(
+            &self.config,
+            previous.as_ref().map(AdapterResult::api_consumption),
+            merge_targets,
+            collected_at,
+            &self.transport,
+        )
+        .map_err(RunError::Digest)
     }
 
     fn collect(

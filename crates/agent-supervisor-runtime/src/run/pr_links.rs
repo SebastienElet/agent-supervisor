@@ -12,11 +12,12 @@ use super::AdapterSource;
 pub(super) fn merge_targets(
     results: &[AdapterResult],
     policy: &PlanPolicy,
+    forge: Forge,
 ) -> BTreeMap<RepositoryId, BTreeSet<String>> {
     let mut targets: BTreeMap<RepositoryId, BTreeSet<String>> = BTreeMap::new();
     for (ticket, dependency) in results
         .iter()
-        .filter(|result| result.adapter() == AdapterId::Linear)
+        .filter(|result| matches!(result.adapter(), AdapterId::Linear | AdapterId::Github))
         .flat_map(AdapterResult::tickets)
         .flat_map(|ticket| {
             ticket
@@ -29,11 +30,12 @@ pub(super) fn merge_targets(
             dependency.forge_lookup && dependency.resolution == DependencyResolution::Open
         })
     {
-        if let Some(repository) =
+        if let Some((repository, target_forge)) =
             dependency_repository(ticket.key().as_str(), &dependency.key, policy)
+            && target_forge == forge
         {
             targets
-                .entry(repository.clone())
+                .entry(repository)
                 .or_default()
                 .insert(dependency.key.clone());
         }
@@ -46,55 +48,97 @@ pub(super) fn project(
     policy: &PlanPolicy,
     sources: &[&dyn AdapterSource],
 ) {
-    let Some(linear) = results
+    let linear_evidence = results
         .iter()
         .find(|result| result.adapter() == AdapterId::Linear)
-    else {
-        return;
-    };
-    let evidence = linear
-        .tickets()
-        .iter()
-        .filter_map(|ticket| {
-            evidence(ticket.key().as_str(), results, policy)
-                .map(|evidence| (ticket.key().clone(), evidence))
-        })
-        .collect();
-    let mut projected = linear
-        .tickets()
-        .iter()
-        .map(|ticket| {
-            let mut linked_open = false;
-            let mut verified_links = Vec::new();
-            for link in &ticket.scheduling().unresolved_pull_requests {
-                if let Some(open) = observe_link(link, results, sources) {
-                    linked_open |= open;
-                    verified_links.push(link.clone());
-                }
-            }
-            let merged = ticket
-                .scheduling()
-                .dependencies
+        .map(|linear| {
+            linear
+                .tickets()
                 .iter()
-                .filter(|dependency| {
-                    dependency.forge_lookup
-                        && dependency.resolution == DependencyResolution::Open
-                        && proves_merge(ticket.key().as_str(), &dependency.key, results, policy)
+                .filter_map(|ticket| {
+                    evidence(ticket.key().as_str(), results, policy)
+                        .map(|evidence| (ticket.key().clone(), evidence))
                 })
-                .map(|dependency| dependency.key.clone())
-                .collect();
-            (ticket.key().clone(), (linked_open, verified_links, merged))
-        })
-        .collect::<BTreeMap<_, _>>();
-    if let Some(linear) = results
-        .iter_mut()
+                .collect::<BTreeMap<_, _>>()
+        });
+    let mut linear_projected = results
+        .iter()
         .find(|result| result.adapter() == AdapterId::Linear)
+        .map(|linear| {
+            linear
+                .tickets()
+                .iter()
+                .map(|ticket| {
+                    let mut linked_open = false;
+                    let mut verified_links = Vec::new();
+                    for link in &ticket.scheduling().unresolved_pull_requests {
+                        if let Some(open) = observe_link(link, results, sources) {
+                            linked_open |= open;
+                            verified_links.push(link.clone());
+                        }
+                    }
+                    let merged = merged_dependencies(ticket, results, policy);
+                    (ticket.key().clone(), (linked_open, verified_links, merged))
+                })
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let mut github_projected = results
+        .iter()
+        .find(|result| result.adapter() == AdapterId::Github)
+        .map(|github| {
+            github
+                .tickets()
+                .iter()
+                .map(|ticket| {
+                    (
+                        ticket.key().clone(),
+                        (
+                            false,
+                            Vec::new(),
+                            merged_dependencies(ticket, results, policy),
+                        ),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    if let Some(evidence) = linear_evidence
+        && let Some(linear) = results
+            .iter_mut()
+            .find(|result| result.adapter() == AdapterId::Linear)
     {
         linear.set_ticket_forge_pull_request_evidence(&evidence);
         linear.reconcile_ticket_forge_observations(|ticket| {
-            projected.remove(ticket.key()).unwrap_or_default()
+            linear_projected.remove(ticket.key()).unwrap_or_default()
         });
     }
+    if let Some(github) = results
+        .iter_mut()
+        .find(|result| result.adapter() == AdapterId::Github)
+    {
+        github.reconcile_ticket_forge_observations(|ticket| {
+            github_projected.remove(ticket.key()).unwrap_or_default()
+        });
+    }
+}
+
+fn merged_dependencies(
+    ticket: &agent_supervisor_domain::Ticket,
+    results: &[AdapterResult],
+    policy: &PlanPolicy,
+) -> Vec<String> {
+    ticket
+        .scheduling()
+        .dependencies
+        .iter()
+        .filter(|dependency| {
+            dependency.forge_lookup
+                && dependency.resolution == DependencyResolution::Open
+                && proves_merge(ticket.key().as_str(), &dependency.key, results, policy)
+        })
+        .map(|dependency| dependency.key.clone())
+        .collect()
 }
 
 fn same_repository(left: &RepositoryId, right: &RepositoryId) -> bool {
@@ -126,11 +170,23 @@ fn observe_link(
     (covered && !DegradedScopes::from_adapter_result(snapshot).covers_pr(link)).then_some(false)
 }
 
-fn dependency_repository<'a>(
+fn dependency_repository(
     work_id: &str,
     prerequisite: &str,
-    policy: &'a PlanPolicy,
-) -> Option<&'a RepositoryId> {
+    policy: &PlanPolicy,
+) -> Option<(RepositoryId, Forge)> {
+    if let Some((repo_raw, number)) = prerequisite.rsplit_once('#')
+        && !number.is_empty()
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(repo) = RepositoryId::parse(repo_raw)
+    {
+        let forge = policy
+            .repository_forges
+            .get(&repo)
+            .copied()
+            .unwrap_or(Forge::Github);
+        return matches!(forge, Forge::Github | Forge::Bitbucket).then_some((repo, forge));
+    }
     let repository = policy.linear_target(prerequisite).or_else(|| {
         let (team, _) = work_id.rsplit_once('-')?;
         let (prerequisite_team, _) = prerequisite.rsplit_once('-')?;
@@ -139,24 +195,43 @@ fn dependency_repository<'a>(
         }
         None
     })?;
-    (policy.repository_forges.get(repository) == Some(&Forge::Bitbucket)).then_some(repository)
+    let forge = *policy.repository_forges.get(repository)?;
+    matches!(forge, Forge::Bitbucket | Forge::Github).then_some((repository.clone(), forge))
 }
 
 fn proves_merge(work_id: &str, key: &str, results: &[AdapterResult], policy: &PlanPolicy) -> bool {
-    let Some(repository) = dependency_repository(work_id, key, policy) else {
+    let Some((repository, forge)) = dependency_repository(work_id, key, policy) else {
         return false;
     };
     let Some(snapshot) = results
         .iter()
-        .find(|result| result.adapter() == AdapterId::Bitbucket)
+        .find(|result| result.adapter().supports_forge(forge))
     else {
         return false;
     };
-    evidence_in_snapshot(key, repository, Forge::Bitbucket, snapshot).is_none()
+    evidence_in_snapshot(key, &repository, forge, snapshot).is_none()
         && snapshot.pull_requests().iter().any(|pr| {
-            same_repository(pr.repository(), repository)
+            pr.forge() == forge
+                && same_repository(pr.repository(), &repository)
                 && pr.state() == PullRequestState::Merged
-                && pr_mentions(pr, key)
+                && pr_matches_dependency(pr, key)
+        })
+}
+
+fn pr_matches_dependency(pr: &agent_supervisor_domain::PullRequest, key: &str) -> bool {
+    if pr_mentions(pr, key) {
+        return true;
+    }
+    pr.forge() == Forge::Github
+        && key.rsplit_once('#').is_some_and(|(_, number)| {
+            let hash = format!("#{number}");
+            agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), &hash)
+                || pr.source_branch().is_some_and(|branch| {
+                    let branch = branch.as_str();
+                    branch.starts_with(&format!("issue-{number}-"))
+                        || branch == format!("issue/{number}")
+                        || branch.starts_with(&format!("issue/{number}/"))
+                })
         })
 }
 
@@ -190,7 +265,7 @@ fn evidence_in_snapshot(
         pr.forge() == forge
             && same_repository(pr.repository(), target)
             && pr.state() == PullRequestState::Open
-            && pr_mentions(pr, work_id)
+            && pr_matches_dependency(pr, work_id)
     }) {
         return Some(ForgePullRequestEvidence::Open);
     }

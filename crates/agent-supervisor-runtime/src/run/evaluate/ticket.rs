@@ -46,6 +46,13 @@ pub(super) fn evaluate_finished_without_pr(
         {
             return ReevaluationOutcome::DeferredDegraded;
         }
+        if ticket.scheduling().dependencies.iter().any(|dependency| {
+            dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
+        }) {
+            return ReevaluationOutcome::Obsolete {
+                reason: "Ticket is waiting on unresolved blocking dependencies".to_owned(),
+            };
+        }
         return ReevaluationOutcome::Justified;
     }
 

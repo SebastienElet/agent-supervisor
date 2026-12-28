@@ -365,6 +365,13 @@ fn normal_wait(plan: &Plan, task: &str, decision: Option<&str>) -> Option<Wait> 
         .find_map(|item| {
             if item.reason == Reason::WaitingForCi {
                 Some(Wait::Ci)
+            } else if matches!(
+                item.reason,
+                Reason::WaitDependency
+                    | Reason::DependencyConfirmation
+                    | Reason::RunningDependencyConflict
+            ) {
+                Some(Wait::Dependency)
             } else if item.reason == Reason::ReviewNotRequested {
                 Some(Wait::Review)
             } else if matches!(item.reason, Reason::QuotaUnknown | Reason::QuotaExceeded) {

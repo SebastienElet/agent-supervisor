@@ -116,6 +116,7 @@ pub(super) enum Page<'a> {
     PullRequests(&'a str),
     Issues(&'a str),
     Detail(u64),
+    MergedPullRequests,
 }
 
 impl Page<'_> {
@@ -153,6 +154,18 @@ impl Page<'_> {
                     &pull_request(DETAIL_THREADS)?,
                 )?;
                 ", $number: Int!"
+            }
+            Self::MergedPullRequests => {
+                fields.text.push_str(" defaultBranchRef { name }");
+                fields.connection(
+                    "pullRequests",
+                    25,
+                    ", states: [MERGED], orderBy: { field: UPDATED_AT, direction: DESC }",
+                    &Selection::new(
+                        "number title state isDraft headRefOid headRefName baseRefName updatedAt author { login }",
+                    ),
+                )?;
+                ""
             }
         };
         if fields.nodes > budget {
@@ -302,10 +315,6 @@ fn issue() -> Result<Selection, DigestError> {
         ("assignees", "login"),
         ("labels", "name"),
         (
-            "blockedBy",
-            "number state stateReason repository { nameWithOwner }",
-        ),
-        (
             "projectItems",
             r#"fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } }"#,
         ),
@@ -320,6 +329,16 @@ fn issue() -> Result<Selection, DigestError> {
     ] {
         issue.connection(field, ISSUE_METADATA, "", &Selection::new(selection))?;
     }
+    let mut blocked_by = Selection::new(
+        "number state stateReason repository { nameWithOwner defaultBranchRef { name } }",
+    );
+    blocked_by.connection(
+        "closedByPullRequestsReferences",
+        5,
+        "",
+        &Selection::new("state baseRefName"),
+    )?;
+    issue.connection("blockedBy", 20, "", &blocked_by)?;
     issue.connection("comments", ISSUE_COMMENTS, "", &comments())?;
     Ok(issue)
 }
@@ -336,7 +355,7 @@ mod tests {
                 Page::Initial {
                     include_issues: true,
                 },
-                14_330,
+                14_730,
             ),
             (
                 Page::Initial {
@@ -344,9 +363,10 @@ mod tests {
                 },
                 1_910,
             ),
-            (Page::Issues("after"), 37_260),
+            (Page::Issues("after"), 38_460),
             (Page::PullRequests("after"), 1_910),
             (Page::Detail(42), 1_221),
+            (Page::MergedPullRequests, 25),
         ] {
             assert_eq!(page.build(&repo, expected)?, page.request(&repo)?);
             assert_eq!(page.build(&repo, expected - 1), Err(OVER_BUDGET));

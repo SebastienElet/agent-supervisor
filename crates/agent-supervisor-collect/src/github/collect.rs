@@ -1,8 +1,11 @@
-use std::num::NonZeroU64;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, Forge,
-    PartialErrorScope, SCHEMA_VERSION, Timestamp, add_duration,
+    PartialErrorScope, RepositoryId, SCHEMA_VERSION, Timestamp, add_duration,
 };
 
 use super::{
@@ -155,6 +158,7 @@ impl<T: GraphqlTransport> Session<'_, T> {
 
 pub(super) fn collect(
     config: &DigestConfig,
+    merge_targets: &BTreeMap<RepositoryId, BTreeSet<String>>,
     now: Timestamp,
     transport: &impl GraphqlTransport,
 ) -> Result<AdapterResult, DigestError> {
@@ -178,8 +182,17 @@ pub(super) fn collect(
             partial_errors: Vec::new(),
         },
     };
+    let empty_targets = BTreeSet::new();
     for repo in &config.repositories {
-        match pages::collect(&mut session, repo, config.include_issues) {
+        let targets = merge_targets
+            .iter()
+            .find(|(candidate, _)| {
+                candidate
+                    .as_str()
+                    .eq_ignore_ascii_case(repo.repository_id().as_str())
+            })
+            .map_or(&empty_targets, |(_, keys)| keys);
+        match pages::collect(&mut session, repo, config.include_issues, targets) {
             Ok(()) => {}
             Err(Failure::Fatal(error)) => return Err(error),
             Err(Failure::Partial(code, message)) => {
