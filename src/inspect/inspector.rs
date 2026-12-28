@@ -4,21 +4,20 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
-    symbols::merge::MergeStrategy,
     text::{Line, Span},
-    widgets::{Block, BorderType, Padding, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 
 use super::{
     Snapshot,
     format::{
-        clock_time, human_duration, normalize_work_key, status_color, status_glyph, terminal_text,
-        truncate,
+        clock_time, human_duration, merged_panel_block, normalize_work_key, status_color,
+        status_glyph, terminal_text, truncate,
     },
     inspector_format::{kv_line, push_styled_detail_line, push_value_lines},
     pipeline::PipelineRow,
     rail,
-    timeline::{self, CorrelationKeys, TimelineEntry},
+    timeline::{self, CorrelationKeys},
     tui::{RenderState, View},
 };
 
@@ -59,12 +58,7 @@ pub(super) fn render(
         }
     };
 
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Color::DarkGray))
-        .merge_borders(MergeStrategy::Fuzzy)
-        .padding(Padding::horizontal(1))
-        .title(title);
+    let block = merged_panel_block(title);
 
     frame.render_widget(
         Paragraph::new(lines)
@@ -277,14 +271,7 @@ fn row_detail_lines(row: &PipelineRow, snapshot: &Snapshot, width: usize) -> Vec
         }
     }
 
-    let keys = CorrelationKeys::for_row(
-        row,
-        &snapshot.decisions,
-        &snapshot.agents,
-        snapshot.state.as_ref(),
-    );
-    let correlated = timeline::correlate(&snapshot.timeline, &keys);
-    append_timeline_section(&mut lines, &correlated, width);
+    append_correlated_timeline(&mut lines, row, snapshot, width);
     lines
 }
 
@@ -342,14 +329,7 @@ fn queue_detail_lines(item: &PlannedItem, snapshot: &Snapshot, width: usize) -> 
         repository: item.candidate.repository.as_ref().map(ToString::to_string),
         ..PipelineRow::default()
     };
-    let keys = CorrelationKeys::for_row(
-        &synthetic,
-        &snapshot.decisions,
-        &snapshot.agents,
-        snapshot.state.as_ref(),
-    );
-    let correlated = timeline::correlate(&snapshot.timeline, &keys);
-    append_timeline_section(&mut lines, &correlated, width);
+    append_correlated_timeline(&mut lines, &synthetic, snapshot, width);
     lines
 }
 
@@ -367,11 +347,19 @@ fn append_degraded_notice(lines: &mut Vec<Line<'static>>, snapshot: &Snapshot) {
     }
 }
 
-fn append_timeline_section(
+fn append_correlated_timeline(
     lines: &mut Vec<Line<'static>>,
-    entries: &[&TimelineEntry],
+    row: &PipelineRow,
+    snapshot: &Snapshot,
     width: usize,
 ) {
+    let keys = CorrelationKeys::for_row(
+        row,
+        &snapshot.decisions,
+        &snapshot.agents,
+        snapshot.state.as_ref(),
+    );
+    let entries = timeline::correlate(&snapshot.timeline, &keys);
     lines.push(Line::raw(""));
     lines.push(Line::from(vec![
         Span::styled(

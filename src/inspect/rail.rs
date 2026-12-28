@@ -5,14 +5,13 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
-    symbols::merge::MergeStrategy,
     text::Line,
-    widgets::{Block, BorderType, Padding, Paragraph},
+    widgets::Paragraph,
 };
 
 use super::{
     Snapshot,
-    format::terminal_text,
+    format::{merged_panel_block, panel_title, terminal_text},
     pipeline::PipelineRow,
     rail_format::{format_pipeline_line, format_queue_line},
     timeline,
@@ -180,17 +179,7 @@ pub(super) fn render(
         }
     };
     let title = rail_title(snapshot, view, filter);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Color::DarkGray))
-        .merge_borders(MergeStrategy::Fuzzy)
-        .padding(Padding::horizontal(1))
-        .title(Line::styled(
-            title,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ));
+    let block = merged_panel_block(panel_title(title));
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block), area);
 }
 

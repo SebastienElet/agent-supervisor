@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use agent_supervisor_planning::Reason;
 use agent_supervisor_runtime::self_update::SelfUpdateStatus;
 use ratatui::{
@@ -12,7 +10,10 @@ use ratatui::{
 
 use super::{
     Snapshot,
-    format::{human_duration, short_clock, terminal_text},
+    format::{
+        append_provider_pool_details, human_duration, provider_pool_circuit, provider_pool_usage,
+        short_clock, terminal_text,
+    },
     rail,
 };
 
@@ -50,24 +51,9 @@ fn provider_pool_lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
         .iter()
         .take(3)
         .map(|(name, pool)| {
-            let limit = pool
-                .limit
-                .map_or_else(|| "-".to_owned(), |value| value.to_string());
-            let circuit = if pool.probe_ready {
-                "probe_ready"
-            } else {
-                pool.circuit.as_str()
-            };
-            let mut text = format!(" Pool {name} {}/{limit} {circuit}", pool.used);
-            if let Some(reason) = &pool.reason {
-                let _ = write!(text, " reason={reason}");
-            }
-            if let Some(next_retry) = &pool.next_retry_at {
-                let _ = write!(text, " next retry {next_retry}");
-            }
-            if let Some(probe) = &pool.probe_work_id {
-                let _ = write!(text, " probe={probe}");
-            }
+            let circuit = provider_pool_circuit(pool);
+            let mut text = format!(" Pool {name} {} {circuit}", provider_pool_usage(pool));
+            append_provider_pool_details(&mut text, pool, "next retry ", true);
             let color = match circuit {
                 "open" => Color::Red,
                 "half_open" | "probe_ready" => Color::Yellow,
@@ -250,6 +236,51 @@ fn combine_left_right(
     Line::from(left)
 }
 
+fn finish_bar_line(
+    mut left: Vec<Span<'static>>,
+    metrics: &BarMetrics,
+    narrow: bool,
+    width: usize,
+) -> Line<'static> {
+    if let Some((color, label)) = &metrics.self_update_alert {
+        let text = if narrow {
+            " UPD!".to_owned()
+        } else {
+            format!("  {label}")
+        };
+        left.push(Span::styled(
+            text,
+            Style::default().fg(*color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    let pass_clock = metrics
+        .last_pass
+        .as_deref()
+        .map_or_else(|| "--:--".to_owned(), short_clock);
+    let right = if narrow {
+        vec![
+            Span::styled(format!("P:{pass_clock} "), Style::default().fg(Color::Gray)),
+            Span::styled(
+                format!("N:{}", metrics.next_pass_in),
+                Style::default().fg(Color::Cyan),
+            ),
+        ]
+    } else {
+        vec![
+            Span::styled(
+                format!("pass {pass_clock}"),
+                Style::default().fg(Color::Gray),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                format!("NEXT {}", metrics.next_pass_in),
+                Style::default().fg(Color::Cyan),
+            ),
+        ]
+    };
+    combine_left_right(left, right, width)
+}
+
 fn wide_line(snapshot: &Snapshot, width: usize) -> Line<'static> {
     let m = BarMetrics::from_snapshot(snapshot);
     let mut left = mode_spans(&m, false);
@@ -301,29 +332,7 @@ fn wide_line(snapshot: &Snapshot, width: usize) -> Line<'static> {
     if m.warnings > 0 {
         metric_pair(&mut left, "WARN", m.warnings.to_string(), Color::Yellow);
     }
-    if let Some((color, label)) = m.self_update_alert {
-        left.push(Span::styled(
-            format!("  {label}"),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    let pass_clock = m
-        .last_pass
-        .as_deref()
-        .map_or_else(|| "--:--".to_owned(), short_clock);
-    let right = vec![
-        Span::styled(
-            format!("pass {pass_clock}"),
-            Style::default().fg(Color::Gray),
-        ),
-        Span::raw("  "),
-        Span::styled(
-            format!("NEXT {}", m.next_pass_in),
-            Style::default().fg(Color::Cyan),
-        ),
-    ];
-    combine_left_right(left, right, width)
+    finish_bar_line(left, &m, false, width)
 }
 
 fn narrow_line(snapshot: &Snapshot, width: usize) -> Line<'static> {
@@ -366,22 +375,5 @@ fn narrow_line(snapshot: &Snapshot, width: usize) -> Line<'static> {
             Style::default().fg(Color::Yellow),
         ));
     }
-    if let Some((color, _)) = m.self_update_alert {
-        left.push(Span::styled(
-            " UPD!",
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ));
-    }
-    let pass_clock = m
-        .last_pass
-        .as_deref()
-        .map_or_else(|| "--:--".to_owned(), short_clock);
-    let right = vec![
-        Span::styled(format!("P:{pass_clock} "), Style::default().fg(Color::Gray)),
-        Span::styled(
-            format!("N:{}", m.next_pass_in),
-            Style::default().fg(Color::Cyan),
-        ),
-    ];
-    combine_left_right(left, right, width)
+    finish_bar_line(left, &m, true, width)
 }

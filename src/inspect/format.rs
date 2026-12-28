@@ -1,9 +1,70 @@
-use ratatui::style::{Color, Style};
+use std::fmt::Write as _;
+
+use agent_supervisor_planning::ProviderPoolStatus;
+use ratatui::{
+    style::{Color, Modifier, Style},
+    symbols::merge::MergeStrategy,
+    text::Line,
+    widgets::{Block, BorderType, Padding},
+};
 
 pub(super) const MAX_HUMAN_DECISION_ID_LEN: usize = 16;
 
 pub(super) fn selection_style() -> Style {
     Style::default().bg(Color::Rgb(31, 51, 77)).fg(Color::White)
+}
+
+pub(super) fn panel_title(title: String) -> Line<'static> {
+    Line::styled(
+        title,
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+pub(super) fn panel_block(title: Line<'static>) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .padding(Padding::horizontal(1))
+        .title(title)
+}
+
+pub(super) fn merged_panel_block(title: Line<'static>) -> Block<'static> {
+    panel_block(title).merge_borders(MergeStrategy::Fuzzy)
+}
+
+pub(super) const fn provider_pool_circuit(pool: &ProviderPoolStatus) -> &str {
+    if pool.probe_ready {
+        "probe_ready"
+    } else {
+        pool.circuit.as_str()
+    }
+}
+
+pub(super) fn provider_pool_usage(pool: &ProviderPoolStatus) -> String {
+    pool.limit.map_or_else(
+        || format!("{}/-", pool.used),
+        |limit| format!("{}/{limit}", pool.used),
+    )
+}
+
+pub(super) fn append_provider_pool_details(
+    line: &mut String,
+    pool: &ProviderPoolStatus,
+    next_retry_prefix: &str,
+    include_probe: bool,
+) {
+    if let Some(reason) = &pool.reason {
+        let _ = write!(line, " reason={reason}");
+    }
+    if let Some(next_retry) = &pool.next_retry_at {
+        let _ = write!(line, " {next_retry_prefix}{next_retry}");
+    }
+    if include_probe && let Some(probe) = &pool.probe_work_id {
+        let _ = write!(line, " probe={probe}");
+    }
 }
 
 pub(super) fn is_human_decision_id(id: &str) -> bool {

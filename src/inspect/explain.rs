@@ -1,5 +1,4 @@
 use std::{
-    fmt::Write as _,
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
@@ -8,7 +7,10 @@ use std::{
 use clap::Args;
 use serde_json::json;
 
-use super::{Snapshot, StateArgs};
+use super::{
+    Snapshot, StateArgs,
+    format::{append_provider_pool_details, provider_pool_circuit, provider_pool_usage},
+};
 use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
 
 #[derive(Debug, Clone, Args)]
@@ -199,24 +201,12 @@ fn append_provider_pools(
     }
     lines.push("Provider pools:".to_owned());
     for (name, pool) in pools {
-        let limit = pool
-            .limit
-            .map_or_else(|| "-".to_owned(), |value| value.to_string());
-        let circuit = if pool.probe_ready {
-            "probe_ready"
-        } else {
-            pool.circuit.as_str()
-        };
-        let mut line = format!("  {name}: used={}/{limit} circuit={circuit}", pool.used);
-        if let Some(reason) = &pool.reason {
-            let _ = write!(line, " reason={reason}");
-        }
-        if let Some(next_retry) = &pool.next_retry_at {
-            let _ = write!(line, " next_retry={next_retry}");
-        }
-        if let Some(probe) = &pool.probe_work_id {
-            let _ = write!(line, " probe={probe}");
-        }
+        let mut line = format!(
+            "  {name}: used={} circuit={}",
+            provider_pool_usage(pool),
+            provider_pool_circuit(pool)
+        );
+        append_provider_pool_details(&mut line, pool, "next_retry=", true);
         lines.push(line);
     }
 }
