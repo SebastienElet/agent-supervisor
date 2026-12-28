@@ -127,10 +127,14 @@ fn older_question_with_later_completion_and_completed_ticket_closes() -> TestRes
 
 #[test]
 fn question_at_latest_completion_or_without_publication_keeps_workspace_open() -> TestResult {
-    for (created, sequence, draft) in [(LATER, 1, false), (EARLIER, 2, false), (EARLIER, 1, true)] {
+    for (created, sequence, draft, expected) in [
+        (LATER, 1, false, "skipped:pending_human_decision"),
+        (EARLIER, 2, false, "skipped:completion_unconfirmed"),
+        (EARLIER, 1, true, "skipped:pending_human_decision"),
+    ] {
         let mut fixture = setup("agent_question", Some("Which option?"), created, sequence)?;
         add_ready_pr(&mut fixture, draft)?;
-        assert_kept(&mut fixture, "skipped:pending_human_decision")?;
+        assert_kept(&mut fixture, expected)?;
     }
     Ok(())
 }

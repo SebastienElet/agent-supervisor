@@ -239,11 +239,15 @@ fn prepare(
         return Err("workspace_unknown".to_owned());
     }
     require_done(agent.status())?;
+    let confirmed_seq = confirmed_completion_seq(state, work, terminal, agent.completion_seq())?;
     if agent.issue_key().is_some_and(|key| key.as_str() != work) && !work.starts_with("pr:") {
         return Err("work_item_changed".to_owned());
     }
     let workspaces = ports.herdr.list_workspaces()?;
     let workspace = eligible_workspace(&workspaces, agent.workspace_id(), terminal)?;
+    if workspace.completion_seq != Some(confirmed_seq) {
+        return Err("completion_unconfirmed".to_owned());
+    }
     if workspace.pane_id.as_ref() != Some(agent.pane_id()) {
         return Err("workspace_unknown".to_owned());
     }
@@ -279,10 +283,39 @@ fn prepare(
         return Err("unpushed_commits".to_owned());
     }
     let fresh = ports.herdr.list_workspaces()?;
-    if eligible_workspace(&fresh, &workspace.id, terminal)? != workspace {
+    let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
+    if fresh_workspace.completion_seq != Some(confirmed_seq) {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    if fresh_workspace != workspace {
         return Err("workspace_changed".to_owned());
     }
     Ok((workspace.id.clone(), request, stale_decisions))
+}
+
+fn confirmed_completion_seq(
+    state: &MachineState,
+    work: &str,
+    terminal: &str,
+    live_completion_seq: Option<u64>,
+) -> Result<u64, String> {
+    let Some(execution) = state.planning().executions.get(work).filter(|execution| {
+        execution.terminal_id == terminal && execution.submitted && execution.verified
+    }) else {
+        return Err("workspace_ownership_unverified".to_owned());
+    };
+    if !execution.is_completion_confirmed() {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    let Some(completion) = execution.completion.as_ref() else {
+        return Err("completion_unconfirmed".to_owned());
+    };
+    if live_completion_seq <= execution.before_completion
+        || live_completion_seq != Some(completion.completion_seq)
+    {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    Ok(completion.completion_seq)
 }
 
 fn verify_checkout(

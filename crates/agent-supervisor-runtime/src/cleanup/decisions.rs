@@ -38,7 +38,9 @@ impl<'a> CompletionDecisions<'a> {
         }
         let completion = execution
             .and_then(|execution| execution.completion.as_ref())
-            .filter(|completion| Some(completion.completion_seq) == completion_seq);
+            .filter(|completion| {
+                completion.confirmed && Some(completion.completion_seq) == completion_seq
+            });
         Ok(Self {
             state,
             work,

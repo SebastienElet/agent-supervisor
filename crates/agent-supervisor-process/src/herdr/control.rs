@@ -25,6 +25,8 @@ pub struct WorkspaceSummary {
     pub pane_id: Option<HerdrId>,
     #[serde(skip)]
     pub agent_name: Option<String>,
+    #[serde(skip)]
+    pub completion_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -121,6 +123,7 @@ fn workspace_summaries(stdout: &str) -> Result<Vec<WorkspaceSummary>, String> {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             workspace.agent_status = agent.status();
+            workspace.completion_seq = agent.completion_seq();
         }
     }
     Ok(workspaces)

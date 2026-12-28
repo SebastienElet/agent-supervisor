@@ -305,10 +305,15 @@ deliveries.
 ## Finished Herdr sessions
 
 The supervisor closes a managed workspace when its sole bound agent is
-`idle` or `done`, the linked checkout is clean and pushed, and independent
-ticket or forge evidence confirms delivery. A non-draft published PR
-qualifies when the repository, branch, author and HEAD match. The checkout
-and branches remain available.
+`idle` or `done`, the bound execution's completion is confirmed for
+`dispatch.completion_confirm_secs` (`300` seconds by default) on the matching
+live `completion_seq`, the linked checkout is clean and pushed, and
+independent ticket or forge evidence confirms delivery. While completion is
+unconfirmed—or if the agent resumes `working` or completes a newer turn with a
+higher `completion_seq`—cleanup keeps the workspace open and records
+`skipped:completion_unconfirmed` when the agent is `idle` or `done` until
+reconfirmed. A non-draft published PR qualifies when the repository, branch,
+author and HEAD match. The checkout and branches remain available.
 
 A newer completion can supersede an earlier human question when publication
 is independently verified. Cleanup archives the superseded decision with its
