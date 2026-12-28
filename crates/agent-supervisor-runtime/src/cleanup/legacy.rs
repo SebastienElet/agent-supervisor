@@ -8,7 +8,7 @@ use agent_supervisor_store::{
 use super::binding;
 use crate::{
     plan::PlanPolicy,
-    run::dispatch::{agent_name, workspace_label},
+    run::dispatch::{agent_name, legacy_workspace_label, workspace_label},
 };
 
 pub(super) fn reused_launch<'a>(
@@ -84,7 +84,12 @@ pub(super) fn verify_identity(
     if workspace.agent_name.as_deref() != Some(expected.as_str()) {
         return Err("legacy_agent_name_mismatch".to_owned());
     }
-    if workspace.label.as_deref() != Some(workspace_label(&record.work_id)) {
+    let expected_label = workspace_label(&record.work_id);
+    let legacy_label = legacy_workspace_label(&record.work_id);
+    if !matches!(
+        workspace.label.as_deref(),
+        Some(label) if label == expected_label || label == legacy_label
+    ) {
         return Err("legacy_workspace_label_mismatch".to_owned());
     }
     Ok(expected)

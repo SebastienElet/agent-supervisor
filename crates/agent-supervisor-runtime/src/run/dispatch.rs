@@ -5,7 +5,7 @@ mod dispatcher;
 pub(super) use direct_review::{is_delivered_direct_review, is_review_verdict_wait};
 mod finish_alerts;
 mod herdr;
-pub(crate) use herdr::{agent_name, workspace_label};
+pub(crate) use herdr::{agent_name, legacy_workspace_label, workspace_label};
 mod model;
 mod notifications;
 mod policy;
