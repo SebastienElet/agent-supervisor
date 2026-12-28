@@ -51,6 +51,33 @@
     }
   ],
   "state_updated_at": "2026-12-01T10:12:00Z",
+  "plan": {
+    "items": [],
+    "capacity": {
+      "active": {"used": 0, "limit": 3},
+      "open": {"used": 0, "limit": 6},
+      "wakeups": {"used": 0, "limit": 4},
+      "repositories": {}
+    },
+    "input": {
+      "snapshot": {
+        "candidates": [],
+        "workload": [],
+        "quota_used_percent": null
+      },
+      "policy": {
+        "repositories": {
+          "demo-org/agent-supervisor": {
+            "policy": "trusted",
+            "user": null,
+            "active_cap": null
+          }
+        }
+      },
+      "state": {},
+      "evaluated_at": "2026-12-01T10:12:00Z"
+    }
+  },
   "queue": [],
   "sources": {},
   "active_issue_sessions": [

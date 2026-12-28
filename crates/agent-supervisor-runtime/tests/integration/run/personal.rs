@@ -800,3 +800,428 @@ fn closed_or_absent_ticket_obsoletes_active_sent_decision_unless_degraded()
     );
     Ok(())
 }
+
+fn pr_for_forge(
+    forge: Forge,
+    repo: &str,
+    number: u64,
+    at: &str,
+    conclusion: Option<CiConclusion>,
+) -> Result<PullRequest, Box<dyn Error>> {
+    let ci_runs = match conclusion {
+        Some(conclusion) => vec![ci_done("check-1", "CI", 1, conclusion, at)?],
+        None => Vec::new(),
+    };
+    Ok(PullRequest::new(PullRequestInput {
+        forge,
+        repository: RepositoryId::parse(repo)?,
+        number: PullRequestNumber::new(number)?,
+        title: NonEmptyText::parse(format!("{repo}#{number}"))?,
+        source_branch: None,
+        destination_branch: None,
+        state: PullRequestState::Open,
+        is_draft: false,
+        head_sha: CommitSha::parse(std::iter::repeat_n('a', 40).collect::<String>())?,
+        author: ActorId::parse("acme-user")?,
+        updated_at: ts(at)?,
+        ci_runs,
+        reviews: Vec::new(),
+        requested_reviewers: None,
+        review_viewer: None,
+        comments: Vec::new(),
+        threads: Vec::new(),
+        tasks: Vec::new(),
+    })?)
+}
+
+fn bitbucket_adapter_result(
+    collected_at: &str,
+    pull_requests: Vec<PullRequest>,
+) -> Result<AdapterResult, Box<dyn Error>> {
+    Ok(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Bitbucket,
+        collected_at: ts(collected_at)?,
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Requests, 1, None, None, None)?,
+        pull_requests,
+        tickets: Vec::new(),
+        partial_errors: Vec::new(),
+    })?)
+}
+
+fn linear_ticket_with_key(
+    id: &str,
+    key: &str,
+    updated_at: &str,
+    comment_at: Option<(&str, &str)>,
+) -> Result<Ticket, Box<dyn Error>> {
+    let comments = match comment_at {
+        Some((cid, at)) => vec![comment(cid, "reviewer", at)?],
+        None => Vec::new(),
+    };
+    Ok(Ticket::new(TicketInput {
+        scheduling: agent_supervisor_planning::SchedulingMetadata {
+            author: Some("acme-user".into()),
+            assignees: vec!["acme-user".into()],
+            complete: true,
+            ..Default::default()
+        },
+        has_open_pull_request: false,
+        tracker: Tracker::Linear,
+        id: ExternalId::parse(id)?,
+        key: TicketKey::parse(key)?,
+        title: NonEmptyText::parse(format!("Ticket {key}"))?,
+        state: TicketState::parse("todo")?,
+        updated_at: ts(updated_at)?,
+        coordinator: None,
+        comments,
+    })?)
+}
+
+fn load_mixed_policy_config(
+    root: &Path,
+) -> Result<agent_supervisor_runtime::run::RunPolicies, Box<dyn Error>> {
+    use agent_supervisor_runtime::run::{RunPolicies, sources::RunSources};
+
+    let config_path = root.join("config.toml");
+    fs::write(
+        &config_path,
+        r#"version = 1
+
+[caps]
+new_starts_per_pass = 3
+active_per_repo = 2
+
+[linear]
+team = "ENG"
+
+[linear.targets]
+"ENG-10" = ["acme/bb-dispatch"]
+"ENG-20" = ["acme/bb-observe"]
+
+[contexts.main.repositories."acme/gh-observe"]
+forge = "github"
+policy = "observe"
+
+[contexts.main.repositories."acme/gh-dispatch"]
+forge = "github"
+policy = "trusted"
+user = "acme-user"
+
+[contexts.main.repositories."acme/bb-dispatch"]
+forge = "bitbucket"
+policy = "assigned"
+user = "acme-user"
+
+[contexts.main.repositories."acme/bb-observe"]
+forge = "bitbucket"
+policy = "observe"
+"#,
+    )?;
+    let sources = RunSources::load_file(&config_path)?;
+    Ok(RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    })
+}
+
+fn mixed_forge_adapters(
+    base_at: &str,
+    at: &str,
+    with_events: bool,
+) -> Result<(StubAdapter, StubAdapter, StubAdapter), Box<dyn Error>> {
+    let conclusion = with_events.then_some(CiConclusion::Failure);
+    let gh = StubAdapter::ok(adapter_result(
+        at,
+        vec![
+            pr_for_forge(Forge::Github, "acme/gh-observe", 1, at, conclusion)?,
+            pr_for_forge(Forge::Github, "acme/gh-dispatch", 2, at, conclusion)?,
+            pr_for_forge(Forge::Github, "acme/bb-dispatch", 9, at, conclusion)?,
+        ],
+        Vec::new(),
+        Vec::new(),
+    )?);
+    let bb = StubAdapter::ok(bitbucket_adapter_result(
+        at,
+        vec![
+            pr_for_forge(Forge::Bitbucket, "acme/bb-dispatch", 3, at, conclusion)?,
+            pr_for_forge(Forge::Bitbucket, "acme/bb-observe", 4, at, conclusion)?,
+        ],
+    )?);
+    let lin = StubAdapter::ok(linear_run_result(
+        at,
+        vec![
+            linear_ticket_with_key(
+                "lin-10",
+                "ENG-10",
+                base_at,
+                with_events.then_some(("c-10", at)),
+            )?,
+            linear_ticket_with_key(
+                "lin-20",
+                "ENG-20",
+                base_at,
+                with_events.then_some(("c-20", at)),
+            )?,
+        ],
+    )?);
+    Ok((gh, bb, lin))
+}
+
+fn assert_projected_policies(store: &StateStore, at: &str) -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_runtime::{
+        inspection::read_snapshot_at,
+        observations::Observations,
+        projection::{decision_rows, queue_rows},
+    };
+
+    let mut state = store.load_state()?.ok_or("state")?;
+    let observations = Observations::load(store.paths())?;
+    state.set_live_adapters(&observations.adapters);
+    let rows = decision_rows(&state, store, &ts(at)?, &observations)?;
+    let expected = [
+        ("github:acme/gh-observe#1", true),
+        ("github:acme/gh-dispatch#2", false),
+        ("github:acme/bb-dispatch#9", true),
+        ("bitbucket:acme/bb-dispatch#3", false),
+        ("bitbucket:acme/bb-observe#4", true),
+        ("linear:ENG-10", false),
+        ("linear:ENG-20", true),
+    ];
+    for (reference, expected_obs) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.sources.iter().any(|s| s.reference == reference))
+            .ok_or(reference)?;
+        assert_eq!(row.observation_only, expected_obs, "{reference}");
+        assert_eq!(row.pending_blocker.is_some(), expected_obs, "{reference}");
+    }
+
+    let queue = queue_rows(&state, &rows);
+    for (reference, expected_obs) in expected {
+        let waiting = queue
+            .iter()
+            .find(|row| row.source.reference == reference)
+            .map(|row| row.waiting_for.as_str());
+        let expected_wait = if expected_obs {
+            Some("observation only; no wake-up")
+        } else {
+            Some("supervisor: next eligible grouped wake-up")
+        };
+        assert_eq!(waiting, expected_wait, "{reference}");
+    }
+
+    let snapshot = read_snapshot_at(store, Some(at))?;
+    let status_decisions = snapshot
+        .status
+        .get("decisions")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("status decisions")?;
+    for (reference, expected_obs) in expected {
+        let entry = status_decisions
+            .iter()
+            .find(|entry| {
+                entry
+                    .get("sources")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|srcs| {
+                        srcs.iter()
+                            .any(|s| s.get("reference").and_then(|v| v.as_str()) == Some(reference))
+                    })
+            })
+            .ok_or(reference)?;
+        assert_eq!(
+            entry.get("observation_only"),
+            Some(&serde_json::json!(expected_obs)),
+            "status {reference}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn projection_and_dispatch_follow_config_policy_regardless_of_forge_type()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_runtime::{observations::Observations, run::run_pass_with_sources};
+
+    let tmp = TempDir::new("policy-from-config")?;
+    let policies = load_mixed_policy_config(tmp.path())?;
+    let store = StateStore::new(tmp.path().join("state"), RunMode::Live);
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::all_unavailable();
+
+    let t0 = "2026-12-15T14:00:00Z";
+    let (gh_base, bb_base, lin_base) = mixed_forge_adapters(t0, t0, false)?;
+    run_pass_with_sources(
+        &store,
+        ts(t0)?,
+        &herdr,
+        &[&gh_base, &bb_base, &lin_base],
+        &codexbar,
+        &DisabledWakeupDispatcher,
+        &policies,
+    )?;
+
+    let t1 = "2026-12-15T14:02:00Z";
+    let (gh_diff, bb_diff, lin_diff) = mixed_forge_adapters(t0, t1, true)?;
+    let evaluated = run_pass_with_sources(
+        &store,
+        ts(t1)?,
+        &herdr,
+        &[&gh_diff, &bb_diff, &lin_diff],
+        &codexbar,
+        &DisabledWakeupDispatcher,
+        &policies,
+    )?;
+    assert_eq!(evaluated.created_decisions.len(), 7);
+    assert_eq!(evaluated.counters.decisions_needed, 3);
+    assert_projected_policies(&store, t1)?;
+
+    let dispatcher = RecordingDispatcher::accepting();
+    let mut dispatch_codexbar = StubCodexbar::codex_eligible();
+    dispatch_codexbar.usage.insert(
+        Provider::Cursor,
+        Ok(CommandOutput {
+            exit_code: Some(0),
+            stdout: r#"[{"provider":"cursor","usage":{"extraRateWindows":[{"id":"cursor-grok-bot","window":{"usedPercent":10}}]}}]"#.to_owned(),
+            stderr: String::new(),
+        }),
+    );
+    let wakeup_report = run_pass_with_sources(
+        &store,
+        ts("2026-12-15T14:04:00Z")?,
+        &herdr,
+        &[&gh_diff, &bb_diff, &lin_diff],
+        &dispatch_codexbar,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(wakeup_report.sent_decisions.len(), 3);
+    let mut final_state = store.load_state()?.ok_or("final state")?;
+    let final_obs = Observations::load(store.paths())?;
+    final_state.set_live_adapters(&final_obs.adapters);
+    for decision in final_state.decisions() {
+        let is_sent = decision.status() == DecisionStatus::Sent;
+        let source_ref = agent_supervisor_runtime::projection::sources(decision, &final_state)
+            .into_iter()
+            .next()
+            .map(|s| s.reference)
+            .unwrap_or_default();
+        let should_send = matches!(
+            source_ref.as_str(),
+            "github:acme/gh-dispatch#2" | "bitbucket:acme/bb-dispatch#3" | "linear:ENG-10"
+        );
+        assert_eq!(is_sent, should_send, "dispatch mismatch for {source_ref}");
+    }
+    Ok(())
+}
+
+fn blocked_agent_snapshot(
+    terminal: &str,
+    workspace: &str,
+    repo: &str,
+) -> Result<agent_supervisor_process::herdr::AgentSnapshot, Box<dyn Error>> {
+    use agent_supervisor_domain::{AgentStatus, HerdrId};
+    use agent_supervisor_process::herdr::{AgentSnapshot, AgentSnapshotInput};
+    Ok(AgentSnapshot::new(AgentSnapshotInput {
+        terminal_id: HerdrId::parse(terminal)?,
+        workspace_id: HerdrId::parse(workspace)?,
+        tab_id: HerdrId::parse(format!("{workspace}:t1"))?,
+        pane_id: HerdrId::parse(format!("{workspace}:p1"))?,
+        agent: Some(NonEmptyText::parse("codex")?),
+        status: AgentStatus::Blocked,
+        focused: false,
+        revision: 1,
+        state_change_seq: 1,
+        completion_seq: None,
+        issue_key: None,
+        repository: Some(RepositoryId::parse(repo)?),
+    }))
+}
+
+#[test]
+fn herdr_projection_respects_repository_observe_vs_dispatch_policy() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{AgentStatus, EventId, HerdrId};
+    use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule};
+    use agent_supervisor_runtime::{
+        observations::Observations,
+        plan::{PlanPolicy, PlanSnapshot, plan},
+        projection::decision_rows,
+    };
+    use agent_supervisor_store::{planning::PlanState, store::MachineState};
+
+    let tmp = TempDir::new("herdr-policy-projection")?;
+    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let now = ts("2026-12-15T14:00:00Z")?;
+    let mut state = MachineState::empty(RunMode::Live, now.clone());
+    let obs_id = DecisionId::parse("herdr-observe")?;
+    let disp_id = DecisionId::parse("herdr-dispatch")?;
+    for (id, terminal) in [(&obs_id, "term_obs"), (&disp_id, "term_disp")] {
+        state.insert_pending_decision(DecisionRecord::new_pending(
+            id.clone(),
+            DecisionKind::parse("declared_blocked")?,
+            vec![EventId::Herdr {
+                terminal_id: HerdrId::parse(terminal)?,
+                status: AgentStatus::Blocked,
+                state_change_seq: 1,
+            }],
+            NonEmptyText::parse("Agent blocked")?,
+            now.clone(),
+        )?)?;
+    }
+
+    let mut policy = PlanPolicy::default();
+    policy.repositories.insert(
+        RepositoryId::parse("acme/gh-observe")?,
+        RepositoryRule {
+            policy: RepositoryPolicy::Observe,
+            user: None,
+            active_cap: None,
+        },
+    );
+    policy.repositories.insert(
+        RepositoryId::parse("acme/bb-dispatch")?,
+        RepositoryRule {
+            policy: RepositoryPolicy::Assigned,
+            user: Some("acme-user".into()),
+            active_cap: None,
+        },
+    );
+    let planned = plan(
+        &PlanSnapshot {
+            candidates: Vec::new(),
+            workload: Vec::new(),
+            quota_used_percent: None,
+            default_provider_pool: None,
+            profile_routes: std::collections::BTreeMap::new(),
+            unresolved_workflow_events: std::collections::BTreeMap::new(),
+            non_launching_steps: std::collections::BTreeMap::new(),
+        },
+        &policy,
+        &PlanState::default(),
+        &now,
+    )?;
+    let observations = Observations {
+        plan: Some(planned),
+        agents: vec![
+            blocked_agent_snapshot("term_obs", "w1", "acme/gh-observe")?,
+            blocked_agent_snapshot("term_disp", "w2", "acme/bb-dispatch")?,
+        ],
+        ..Observations::default()
+    };
+
+    let rows = decision_rows(&state, &store, &now, &observations)?;
+    let obs_row = rows.iter().find(|r| r.id == obs_id.as_str()).ok_or("obs")?;
+    let disp_row = rows
+        .iter()
+        .find(|r| r.id == disp_id.as_str())
+        .ok_or("disp")?;
+    assert!(obs_row.observation_only);
+    assert_eq!(
+        obs_row.pending_blocker,
+        Some("Observation only · no wake-up")
+    );
+    assert!(!disp_row.observation_only);
+    assert_eq!(disp_row.pending_blocker, None);
+    Ok(())
+}

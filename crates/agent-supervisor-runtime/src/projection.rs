@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
-    CiConclusion, CiStatus, EventId, PullRequest, PullRequestState, ReviewDecision, Timestamp,
+    CiConclusion, CiStatus, EventId, Forge, PullRequest, PullRequestState, RepositoryId,
+    ReviewDecision, Timestamp,
 };
+use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_store::{
     claims::ClaimStore,
     planning::ReservationDelivery,
@@ -17,7 +19,7 @@ use agent_supervisor_store::{
     },
 };
 
-use crate::{observations::Observations, webhook::DecisionRetryPolicy};
+use crate::{observations::Observations, plan::PlanPolicy, webhook::DecisionRetryPolicy};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DecisionRow {
@@ -48,13 +50,13 @@ pub fn decision_rows(
     observations: &Observations,
 ) -> Result<Vec<DecisionRow>, String> {
     let claims = ClaimStore::new(store.paths().clone());
-    let retry = observations
+    let default_policy = PlanPolicy::default();
+    let policy = observations
         .plan
         .as_ref()
         .and_then(|plan| plan.input.as_ref())
-        .map_or_else(DecisionRetryPolicy::default, |input| {
-            input.policy.webhook_retry
-        });
+        .map_or(&default_policy, |input| &input.policy);
+    let retry = policy.webhook_retry;
     let mut rows = Vec::new();
     for decision in state.decisions().iter().chain(state.history()) {
         let mut status = decision.status().as_str().to_owned();
@@ -85,9 +87,27 @@ pub fn decision_rows(
         {
             source.clone_from(saved);
         }
-        let observation_only = !crate::run::is_personal(decision, state);
+        let state_dispatchable = crate::run::is_personal(decision, state, policy);
+        let observation_only = !decision_dispatchable(
+            decision,
+            state,
+            &source,
+            observations,
+            policy,
+            state_dispatchable,
+        );
         let pending_blocker = (status == "pending")
-            .then(|| pending_blocker(decision, state, observations, now, observation_only))
+            .then(|| {
+                pending_blocker(
+                    decision,
+                    state,
+                    observations,
+                    now,
+                    observation_only,
+                    policy,
+                    state_dispatchable,
+                )
+            })
             .flatten();
         let next_retry_at = webhook_retry_at(decision, state, retry, &status, now)?;
         rows.push(DecisionRow {
@@ -194,6 +214,7 @@ pub fn queue_rows(state: &MachineState, decisions: &[DecisionRow]) -> Vec<QueueR
                 "claimed" => "agent: completion",
                 "expired" => "human: inspect expired claim; recovery requires trace checking",
                 "awaiting_human" => "human: inspect reason and relaunch or acknowledge",
+                "pending" if decision.observation_only => "observation only; no wake-up",
                 "pending" if decision.next_retry_at.is_some() => {
                     "human: inspect uncertain delivery before relaunch or wait for retry"
                 }
@@ -209,11 +230,6 @@ pub fn queue_rows(state: &MachineState, decisions: &[DecisionRow]) -> Vec<QueueR
     });
     for (index, row) in rows.iter_mut().enumerate() {
         row.order = index + 1;
-        if !row.source.reference.starts_with("github:")
-            && !row.source.reference.starts_with("github_issues:")
-        {
-            "work observation only; no wake-up".clone_into(&mut row.waiting_for);
-        }
         row.priority_reason
             .push_str(" (inspection order; wake-ups are grouped)");
     }
@@ -340,15 +356,91 @@ pub fn history_rows(state: &MachineState, store: &StateStore) -> Result<Vec<Hist
     Ok(rows)
 }
 
+fn decision_dispatchable(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    resolved_sources: &[Source],
+    observations: &Observations,
+    policy: &PlanPolicy,
+    state_dispatchable: bool,
+) -> bool {
+    if decision.event_ids().is_empty() {
+        return false;
+    }
+    for event in decision.event_ids() {
+        if let EventId::Herdr { terminal_id, .. } = event
+            && let Some(agent) = observations
+                .agents
+                .iter()
+                .find(|agent| agent.terminal_id() == terminal_id)
+            && let Some(repo) =
+                crate::run::resolve_agent_repository(agent, None, &state.planning().executions)
+                    .or_else(|| {
+                        agent
+                            .issue_key()
+                            .and_then(|key| policy.linear_target(key.as_str()).cloned())
+                    })
+            && !repo_allows_dispatch(&repo, None, policy)
+        {
+            return false;
+        }
+    }
+    if state_dispatchable {
+        return true;
+    }
+    let only_tickets = decision.event_ids().iter().all(|event| {
+        matches!(
+            event,
+            EventId::Ticket { .. } | EventId::TicketComment { .. }
+        )
+    });
+    only_tickets
+        && !resolved_sources.is_empty()
+        && resolved_sources
+            .iter()
+            .all(|src| source_allows_dispatch(src, policy))
+}
+
+fn source_allows_dispatch(source: &Source, policy: &PlanPolicy) -> bool {
+    let forge = if source.reference.starts_with("github_issues:") {
+        Some(Forge::Github)
+    } else if source.reference.starts_with("gitlab_issues:") {
+        Some(Forge::Gitlab)
+    } else {
+        None
+    };
+    let repo = source
+        .repository
+        .as_deref()
+        .and_then(|raw| RepositoryId::parse(raw).ok())
+        .or_else(|| {
+            source
+                .reference
+                .strip_prefix("linear:")
+                .and_then(|key| policy.linear_target(key).cloned())
+        });
+    repo.is_some_and(|repo| repo_allows_dispatch(&repo, forge, policy))
+}
+
+fn repo_allows_dispatch(repo: &RepositoryId, forge: Option<Forge>, policy: &PlanPolicy) -> bool {
+    forge.is_none_or(|f| policy.repository_forges.get(repo).is_none_or(|c| *c == f))
+        && policy
+            .repositories
+            .get(repo)
+            .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)
+}
+
 fn pending_blocker(
     decision: &DecisionRecord,
     state: &MachineState,
     observations: &Observations,
     now: &Timestamp,
     observation_only: bool,
+    policy: &PlanPolicy,
+    state_dispatchable: bool,
 ) -> Option<&'static str> {
     if observation_only {
-        return Some("Work source · no wake-up");
+        return Some("Observation only · no wake-up");
     }
     if decision.has_unverified_direct_submission() {
         return Some("Direct start unverified");
@@ -370,7 +462,8 @@ fn pending_blocker(
     }) {
         return Some("Unresolved starting reservation · inspect before relaunch");
     }
-    (!crate::run::may_dispatch(decision, state)).then_some("Another decision is active")
+    (state_dispatchable && !crate::run::may_dispatch(decision, state, policy))
+        .then_some("Another decision is active")
 }
 
 fn webhook_retry_at(

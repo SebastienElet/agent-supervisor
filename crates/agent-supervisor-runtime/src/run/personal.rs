@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, Forge, NonEmptyText, Ticket, TicketKey, Timestamp, Tracker,
+    AdapterId, AdapterResult, EventId, Forge, NonEmptyText, RepositoryId, Ticket, TicketKey,
+    Timestamp, Tracker,
 };
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::HerdrSnapshot;
@@ -298,22 +299,16 @@ fn has_live_lease(
     Ok(false)
 }
 
-pub fn is_personal(decision: &DecisionRecord, state: &MachineState) -> bool {
-    decision.event_ids().iter().all(|event| match event {
-        EventId::PullRequestHead { pr, .. }
-        | EventId::CiRun { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => pr.forge() == Forge::Github,
-        EventId::Ticket { tracker, .. } | EventId::TicketComment { tracker, .. } => {
-            *tracker == Tracker::GithubIssues
-        }
-        EventId::Herdr { .. } => state.adapter_memory(AdapterId::Github).is_some(),
-    })
+pub fn is_personal(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {
+    !decision.event_ids().is_empty()
+        && decision
+            .event_ids()
+            .iter()
+            .all(|event| event_allows_dispatch(decision, event, state, policy))
 }
 
-pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState) -> bool {
-    is_personal(decision, state) && no_conflicting_active_issue_start(decision, state)
+pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {
+    is_personal(decision, state, policy) && no_conflicting_active_issue_start(decision, state)
 }
 
 pub(super) fn may_dispatch_for_policy(
@@ -321,61 +316,83 @@ pub(super) fn may_dispatch_for_policy(
     state: &MachineState,
     policy: &PlanPolicy,
 ) -> bool {
-    (is_personal(decision, state) || is_workflow_managed(decision, state, policy))
-        && no_conflicting_active_issue_start(decision, state)
+    may_dispatch(decision, state, policy)
 }
 
-fn is_workflow_managed(
+fn event_allows_dispatch(
     decision: &DecisionRecord,
+    event: &EventId,
     state: &MachineState,
     policy: &PlanPolicy,
 ) -> bool {
-    if policy.workflow_resolutions.is_empty() {
-        return false;
-    }
-    !decision.event_ids().is_empty()
-        && decision.event_ids().iter().all(|event| match event {
-            EventId::PullRequestHead { pr, .. }
-            | EventId::CiRun { pr, .. }
-            | EventId::Review { pr, .. }
-            | EventId::Comment { pr, .. }
-            | EventId::Task { pr, .. } => {
-                matches!(pr.forge(), Forge::Github | Forge::Bitbucket)
-                    && repo_is_workflow_managed(pr.repository(), policy)
-            }
-            EventId::Ticket {
-                tracker, ticket_id, ..
-            }
-            | EventId::TicketComment {
-                tracker, ticket_id, ..
-            } => match tracker {
-                Tracker::GithubIssues => true,
-                Tracker::Linear => state
-                    .adapters()
+    let from_ctx = || {
+        decision
+            .human_context()
+            .and_then(|ctx| work_repository(ctx.work_id.as_str(), policy))
+    };
+    let (repo, forge) = match event {
+        EventId::PullRequestHead { pr, .. }
+        | EventId::CiRun { pr, .. }
+        | EventId::Review { pr, .. }
+        | EventId::Comment { pr, .. }
+        | EventId::Task { pr, .. } => (Some(pr.repository().clone()), Some(pr.forge())),
+        EventId::Ticket {
+            tracker, ticket_id, ..
+        }
+        | EventId::TicketComment {
+            tracker, ticket_id, ..
+        } => {
+            let forge = match tracker {
+                Tracker::GithubIssues => Some(Forge::Github),
+                Tracker::GitlabIssues => Some(Forge::Gitlab),
+                Tracker::Linear => None,
+            };
+            let repo = state
+                .adapters()
+                .values()
+                .flat_map(AdapterResult::tickets)
+                .find(|t| t.tracker() == *tracker && t.id() == ticket_id)
+                .and_then(|t| work_repository(t.key().as_str(), policy))
+                .or_else(from_ctx);
+            (repo, forge)
+        }
+        EventId::Herdr { terminal_id, .. } => {
+            let tid = terminal_id.as_str();
+            let repo = state
+                .planning()
+                .executions
+                .iter()
+                .find(|(_, exec)| exec.terminal_id == tid)
+                .and_then(|(work_id, _)| work_repository(work_id, policy))
+                .or_else(|| {
+                    state
+                        .planning()
+                        .session_cleanups
+                        .get(tid)
+                        .and_then(|rec| rec.launch.as_ref())
+                        .map(|launch| launch.repository.clone())
+                })
+                .or_else(from_ctx);
+            let Some(repo) = repo else {
+                return policy
+                    .repositories
                     .values()
-                    .flat_map(AdapterResult::tickets)
-                    .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
-                    .and_then(|ticket| policy.linear_target(ticket.key().as_str()))
-                    .is_some_and(|repo| repo_is_workflow_managed(repo, policy)),
-                Tracker::GitlabIssues => false,
-            },
-            EventId::Herdr { .. } => {
-                state.adapter_memory(AdapterId::Github).is_some()
-                    || state.adapter_memory(AdapterId::Bitbucket).is_some()
-                    || state.adapter_memory(AdapterId::Linear).is_some()
-            }
-        })
+                    .any(|rule| rule.policy != RepositoryPolicy::Observe);
+            };
+            (Some(repo), None)
+        }
+    };
+    repo.is_some_and(|repo| {
+        forge.is_none_or(|f| policy.repository_forges.get(&repo).is_none_or(|c| *c == f))
+            && policy
+                .repositories
+                .get(&repo)
+                .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)
+    })
 }
 
-fn repo_is_workflow_managed(
-    repo: &agent_supervisor_domain::RepositoryId,
-    policy: &PlanPolicy,
-) -> bool {
-    policy.workflow_resolutions.contains_key(repo)
-        && policy
-            .repositories
-            .get(repo)
-            .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)
+fn work_repository(work_id: &str, policy: &PlanPolicy) -> Option<RepositoryId> {
+    super::parse_work_repository(work_id).or_else(|| policy.linear_target(work_id).cloned())
 }
 
 fn no_conflicting_active_issue_start(decision: &DecisionRecord, state: &MachineState) -> bool {

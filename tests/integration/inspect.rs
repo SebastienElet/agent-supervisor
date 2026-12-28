@@ -149,9 +149,41 @@ fn unreadable_blocked_tracking_is_visible_and_read_only() -> Result<(), Box<dyn 
     Ok(())
 }
 
+fn policy_observations_json(gh_policy: &str, bb_policy: &str) -> serde_json::Value {
+    serde_json::json!({
+        "passes": [],
+        "state_updated_at": "2026-12-01T10:12:00Z",
+        "queue": [],
+        "sources": {},
+        "plan": {
+            "items": [],
+            "capacity": {
+                "active": {"used": 0, "limit": 3},
+                "open": {"used": 0, "limit": 6},
+                "wakeups": {"used": 0, "limit": 4},
+                "repositories": {}
+            },
+            "input": {
+                "snapshot": {
+                    "candidates": [],
+                    "workload": [],
+                    "quota_used_percent": null
+                },
+                "policy": {
+                    "repositories": {
+                        "demo-org/agent-supervisor": {"policy": gh_policy},
+                        "demo-team/backend": {"policy": bb_policy}
+                    }
+                },
+                "state": {},
+                "evaluated_at": "2026-12-01T10:12:00Z"
+            }
+        }
+    })
+}
+
 #[test]
 fn work_source_decisions_are_observations_in_the_pipeline() -> Result<(), Box<dyn Error>> {
-    let root = temporary_root("work-observation")?;
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inspect/state.json");
     let mut state: serde_json::Value = serde_json::from_slice(&fs::read(fixture)?)?;
@@ -164,18 +196,66 @@ fn work_source_decisions_are_observations_in_the_pipeline() -> Result<(), Box<dy
     *decision.get_mut("event_ids").ok_or("decision events")? =
         serde_json::json!(["bitbucket:demo-team/backend#18:ci=check-18:attempt=1:failure"]);
     decisions.push(decision);
-    fs::write(root.join("state.json"), serde_json::to_vec(&state)?)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["top", "--snapshot", "--view", "observations", "--state-dir"])
-        .arg(&root)
-        .output()?;
-    assert!(output.status.success());
-    let frame = String::from_utf8(output.stdout)?;
-    assert!(frame.contains("bitbucket:demo-team/backend#18"));
-    assert!(frame.contains("Work source · no wake-up"));
-    assert!(frame.contains("https://bitbucket.org/demo-team/backend/pull-requests/18"));
-    assert!(!frame.contains("PR #47 · CI failure"));
-    fs::remove_dir_all(root)?;
+
+    for (label, gh_policy, bb_policy, observed_ref, observed_url, dispatch_title) in [
+        (
+            "bb-observe-gh-dispatch",
+            "trusted",
+            "observe",
+            "bitbucket:demo-team/backend#18",
+            "https://bitbucket.org/demo-team/backend/pull-requests/18",
+            "PR #47 · CI failure",
+        ),
+        (
+            "gh-observe-bb-dispatch",
+            "observe",
+            "assigned",
+            "github:demo-org/agent-supervisor#47",
+            "https://github.com/demo-org/agent-supervisor/pull/47",
+            "PR #18 · CI failure",
+        ),
+    ] {
+        let root = temporary_root(label)?;
+        fs::write(root.join("state.json"), serde_json::to_vec(&state)?)?;
+        fs::write(
+            root.join("observations.json"),
+            serde_json::to_vec(&policy_observations_json(gh_policy, bb_policy))?,
+        )?;
+        let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args(["top", "--snapshot", "--view", "observations", "--state-dir"])
+            .arg(&root)
+            .output()?;
+        assert!(output.status.success());
+        let frame = String::from_utf8(output.stdout)?;
+        assert!(frame.contains(observed_ref), "{label}:\n{frame}");
+        assert!(
+            frame.contains("Observation only · no wake-up"),
+            "{label}:\n{frame}"
+        );
+        assert!(frame.contains(observed_url), "{label}:\n{frame}");
+        assert!(!frame.contains(dispatch_title), "{label}:\n{frame}");
+
+        let status_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .args(["status", "--json", "--state-dir"])
+            .arg(&root)
+            .output()?;
+        assert!(status_out.status.success());
+        let status: serde_json::Value = serde_json::from_slice(&status_out.stdout)?;
+        let decision_rows = status
+            .get("decisions")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("status decisions")?;
+        let obs_flag = |id: &str| {
+            decision_rows
+                .iter()
+                .find(|row| row.get("id").and_then(|v| v.as_str()) == Some(id))
+                .and_then(|row| row.get("observation_only"))
+                .and_then(serde_json::Value::as_bool)
+        };
+        assert_eq!(obs_flag("demo-ci"), Some(gh_policy == "observe"), "{label}");
+        assert_eq!(obs_flag("work-ci"), Some(bb_policy == "observe"), "{label}");
+        fs::remove_dir_all(root)?;
+    }
     Ok(())
 }
 
