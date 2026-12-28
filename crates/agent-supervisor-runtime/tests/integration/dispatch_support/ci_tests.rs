@@ -478,7 +478,8 @@ fn unverifiable_terminal_checkout_or_late_remote_change_defers_or_rejects_reused
 }
 
 #[test]
-fn deferred_stale_local_head_retries_and_dispatches_once_checkout_matches() -> TestResult {
+fn already_open_session_with_mismatched_local_head_parks_without_consuming_ci_attempt() -> TestResult
+{
     let mut h = Harness::new(true)?;
     configure_fix_ci_workflow(&h.root)?;
     h.config()?.configure_policy(&mut h.policy)?;
@@ -522,7 +523,7 @@ fn deferred_stale_local_head_retries_and_dispatches_once_checkout_matches() -> T
         "completed",
         Some("failure"),
     )?);
-    let deferred = agent_supervisor_runtime::run::run_pass_with_planning(
+    let parked = agent_supervisor_runtime::run::run_pass_with_planning(
         &h.store,
         agent_supervisor_domain::Timestamp::parse("2026-12-15T14:02:00Z")?,
         &dispatcher.commands,
@@ -531,22 +532,37 @@ fn deferred_stale_local_head_retries_and_dispatches_once_checkout_matches() -> T
         &dispatcher,
         &policies,
     )?;
-    assert_eq!(deferred.counters.wakeups, 0);
-    assert!(deferred.sent_decisions.is_empty());
-    assert_eq!(deferred.pending_decisions.len(), 1);
+    assert_eq!(parked.counters.wakeups, 0);
+    assert!(parked.sent_decisions.is_empty() && parked.pending_decisions.is_empty());
     assert!(
-        !dispatcher
+        dispatcher
             .commands
             .calls
             .borrow()
             .iter()
-            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
+            .all(|(_, args)| args.get(1).is_none_or(|arg| arg != "prompt"))
     );
-    let state_after_defer = h.store.load_state()?.ok_or("state")?;
-    assert!(state_after_defer.planning().ci_attempts.is_empty());
+    let state_after_park = h.store.load_state()?.ok_or("state")?;
+    assert!(state_after_park.planning().ci_attempts.is_empty());
+    assert!(state_after_park.planning().ci_failures.is_empty());
+    let decision = state_after_park
+        .decisions()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "ci_failure")
+        .ok_or("parked ci_failure decision")?;
+    assert_eq!(
+        decision.status(),
+        agent_supervisor_store::store::DecisionStatus::AwaitingHuman
+    );
+    let reason = decision
+        .transitions()
+        .last()
+        .and_then(|transition| transition.reason())
+        .map(agent_supervisor_domain::NonEmptyText::as_str)
+        .ok_or("park reason")?;
+    assert!(reason.contains("unaligned PR checkout"), "{reason}");
 
-    *dispatcher.commands.local_head.borrow_mut() = Ok(dispatch_support::SHA.to_owned());
-    let retried = agent_supervisor_runtime::run::run_pass_with_planning(
+    let next_pass = agent_supervisor_runtime::run::run_pass_with_planning(
         &h.store,
         agent_supervisor_domain::Timestamp::parse("2026-12-15T14:04:00Z")?,
         &dispatcher.commands,
@@ -555,16 +571,14 @@ fn deferred_stale_local_head_retries_and_dispatches_once_checkout_matches() -> T
         &dispatcher,
         &policies,
     )?;
-    assert_eq!(retried.sent_decisions.len(), 1);
-    let state_after_send = h.store.load_state()?.ok_or("state")?;
-    assert_eq!(
-        state_after_send
-            .planning()
-            .ci_attempts
-            .values()
-            .copied()
-            .sum::<u8>(),
-        1
+    assert!(next_pass.sent_decisions.is_empty() && next_pass.pending_decisions.is_empty());
+    assert!(
+        dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .all(|(_, args)| args.get(1).is_none_or(|arg| arg != "prompt"))
     );
     Ok(())
 }

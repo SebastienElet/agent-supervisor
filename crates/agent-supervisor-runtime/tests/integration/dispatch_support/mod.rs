@@ -352,6 +352,10 @@ impl DispatchCommand for Commands {
                 self.exists.set(false);
                 Ok(result)
             }
+            ("herdr", ["workspace", "close", "w1"]) => {
+                self.exists.set(false);
+                Ok(json!({"result":{"type":"ok"}}))
+            }
             ("herdr", ["agent", "start", ..]) => {
                 if self.reject_start.get() {
                     return Err(RunError::WakeupDispatch {
@@ -420,6 +424,9 @@ impl DispatchCommand for Commands {
                 .borrow()
                 .clone()
                 .map_err(|message| RunError::WakeupDispatch { message }),
+            ("git", ["-C", _, "cat-file", "-e", _] | ["-C", _, "status", "--porcelain"]) => {
+                Ok(String::new())
+            }
             ("gh", ["run", "view", "--repo", _, "--job", _, "--log-failed"]) => self
                 .failed_job_logs
                 .borrow()

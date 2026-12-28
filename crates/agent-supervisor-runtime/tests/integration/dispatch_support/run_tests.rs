@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "run_tests/batch_isolation.rs"]
+mod batch_isolation;
+#[path = "run_tests/fetch_pr_base.rs"]
+mod fetch_pr_base;
 #[path = "run_tests/new_starts.rs"]
 mod new_starts;
 #[path = "run_tests/planning.rs"]
@@ -8,8 +12,12 @@ mod planning;
 mod pr_guards;
 #[path = "run_tests/session_profile.rs"]
 mod session_profile;
+#[path = "run_tests/stale_pr_worktree.rs"]
+mod stale_pr_worktree;
 #[path = "run_tests/worktree_collision.rs"]
 mod worktree_collision;
+#[path = "run_tests/worktree_prep_support.rs"]
+mod worktree_prep_support;
 
 use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, Timestamp};
 use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};

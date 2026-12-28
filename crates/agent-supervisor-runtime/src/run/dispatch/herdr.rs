@@ -1,5 +1,9 @@
+mod checkout;
 mod prepare;
-pub(super) use prepare::{WorkspacePreparation, prepare_workspace, verify_and_start_session};
+mod start;
+pub(super) use checkout::sanitize_reason_value;
+pub(super) use prepare::{WorkspacePreparation, prepare_workspace};
+pub(super) use start::{VerifyStartOutcome, verify_and_start_session};
 
 use std::path::{Path, PathBuf};
 
@@ -34,10 +38,16 @@ pub(super) struct VerifiedTerminal {
     pub checkout_path: String,
 }
 
+pub(super) enum TerminalCheckoutLookup {
+    Ready(VerifiedTerminal),
+    Busy,
+    Unverifiable,
+}
+
 pub(super) fn terminal_checkout(
     snapshot: &DispatchSnapshot,
     expected: &Session,
-) -> Option<VerifiedTerminal> {
+) -> TerminalCheckoutLookup {
     let mut agents = snapshot
         .agents
         .iter()
@@ -47,37 +57,48 @@ pub(super) fn terminal_checkout(
             if agents.next().is_some()
                 || observed.pane_id != expected.pane_id
                 || (expected.agent.is_none() && observed.agent.is_some())
-                || !matches!(observed.status.as_str(), "idle" | "done")
             {
-                return None;
+                return TerminalCheckoutLookup::Unverifiable;
+            }
+            if !matches!(observed.status.as_str(), "idle" | "done") {
+                return TerminalCheckoutLookup::Busy;
             }
             to_session(observed.clone())
         }
-        (true, None) => return None,
+        (true, None) => return TerminalCheckoutLookup::Unverifiable,
         (false, None) => expected.clone(),
     };
     let mut panes = snapshot
         .panes
         .iter()
         .filter(|pane| pane.terminal_id.as_deref() == Some(expected.terminal_id.as_str()));
-    let pane = panes.next()?;
+    let Some(pane) = panes.next() else {
+        return TerminalCheckoutLookup::Unverifiable;
+    };
     if panes.next().is_some() || pane.pane_id.as_deref() != Some(expected.pane_id.as_str()) {
-        return None;
+        return TerminalCheckoutLookup::Unverifiable;
     }
-    let workspace_id = pane.workspace_id.as_deref().filter(|id| !id.is_empty())?;
+    let Some(workspace_id) = pane.workspace_id.as_deref().filter(|id| !id.is_empty()) else {
+        return TerminalCheckoutLookup::Unverifiable;
+    };
     let mut workspaces = snapshot
         .workspaces
         .iter()
         .filter(|workspace| workspace.workspace_id.as_deref() == Some(workspace_id));
-    let workspace = workspaces.next()?;
+    let Some(workspace) = workspaces.next() else {
+        return TerminalCheckoutLookup::Unverifiable;
+    };
     if workspaces.next().is_some() {
-        return None;
+        return TerminalCheckoutLookup::Unverifiable;
     }
-    let checkout_path = workspace
+    let Some(checkout_path) = workspace
         .checkout_path
         .as_deref()
-        .filter(|path| !path.is_empty() && Path::new(path).is_absolute())?;
-    Some(VerifiedTerminal {
+        .filter(|path| !path.is_empty() && Path::new(path).is_absolute())
+    else {
+        return TerminalCheckoutLookup::Unverifiable;
+    };
+    TerminalCheckoutLookup::Ready(VerifiedTerminal {
         session,
         checkout_path: checkout_path.to_owned(),
     })
@@ -99,6 +120,16 @@ pub(super) fn session_status(
     })
 }
 
+enum PreparedSessionLookup {
+    Found {
+        session: Session,
+        checkout: Option<PathBuf>,
+    },
+    Missing {
+        checkout: Option<PathBuf>,
+    },
+}
+
 fn prepared_session(
     herdr: &dyn HerdrControlPort,
     git: &dyn GitDispatchPort,
@@ -106,11 +137,8 @@ fn prepared_session(
     candidate: &Candidate,
     forge: Forge,
     branch: &str,
-) -> Result<(Session, Option<PathBuf>), RunError> {
+) -> Result<PreparedSessionLookup, RunError> {
     let snapshot = herdr.snapshot().map_err(error)?;
-    let session = find(git, &snapshot, candidate, forge, branch)?
-        .filter(|session| prepared.root_pane_id.as_deref() == Some(session.pane_id.as_str()))
-        .ok_or_else(|| error("prepared worktree has no observable session"))?;
     let checkout = snapshot
         .workspaces
         .iter()
@@ -118,7 +146,12 @@ fn prepared_session(
         .and_then(|workspace| workspace.checkout_path.as_deref())
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
-    Ok((session, checkout))
+    let Some(session) = find(git, &snapshot, candidate, forge, branch)?
+        .filter(|session| prepared.root_pane_id.as_deref() == Some(session.pane_id.as_str()))
+    else {
+        return Ok(PreparedSessionLookup::Missing { checkout });
+    };
+    Ok(PreparedSessionLookup::Found { session, checkout })
 }
 
 fn short_work_label(work_id: &str) -> Option<&str> {
@@ -344,6 +377,12 @@ pub(super) fn record_launch(
     prompt
 }
 
+pub(super) enum SubmitReadiness {
+    Ready(Session),
+    Skip,
+    Mismatch(String),
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "submit readiness checks unverified submissions and optional pull request checkout revision"
@@ -358,16 +397,20 @@ pub(super) fn verify_ready_for_submit(
     repo: &str,
     branch: &str,
     expected_head: Option<&agent_supervisor_domain::CommitSha>,
-) -> Option<Session> {
+) -> SubmitReadiness {
     if super::recovery::has_unverified_submission(state, candidate, &session.terminal_id)
         && !candidate.resume_authorized
     {
-        return None;
+        return SubmitReadiness::Skip;
     }
     match expected_head {
-        Some(head) => super::ci::verify_local_checkout(
+        Some(head) => match super::ci::verify_local_checkout(
             herdr_port, git_port, &session, forge, repo, branch, head,
-        ),
-        None => Some(session),
+        ) {
+            super::ci::LocalCheckoutCheck::Verified(verified) => SubmitReadiness::Ready(verified),
+            super::ci::LocalCheckoutCheck::TransientSkip => SubmitReadiness::Skip,
+            super::ci::LocalCheckoutCheck::Mismatch(reason) => SubmitReadiness::Mismatch(reason),
+        },
+        None => SubmitReadiness::Ready(session),
     }
 }

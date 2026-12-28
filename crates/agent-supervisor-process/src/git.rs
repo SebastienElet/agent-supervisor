@@ -241,6 +241,10 @@ impl GitDiffReadPort for SystemGitAdapter {
 pub trait GitDispatchPort {
     /// # Errors
     /// Returns an error if listing worktrees fails or produces malformed output.
+    fn worktree_path(&self, cwd: &Path, branch: &str) -> Result<Option<PathBuf>, String>;
+
+    /// # Errors
+    /// Returns an error if listing worktrees fails or produces malformed output.
     fn worktree_exists(&self, cwd: &Path, branch: &str) -> Result<bool, String>;
 
     /// # Errors
@@ -259,6 +263,28 @@ pub trait GitDispatchPort {
     /// # Errors
     /// Returns an error if reading or validating the local `HEAD` commit fails.
     fn head_commit(&self, path: &str) -> Result<CommitSha, String>;
+
+    /// # Errors
+    /// Returns an error if executing Git fails (as opposed to the commit being absent).
+    fn commit_exists(&self, cwd: &Path, commit: &CommitSha) -> Result<bool, String>;
+
+    /// # Errors
+    /// Returns an error if checking working tree status fails.
+    fn is_worktree_clean(&self, path: &str) -> Result<bool, String>;
+
+    /// Fetches `refspec` from `origin` and returns the resolved `FETCH_HEAD` commit.
+    ///
+    /// # Errors
+    /// Returns an error if fetching or resolving `FETCH_HEAD` fails.
+    fn fetch_ref(&self, cwd: &Path, refspec: &str) -> Result<CommitSha, String>;
+
+    /// # Errors
+    /// Returns an error if executing Git fails (as opposed to non-ancestry).
+    fn is_ancestor(&self, path: &str, ancestor: &str, descendant: &str) -> Result<bool, String>;
+
+    /// # Errors
+    /// Returns an error if fast-forwarding to `target` fails.
+    fn merge_ff_only(&self, path: &str, target: &str) -> Result<(), String>;
 }
 
 pub struct JsonGitAdapter<'a> {
@@ -266,7 +292,7 @@ pub struct JsonGitAdapter<'a> {
 }
 
 impl GitDispatchPort for JsonGitAdapter<'_> {
-    fn worktree_exists(&self, cwd: &Path, branch: &str) -> Result<bool, String> {
+    fn worktree_path(&self, cwd: &Path, branch: &str) -> Result<Option<PathBuf>, String> {
         let listing = self.commands.run_text(
             "git",
             &[
@@ -294,10 +320,14 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
                         .current_branch(path)
                         .is_ok_and(|current| current == branch))
             {
-                return Ok(true);
+                return Ok(Some(PathBuf::from(path)));
             }
         }
-        Ok(false)
+        Ok(None)
+    }
+
+    fn worktree_exists(&self, cwd: &Path, branch: &str) -> Result<bool, String> {
+        Ok(self.worktree_path(cwd, branch)?.is_some())
     }
 
     fn current_branch(&self, path: &str) -> Result<String, String> {
@@ -349,6 +379,93 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
             ],
         )?;
         CommitSha::parse(output.trim()).map_err(|err| format!("invalid local HEAD commit: {err}"))
+    }
+
+    fn commit_exists(&self, cwd: &Path, commit: &CommitSha) -> Result<bool, String> {
+        match self.commands.run_text(
+            "git",
+            &[
+                "-C".to_owned(),
+                cwd.to_string_lossy().into_owned(),
+                "cat-file".to_owned(),
+                "-e".to_owned(),
+                format!("{commit}^{{commit}}"),
+            ],
+        ) {
+            Ok(_) => Ok(true),
+            Err(err) if err.starts_with("git execution failed:") => Err(err),
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn is_worktree_clean(&self, path: &str) -> Result<bool, String> {
+        let output = self.commands.run_text(
+            "git",
+            &[
+                "-C".to_owned(),
+                path.to_owned(),
+                "status".to_owned(),
+                "--porcelain".to_owned(),
+            ],
+        )?;
+        Ok(output.trim().is_empty())
+    }
+
+    fn fetch_ref(&self, cwd: &Path, refspec: &str) -> Result<CommitSha, String> {
+        let cwd_str = cwd.to_string_lossy().into_owned();
+        self.commands.run_text(
+            "git",
+            &[
+                "-C".to_owned(),
+                cwd_str.clone(),
+                "fetch".to_owned(),
+                "origin".to_owned(),
+                refspec.to_owned(),
+            ],
+        )?;
+        let output = self.commands.run_text(
+            "git",
+            &[
+                "-C".to_owned(),
+                cwd_str,
+                "rev-parse".to_owned(),
+                "--verify".to_owned(),
+                "FETCH_HEAD^{commit}".to_owned(),
+            ],
+        )?;
+        CommitSha::parse(output.trim()).map_err(|err| format!("invalid FETCH_HEAD commit: {err}"))
+    }
+
+    fn is_ancestor(&self, path: &str, ancestor: &str, descendant: &str) -> Result<bool, String> {
+        match self.commands.run_text(
+            "git",
+            &[
+                "-C".to_owned(),
+                path.to_owned(),
+                "merge-base".to_owned(),
+                "--is-ancestor".to_owned(),
+                ancestor.to_owned(),
+                descendant.to_owned(),
+            ],
+        ) {
+            Ok(_) => Ok(true),
+            Err(err) if err.starts_with("git execution failed:") => Err(err),
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn merge_ff_only(&self, path: &str, target: &str) -> Result<(), String> {
+        self.commands.run_text(
+            "git",
+            &[
+                "-C".to_owned(),
+                path.to_owned(),
+                "merge".to_owned(),
+                "--ff-only".to_owned(),
+                target.to_owned(),
+            ],
+        )?;
+        Ok(())
     }
 }
 

@@ -358,6 +358,12 @@ pub(super) fn verify_head(
     Ok(())
 }
 
+pub(super) enum LocalCheckoutCheck {
+    Verified(super::Session),
+    TransientSkip,
+    Mismatch(String),
+}
+
 pub(super) fn verify_local_checkout(
     herdr: &dyn HerdrControlPort,
     git: &dyn GitDispatchPort,
@@ -366,18 +372,64 @@ pub(super) fn verify_local_checkout(
     repository: &str,
     branch: &str,
     expected_head: &CommitSha,
-) -> Option<super::Session> {
-    let snapshot = herdr.snapshot().ok()?;
-    let verified = super::herdr::terminal_checkout(&snapshot, session)?;
-    if !git
-        .repository_matches(&verified.checkout_path, forge, repository)
-        .ok()?
-    {
-        return None;
+) -> LocalCheckoutCheck {
+    let Ok(snapshot) = herdr.snapshot() else {
+        return LocalCheckoutCheck::TransientSkip;
+    };
+    let prefix = recovery::STALE_CHECKOUT_PREFIX;
+    let expected = super::herdr::sanitize_reason_value(branch);
+    let verified = match super::herdr::terminal_checkout(&snapshot, session) {
+        super::herdr::TerminalCheckoutLookup::Ready(verified) => verified,
+        super::herdr::TerminalCheckoutLookup::Busy => return LocalCheckoutCheck::TransientSkip,
+        super::herdr::TerminalCheckoutLookup::Unverifiable => {
+            return LocalCheckoutCheck::Mismatch(format!(
+                "{prefix}session '{}' checkout could not be verified for {repository} ('{expected}'); inspect before relaunch",
+                super::herdr::sanitize_reason_value(&session.terminal_id)
+            ));
+        }
+    };
+    let display = super::herdr::sanitize_reason_value(&verified.checkout_path);
+    match git.repository_matches(&verified.checkout_path, forge, repository) {
+        Ok(true) => {}
+        Ok(false) => {
+            return LocalCheckoutCheck::Mismatch(format!(
+                "{prefix}'{display}' does not belong to {repository}; inspect before relaunch"
+            ));
+        }
+        Err(_) => {
+            return LocalCheckoutCheck::Mismatch(format!(
+                "{prefix}'{display}' repository could not be verified for {repository}; inspect before relaunch"
+            ));
+        }
     }
-    if git.current_branch(&verified.checkout_path).ok().as_deref() != Some(branch) {
-        return None;
+    match git.current_branch(&verified.checkout_path) {
+        Ok(current) if current.trim() == branch => {}
+        Ok(current) if current.trim().is_empty() => {
+            return LocalCheckoutCheck::Mismatch(format!(
+                "{prefix}'{display}' is on a detached HEAD instead of expected branch '{expected}'; inspect before relaunch"
+            ));
+        }
+        Ok(current) => {
+            return LocalCheckoutCheck::Mismatch(format!(
+                "{prefix}'{display}' is on branch '{}' instead of expected branch '{expected}'; inspect before relaunch",
+                super::herdr::sanitize_reason_value(&current)
+            ));
+        }
+        Err(_) => {
+            return LocalCheckoutCheck::Mismatch(format!(
+                "{prefix}'{display}' branch could not be verified (expected '{expected}'); inspect before relaunch"
+            ));
+        }
     }
-    let local_head = git.head_commit(&verified.checkout_path).ok()?;
-    (local_head == *expected_head).then_some(verified.session)
+    match git.head_commit(&verified.checkout_path) {
+        Ok(local_head) if local_head == *expected_head => {
+            LocalCheckoutCheck::Verified(verified.session)
+        }
+        Ok(local_head) => LocalCheckoutCheck::Mismatch(format!(
+            "{prefix}'{display}' is at commit '{local_head}' instead of expected PR head '{expected_head}'; align or clean checkout before relaunch"
+        )),
+        Err(_) => LocalCheckoutCheck::Mismatch(format!(
+            "{prefix}'{display}' HEAD commit could not be verified against expected PR head '{expected_head}'; inspect before relaunch"
+        )),
+    }
 }

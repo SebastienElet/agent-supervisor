@@ -55,3 +55,55 @@ fn workspace_summary_reads_live_name_from_agent_snapshot() -> Result<(), Box<dyn
     assert_eq!(workspace.completion_seq, Some(7));
     Ok(())
 }
+
+struct StubJsonRunner {
+    response: Value,
+    calls: std::cell::RefCell<Vec<(String, Vec<String>)>>,
+}
+
+impl crate::command::JsonCommandRunner for StubJsonRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, String> {
+        self.calls
+            .borrow_mut()
+            .push((program.to_owned(), args.to_vec()));
+        Ok(self.response.clone())
+    }
+}
+
+#[test]
+fn herdr_cli_adapter_close_workspace_runs_exact_command_and_checks_confirmation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let id = HerdrId::parse("w266")?;
+    let ok_runner = StubJsonRunner {
+        response: json!({"id": "cli:workspace:close", "result": {"type": "ok"}}),
+        calls: std::cell::RefCell::new(Vec::new()),
+    };
+    HerdrCliAdapter {
+        commands: &ok_runner,
+    }
+    .close_workspace(&id)?;
+    assert_eq!(
+        ok_runner.calls.borrow().as_slice(),
+        &[(
+            "herdr".to_owned(),
+            vec![
+                "workspace".to_owned(),
+                "close".to_owned(),
+                "w266".to_owned()
+            ]
+        )]
+    );
+
+    let unconfirmed = StubJsonRunner {
+        response: json!({"id": "cli:workspace:close", "result": Value::Null}),
+        calls: std::cell::RefCell::new(Vec::new()),
+    };
+    assert!(
+        HerdrCliAdapter {
+            commands: &unconfirmed
+        }
+        .close_workspace(&id)
+        .is_err()
+    );
+    Ok(())
+}

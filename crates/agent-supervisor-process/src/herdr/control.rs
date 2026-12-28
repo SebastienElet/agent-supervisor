@@ -114,6 +114,10 @@ pub trait HerdrControlPort {
     fn remove_worktree(&self, workspace: &HerdrId) -> Result<(), String>;
 
     /// # Errors
+    /// Returns an error if closing the Herdr workspace fails.
+    fn close_workspace(&self, workspace: &HerdrId) -> Result<(), String>;
+
+    /// # Errors
     /// Returns an error if starting the Herdr agent fails.
     fn start_agent(&self, request: &AgentStartRequest<'_>) -> Result<(), String>;
 
@@ -337,6 +341,21 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
                 != Some(workspace.as_str())
         {
             return Err("worktree removal was not confirmed".to_owned());
+        }
+        Ok(())
+    }
+
+    fn close_workspace(&self, workspace: &HerdrId) -> Result<(), String> {
+        let response = self.commands.run(
+            "herdr",
+            &[
+                "workspace".to_owned(),
+                "close".to_owned(),
+                workspace.as_str().to_owned(),
+            ],
+        )?;
+        if response.get("result").is_none_or(Value::is_null) {
+            return Err("workspace close was not confirmed".to_owned());
         }
         Ok(())
     }
