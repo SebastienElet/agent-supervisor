@@ -1,6 +1,6 @@
 use super::{
     DispatchSources, PassInputs, RunError, RunPassOptions, WakeupDispatcher, blocked,
-    delivery::stamp_decision_contexts, evaluate_advisories,
+    delivery::stamp_decision_contexts,
 };
 use agent_supervisor_store::store::{MachineState, RunLock, RunMode};
 
@@ -32,20 +32,13 @@ pub(in crate::run) fn record_incidents(
     inputs: &PassInputs,
     options: RunPassOptions<'_>,
     planned: &crate::plan::Plan,
-    had_partial_reads: bool,
-) -> Result<Option<agent_supervisor_store::outcome_metrics::AutonomousOutcomeMetrics>, RunError> {
+) -> Result<(), RunError> {
     inputs.collect_incidents(state, planned)?;
     if options.incidents.is_some() && lock.mode() == RunMode::Live {
         lock.save_state(state).map_err(RunError::Store)?;
         publish_incidents(lock, state, options)?;
     }
-    Ok(evaluate_advisories(
-        state,
-        inputs,
-        planned,
-        had_partial_reads,
-        options,
-    ))
+    Ok(())
 }
 
 pub(super) fn persist_baseline(

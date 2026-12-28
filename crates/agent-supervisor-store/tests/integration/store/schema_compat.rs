@@ -118,7 +118,6 @@ fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
     assert_eq!(current.planning().executions.len(), 1);
     assert_eq!(current.planning().provider_circuits.len(), 1);
     assert_eq!(current.planning().session_events.sessions.len(), 1);
-    assert_eq!(current.planning().outcome_metrics.tasks.len(), 1);
     let current_json: Value = serde_json::to_value(&current)?;
     assert!(current_json.pointer("/planning/loop_detection").is_none());
     let round_tripped: MachineState =
@@ -520,5 +519,17 @@ fn retained_cleanup_fixture_loads_round_trips_and_rejects_invalid_bindings()
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn legacy_outcome_metrics_state_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
+    let raw: Value = serde_json::from_str(FIXTURE_V0_4_2_CURRENT)?;
+    assert!(raw.pointer("/planning/outcome_metrics").is_some());
+    let loaded: MachineState = serde_json::from_value(raw)?;
+    let rewritten: Value = serde_json::to_value(&loaded)?;
+    assert!(rewritten.pointer("/planning/outcome_metrics").is_none());
+    let round_tripped: MachineState = serde_json::from_value(rewritten)?;
+    assert_eq!(round_tripped, loaded);
     Ok(())
 }

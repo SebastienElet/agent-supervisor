@@ -329,7 +329,6 @@ fn run_test_pass(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: None,
             policy: &wakeup,
             blocked_config: agent_supervisor_runtime::run::BlockedConfig::default(),
             blocked_scope: None,

@@ -120,3 +120,23 @@ fn legacy_loop_detection_section_is_discarded_on_load() -> Result<(), Box<dyn Er
     assert!(!serialized.contains("loop_detection"), "{serialized}");
     Ok(())
 }
+
+#[test]
+fn legacy_outcome_metrics_config_section_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
+    let document: super::ConfigDocument = toml::from_str(
+        r"
+        version = 1
+
+        [outcome_metrics]
+        enabled = true
+        window_secs = 3600
+        abandoned_after_secs = 1200
+        max_tasks = 64
+        max_attempts_per_task = 8
+    ",
+    )?;
+    assert_eq!(document.version, 1);
+    let rendered = toml::to_string_pretty(&document)?;
+    assert!(!rendered.contains("outcome_metrics"), "{rendered}");
+    Ok(())
+}

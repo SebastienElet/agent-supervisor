@@ -14,10 +14,7 @@ use agent_supervisor_config::{
 };
 use agent_supervisor_domain::{ProviderPoolPolicy, ProviderPoolQuota, RepositoryId};
 use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule, budget::BudgetPolicy};
-use agent_supervisor_store::{
-    incidents::PublicationConfig, outcome_metrics::OutcomeMetricsConfig,
-    session_events::SessionEventConfig,
-};
+use agent_supervisor_store::{incidents::PublicationConfig, session_events::SessionEventConfig};
 
 use super::{
     BlockedScope, RunError,
@@ -55,7 +52,6 @@ pub struct RunSources {
     pub dispatch: Option<DispatchConfig>,
     pub incidents: Option<PublicationConfig>,
     pub session_events: SessionEventConfig,
-    pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub contexts: SourceContexts,
     pub config_dir: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
@@ -220,7 +216,6 @@ impl RunSources {
             dispatch,
             incidents: doc.incidents.clone(),
             session_events: doc.session_events,
-            outcome_metrics: doc.outcome_metrics,
             contexts: loaded.source_contexts().clone(),
             config_dir: Some(config_dir),
             config_path: Some(config_path),

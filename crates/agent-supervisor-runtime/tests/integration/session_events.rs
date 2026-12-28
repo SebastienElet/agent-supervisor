@@ -237,7 +237,6 @@ fn run_with_config(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::default(),
             blocked_scope: None,

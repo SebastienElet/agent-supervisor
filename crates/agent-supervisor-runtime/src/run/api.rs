@@ -6,9 +6,7 @@ use crate::plan::PlanPolicy;
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::{budget::BudgetPolicy, wakeup::WakeupPolicy};
 use agent_supervisor_process::route::CodexbarRunner;
-use agent_supervisor_store::{
-    outcome_metrics::OutcomeMetricsConfig, session_events::SessionEventConfig, store::StateStore,
-};
+use agent_supervisor_store::{session_events::SessionEventConfig, store::StateStore};
 
 /// Executes one locked supervisor pass with explicit options, persisting observations and state.
 ///
@@ -61,7 +59,6 @@ pub fn run_pass(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: None,
             policy: &policy,
             blocked_config: BlockedConfig::default(),
             blocked_scope: None,
@@ -100,7 +97,6 @@ pub fn run_pass_with_policy(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: None,
             policy,
             blocked_config: BlockedConfig::default(),
             blocked_scope: None,
@@ -137,7 +133,6 @@ pub fn run_pass_with_blocked_config(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: None,
             policy: &policy,
             blocked_config,
             blocked_scope: None,
@@ -155,7 +150,6 @@ pub struct RunPolicies {
     pub budget: BudgetPolicy,
     pub blocked: BlockedConfig,
     pub blocked_scope: BlockedScope,
-    pub outcome_metrics: Option<OutcomeMetricsConfig>,
 }
 
 /// Executes a single deterministic supervisor pass with explicit debounce, budget, and blocked
@@ -184,7 +178,6 @@ pub fn run_pass_with_budget(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             blocked_scope: Some(&policies.blocked_scope),
@@ -219,7 +212,6 @@ pub fn run_pass_with_sources(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             blocked_scope: Some(&policies.blocked_scope),
@@ -254,7 +246,6 @@ pub fn run_pass_with_planning(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             blocked_scope: Some(&policies.blocked_scope),

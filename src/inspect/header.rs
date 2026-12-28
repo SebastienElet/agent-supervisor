@@ -21,8 +21,7 @@ pub(super) const WIDE_MIN_WIDTH: u16 = 100;
 pub(super) fn height(snapshot: &Snapshot) -> u16 {
     let pool_lines =
         u16::try_from(snapshot.planned.capacity.provider_pools.len().min(3)).unwrap_or(3);
-    let outcome_lines = u16::from(super::metrics::has_summary(snapshot));
-    1 + pool_lines + outcome_lines
+    1 + pool_lines
 }
 
 pub(super) fn render(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot) {
@@ -32,10 +31,7 @@ pub(super) fn render(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot) {
     } else {
         wide_line(snapshot, usize::from(area.width))
     };
-    let mut sub_lines = provider_pool_lines(snapshot);
-    if let Some(outcome_line) = super::metrics::compact_header_line(snapshot, narrow) {
-        sub_lines.push(outcome_line);
-    }
+    let sub_lines = provider_pool_lines(snapshot);
     if sub_lines.is_empty() || area.height <= 1 {
         frame.render_widget(Paragraph::new(line), area);
         return;

@@ -13,10 +13,7 @@ use agent_supervisor_process::{
     herdr::{AgentSnapshot, HerdrError, HerdrId, SnapshotCounters},
     route::RouteDecision,
 };
-use agent_supervisor_store::{
-    outcome_metrics::AutonomousOutcomeMetrics,
-    store::{DecisionId, RunMode, StoreError},
-};
+use agent_supervisor_store::store::{DecisionId, RunMode, StoreError};
 use agent_supervisor_webhook::WebhookDelivery;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -250,8 +247,6 @@ pub struct RunReport {
     pub self_update: Option<crate::self_update::SelfUpdateReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_events: Option<super::SessionEventsPassReport>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome_metrics: Option<AutonomousOutcomeMetrics>,
 }
 
 #[must_use]
@@ -295,6 +290,5 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         budget_deferral: None,
         self_update: None,
         session_events: None,
-        outcome_metrics: None,
     }
 }

@@ -668,7 +668,6 @@ fn pass_options<'a>(
         cleanup: None,
         incidents: None,
         self_update,
-        outcome_metrics: None,
         policy: wakeup,
         blocked_config: BlockedConfig::default(),
         blocked_scope: None,

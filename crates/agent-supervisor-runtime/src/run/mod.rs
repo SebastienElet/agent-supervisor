@@ -12,7 +12,6 @@ mod human;
 pub(crate) use human::{REVIEW_REQUESTED, redact_question};
 mod inputs;
 use inputs::collect_inputs;
-mod advisories;
 mod pass;
 pub use pass::execute_run_pass_with_self_update_runner;
 mod reconcile;
@@ -51,7 +50,6 @@ use agent_supervisor_process::{
 };
 use agent_supervisor_store::{
     incidents::PublicationConfig,
-    outcome_metrics::OutcomeMetricsConfig,
     session_events::SessionEventConfig,
     store::{DecisionId, HandledRecord, RunMode},
 };
@@ -88,7 +86,6 @@ pub struct RunPassOptions<'a> {
     pub cleanup: Option<&'a crate::cleanup::CleanupConfig>,
     pub incidents: Option<&'a PublicationConfig>,
     pub self_update: Option<&'a crate::self_update::SelfUpdateRunConfig>,
-    pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub policy: &'a WakeupPolicy,
     pub blocked_config: BlockedConfig,
     pub blocked_scope: Option<&'a BlockedScope>,

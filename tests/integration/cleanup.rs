@@ -1214,7 +1214,6 @@ fn dispatch_errors_still_run_workspace_cleanup() -> TestResult {
                 }),
                 incidents: None,
                 self_update: None,
-                outcome_metrics: None,
                 policy: &WakeupPolicy::default(),
                 blocked_config: BlockedConfig::default(),
                 blocked_scope: None,

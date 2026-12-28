@@ -6,9 +6,7 @@ use self_update::run_post_lock_self_update;
 
 use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, RunCounters, RunError, RunPassOptions,
-    RunPassOutcome, RunReport, RunStatus, WakeupDispatcher,
-    advisories::evaluate_advisories,
-    blocked, collect_inputs,
+    RunPassOutcome, RunReport, RunStatus, WakeupDispatcher, blocked, collect_inputs,
     delivery::{self, classify_and_stamp_pending, dispatch_and_record_human_steps},
     locked_busy_report, pending_decision_ids, personal, planning, prepare_pass,
     queue_new_decisions,
@@ -227,13 +225,6 @@ pub(super) fn initialize_baseline_pass(
         lock.paths(),
     )?;
     inputs.collect_incidents(&mut baseline, &planned)?;
-    let outcome_metrics = evaluate_advisories(
-        &mut baseline,
-        &inputs,
-        &planned,
-        !partial_errors.is_empty(),
-        options,
-    );
     persist_baseline(
         lock,
         &mut baseline,
@@ -269,7 +260,6 @@ pub(super) fn initialize_baseline_pass(
         scoped_terminals,
         scoped_repositories: Some(inputs.blocked_scope.repositories),
         session_events: prepared_session_events.report,
-        outcome_metrics,
         ..locked_busy_report(inputs.mode, baseline.updated_at().clone(), String::new())
     })
 }
@@ -309,14 +299,7 @@ pub(super) fn evaluate_diff_pass(
         }
         prepared.planned = recovered?;
     }
-    let outcome_metrics = record_incidents(
-        lock,
-        &mut state,
-        &inputs,
-        options,
-        &prepared.planned,
-        !partial_errors.is_empty(),
-    )?;
+    record_incidents(lock, &mut state, &inputs, options, &prepared.planned)?;
     let (justified_pending, deferred_count) =
         classify_and_stamp_pending(&mut state, lock, &inputs, dispatcher, options)?;
     persist_diff_pass(lock, &mut state, &inputs, &prepared, options)?;
@@ -374,7 +357,6 @@ pub(super) fn evaluate_diff_pass(
         budget_deferral: dispatch.budget_deferral,
         self_update: None,
         session_events: prepared.session_events_report,
-        outcome_metrics,
     })
 }
 
