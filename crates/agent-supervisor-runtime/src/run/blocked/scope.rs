@@ -1,14 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    path::{Component, Path, PathBuf},
+    path::PathBuf,
 };
 
 use agent_supervisor_domain::{AdapterResult, RepositoryId, Tracker};
 use agent_supervisor_process::herdr::{ActiveWorktree, AgentSnapshot, HerdrId};
 use agent_supervisor_store::planning::Execution;
 
-use crate::{plan::PlanPolicy, run::AdapterSource};
+use crate::{
+    path::{matches_any_root, normalized_paths},
+    plan::PlanPolicy,
+    run::AdapterSource,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BlockedScope {
@@ -114,27 +117,16 @@ impl BlockedScope {
         if self.worktrees.is_empty() {
             return false;
         }
-        let configured_paths: Vec<PathBuf> = self
-            .worktrees
-            .iter()
-            .filter_map(|path| normalize_match_path(path))
-            .collect();
-        if configured_paths.is_empty() {
-            return false;
-        }
-        let candidates = [
-            Some(worktree.checkout_path.as_path()),
-            worktree.repo_root.as_deref(),
-        ];
-        candidates
+        let candidates = normalized_paths(
+            [
+                Some(worktree.checkout_path.as_path()),
+                worktree.repo_root.as_deref(),
+            ]
             .into_iter()
-            .flatten()
-            .filter_map(normalize_match_path)
-            .any(|candidate| {
-                configured_paths
-                    .iter()
-                    .any(|configured| candidate.starts_with(configured))
-            })
+            .flatten(),
+        );
+        !candidates.is_empty()
+            && matches_any_root(&candidates, self.worktrees.iter().map(PathBuf::as_path))
     }
 }
 
@@ -179,51 +171,4 @@ pub fn parse_work_repository(work_id: &str) -> Option<RepositoryId> {
         return parse_issue_repository(repo_and_num);
     }
     parse_issue_repository(work_id)
-}
-
-fn normalize_match_path(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    if let Ok(canonical) = fs::canonicalize(path) {
-        return has_normal_component(&canonical).then_some(canonical);
-    }
-    if path
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
-    {
-        return None;
-    }
-    let mut clean = PathBuf::new();
-    for component in path.components() {
-        if !matches!(component, Component::CurDir) {
-            clean.push(component.as_os_str());
-        }
-    }
-    let resolved = canonicalize_existing_ancestor(&clean);
-    has_normal_component(&resolved).then_some(resolved)
-}
-
-fn canonicalize_existing_ancestor(path: &Path) -> PathBuf {
-    let mut suffix = Vec::new();
-    let mut current = path;
-    while let Some(parent) = current.parent() {
-        if let Some(name) = current.file_name() {
-            suffix.push(name.to_os_string());
-        }
-        if let Ok(canonical_parent) = fs::canonicalize(parent) {
-            let mut resolved = canonical_parent;
-            for part in suffix.into_iter().rev() {
-                resolved.push(part);
-            }
-            return resolved;
-        }
-        current = parent;
-    }
-    path.to_path_buf()
-}
-
-fn has_normal_component(path: &Path) -> bool {
-    path.components()
-        .any(|component| matches!(component, Component::Normal(_)))
 }

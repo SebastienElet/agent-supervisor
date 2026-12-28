@@ -1,12 +1,12 @@
-use agent_supervisor_domain::{AgentStatus, EventId, NonEmptyText, Timestamp, find_ticket, sha256};
+use agent_supervisor_domain::{AgentStatus, EventId, NonEmptyText, Timestamp, find_ticket};
 use agent_supervisor_process::herdr::{DispatchSnapshot, HerdrSnapshot};
 use agent_supervisor_store::{
     planning::Execution,
-    store::{DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState},
+    store::{DecisionId, DecisionRecord, HumanDecisionContext, MachineState},
 };
 
-use super::{herdr, recovery::has_confirmed_missing_pr};
-use crate::run::{FinishedWithoutPrAction, RunError};
+use super::{herdr, recovery::has_confirmed_missing_pr, start_alerts::execution_alert_id};
+use crate::run::{FinishedWithoutPrAction, RunError, build_derived_decision};
 
 pub(super) const FINISHED_WITHOUT_PR_KIND: &str = "finished_without_pr";
 const FINISHED_WITHOUT_PR_PREFIX: &str = "finished_without_pr-";
@@ -27,39 +27,22 @@ fn finished_without_pr_alert_id(
     work: &str,
     execution: &Execution,
 ) -> Result<DecisionId, RunError> {
-    use std::fmt::Write as _;
-
-    let visits = state
-        .planning()
-        .step_visits
-        .get(&format!("{work}:{}:{}", execution.workflow, execution.step))
-        .copied()
-        .unwrap_or(0);
-    let mut payload = Vec::new();
-    payload.extend_from_slice(FINISHED_WITHOUT_PR_KIND.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(work.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(execution.decision_id.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(execution.terminal_id.as_bytes());
-    payload.push(0);
-    if let Some(completion) = execution.completion.as_ref() {
-        payload.extend_from_slice(completion.completion_seq.to_string().as_bytes());
-        payload.push(0);
-        payload.extend_from_slice(completion.observed_at.as_str().as_bytes());
-    } else {
-        payload.push(0);
-    }
-    payload.push(0);
-    payload.extend_from_slice(visits.to_string().as_bytes());
-    let digest = sha256(&payload);
-    let mut id = String::with_capacity(FINISHED_WITHOUT_PR_PREFIX.len() + 32);
-    id.push_str(FINISHED_WITHOUT_PR_PREFIX);
-    for byte in digest.iter().take(16) {
-        let _ = write!(id, "{byte:02x}");
-    }
-    DecisionId::parse(id).map_err(RunError::Store)
+    let completion_seq = execution
+        .completion
+        .as_ref()
+        .map(|completion| completion.completion_seq.to_string());
+    let observed_at = execution
+        .completion
+        .as_ref()
+        .map_or("", |completion| completion.observed_at.as_str());
+    execution_alert_id(
+        state,
+        FINISHED_WITHOUT_PR_KIND,
+        FINISHED_WITHOUT_PR_PREFIX,
+        work,
+        execution,
+        (completion_seq.as_deref().unwrap_or(""), observed_at),
+    )
 }
 
 pub fn matches_finished_without_pr_alert(
@@ -101,21 +84,13 @@ pub(super) fn alert_finished_without_pr(
     }
     let id = finished_without_pr_alert_id(state, work, execution)?;
     if state.find_decision(&id).is_none() {
-        let kind = DecisionKind::parse(FINISHED_WITHOUT_PR_KIND).map_err(RunError::Store)?;
-        let mut decision = DecisionRecord::new_pending(
+        let decision = build_derived_decision(
             id.clone(),
-            kind,
-            origin.event_ids().to_vec(),
-            NonEmptyText::parse("Agent stopped before publishing the expected pull request")
-                .map_err(RunError::Validation)?,
-            now.clone(),
-        )
-        .map_err(RunError::Store)?;
-        if let Some(origin_context) = origin.origin_context() {
-            decision
-                .set_origin_context(origin_context.clone())
-                .map_err(RunError::Store)?;
-        }
+            FINISHED_WITHOUT_PR_KIND,
+            origin,
+            "Agent stopped before publishing the expected pull request",
+            now,
+        )?;
         state
             .insert_pending_decision(decision)
             .map_err(RunError::Store)?;

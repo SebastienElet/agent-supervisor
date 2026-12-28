@@ -270,13 +270,7 @@ fn collect_herdr_terminal_evidence(
 
     for (work_id, execution) in &state.planning().executions {
         if execution.terminal_id == terminal_id.as_str() {
-            collect_work_id_lookups(routing, work_id, repositories);
-            if let Ok(origin_id) = DecisionId::parse(&execution.decision_id)
-                && let Some(origin) = state.find_decision(&origin_id)
-                && let Some(ctx) = origin.origin_context()
-            {
-                record_context_name(routing, ctx.as_str(), result);
-            }
+            record_execution_evidence(routing, work_id, execution, state, repositories, result);
         }
     }
 
@@ -307,14 +301,25 @@ fn collect_execution_evidence(
                 state, work_id, execution, decision,
             );
         if matches_execution {
-            collect_work_id_lookups(routing, work_id, repositories);
-            if let Ok(origin_id) = DecisionId::parse(&execution.decision_id)
-                && let Some(origin) = state.find_decision(&origin_id)
-                && let Some(ctx) = origin.origin_context()
-            {
-                record_context_name(routing, ctx.as_str(), result);
-            }
+            record_execution_evidence(routing, work_id, execution, state, repositories, result);
         }
+    }
+}
+
+fn record_execution_evidence(
+    routing: &WebhookRoutingConfig,
+    work_id: &str,
+    execution: &agent_supervisor_store::planning::Execution,
+    state: &MachineState,
+    repositories: &mut BTreeSet<RepoLookup>,
+    result: &mut ContextLookup,
+) {
+    collect_work_id_lookups(routing, work_id, repositories);
+    if let Ok(origin_id) = DecisionId::parse(&execution.decision_id)
+        && let Some(origin) = state.find_decision(&origin_id)
+        && let Some(ctx) = origin.origin_context()
+    {
+        record_context_name(routing, ctx.as_str(), result);
     }
 }
 

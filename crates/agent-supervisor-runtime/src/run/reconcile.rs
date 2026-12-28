@@ -3,12 +3,17 @@ use super::{
     ReevaluationOutcome, RunError, blocked, evaluate, evaluate_pending_decision_with_herdr,
     personal, planning,
 };
-use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, NonEmptyText, Timestamp};
+use agent_supervisor_domain::{
+    AdapterId, AdapterResult, EventId, NonEmptyText, Timestamp, Tracker, sha256,
+};
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::store::{
-    DecisionId, DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths,
+    DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 use crate::plan::PlanPolicy;
 
@@ -235,6 +240,71 @@ pub(super) fn should_reevaluate_decision(status: DecisionStatus, mode: RunMode) 
     status == DecisionStatus::Pending || (mode == RunMode::DryRun && status == DecisionStatus::Sent)
 }
 
+pub(super) fn mark_decisions_obsolete(
+    state: &mut MachineState,
+    now: &Timestamp,
+    entries: impl IntoIterator<Item = (DecisionId, String)>,
+) -> Result<Vec<DecisionId>, RunError> {
+    let mut ids = Vec::new();
+    for (id, reason_raw) in entries {
+        let reason = NonEmptyText::parse(reason_raw).map_err(RunError::Validation)?;
+        state
+            .mark_decision_obsolete(&id, now.clone(), reason)
+            .map_err(RunError::Store)?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+pub(super) fn hashed_decision_id(prefix: &str, payload: &[u8]) -> Result<DecisionId, RunError> {
+    let digest = sha256(payload);
+    let mut id = String::with_capacity(prefix.len() + 32);
+    id.push_str(prefix);
+    for byte in digest.iter().take(16) {
+        let _ = write!(id, "{byte:02x}");
+    }
+    DecisionId::parse(id).map_err(RunError::Store)
+}
+
+pub(super) fn build_derived_decision(
+    id: DecisionId,
+    kind_raw: &str,
+    origin: &DecisionRecord,
+    summary_raw: &str,
+    now: &Timestamp,
+) -> Result<DecisionRecord, RunError> {
+    let kind = DecisionKind::parse(kind_raw).map_err(RunError::Store)?;
+    let mut decision = DecisionRecord::new_pending(
+        id,
+        kind,
+        origin.event_ids().to_vec(),
+        NonEmptyText::parse(summary_raw).map_err(RunError::Validation)?,
+        now.clone(),
+    )
+    .map_err(RunError::Store)?;
+    if let Some(origin_context) = origin.origin_context() {
+        decision
+            .set_origin_context(origin_context.clone())
+            .map_err(RunError::Store)?;
+    }
+    Ok(decision)
+}
+
+pub(super) fn has_linear_ticket_event(decision: &DecisionRecord) -> bool {
+    decision.event_ids().iter().any(|event| {
+        matches!(
+            event,
+            EventId::Ticket {
+                tracker: Tracker::Linear,
+                ..
+            } | EventId::TicketComment {
+                tracker: Tracker::Linear,
+                ..
+            }
+        )
+    })
+}
+
 pub(super) fn obsolete_unjustified_decisions(
     state: &mut MachineState,
     refreshed_adapter: AdapterId,
@@ -263,15 +333,7 @@ pub(super) fn obsolete_unjustified_decisions(
         })
         .collect();
 
-    let mut obsoleted_ids = Vec::with_capacity(to_obsolete.len());
-    for (id, reason_raw) in to_obsolete {
-        let reason = NonEmptyText::parse(reason_raw).map_err(RunError::Validation)?;
-        state
-            .mark_decision_obsolete(&id, now.clone(), reason)
-            .map_err(RunError::Store)?;
-        obsoleted_ids.push(id);
-    }
-    Ok(obsoleted_ids)
+    mark_decisions_obsolete(state, now, to_obsolete)
 }
 
 pub(super) fn classify_pending_decisions(

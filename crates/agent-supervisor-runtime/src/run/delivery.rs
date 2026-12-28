@@ -32,7 +32,7 @@ mod tests;
 mod webhooks;
 use webhooks::dispatch_routed_webhooks;
 pub(in crate::run) use webhooks::{
-    block_unresolved_webhook_decision, classify_and_stamp_pending, record_webhook_routes,
+    classify_and_stamp_pending, group_webhook_targets, record_webhook_routes,
     stamp_decision_contexts,
 };
 

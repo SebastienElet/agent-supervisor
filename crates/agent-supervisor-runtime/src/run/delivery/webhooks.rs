@@ -73,7 +73,7 @@ pub(in crate::run) fn stamp_decision_contexts(
     Ok(changed)
 }
 
-pub(in crate::run) fn block_unresolved_webhook_decision(
+fn block_unresolved_webhook_decision(
     state: &mut MachineState,
     decision_id: &DecisionId,
     now: &Timestamp,
@@ -135,21 +135,19 @@ pub(in crate::run) fn record_webhook_routes(
     Ok(updated)
 }
 
-pub(super) fn dispatch_routed_webhooks(
+pub(in crate::run) fn group_webhook_targets(
     lock: &RunLock,
     state: &mut MachineState,
     herdr: &HerdrSnapshot,
-    template: &WakeupBatch,
-    retry_policy: DecisionRetryPolicy,
+    now: &Timestamp,
     dispatcher: &dyn WakeupDispatcher,
-    result: &mut DispatchResult,
-) -> Result<(), RunError> {
-    let now = &template.evaluated_at;
-    let route = &template.route;
+    decisions: &[DecisionRecord],
+    blocked: &mut Vec<BlockedWebhookDelivery>,
+) -> Result<BTreeMap<WebhookRouteTarget, Vec<DecisionRecord>>, RunError> {
     stamp_decision_contexts(state, herdr, &[], dispatcher)?;
     let mut grouped = BTreeMap::new();
     let mut blocked_any = false;
-    for decision in &template.decisions {
+    for decision in decisions {
         let current = state
             .active_decision(decision.id())
             .cloned()
@@ -162,13 +160,7 @@ pub(super) fn dispatch_routed_webhooks(
                 decision_id,
                 message,
             }) => {
-                block_unresolved_webhook_decision(
-                    state,
-                    &decision_id,
-                    now,
-                    &message,
-                    &mut result.blocked_webhooks,
-                )?;
+                block_unresolved_webhook_decision(state, &decision_id, now, &message, blocked)?;
                 blocked_any = true;
             }
             Err(error) => return Err(error),
@@ -177,6 +169,29 @@ pub(super) fn dispatch_routed_webhooks(
     if blocked_any {
         lock.save_state(state).map_err(RunError::Store)?;
     }
+    Ok(grouped)
+}
+
+pub(super) fn dispatch_routed_webhooks(
+    lock: &RunLock,
+    state: &mut MachineState,
+    herdr: &HerdrSnapshot,
+    template: &WakeupBatch,
+    retry_policy: DecisionRetryPolicy,
+    dispatcher: &dyn WakeupDispatcher,
+    result: &mut DispatchResult,
+) -> Result<(), RunError> {
+    let now = &template.evaluated_at;
+    let route = &template.route;
+    let grouped = group_webhook_targets(
+        lock,
+        state,
+        herdr,
+        now,
+        dispatcher,
+        &template.decisions,
+        &mut result.blocked_webhooks,
+    )?;
     for (target, group_decisions) in grouped {
         let before_route = state.clone();
         let routed_decisions = record_webhook_routes(state, &group_decisions, &target, dispatcher)?;

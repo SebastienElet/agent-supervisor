@@ -16,8 +16,9 @@ mod pass;
 pub use pass::{execute_run_pass_with_lifecycle, execute_run_pass_with_self_update_runner};
 mod reconcile;
 use reconcile::{
-    classify_pending_decisions, obsolete_unjustified_decisions, pending_decision_ids, prepare_pass,
-    queue_new_decisions, should_reevaluate_decision,
+    build_derived_decision, classify_pending_decisions, has_linear_ticket_event,
+    hashed_decision_id, mark_decisions_obsolete, obsolete_unjustified_decisions,
+    pending_decision_ids, prepare_pass, queue_new_decisions, should_reevaluate_decision,
 };
 mod delivery;
 use delivery::{delivery_gate, verify_dispatch};

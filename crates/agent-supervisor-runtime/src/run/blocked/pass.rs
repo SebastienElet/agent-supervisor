@@ -2,9 +2,7 @@ use super::{
     BlockedConfig, BlockedScope, BlockedTrackerState, DegradedScopes, KIND_DECLARED_BLOCKED,
     RunError, WorkKey, WorkObservation, should_reevaluate_decision,
 };
-use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, NonEmptyText, PullRequestState, Timestamp,
-};
+use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, PullRequestState, Timestamp};
 use agent_supervisor_process::herdr::{ActiveWorktree, AgentStatus, HerdrId, HerdrSnapshot};
 use agent_supervisor_store::{
     planning::Execution,
@@ -74,11 +72,11 @@ pub(in crate::run) fn evaluate_pass_and_apply_obsoletions(
             .active_decision(&id)
             .is_some_and(|decision| should_obsolete_blocked_decision(decision, state.mode()))
         {
-            let reason = NonEmptyText::parse(reason_raw).map_err(RunError::Validation)?;
-            state
-                .mark_decision_obsolete(&id, ctx.now.clone(), reason)
-                .map_err(RunError::Store)?;
-            obsoleted_decisions.push(id);
+            obsoleted_decisions.extend(crate::run::mark_decisions_obsolete(
+                state,
+                ctx.now,
+                [(id, reason_raw)],
+            )?);
         }
     }
     let stale_herdr: Vec<(DecisionId, String)> = state
@@ -89,13 +87,11 @@ pub(in crate::run) fn evaluate_pass_and_apply_obsoletions(
                 .map(|reason| (decision.id().clone(), reason))
         })
         .collect();
-    for (id, reason_raw) in stale_herdr {
-        let reason = NonEmptyText::parse(reason_raw).map_err(RunError::Validation)?;
-        state
-            .mark_decision_obsolete(&id, ctx.now.clone(), reason)
-            .map_err(RunError::Store)?;
-        obsoleted_decisions.push(id);
-    }
+    obsoleted_decisions.extend(crate::run::mark_decisions_obsolete(
+        state,
+        ctx.now,
+        stale_herdr,
+    )?);
     Ok(eval.new_decisions)
 }
 

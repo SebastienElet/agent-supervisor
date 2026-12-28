@@ -1,47 +1,48 @@
-use std::fmt::Write as _;
-
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, DependencyResolution, EventId, NonEmptyText, PartialErrorScope,
-    Timestamp, Tracker, mentions_ticket_key, sha256,
+    AdapterId, AdapterResult, DependencyResolution, EventId, PartialErrorScope, Timestamp,
+    mentions_ticket_key,
 };
-use agent_supervisor_store::store::{
-    DecisionId, DecisionKind, DecisionRecord, MachineState, StatePaths,
-};
+use agent_supervisor_store::store::{DecisionId, DecisionRecord, MachineState, StatePaths};
 
 use crate::{
     plan::PlanPolicy,
-    run::{PassInputs, RunError},
+    run::{
+        PassInputs, RunError, build_derived_decision, has_linear_ticket_event, hashed_decision_id,
+        mark_decisions_obsolete,
+    },
 };
 
 pub(super) const AGENT_QUESTION: &str = "agent_question";
 
-pub(in crate::run) fn unresolved_open_blockers(state: &MachineState, work: &str) -> Vec<String> {
+fn dependency_keys(
+    state: &MachineState,
+    work: &str,
+    include: impl Fn(DependencyResolution) -> bool,
+) -> Vec<String> {
     state
         .adapters()
         .values()
         .flat_map(AdapterResult::tickets)
         .filter(|ticket| ticket.key().as_str() == work)
         .flat_map(|ticket| ticket.scheduling().dependencies.iter())
-        .filter(|dependency| dependency.resolution == DependencyResolution::Open)
+        .filter(|dependency| include(dependency.resolution))
         .map(|dependency| dependency.key.clone())
         .collect()
 }
 
+pub(in crate::run) fn unresolved_open_blockers(state: &MachineState, work: &str) -> Vec<String> {
+    dependency_keys(state, work, |resolution| {
+        resolution == DependencyResolution::Open
+    })
+}
+
 pub(in crate::run) fn waitable_dependency_keys(state: &MachineState, work: &str) -> Vec<String> {
-    state
-        .adapters()
-        .values()
-        .flat_map(AdapterResult::tickets)
-        .filter(|ticket| ticket.key().as_str() == work)
-        .flat_map(|ticket| ticket.scheduling().dependencies.iter())
-        .filter(|dependency| {
-            matches!(
-                dependency.resolution,
-                DependencyResolution::Open | DependencyResolution::Completed
-            )
-        })
-        .map(|dependency| dependency.key.clone())
-        .collect()
+    dependency_keys(state, work, |resolution| {
+        matches!(
+            resolution,
+            DependencyResolution::Open | DependencyResolution::Completed
+        )
+    })
 }
 
 pub(in crate::run) fn is_prerequisite_wait_question(question: &str, blockers: &[String]) -> bool {
@@ -167,18 +168,7 @@ pub(in crate::run) fn auto_resolve_dependency_wait_questions(
             })
         })
         .collect();
-    let mut ids = Vec::with_capacity(obsolete.len());
-    for (id, reason) in obsolete {
-        state
-            .mark_decision_obsolete(
-                &id,
-                now.clone(),
-                NonEmptyText::parse(reason).map_err(RunError::Validation)?,
-            )
-            .map_err(RunError::Store)?;
-        ids.push(id);
-    }
-    Ok(ids)
+    mark_decisions_obsolete(state, now, obsolete)
 }
 
 pub(in crate::run) fn surface_questions(
@@ -246,27 +236,18 @@ pub(in crate::run) fn surface_questions(
         if should_auto_resolve_wait_question(state, work, question.as_str()) {
             continue;
         }
-        let digest = sha256(format!("{}\0{}", origin.id(), question.as_str()).as_bytes());
-        let mut id = String::from("agent-question-");
-        for byte in digest.iter().take(16) {
-            let _ = write!(id, "{byte:02x}");
-        }
-        let id = DecisionId::parse(id).map_err(RunError::Store)?;
+        let id = hashed_decision_id(
+            "agent-question-",
+            format!("{}\0{}", origin.id(), question.as_str()).as_bytes(),
+        )?;
         if state.find_decision(&id).is_none() {
-            let mut decision = DecisionRecord::new_pending(
+            let decision = build_derived_decision(
                 id,
-                DecisionKind::parse(AGENT_QUESTION).map_err(RunError::Store)?,
-                origin.event_ids().to_vec(),
-                NonEmptyText::parse("Agent requested an operator decision")
-                    .map_err(RunError::Validation)?,
-                inputs.now.clone(),
-            )
-            .map_err(RunError::Store)?;
-            if let Some(origin_context) = origin.origin_context() {
-                decision
-                    .set_origin_context(origin_context.clone())
-                    .map_err(RunError::Store)?;
-            }
+                AGENT_QUESTION,
+                origin,
+                "Agent requested an operator decision",
+                &inputs.now,
+            )?;
             pending.push((decision, context.clone()));
         }
     }
@@ -290,19 +271,7 @@ pub(super) fn linear_work_has_ended(
     inputs: &PassInputs,
     policy: &PlanPolicy,
 ) -> bool {
-    if !decision.event_ids().iter().any(|event| {
-        matches!(
-            event,
-            EventId::Ticket {
-                tracker: Tracker::Linear,
-                ..
-            } | EventId::TicketComment {
-                tracker: Tracker::Linear,
-                ..
-            }
-        )
-    }) && policy.linear_target(work).is_none()
-    {
+    if !has_linear_ticket_event(decision) && policy.linear_target(work).is_none() {
         return false;
     }
     let Some(linear) = inputs

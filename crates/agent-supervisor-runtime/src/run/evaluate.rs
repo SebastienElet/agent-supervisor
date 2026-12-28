@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AgentStatus, CiConclusion, EventId, ExternalId, NonEmptyText,
-    PullRequest, PullRequestKey, ReviewDecision, TaskState, ThreadStatus, TicketState, Timestamp,
-    Tracker,
+    PullRequest, PullRequestKey, PullRequestState, ReviewDecision, TaskState, ThreadStatus,
+    TicketState, Timestamp, Tracker,
 };
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
@@ -431,4 +431,15 @@ fn find_pr<'a>(
                 && pr.number() == key.number()
         })
     })
+}
+
+fn require_open_pr<'a>(
+    adapters: &'a BTreeMap<AdapterId, AdapterResult>,
+    key: &PullRequestKey,
+) -> Result<&'a PullRequest, ReevaluationOutcome> {
+    find_pr(adapters, key)
+        .filter(|pr| pr.state() == PullRequestState::Open)
+        .ok_or_else(|| ReevaluationOutcome::Obsolete {
+            reason: format!("pull request {key} is no longer open"),
+        })
 }

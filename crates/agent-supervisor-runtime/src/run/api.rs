@@ -47,23 +47,14 @@ pub fn run_pass(
     codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
 ) -> Result<RunReport, RunError> {
-    let policy = WakeupPolicy::default();
-    execute_run_pass(
+    run_pass_with_policy(
         store,
         now,
         herdr,
-        &[adapter],
+        adapter,
         codexbar,
         dispatcher,
-        RunPassOptions {
-            cleanup: None,
-            self_update: None,
-            policy: &policy,
-            blocked_config: BlockedConfig::default(),
-            blocked_scope: None,
-            budget_policy: None,
-            planning: &PlanPolicy::default(),
-        },
+        &WakeupPolicy::default(),
     )
 }
 
@@ -84,6 +75,7 @@ pub fn run_pass_with_policy(
     dispatcher: &dyn WakeupDispatcher,
     policy: &WakeupPolicy,
 ) -> Result<RunReport, RunError> {
+    let planning = PlanPolicy::default();
     execute_run_pass(
         store,
         now,
@@ -91,15 +83,7 @@ pub fn run_pass_with_policy(
         &[adapter],
         codexbar,
         dispatcher,
-        RunPassOptions {
-            cleanup: None,
-            self_update: None,
-            policy,
-            blocked_config: BlockedConfig::default(),
-            blocked_scope: None,
-            budget_policy: None,
-            planning: &PlanPolicy::default(),
-        },
+        default_options(policy, BlockedConfig::default(), &planning),
     )
 }
 
@@ -118,6 +102,7 @@ pub fn run_pass_with_blocked_config(
     blocked_config: BlockedConfig,
 ) -> Result<RunReport, RunError> {
     let policy = WakeupPolicy::default();
+    let planning = PlanPolicy::default();
     execute_run_pass(
         store,
         now,
@@ -125,15 +110,7 @@ pub fn run_pass_with_blocked_config(
         &[adapter],
         codexbar,
         dispatcher,
-        RunPassOptions {
-            cleanup: None,
-            self_update: None,
-            policy: &policy,
-            blocked_config,
-            blocked_scope: None,
-            budget_policy: None,
-            planning: &PlanPolicy::default(),
-        },
+        default_options(&policy, blocked_config, &planning),
     )
 }
 
@@ -144,6 +121,40 @@ pub struct RunPolicies {
     pub budget: BudgetPolicy,
     pub blocked: BlockedConfig,
     pub blocked_scope: BlockedScope,
+}
+
+impl RunPolicies {
+    const fn options(&self, include_budget: bool) -> RunPassOptions<'_> {
+        RunPassOptions {
+            cleanup: None,
+            self_update: None,
+            policy: &self.wakeup,
+            blocked_config: self.blocked,
+            blocked_scope: Some(&self.blocked_scope),
+            budget_policy: if include_budget {
+                Some(&self.budget)
+            } else {
+                None
+            },
+            planning: &self.planning,
+        }
+    }
+}
+
+const fn default_options<'a>(
+    policy: &'a WakeupPolicy,
+    blocked_config: BlockedConfig,
+    planning: &'a PlanPolicy,
+) -> RunPassOptions<'a> {
+    RunPassOptions {
+        cleanup: None,
+        self_update: None,
+        policy,
+        blocked_config,
+        blocked_scope: None,
+        budget_policy: None,
+        planning,
+    }
 }
 
 /// Executes a single deterministic supervisor pass with explicit debounce, budget, and blocked
@@ -161,22 +172,14 @@ pub fn run_pass_with_budget(
     dispatcher: &dyn WakeupDispatcher,
     policies: &RunPolicies,
 ) -> Result<RunReport, RunError> {
-    execute_run_pass(
+    run_pass_with_sources(
         store,
         now,
         herdr,
         &[adapter],
         codexbar,
         dispatcher,
-        RunPassOptions {
-            cleanup: None,
-            self_update: None,
-            policy: &policies.wakeup,
-            blocked_config: policies.blocked,
-            blocked_scope: Some(&policies.blocked_scope),
-            budget_policy: Some(&policies.budget),
-            planning: &policies.planning,
-        },
+        policies,
     )
 }
 
@@ -200,15 +203,7 @@ pub fn run_pass_with_sources(
         adapters,
         codexbar,
         dispatcher,
-        RunPassOptions {
-            cleanup: None,
-            self_update: None,
-            policy: &policies.wakeup,
-            blocked_config: policies.blocked,
-            blocked_scope: Some(&policies.blocked_scope),
-            budget_policy: Some(&policies.budget),
-            planning: &policies.planning,
-        },
+        policies.options(true),
     )
 }
 
@@ -232,14 +227,6 @@ pub fn run_pass_with_planning(
         adapters,
         codexbar,
         dispatcher,
-        RunPassOptions {
-            cleanup: None,
-            self_update: None,
-            policy: &policies.wakeup,
-            blocked_config: policies.blocked,
-            blocked_scope: Some(&policies.blocked_scope),
-            budget_policy: None,
-            planning: &policies.planning,
-        },
+        policies.options(false),
     )
 }

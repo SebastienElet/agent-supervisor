@@ -13,9 +13,7 @@ use crate::{
     run::{
         BlockedWebhookDelivery, CiInterventionAction, HerdrSource, RunError, WakeupBatch,
         WakeupDispatcher, WakeupOutcome,
-        delivery::{
-            block_unresolved_webhook_decision, record_webhook_routes, stamp_decision_contexts,
-        },
+        delivery::{group_webhook_targets, record_webhook_routes},
         evaluate_state_wakeup_gate,
     },
 };
@@ -119,8 +117,15 @@ pub(in crate::run) fn notify(
         ))
     });
 
-    let grouped =
-        group_notification_targets(lock, state, herdr, now, dispatcher, decisions, &mut summary)?;
+    let grouped = group_webhook_targets(
+        lock,
+        state,
+        herdr,
+        now,
+        dispatcher,
+        &decisions,
+        &mut summary.blocked_webhooks,
+    )?;
     deliver_notification_groups(lock, state, now, route, dispatcher, grouped, &mut summary)?;
     Ok(summary)
 }
@@ -186,49 +191,6 @@ fn recheck_ci_interventions(
         lock.save_state(state).map_err(RunError::Store)?;
     }
     Ok(())
-}
-
-fn group_notification_targets(
-    lock: &RunLock,
-    state: &mut MachineState,
-    herdr: &agent_supervisor_process::herdr::HerdrSnapshot,
-    now: &agent_supervisor_domain::Timestamp,
-    dispatcher: &dyn WakeupDispatcher,
-    decisions: Vec<DecisionRecord>,
-    summary: &mut NotificationDispatch,
-) -> Result<BTreeMap<crate::webhook::WebhookRouteTarget, Vec<DecisionRecord>>, RunError> {
-    stamp_decision_contexts(state, herdr, &[], dispatcher)?;
-    let mut grouped = BTreeMap::new();
-    let mut blocked_any = false;
-    for decision in decisions {
-        let current = state
-            .active_decision(decision.id())
-            .cloned()
-            .unwrap_or(decision);
-        match dispatcher.resolve_webhook_target(&current, state, herdr) {
-            Ok(target) => {
-                grouped.entry(target).or_insert_with(Vec::new).push(current);
-            }
-            Err(RunError::WebhookOriginUnresolved {
-                decision_id,
-                message,
-            }) => {
-                block_unresolved_webhook_decision(
-                    state,
-                    &decision_id,
-                    now,
-                    &message,
-                    &mut summary.blocked_webhooks,
-                )?;
-                blocked_any = true;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    if blocked_any {
-        lock.save_state(state).map_err(RunError::Store)?;
-    }
-    Ok(grouped)
 }
 
 fn deliver_notification_groups(

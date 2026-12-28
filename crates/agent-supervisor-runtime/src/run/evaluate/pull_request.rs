@@ -1,110 +1,105 @@
-use super::{ReevaluationOutcome, find_pr};
+use super::{ReevaluationOutcome, require_open_pr};
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, PullRequestKey, PullRequestState, ReviewDecision, TaskState,
-    ThreadStatus,
+    AdapterId, AdapterResult, EventId, ExternalId, PullRequest, PullRequestKey, Review,
+    ReviewDecision, TaskState, ThreadStatus,
 };
 use std::collections::BTreeMap;
+
+fn first_open_review_event<'a>(
+    event_ids: &'a [EventId],
+    adapters: &'a BTreeMap<AdapterId, AdapterResult>,
+    missing_event_reason: &str,
+) -> Result<(&'a PullRequestKey, &'a ExternalId, &'a PullRequest), ReevaluationOutcome> {
+    for event in event_ids {
+        if let EventId::Review { pr, review_id, .. } = event {
+            let pull_request = require_open_pr(adapters, pr)?;
+            return Ok((pr, review_id, pull_request));
+        }
+    }
+    Err(ReevaluationOutcome::Obsolete {
+        reason: missing_event_reason.to_owned(),
+    })
+}
+
+fn has_later_review_by_author(
+    pull_request: &PullRequest,
+    review: &Review,
+    decision: ReviewDecision,
+) -> bool {
+    pull_request.reviews().iter().any(|other| {
+        other.id() != review.id()
+            && other.author() == review.author()
+            && other.decision() == decision
+            && other.submitted_at() > review.submitted_at()
+    })
+}
 
 pub(super) fn evaluate_review_changes_requested(
     event_ids: &[EventId],
     adapters: &BTreeMap<AdapterId, AdapterResult>,
 ) -> ReevaluationOutcome {
-    for event in event_ids {
-        let EventId::Review { pr, review_id, .. } = event else {
-            continue;
+    let (pr, review_id, pull_request) = match first_open_review_event(
+        event_ids,
+        adapters,
+        "review_changes_requested decision lacks a review event",
+    ) {
+        Ok(found) => found,
+        Err(outcome) => return outcome,
+    };
+    let Some(review) = pull_request.reviews().iter().find(|r| r.id() == review_id) else {
+        return ReevaluationOutcome::Obsolete {
+            reason: format!("review `{review_id}` is no longer present on {pr}"),
         };
-        let Some(pull_request) = find_pr(adapters, pr) else {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is no longer open"),
-            };
+    };
+    if review.decision() != ReviewDecision::ChangesRequested {
+        return ReevaluationOutcome::Obsolete {
+            reason: format!("review `{review_id}` no longer requests changes on {pr}"),
         };
-        if pull_request.state() != PullRequestState::Open {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is no longer open"),
-            };
-        }
-        let Some(review) = pull_request.reviews().iter().find(|r| r.id() == review_id) else {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("review `{review_id}` is no longer present on {pr}"),
-            };
-        };
-        if review.decision() != ReviewDecision::ChangesRequested {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("review `{review_id}` no longer requests changes on {pr}"),
-            };
-        }
-        let approved_later = pull_request.reviews().iter().any(|other| {
-            other.id() != review.id()
-                && other.author() == review.author()
-                && other.decision() == ReviewDecision::Approved
-                && other.submitted_at() > review.submitted_at()
-        });
-        if approved_later {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("reviewer `{}` subsequently approved {pr}", review.author()),
-            };
-        }
-        return ReevaluationOutcome::Justified;
     }
-
-    ReevaluationOutcome::Obsolete {
-        reason: "review_changes_requested decision lacks a review event".to_owned(),
+    if has_later_review_by_author(pull_request, review, ReviewDecision::Approved) {
+        return ReevaluationOutcome::Obsolete {
+            reason: format!("reviewer `{}` subsequently approved {pr}", review.author()),
+        };
     }
+    ReevaluationOutcome::Justified
 }
 
 pub(super) fn evaluate_pr_approved(
     event_ids: &[EventId],
     adapters: &BTreeMap<AdapterId, AdapterResult>,
 ) -> ReevaluationOutcome {
-    for event in event_ids {
-        let EventId::Review { pr, review_id, .. } = event else {
-            continue;
+    let (pr, review_id, pull_request) = match first_open_review_event(
+        event_ids,
+        adapters,
+        "pr_approved decision lacks an approval review event",
+    ) {
+        Ok(found) => found,
+        Err(outcome) => return outcome,
+    };
+    if pull_request.is_draft() {
+        return ReevaluationOutcome::Obsolete {
+            reason: format!("pull request {pr} is marked as draft"),
         };
-        let Some(pull_request) = find_pr(adapters, pr) else {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is no longer open"),
-            };
-        };
-        if pull_request.state() != PullRequestState::Open {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is no longer open"),
-            };
-        }
-        if pull_request.is_draft() {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is marked as draft"),
-            };
-        }
-        let Some(review) = pull_request.reviews().iter().find(|r| r.id() == review_id) else {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("approval review `{review_id}` is no longer present on {pr}"),
-            };
-        };
-        if review.decision() != ReviewDecision::Approved {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("review `{review_id}` is no longer an approval on {pr}"),
-            };
-        }
-        let changes_later = pull_request.reviews().iter().any(|other| {
-            other.id() != review.id()
-                && other.author() == review.author()
-                && other.decision() == ReviewDecision::ChangesRequested
-                && other.submitted_at() > review.submitted_at()
-        });
-        if changes_later {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!(
-                    "reviewer `{}` subsequently requested changes on {pr}",
-                    review.author()
-                ),
-            };
-        }
-        return ReevaluationOutcome::Justified;
     }
-
-    ReevaluationOutcome::Obsolete {
-        reason: "pr_approved decision lacks an approval review event".to_owned(),
+    let Some(review) = pull_request.reviews().iter().find(|r| r.id() == review_id) else {
+        return ReevaluationOutcome::Obsolete {
+            reason: format!("approval review `{review_id}` is no longer present on {pr}"),
+        };
+    };
+    if review.decision() != ReviewDecision::Approved {
+        return ReevaluationOutcome::Obsolete {
+            reason: format!("review `{review_id}` is no longer an approval on {pr}"),
+        };
     }
+    if has_later_review_by_author(pull_request, review, ReviewDecision::ChangesRequested) {
+        return ReevaluationOutcome::Obsolete {
+            reason: format!(
+                "reviewer `{}` subsequently requested changes on {pr}",
+                review.author()
+            ),
+        };
+    }
+    ReevaluationOutcome::Justified
 }
 
 pub(super) fn evaluate_pr_comment(
@@ -130,16 +125,10 @@ pub(super) fn evaluate_pr_comment(
             reason: "pr_comment decision lacks a comment or review event".to_owned(),
         };
     };
-    let Some(pull_request) = find_pr(adapters, pr_key) else {
-        return ReevaluationOutcome::Obsolete {
-            reason: format!("pull request {pr_key} is no longer open"),
-        };
+    let pull_request = match require_open_pr(adapters, pr_key) {
+        Ok(pull_request) => pull_request,
+        Err(outcome) => return outcome,
     };
-    if pull_request.state() != PullRequestState::Open {
-        return ReevaluationOutcome::Obsolete {
-            reason: format!("pull request {pr_key} is no longer open"),
-        };
-    }
 
     let still_active = event_ids.iter().any(|event| match event {
         EventId::Comment { comment_id, .. } => {
@@ -181,16 +170,10 @@ pub(super) fn evaluate_pr_task(
         let EventId::Task { pr, task_id, .. } = event else {
             continue;
         };
-        let Some(pull_request) = find_pr(adapters, pr) else {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is no longer open"),
-            };
+        let pull_request = match require_open_pr(adapters, pr) {
+            Ok(pull_request) => pull_request,
+            Err(outcome) => return outcome,
         };
-        if pull_request.state() != PullRequestState::Open {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is no longer open"),
-            };
-        }
         let is_open = pull_request
             .tasks()
             .iter()

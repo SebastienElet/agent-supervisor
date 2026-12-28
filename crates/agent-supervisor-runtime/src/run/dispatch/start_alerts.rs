@@ -1,22 +1,23 @@
-use agent_supervisor_domain::{NonEmptyText, Timestamp, sha256};
+use agent_supervisor_domain::{NonEmptyText, Timestamp};
 use agent_supervisor_store::{
     derive_decision_id,
     planning::Execution,
-    store::{DecisionId, DecisionKind, DecisionRecord, MachineState},
+    store::{DecisionId, DecisionRecord, MachineState},
 };
 
-use crate::run::RunError;
+use crate::run::{RunError, build_derived_decision, hashed_decision_id};
 
 pub(super) const START_UNVERIFIED_KIND: &str = "dispatch_start_unverified";
 const START_UNVERIFIED_PREFIX: &str = "dispatch_start_unverified-";
 
-fn start_unverified_alert_id(
+pub(super) fn execution_alert_id(
     state: &MachineState,
+    kind: &str,
+    prefix: &str,
     work: &str,
     execution: &Execution,
+    extra: (&str, &str),
 ) -> Result<DecisionId, RunError> {
-    use std::fmt::Write as _;
-
     let visits = state
         .planning()
         .step_visits
@@ -24,28 +25,38 @@ fn start_unverified_alert_id(
         .copied()
         .unwrap_or(0);
     let mut payload = Vec::new();
-    payload.extend_from_slice(START_UNVERIFIED_KIND.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(work.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(execution.decision_id.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(execution.terminal_id.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(execution.before_seq.to_string().as_bytes());
-    payload.push(0);
-    if let Some(completion) = execution.before_completion {
-        payload.extend_from_slice(completion.to_string().as_bytes());
+    for field in [
+        kind,
+        work,
+        execution.decision_id.as_str(),
+        execution.terminal_id.as_str(),
+        extra.0,
+        extra.1,
+    ] {
+        payload.extend_from_slice(field.as_bytes());
+        payload.push(0);
     }
-    payload.push(0);
     payload.extend_from_slice(visits.to_string().as_bytes());
-    let digest = sha256(&payload);
-    let mut id = String::with_capacity(START_UNVERIFIED_PREFIX.len() + 32);
-    id.push_str(START_UNVERIFIED_PREFIX);
-    for byte in digest.iter().take(16) {
-        let _ = write!(id, "{byte:02x}");
-    }
-    DecisionId::parse(id).map_err(RunError::Store)
+    hashed_decision_id(prefix, &payload)
+}
+
+fn start_unverified_alert_id(
+    state: &MachineState,
+    work: &str,
+    execution: &Execution,
+) -> Result<DecisionId, RunError> {
+    let before_seq = execution.before_seq.to_string();
+    let before_completion = execution
+        .before_completion
+        .map(|completion| completion.to_string());
+    execution_alert_id(
+        state,
+        START_UNVERIFIED_KIND,
+        START_UNVERIFIED_PREFIX,
+        work,
+        execution,
+        (&before_seq, before_completion.as_deref().unwrap_or("")),
+    )
 }
 
 pub fn matches_start_unverified_alert(
@@ -96,23 +107,13 @@ pub(super) fn alert_unverified_start(
     }
     let id = start_unverified_alert_id(state, work, execution)?;
     if state.find_decision(&id).is_none() {
-        let kind = DecisionKind::parse(START_UNVERIFIED_KIND).map_err(RunError::Store)?;
-        let mut decision = DecisionRecord::new_pending(
+        let decision = build_derived_decision(
             id,
-            kind,
-            origin.event_ids().to_vec(),
-            NonEmptyText::parse(
-                "Agent start is unverified; inspect the existing session before retrying",
-            )
-            .map_err(RunError::Validation)?,
-            now.clone(),
-        )
-        .map_err(RunError::Store)?;
-        if let Some(origin_context) = origin.origin_context() {
-            decision
-                .set_origin_context(origin_context.clone())
-                .map_err(RunError::Store)?;
-        }
+            START_UNVERIFIED_KIND,
+            origin,
+            "Agent start is unverified; inspect the existing session before retrying",
+            now,
+        )?;
         state
             .insert_pending_decision(decision)
             .map_err(RunError::Store)?;

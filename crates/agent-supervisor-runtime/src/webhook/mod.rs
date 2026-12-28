@@ -98,11 +98,6 @@ impl<T: WebhookTransport> WakeupDispatcher for WebhookWakeupDispatcher<T> {
         send_supervisor_failure(self, now).map(Some)
     }
 
-    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
-        self.dispatch_with_receipt(batch)
-            .map(|(outcome, _)| outcome)
-    }
-
     fn dispatch_with_receipt(
         &self,
         batch: &WakeupBatch,
@@ -142,15 +137,7 @@ impl EnvWebhookDispatcher {
         if mode == RunMode::DryRun {
             return Ok(Self::Disabled);
         }
-        match WebhookConfig::optional_from_env()? {
-            None => Ok(Self::Disabled),
-            Some(config) => {
-                let configured = config.with_timeout(timeout)?;
-                Ok(Self::Configured(WebhookWakeupDispatcher::with_curl(
-                    configured,
-                )?))
-            }
-        }
+        Self::from_optional_config(WebhookConfig::optional_from_env()?, timeout)
     }
 
     /// Resolves the CLI wake-up dispatcher using an explicit environment reader.
@@ -168,7 +155,14 @@ impl EnvWebhookDispatcher {
         if mode == RunMode::DryRun {
             return Ok(Self::Disabled);
         }
-        match WebhookConfig::optional_from_env_with(lookup)? {
+        Self::from_optional_config(WebhookConfig::optional_from_env_with(lookup)?, timeout)
+    }
+
+    fn from_optional_config(
+        config: Option<WebhookConfig>,
+        timeout: Duration,
+    ) -> Result<Self, WebhookError> {
+        match config {
             None => Ok(Self::Disabled),
             Some(config) => {
                 let configured = config.with_timeout(timeout)?;
@@ -198,11 +192,6 @@ impl WakeupDispatcher for EnvWebhookDispatcher {
             Self::Disabled => Ok(None),
             Self::Configured(dispatcher) => dispatcher.dispatch_supervisor_failure(now),
         }
-    }
-
-    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
-        self.dispatch_with_receipt(batch)
-            .map(|(outcome, _)| outcome)
     }
 
     fn dispatch_with_receipt(
