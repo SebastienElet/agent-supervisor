@@ -11,7 +11,6 @@ mod inspector_format;
 mod interaction;
 mod loops;
 mod metrics;
-mod overlaps;
 mod pipeline;
 mod pipeline_local;
 mod pipeline_plan;

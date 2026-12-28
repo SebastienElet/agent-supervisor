@@ -113,27 +113,6 @@ pub(super) fn save_observations_for<T: Serialize>(
     save_pretty_json(paths, &paths.observations_file(), STATE_TEMP_PREFIX, value)
 }
 
-pub(super) fn load_worktree_overlap_cache_for<T: DeserializeOwned>(
-    paths: &StatePaths,
-) -> Result<Option<T>, StoreError> {
-    read_json_file(
-        &paths.worktree_overlap_cache_file(),
-        "read worktree overlap cache file",
-    )
-}
-
-pub(super) fn save_worktree_overlap_cache_for<T: Serialize>(
-    paths: &StatePaths,
-    value: &T,
-) -> Result<(), StoreError> {
-    save_pretty_json(
-        paths,
-        &paths.worktree_overlap_cache_file(),
-        STATE_TEMP_PREFIX,
-        value,
-    )
-}
-
 fn save_pretty_json<T: Serialize>(
     paths: &StatePaths,
     target: &Path,

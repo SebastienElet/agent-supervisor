@@ -83,7 +83,6 @@ pub(super) fn collect(
         timeline_advisories::collect_cleanups(state, &mut entries);
     }
     collect_passes(state, observations, &index, mode, &mut entries);
-    timeline_advisories::collect_overlaps(observations, &mut entries);
     timeline_advisories::collect_loop_warnings(observations, &mut entries);
     timeline_advisories::collect_self_update(observations, &mut entries);
     entries.sort_by(|a, b| {
@@ -104,8 +103,7 @@ const fn category_order(category: EntryCategory) -> u8 {
         EntryCategory::Pass => 4,
         EntryCategory::Cleanup => 5,
         EntryCategory::LoopWarning => 6,
-        EntryCategory::Overlap => 7,
-        EntryCategory::SelfUpdate => 8,
+        EntryCategory::SelfUpdate => 7,
     }
 }
 

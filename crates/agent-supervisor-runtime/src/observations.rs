@@ -27,7 +27,6 @@ use crate::{
     projection::{QueueRow, Source, decision_rows, queue_rows, sources},
     run::{BlockedWebhookDelivery, RunCounters, RunError, RunReport, RunStatus},
     self_update::SelfUpdateReport,
-    worktree_overlaps::WorktreeOverlapReport,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,8 +85,6 @@ pub struct Observations {
     pub scoped_terminals: BTreeSet<HerdrId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_self_update: Option<SelfUpdateObservation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_overlaps: Option<WorktreeOverlapReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_warnings: Option<LoopDetectionReport>,
 }
@@ -339,9 +336,6 @@ fn apply_report_observations(
         report.status,
         RunStatus::BaselineInitialized | RunStatus::Evaluated
     ) {
-        observations
-            .worktree_overlaps
-            .clone_from(&report.worktree_overlaps);
         observations.loop_warnings.clone_from(&report.loop_warnings);
     }
 }
@@ -483,5 +477,21 @@ fn legacy_profile_route_payload_deserializes_without_fallback_fields()
     let legacy_snapshot: crate::plan::PlanSnapshot =
         serde_json::from_str(r#"{"candidates":[],"workload":[],"quota_used_percent":10.0}"#)?;
     assert!(legacy_snapshot.non_launching_steps.is_empty());
+    Ok(())
+}
+
+#[test]
+fn legacy_observations_with_worktree_overlaps_deserialize_and_discard_field()
+-> Result<(), Box<dyn std::error::Error>> {
+    let legacy = r#"{"passes":[],"state_updated_at":"2026-12-23T10:15:00Z","queue":[],"sources":{},"worktree_overlaps":{"enabled":true,"inspected_worktrees":2,"complete_coverage":true,"advisories":[]}}"#;
+    let observations: Observations = serde_json::from_str(legacy)?;
+    assert_eq!(
+        observations
+            .state_updated_at
+            .as_ref()
+            .map(Timestamp::as_str),
+        Some("2026-12-23T10:15:00Z")
+    );
+    assert!(!serde_json::to_string(&observations)?.contains("worktree_overlaps"));
     Ok(())
 }

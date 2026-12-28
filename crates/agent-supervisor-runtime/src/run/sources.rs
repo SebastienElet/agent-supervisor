@@ -23,9 +23,7 @@ use super::{
     BlockedScope, RunError,
     dispatch::{DispatchConfig, DispatchRepository},
 };
-use crate::{
-    plan::PlanPolicy, webhook::WebhookRoutingConfig, worktree_overlaps::WorktreeOverlapConfig,
-};
+use crate::{plan::PlanPolicy, webhook::WebhookRoutingConfig};
 
 #[derive(Debug, Clone, Default)]
 pub struct SourceOverrides {
@@ -57,7 +55,6 @@ pub struct RunSources {
     pub dispatch: Option<DispatchConfig>,
     pub incidents: Option<PublicationConfig>,
     pub session_events: SessionEventConfig,
-    pub worktree_overlaps: Option<WorktreeOverlapConfig>,
     pub loop_detection: Option<LoopDetectionConfig>,
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub contexts: SourceContexts,
@@ -231,7 +228,6 @@ impl RunSources {
             dispatch,
             incidents: doc.incidents.clone(),
             session_events: doc.session_events,
-            worktree_overlaps: doc.worktree_overlaps.clone(),
             loop_detection: doc.loop_detection,
             outcome_metrics: doc.outcome_metrics,
             contexts: loaded.source_contexts().clone(),

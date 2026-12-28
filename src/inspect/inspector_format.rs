@@ -9,53 +9,6 @@ use super::{
     pipeline::PipelineRow,
 };
 
-pub(super) fn related_overlap_callout(row: &PipelineRow, snapshot: &Snapshot) -> Option<String> {
-    if matches!(row.status.as_str(), "OVERLAP" | "ADVISORY") {
-        return None;
-    }
-    let work_key = normalize_work_key(row.work_id.as_deref()?);
-    let report = snapshot
-        .observations
-        .worktree_overlaps
-        .as_ref()
-        .filter(|r| r.enabled)?;
-    let advisory = report.advisories.iter().find(|adv| {
-        [&adv.left, &adv.right].iter().any(|side| {
-            side.issue_key
-                .as_deref()
-                .is_some_and(|k| normalize_work_key(k) == work_key)
-        })
-    })?;
-    let other = if advisory
-        .left
-        .issue_key
-        .as_deref()
-        .is_some_and(|k| normalize_work_key(k) == work_key)
-    {
-        &advisory.right
-    } else {
-        &advisory.left
-    };
-    let peer = other
-        .issue_key
-        .as_deref()
-        .and_then(|k| k.rsplit_once('#').map(|(_, n)| format!("#{n}")))
-        .unwrap_or_else(|| other.workspace_id.clone());
-    let first_path = advisory
-        .paths
-        .first()
-        .map(|p| p.path.as_str())
-        .unwrap_or_default();
-    if first_path.is_empty() {
-        Some(format!("! {} with {peer}", advisory.severity.label()))
-    } else {
-        Some(format!(
-            "! {} with {peer} ({first_path})",
-            advisory.severity.label()
-        ))
-    }
-}
-
 pub(super) fn related_loop_callout(row: &PipelineRow, snapshot: &Snapshot) -> Option<String> {
     if row.status == "WARNING" {
         return None;

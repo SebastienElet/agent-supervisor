@@ -43,4 +43,3 @@ mod toml_migration;
 mod webhook;
 mod webhook_context_isolation_cli;
 mod workflow_cli;
-mod worktree_overlaps;

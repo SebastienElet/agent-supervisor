@@ -341,7 +341,7 @@ pub struct ConfigDocument {
     pub incidents: Option<PublicationConfig>,
     #[serde(default, skip_serializing_if = "is_default_session_events")]
     pub session_events: SessionEventConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub worktree_overlaps: Option<WorktreeOverlapConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_detection: Option<LoopDetectionConfig>,

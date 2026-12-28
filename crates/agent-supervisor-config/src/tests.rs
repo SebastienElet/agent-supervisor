@@ -84,3 +84,21 @@ fn workflow_forge_conversions_round_trip_supported_forges_and_reject_gitlab()
     assert!(WorkflowForge::try_from(Forge::Gitlab).is_err());
     Ok(())
 }
+
+#[test]
+fn legacy_worktree_overlaps_section_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
+    let document: super::ConfigDocument = toml::from_str(
+        r#"
+        version = 1
+
+        [worktree_overlaps]
+        enabled = true
+        base_refs = ["origin/main"]
+        max_pairs = 64
+        unknown_legacy_key = "ignored"
+    "#,
+    )?;
+    let serialized = toml::to_string(&document)?;
+    assert!(!serialized.contains("worktree_overlaps"), "{serialized}");
+    Ok(())
+}

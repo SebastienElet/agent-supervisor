@@ -15,4 +15,3 @@ pub mod route;
 pub mod run;
 pub mod self_update;
 pub mod webhook;
-pub mod worktree_overlaps;

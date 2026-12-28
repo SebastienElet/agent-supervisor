@@ -1,8 +1,4 @@
-use std::collections::BTreeSet;
-
-use agent_supervisor_runtime::{
-    observations::Observations, self_update::SelfUpdateStatus, worktree_overlaps::OverlapSeverity,
-};
+use agent_supervisor_runtime::{observations::Observations, self_update::SelfUpdateStatus};
 use agent_supervisor_store::store::MachineState;
 
 use super::{
@@ -27,67 +23,6 @@ pub(super) fn collect_cleanups(state: &MachineState, entries: &mut Vec<TimelineE
             entry.repository = Some(record.repository.to_string());
             entries.push(entry);
         }
-    }
-}
-
-pub(super) fn collect_overlaps(observations: &Observations, entries: &mut Vec<TimelineEntry>) {
-    let Some(report) = observations
-        .worktree_overlaps
-        .as_ref()
-        .filter(|report| report.enabled)
-    else {
-        return;
-    };
-    let at = observations
-        .passes
-        .last()
-        .map(|pass| pass.at.to_string())
-        .or_else(|| {
-            observations
-                .state_updated_at
-                .as_ref()
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| "0000-00-00T00:00:00Z".to_owned());
-    for advisory in &report.advisories {
-        let mut work_ids = BTreeSet::new();
-        for side in [&advisory.left, &advisory.right] {
-            if let Some(key) = &side.issue_key {
-                work_ids.insert(key.clone());
-                work_ids.insert(normalize_work_key(key));
-            }
-            work_ids.insert(side.workspace_id.clone());
-        }
-        let left = advisory
-            .left
-            .issue_key
-            .as_deref()
-            .unwrap_or(&advisory.left.workspace_id);
-        let right = advisory
-            .right
-            .issue_key
-            .as_deref()
-            .unwrap_or(&advisory.right.workspace_id);
-        let severity = match advisory.severity {
-            OverlapSeverity::OverlappingHunks => TimelineSeverity::Error,
-            OverlapSeverity::NearbyHunks | OverlapSeverity::SharedPaths => {
-                TimelineSeverity::Warning
-            }
-        };
-        let mut entry = TimelineEntry::new(
-            at.clone(),
-            EntryCategory::Overlap,
-            severity,
-            "OVERLAP",
-            format!(
-                "{}: {left} <-> {right} ({} paths)",
-                advisory.severity.label(),
-                advisory.paths.len()
-            ),
-        );
-        entry.work_ids = work_ids.into_iter().collect();
-        entry.repository = Some(advisory.repository.clone());
-        entries.push(entry);
     }
 }
 
