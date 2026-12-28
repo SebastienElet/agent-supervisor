@@ -350,7 +350,14 @@ fn configured_repo_and_declared_worktree_terminals_keep_producing_incidents() ->
             issue_key: None,
         }],
     };
-    let policies = configured_policies(&["acme/service"], &[declared_wt])?;
+    let mut policies = configured_policies(&["acme/service"], &[declared_wt])?;
+    if let Some(rule) = policies
+        .planning
+        .repositories
+        .get_mut(&RepositoryId::parse("acme/service")?)
+    {
+        rule.policy = RepositoryPolicy::Trusted;
+    }
     let _ = run_pass_with_planning(
         &store,
         t0.clone(),

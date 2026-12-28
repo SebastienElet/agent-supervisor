@@ -268,7 +268,8 @@ fn cli_run_dry_run_and_live_switch_work_end_to_end_with_fake_binaries() -> Resul
     let report2: RunReport = serde_json::from_slice(&pass2_out.stdout)?;
     assert_eq!(report2.status, RunStatus::Evaluated);
     assert_eq!(report2.counters.events_detected, 1);
-    assert_eq!(report2.counters.decisions_needed, 1);
+    assert_eq!(report2.counters.decisions_created, 1);
+    assert_eq!(report2.counters.decisions_needed, 0);
     assert_eq!(report2.counters.wakeups, 0);
     assert!(!state_root.join("state.json").exists());
 
