@@ -702,17 +702,14 @@ fn interrupted_profile_start_cannot_fall_back_to_an_unverified_session() -> Test
     dispatcher.commands.status.replace("idle".into());
     dispatcher.commands.agent.replace("codex".into());
     dispatcher.commands.calls.borrow_mut().clear();
-    let error = dispatcher
-        .dispatch_planned(
-            &lock,
-            &mut h.state,
-            &h.batch,
-            &[h.candidate.clone()],
-            &h.policy,
-        )
-        .err()
-        .ok_or("unverified reuse accepted")?;
-    assert!(error.to_string().contains("human review required"));
+    let (outcome, _) = dispatcher.dispatch_planned(
+        &lock,
+        &mut h.state,
+        &h.batch,
+        &[h.candidate.clone()],
+        &h.policy,
+    )?;
+    assert_eq!(outcome, WakeupOutcome::Skipped);
     assert!(
         dispatcher
             .commands
@@ -720,6 +717,20 @@ fn interrupted_profile_start_cannot_fall_back_to_an_unverified_session() -> Test
             .borrow()
             .iter()
             .all(|(_, args)| args.get(1).is_none_or(|arg| arg != "prompt"))
+    );
+    let persisted = lock.load_state()?.ok_or("parked state")?;
+    let decision = persisted
+        .decisions()
+        .iter()
+        .find(|decision| decision.id().as_str() == h.candidate.id)
+        .ok_or("parked decision")?;
+    assert_eq!(decision.status(), DecisionStatus::AwaitingHuman);
+    assert!(
+        decision
+            .transitions()
+            .last()
+            .and_then(|transition| transition.reason())
+            .is_some_and(|reason| reason.as_str().contains("human review required"))
     );
     Ok(())
 }

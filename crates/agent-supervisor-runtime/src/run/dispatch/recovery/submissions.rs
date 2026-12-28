@@ -3,10 +3,13 @@ use std::collections::BTreeSet;
 use agent_supervisor_domain::{NonEmptyText, Timestamp};
 use agent_supervisor_store::{
     planning::ReservationDelivery,
-    store::{DecisionId, DecisionRecord, DecisionStatus, MachineState},
+    store::{DecisionId, DecisionRecord, DecisionStatus, MachineState, RunLock},
 };
 
-use crate::run::RunError;
+use crate::run::{RunError, WakeupBatch, WakeupOutcome};
+
+pub(in crate::run) const INCOMPATIBLE_SESSION_PROFILE_REASON: &str =
+    "existing session profile is incompatible or unverified; human review required";
 
 pub(in crate::run::dispatch) fn has_unverified_submission(
     state: &MachineState,
@@ -73,27 +76,65 @@ pub(in crate::run::dispatch) fn stamp_launch_origin_context(
     Ok(())
 }
 
-pub(in crate::run::dispatch) fn verify_session_profile(
+pub(in crate::run) fn is_incompatible_session_profile_wait(decision: &DecisionRecord) -> bool {
+    decision.status() == DecisionStatus::AwaitingHuman
+        && decision
+            .transitions()
+            .last()
+            .and_then(|transition| transition.reason())
+            .is_some_and(|reason| reason.as_str() == INCOMPATIBLE_SESSION_PROFILE_REASON)
+}
+
+pub(in crate::run::dispatch) fn session_profile_compatible(
     state: &MachineState,
     candidate: &agent_supervisor_planning::Candidate,
     existing: Option<&crate::run::dispatch::Session>,
     profile: Option<&agent_supervisor_config::ResolvedProfile>,
-) -> Result<(), RunError> {
+) -> bool {
     let Some(session) = existing.filter(|session| session.agent.is_some()) else {
-        return Ok(());
+        return true;
     };
     let previous = state.planning().executions.get(&candidate.work_id);
     let original = previous.filter(|execution| execution.terminal_id == session.terminal_id);
-    if (profile.is_some()
+    !((profile.is_some()
         || previous.is_some_and(|execution| execution.profile.is_some())
         || state.planning().profiled_work.contains(&candidate.work_id))
-        && original.is_none_or(|execution| execution.profile.as_ref() != profile)
+        && original.is_none_or(|execution| execution.profile.as_ref() != profile))
+}
+
+pub(in crate::run::dispatch) fn park_incompatible_session_profile(
+    lock: &RunLock,
+    state: &mut MachineState,
+    batch: &WakeupBatch,
+    candidate: &agent_supervisor_planning::Candidate,
+) -> Result<WakeupOutcome, RunError> {
+    let reason =
+        NonEmptyText::parse(INCOMPATIBLE_SESSION_PROFILE_REASON).map_err(RunError::Validation)?;
+    let mut targets: Vec<DecisionId> = batch
+        .decisions
+        .iter()
+        .map(|decision| decision.id().clone())
+        .collect();
+    if let Ok(candidate_id) = DecisionId::parse(&candidate.id)
+        && !targets.contains(&candidate_id)
     {
-        return Err(crate::run::dispatch::error(
-            "existing session profile is incompatible or unverified; human review required",
-        ));
+        targets.push(candidate_id);
     }
-    Ok(())
+    for id in targets {
+        if state.active_decision(&id).is_some_and(|decision| {
+            matches!(
+                decision.status(),
+                DecisionStatus::Pending | DecisionStatus::Sent
+            )
+        }) {
+            state
+                .await_decision_human(&id, batch.evaluated_at.clone(), reason.clone())
+                .map_err(RunError::Store)?;
+            state.planning_mut().retry_after.remove(id.as_str());
+        }
+    }
+    lock.save_state(state).map_err(RunError::Store)?;
+    Ok(WakeupOutcome::Skipped)
 }
 
 pub(super) fn reconcile_legacy_reservations(

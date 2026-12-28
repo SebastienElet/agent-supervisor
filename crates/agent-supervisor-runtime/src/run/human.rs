@@ -132,6 +132,7 @@ pub(super) fn resume_parked_reviews(
         .filter(|decision| {
             decision.is_parked_review_request()
                 && !super::dispatch::is_review_verdict_wait(decision)
+                && !super::dispatch::is_incompatible_session_profile_wait(decision)
                 && !has_handled_review(state, decision)
         })
         .filter(|decision| review_is_justified(state, &inputs.degraded, decision, policy))

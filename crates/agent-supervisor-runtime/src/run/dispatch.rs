@@ -18,8 +18,9 @@ pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
 mod scope;
 pub(crate) use recovery::has_confirmed_missing_pr;
+pub(super) use recovery::is_incompatible_session_profile_wait;
 pub(in crate::run) use recovery::prune_bindings;
-use recovery::verify_session_profile;
+use recovery::{park_incompatible_session_profile, session_profile_compatible};
 pub(super) use scope::{direct_review_step, planning_allows_pr};
 mod start_alerts;
 pub(crate) use start_alerts::matches_start_unverified_alert;
@@ -303,16 +304,11 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 }
             }
         }
-        verify_session_profile(state, candidate, existing.as_ref(), launch.profile.as_ref())?;
-        if launch.profile.is_some()
-            && state
-                .planning_mut()
-                .profiled_work
-                .insert(candidate.work_id.clone())
+        if !session_profile_compatible(state, candidate, existing.as_ref(), launch.profile.as_ref())
         {
-            lock.save_state(state).map_err(RunError::Store)?;
+            return park_incompatible_session_profile(lock, state, batch, candidate);
         }
-        let (session, created_workspace) = herdr::prepare_session(
+        let prepared = match herdr::prepare_workspace(
             ports.herdr,
             ports.git,
             candidate,
@@ -322,31 +318,37 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             forge_kind,
             cwd,
             state,
-        )?;
-        let expected_local_head = ci.as_ref().map(|fix| &fix.expected_head).or_else(|| {
-            (candidate.kind == agent_supervisor_planning::CandidateKind::Review)
-                .then(|| {
-                    ci::pull_request(batch, state)
-                        .map(agent_supervisor_domain::PullRequest::head_sha)
-                })
-                .flatten()
-        });
-        let Some(session) = herdr::verify_ready_for_submit(
-            ports.herdr,
-            ports.git,
+        )? {
+            herdr::WorkspacePreparation::Ready(prepared) => prepared,
+            herdr::WorkspacePreparation::IncompatibleProfile => {
+                return park_incompatible_session_profile(lock, state, batch, candidate);
+            }
+        };
+        let expected_local_head = ci
+            .as_ref()
+            .map(|fix| fix.expected_head.clone())
+            .or_else(|| {
+                (candidate.kind == agent_supervisor_planning::CandidateKind::Review)
+                    .then(|| ci::pull_request(batch, state).map(|pr| pr.head_sha().clone()))
+                    .flatten()
+            });
+        let Some(session) = herdr::verify_and_start_session(
+            ports,
+            lock,
             state,
+            batch,
             candidate,
-            session,
+            &prepared,
             forge_kind,
             repo.as_str(),
-            &launch.branch,
-            expected_local_head,
-        ) else {
+            &launch,
+            &resolved,
+            expected_local_head.as_ref(),
+        )?
+        else {
             return Ok(WakeupOutcome::Skipped);
         };
-        if !scope::verify_before_submit(ports.forge, batch, candidate.kind, state, &resolved)? {
-            return Ok(WakeupOutcome::Skipped);
-        }
+        let created_workspace = prepared.created_workspace;
         recovery::stamp_launch_origin_context(state, candidate, entry)?;
         let prompt = herdr::record_launch(
             lock,
