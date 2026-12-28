@@ -16,7 +16,7 @@ use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_
 use agent_supervisor_process::route::{Agent, CandidateStatus, SystemCodexbarRunner};
 use agent_supervisor_runtime::run::{
     DisabledWakeupDispatcher, GithubAdapterSource, HerdrSource, RunError, RunReport, RunStatus,
-    WakeupBatch, WakeupDispatcher, WakeupOutcome, blocked_state_path,
+    WakeupBatch, WakeupDispatcher, WakeupOutcome,
 };
 use agent_supervisor_store::store::{DecisionStatus, RunMode, StateStore};
 use serde_json::{Value, json};
@@ -213,9 +213,8 @@ fn three_gh_and_codexbar_outages_preserve_state_and_recover_all_events()
     let seeded = scenario.pass(2, &DisabledWakeupDispatcher)?;
     assert_eq!(seeded.new_events, expected);
     assert_eq!(seeded.pending_decisions.len(), 1);
-    let state_before = fs::read(scenario.store.paths().state_file())?;
-    let blocked_path = blocked_state_path(scenario.store.paths());
-    let blocked_before = fs::read(&blocked_path)?;
+    let state_before = scenario.store.load_state()?.ok_or("state")?;
+    let blocked_before = agent_supervisor_runtime::run::read_blocked_state(scenario.store.paths())?;
     fs::write(scenario.root.join("gh-down"), [])?;
     fs::write(scenario.root.join("codexbar-down"), [])?;
 
@@ -228,8 +227,11 @@ fn three_gh_and_codexbar_outages_preserve_state_and_recover_all_events()
                 stderr,
             })) if stderr == "network unreachable"
         ));
-        assert_eq!(fs::read(scenario.store.paths().state_file())?, state_before);
-        assert_eq!(fs::read(&blocked_path)?, blocked_before);
+        assert_eq!(scenario.store.load_state()?.as_ref(), Some(&state_before));
+        assert_eq!(
+            agent_supervisor_runtime::run::read_blocked_state(scenario.store.paths())?,
+            blocked_before
+        );
         assert!(dispatcher.batches.borrow().is_empty());
     }
 

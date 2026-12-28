@@ -3,6 +3,7 @@ mod decision;
 mod error;
 mod fs;
 mod machine;
+pub mod sqlite;
 
 pub use adapter_memory::AdapterMemory;
 pub use decision::{
@@ -11,7 +12,12 @@ pub use decision::{
 };
 pub use error::StoreError;
 pub use fs::{
-    RunLock, RunLockAcquisition, StagedStateWrite, StatePaths, StateStore, default_state_root,
-    load_blocked_file, load_observations, read_blocked_file, resolve_state_root,
+    RunLock, RunLockAcquisition, StagedPassCommit, StagedStateWrite, StatePaths, StateStore,
+    default_state_root, load_blocked_file, load_observations, load_pass_journal, read_blocked_file,
+    resolve_state_root,
 };
 pub use machine::{MachineState, MachineStateInput, RunMode, STATE_SCHEMA_VERSION};
+pub use sqlite::{
+    JsonBackupEntry, JsonBackupManifest, JsonImportReport, JsonRollbackReport, PassCommit,
+    SQLITE_SCHEMA_VERSION, SqlitePragmas,
+};

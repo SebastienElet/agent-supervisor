@@ -32,6 +32,7 @@ fn restart_on_legacy_dead_reservation_and_execution_can_dispatch() -> Result<(),
         .ok_or("planning")?;
     planning.insert("reservations".into(), json!({"acme-corp/service#1":{"delivery":"Starting","candidate_id":origin.id(),"work_id":"acme-corp/service#1","repository":"acme-corp/service","reserved_at":"2026-12-15T14:00:00Z","active":true}}));
     planning.insert("executions".into(), json!({"acme-corp/service#1":{"decision_id":origin.id(),"workflow":"ticket","step":"start","terminal_id":"dead-terminal","before_seq":0,"before_completion":null,"submitted":true,"verified":false,"expects_pr":true}}));
+    fs::remove_file(h.store.paths().database_file())?;
     fs::write(h.store.paths().state_file(), serde_json::to_vec(&legacy)?)?;
     assert!(h.store.load_state()?.is_some());
     let report = h.pass(14, &source, &dispatcher)?;
@@ -48,7 +49,7 @@ fn restart_on_legacy_dead_reservation_and_execution_can_dispatch() -> Result<(),
             .count(),
         1
     );
-    let saved: Value = serde_json::from_slice(&fs::read(h.store.paths().state_file())?)?;
+    let saved: Value = serde_json::to_value(&state)?;
     assert!(saved.get("adapters").is_none());
     assert!(saved.pointer("/planning/reservations").is_none());
     assert!(state.planning().executions.is_empty());

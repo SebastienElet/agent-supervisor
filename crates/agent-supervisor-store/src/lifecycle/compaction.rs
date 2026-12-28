@@ -17,7 +17,7 @@ pub(super) const fn is_protected_entry(entry: &LifecycleEntry) -> bool {
         || entry.lifecycle.human_escalation().is_awaiting_human()
 }
 
-const fn is_terminal_entry(entry: &LifecycleEntry) -> bool {
+pub(super) const fn is_terminal_entry(entry: &LifecycleEntry) -> bool {
     !is_protected_entry(entry)
         && (entry.lifecycle.is_finished()
             || matches!(

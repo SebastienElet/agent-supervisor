@@ -9,6 +9,10 @@ use crate::store::DecisionId;
 
 const APP_DIR_NAME: &str = "agent-supervisor";
 const DRY_RUN_DIR_NAME: &str = "dry-run";
+const DATABASE_FILE_NAME: &str = "state.sqlite3";
+const WAL_FILE_NAME: &str = "state.sqlite3-wal";
+const SHM_FILE_NAME: &str = "state.sqlite3-shm";
+const LEGACY_BACKUP_DIR_NAME: &str = "legacy-json-backups";
 const STATE_FILE_NAME: &str = "state.json";
 const BLOCKED_FILE_NAME: &str = "blocked.json";
 const OBSERVATIONS_FILE_NAME: &str = "observations.json";
@@ -64,6 +68,7 @@ pub struct StatePaths {
     root: PathBuf,
     mode: RunMode,
     state_dir: PathBuf,
+    database_file: PathBuf,
     state_file: PathBuf,
     lock_file: PathBuf,
 }
@@ -76,12 +81,14 @@ impl StatePaths {
             RunMode::Live => root.clone(),
             RunMode::DryRun => root.join(DRY_RUN_DIR_NAME),
         };
+        let database_file = state_dir.join(DATABASE_FILE_NAME);
         let state_file = state_dir.join(STATE_FILE_NAME);
         let lock_file = state_dir.join(LOCK_FILE_NAME);
         Self {
             root,
             mode,
             state_dir,
+            database_file,
             state_file,
             lock_file,
         }
@@ -100,6 +107,26 @@ impl StatePaths {
     #[must_use]
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
+    }
+
+    #[must_use]
+    pub fn database_file(&self) -> &Path {
+        &self.database_file
+    }
+
+    #[must_use]
+    pub fn wal_file(&self) -> PathBuf {
+        self.state_dir.join(WAL_FILE_NAME)
+    }
+
+    #[must_use]
+    pub fn shm_file(&self) -> PathBuf {
+        self.state_dir.join(SHM_FILE_NAME)
+    }
+
+    #[must_use]
+    pub fn legacy_backup_root(&self) -> PathBuf {
+        self.state_dir.join(LEGACY_BACKUP_DIR_NAME)
     }
 
     #[must_use]

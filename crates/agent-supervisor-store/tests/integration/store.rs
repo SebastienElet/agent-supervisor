@@ -301,7 +301,7 @@ fn helper_stage_and_wait_for_kill() -> Result<(), Box<dyn Error>> {
     };
     let next_state = sample_large_state(mode, "2026-12-15T14:05:00Z", "interrupted", 10)?;
     let staged = lock.stage_state(&next_state)?;
-    emit_marker(&format!("STAGED:{}", staged.temp_path().display()))?;
+    emit_marker(&format!("STAGED:{}", staged.database_path().display()))?;
 
     let mut sink = Vec::new();
     let _ = io::stdin().read_to_end(&mut sink)?;

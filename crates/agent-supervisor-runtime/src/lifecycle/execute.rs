@@ -12,11 +12,13 @@ use agent_supervisor_domain::{
     },
 };
 use agent_supervisor_store::{
+    journal::PassJournalEntry,
     lifecycle::{
         CompactionStats, DEFAULT_INTENTION_LEASE_TTL_SECS, IntentionTarget,
         LifecycleRetentionPolicy,
     },
-    store::{MachineState, RunLock},
+    retention::StoreRetentionPolicy,
+    store::{MachineState, PassCommit, RunLock},
 };
 
 use crate::run::RunError;
@@ -245,9 +247,54 @@ pub fn execute_github_lifecycle_batch(
         }
     }
 
-    report.compaction = state.lifecycles_mut().compact(now, &config.retention);
-    lock.save_state(state).map_err(RunError::Store)?;
+    report.compaction = commit_lifecycle_batch(lock, state, &report.outcomes, config, now)?;
     Ok(report)
+}
+
+fn commit_lifecycle_batch(
+    lock: &RunLock,
+    state: &mut MachineState,
+    outcomes: &[ExecutedItemOutcome],
+    config: &LifecyclePassConfig,
+    now: &Timestamp,
+) -> Result<CompactionStats, RunError> {
+    let retention = StoreRetentionPolicy {
+        lifecycle: config.retention,
+        ..StoreRetentionPolicy::default()
+    };
+    let compaction_stats = state.compact(now, &retention);
+    let intentions = PassJournalEntry::snapshot_intentions(state.lifecycles());
+    let errors: Vec<String> = outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            ExecutedItemOutcome::Failed { error, .. } => Some(error.clone()),
+            ExecutedItemOutcome::Reconciled { .. } => None,
+        })
+        .collect();
+    let journal_entry = PassJournalEntry {
+        pass_seq: None,
+        pass_id: format!("lifecycle-batch:{}:{}", lock.mode(), now.as_str()),
+        mode: lock.mode(),
+        recorded_at: now.clone(),
+        status: "lifecycle_batch".to_owned(),
+        state_updated_at: Some(state.updated_at().clone()),
+        decisions_created: 0,
+        decisions_obsoleted: 0,
+        intentions_in_flight: intentions.len(),
+        intentions,
+        errors,
+        compaction: compaction_stats,
+    };
+    let commit = PassCommit::new()
+        .with_state(state)
+        .with_journal(journal_entry)
+        .with_retention(retention)
+        .with_now(now.clone());
+    let _ = lock.commit_pass(commit).map_err(RunError::Store)?;
+    Ok(CompactionStats {
+        items_evicted: compaction_stats.lifecycle_items_evicted,
+        outbox_entries_evicted: compaction_stats.outbox_entries_evicted,
+    })
 }
 
 #[expect(

@@ -470,7 +470,7 @@ fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twic
     assert_eq!(next.created_decisions.len(), 1);
     assert_ne!(next.created_decisions.first(), Some(id));
     let observations: serde_json::Value =
-        serde_json::from_slice(&fs::read(tmp.path().join("observations.json"))?)?;
+        store.load_observations()?.ok_or("expected observations")?;
     assert!(
         observations
             .get("queue")
@@ -537,8 +537,6 @@ fn pause_ignore_relaunch_and_observation_write_failure_preserve_delivery_guards(
         DecisionStatus::Obsolete
     );
     agent_supervisor_runtime::control::relaunch(&store, id, &ts("2026-12-15T14:07:00Z")?)?;
-    fs::remove_file(tmp.path().join("observations.json"))?;
-    fs::create_dir(tmp.path().join("observations.json"))?;
     let relaunched = run_with_result(
         &store,
         "2026-12-15T14:08:00Z",

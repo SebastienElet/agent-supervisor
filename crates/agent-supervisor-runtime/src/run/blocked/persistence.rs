@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 
-use agent_supervisor_store::store::{
-    RunLock, StatePaths, StoreError, load_blocked_file, read_blocked_file,
-};
+use agent_supervisor_store::store::{StatePaths, StoreError, load_blocked_file, read_blocked_file};
 
 use super::{BlockedTrackerState, RunError};
 
@@ -33,14 +31,6 @@ pub fn read_blocked_state(paths: &StatePaths) -> Result<Option<BlockedTrackerSta
     };
     validate_mode(paths, &state)?;
     Ok(Some(state))
-}
-
-pub(in crate::run) fn save_blocked_state(
-    lock: &RunLock,
-    state: &BlockedTrackerState,
-) -> Result<(), RunError> {
-    lock.save_blocked_file(state.mode(), state)
-        .map_err(RunError::Store)
 }
 
 fn validate_mode(paths: &StatePaths, state: &BlockedTrackerState) -> Result<(), RunError> {

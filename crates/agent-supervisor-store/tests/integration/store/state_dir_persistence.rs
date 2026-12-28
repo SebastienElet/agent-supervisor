@@ -44,15 +44,26 @@ fn observations_and_blocked_persistence_are_atomic_and_fail_closed() -> Result<(
     assert_eq!(load_blocked_file::<Value>(store.paths())?, Some(blocked));
     assert!(!stale_blocked_tmp.exists());
 
-    fs::write(store.paths().observations_file(), b"{corrupt")?;
+    fs::write(store.paths().database_file(), b"{corrupt-sqlite")?;
     assert!(matches!(
         load_observations::<Value>(store.paths()),
-        Err(StoreError::InvalidJson { .. })
+        Err(StoreError::Sqlite { .. })
     ));
-
-    fs::write(store.paths().blocked_file(), b"{corrupt")?;
     assert!(matches!(
         read_blocked_file::<Value>(store.paths()),
+        Err(StoreError::Sqlite { .. })
+    ));
+
+    let legacy_temp = TempTestDir::new("obs-blocked-legacy-corrupt")?;
+    let legacy_store = StateStore::new(legacy_temp.path(), RunMode::Live);
+    fs::write(legacy_store.paths().observations_file(), b"{corrupt")?;
+    assert!(matches!(
+        load_observations::<Value>(legacy_store.paths()),
+        Err(StoreError::InvalidJson { .. })
+    ));
+    fs::write(legacy_store.paths().blocked_file(), b"{corrupt")?;
+    assert!(matches!(
+        read_blocked_file::<Value>(legacy_store.paths()),
         Err(StoreError::InvalidJson { .. })
     ));
 

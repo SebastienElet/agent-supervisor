@@ -130,7 +130,7 @@ fn failures_clock_regression_and_busy_lock_fail_closed_without_corrupting_state(
         &codexbar,
         &dispatcher,
     )?;
-    let baseline_bytes = fs::read(store.paths().state_file())?;
+    let baseline_state = store.load_state()?.ok_or("baseline state")?;
     let empty_t1 = adapter_result("2026-12-15T14:02:00Z", Vec::new(), Vec::new(), Vec::new())?;
 
     assert!(matches!(
@@ -169,7 +169,7 @@ fn failures_clock_regression_and_busy_lock_fail_closed_without_corrupting_state(
         ),
         Err(RunError::ClockRegression { .. })
     ));
-    assert_eq!(fs::read(store.paths().state_file())?, baseline_bytes);
+    assert_eq!(store.load_state()?.as_ref(), Some(&baseline_state));
 
     let RunLockAcquisition::Acquired(held_lock) = store.try_acquire_run_lock()? else {
         return Err("expected to hold run lock".into());

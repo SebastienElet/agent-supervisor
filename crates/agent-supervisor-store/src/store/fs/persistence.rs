@@ -4,11 +4,11 @@ use std::{
     path::Path,
 };
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 
 use crate::atomic_fs;
 
-use super::{BLOCKED_TEMP_PREFIX, MachineState, STATE_TEMP_PREFIX, StatePaths, StoreError};
+use super::{MachineState, StatePaths, StoreError};
 
 pub(super) fn io_err(operation: &'static str, path: &Path, source: io::Error) -> StoreError {
     atomic_fs::io_err(operation, path, source).into()
@@ -78,51 +78,8 @@ pub(super) fn load_observations_for<T: DeserializeOwned>(
     read_json_file(&paths.observations_file(), "read observations file")
 }
 
-pub(super) fn save_observations_for<T: Serialize>(
-    paths: &StatePaths,
-    value: &T,
-) -> Result<(), StoreError> {
-    save_pretty_json(paths, &paths.observations_file(), STATE_TEMP_PREFIX, value)
-}
-
-fn save_pretty_json<T: Serialize>(
-    paths: &StatePaths,
-    target: &Path,
-    temp_prefix: &str,
-    value: &T,
-) -> Result<(), StoreError> {
-    let payload = serde_json::to_vec_pretty(value).map_err(|source| StoreError::InvalidJson {
-        path: target.display().to_string(),
-        source,
-    })?;
-    atomic_fs::write_atomic(paths.state_dir(), temp_prefix, target, &payload)?;
-    Ok(())
-}
-
 pub(super) fn read_blocked_for<T: DeserializeOwned>(
     paths: &StatePaths,
 ) -> Result<Option<T>, StoreError> {
     read_json_file(&paths.blocked_file(), "read blocked state file")
-}
-
-pub(super) fn load_blocked_for<T: DeserializeOwned>(
-    paths: &StatePaths,
-) -> Result<Option<T>, StoreError> {
-    atomic_fs::cleanup_temp_files_in_dir(paths.state_dir(), BLOCKED_TEMP_PREFIX)?;
-    read_blocked_for(paths)
-}
-
-pub(super) fn save_blocked_for<T: Serialize>(
-    paths: &StatePaths,
-    value: &T,
-) -> Result<(), StoreError> {
-    let target = paths.blocked_file();
-    let mut payload =
-        serde_json::to_vec_pretty(value).map_err(|source| StoreError::InvalidJson {
-            path: target.display().to_string(),
-            source,
-        })?;
-    payload.push(b'\n');
-    atomic_fs::write_atomic(paths.state_dir(), BLOCKED_TEMP_PREFIX, &target, &payload)?;
-    Ok(())
 }

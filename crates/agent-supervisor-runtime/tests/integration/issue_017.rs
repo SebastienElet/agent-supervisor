@@ -305,13 +305,17 @@ fn restart_subprocess() -> Result<(), Box<dyn Error>> {
             let candidate: MachineState =
                 serde_json::from_slice(&fs::read(root.join("candidate.json"))?)?;
             let staged = lock.stage_state(&candidate)?;
-            if env::var(PHASE_ENV)? == "truncated" {
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(staged.temp_path())?
-                    .set_len(31)?;
-            }
-            emit(&format!("TEMP:{}", staged.temp_path().display()))?;
+            let artifact = if env::var(PHASE_ENV)? == "truncated" {
+                let stale = store
+                    .paths()
+                    .state_dir()
+                    .join(".state.sqlite3.import.999.0");
+                fs::write(&stale, b"truncated-import")?;
+                stale
+            } else {
+                staged.database_path().to_path_buf()
+            };
+            emit(&format!("TEMP:{}", artifact.display()))?;
             pause()?;
             staged.commit()?;
         }
@@ -398,7 +402,6 @@ fn assert_recovery(phase: &str) -> Result<(), Box<dyn Error>> {
         let prior = pass(target, PENDING_AT, BEFORE, &DisabledWakeupDispatcher)?;
         assert_eq!(prior.counters.decisions_created, 1);
     }
-    let initial_bytes = fs::read(store.paths().state_file())?;
     let initial = store.load_state()?.ok_or("missing initial state")?;
     let candidate_report = pass(
         &reference,
@@ -409,14 +412,14 @@ fn assert_recovery(phase: &str) -> Result<(), Box<dyn Error>> {
     assert_eq!(candidate_report.counters.events_detected, 2);
     assert_eq!(candidate_report.counters.decisions_created, 2);
     recovery::reserve_committed_reference(phase, &reference)?;
-    let candidate_bytes = fs::read(reference.paths().state_file())?;
+    let candidate = reference.load_state()?.ok_or("missing candidate state")?;
     fs::write(
         store.paths().root().join("candidate.json"),
-        &candidate_bytes,
+        serde_json::to_vec(&candidate)?,
     )?;
 
     let mut interrupted = Helper::spawn(store.paths().root(), phase)?;
-    let staged_path = if phase == "committed" {
+    let stale_temp_path = if phase == "committed" {
         None
     } else {
         let message = interrupted.message()?;
@@ -426,16 +429,12 @@ fn assert_recovery(phase: &str) -> Result<(), Box<dyn Error>> {
                 .ok_or("missing temporary path")?,
         );
         assert_eq!(path.parent(), Some(store.paths().state_dir()));
-        let staged = serde_json::from_slice::<MachineState>(&fs::read(&path)?);
         if phase == "truncated" {
-            assert!(staged.is_err());
+            Some(path)
         } else {
-            assert_eq!(
-                staged?,
-                reference.load_state()?.ok_or("missing candidate state")?
-            );
+            assert_eq!(path, store.paths().database_file());
+            None
         }
-        Some(path)
     };
     assert_eq!(interrupted.message()?, "READY");
     assert!(matches!(
@@ -447,17 +446,17 @@ fn assert_recovery(phase: &str) -> Result<(), Box<dyn Error>> {
         String::from_utf8(lock_metadata.clone())?,
         format!("pid={}\n", interrupted.child.id())
     );
-    let expected_bytes = if phase == "committed" {
-        &candidate_bytes
+    let expected_state = if phase == "committed" {
+        &candidate
     } else {
-        &initial_bytes
+        &initial
     };
-    assert_eq!(&fs::read(store.paths().state_file())?, expected_bytes);
+    assert_eq!(store.load_state()?.as_ref(), Some(expected_state));
     interrupted.child.kill()?;
     assert!(!interrupted.wait()?.success());
-    assert_eq!(&fs::read(store.paths().state_file())?, expected_bytes);
+    assert_eq!(store.load_state()?.as_ref(), Some(expected_state));
     assert_eq!(fs::read(store.paths().lock_file())?, lock_metadata);
-    if let Some(path) = &staged_path {
+    if let Some(path) = &stale_temp_path {
         assert!(path.exists());
     }
 
@@ -469,7 +468,7 @@ fn assert_recovery(phase: &str) -> Result<(), Box<dyn Error>> {
         &["IC_new_1", "IC_new_2", "IC_downtime"]
     };
     let recovered = assert_replayed_events(&store, &initial, &report, new_ids)?;
-    if let Some(path) = staged_path {
+    if let Some(path) = stale_temp_path {
         assert!(!path.exists());
     }
     assert_eq!(

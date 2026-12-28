@@ -137,8 +137,16 @@ impl Harness {
     }
 
     fn make_due(&self) -> TestResult {
-        let path = self.0.join("state/dry-run/state.json");
-        let mut state: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        let store = agent_supervisor_store::store::StateStore::new(
+            self.0.join("state"),
+            agent_supervisor_store::store::RunMode::DryRun,
+        );
+        let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
+            store.try_acquire_run_lock()?
+        else {
+            return Err("busy".into());
+        };
+        let mut state: Value = serde_json::to_value(lock.load_state()?.ok_or("dry-run state")?)?;
         for adapter in state
             .get_mut("adapter_memory")
             .and_then(Value::as_object_mut)
@@ -154,7 +162,9 @@ impl Harness {
                 consumption.insert("next_poll_at".to_owned(), "2000-01-01T00:00:00Z".into());
             }
         }
-        fs::write(path, state.to_string())?;
+        let updated: agent_supervisor_store::store::MachineState = serde_json::from_value(state)?;
+        lock.save_state(&updated)?;
+        lock.release()?;
         Ok(())
     }
 

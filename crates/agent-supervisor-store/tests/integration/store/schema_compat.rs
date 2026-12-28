@@ -98,7 +98,11 @@ fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
     lock.save_state(&loaded)?;
     lock.release()?;
 
-    let rewritten: Value = serde_json::from_slice(&fs::read(store.paths().state_file())?)?;
+    assert!(store.paths().database_file().exists());
+    let reloaded = store
+        .load_state()?
+        .ok_or("expected rewritten canonical state in sqlite to reload cleanly")?;
+    let rewritten: Value = serde_json::to_value(&reloaded)?;
     assert!(rewritten.pointer("/planning/pr_fixes").is_none());
     assert!(rewritten.pointer("/planning/reservations").is_none());
     assert!(rewritten.get("adapters").is_none());
@@ -108,9 +112,6 @@ fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
             .and_then(Value::as_str),
         Some("approve")
     );
-    let reloaded = store
-        .load_state()?
-        .ok_or("expected rewritten canonical state.json to reload cleanly")?;
     assert_eq!(reloaded.planning().reviews, loaded.planning().reviews);
 
     let current: MachineState = serde_json::from_str(FIXTURE_V0_4_2_CURRENT)?;

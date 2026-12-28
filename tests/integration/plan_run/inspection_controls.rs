@@ -87,7 +87,7 @@ fn stale_observations_are_degraded_and_invalid_inspection_is_read_only()
         status(&h, "2026-12-15T14:03:00Z")?.pointer("/plan/items/0/reason"),
         Some(&json!("DEGRADED"))
     );
-    let before = fs::read(h.store.paths().state_file())?;
+    let before = fs::read(h.store.paths().database_file())?;
     for (command, at) in [("status", "invalid"), ("explain", "invalid")] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
             .args([command, "--json", "--at", at, "--state-dir"])
@@ -95,16 +95,22 @@ fn stale_observations_are_degraded_and_invalid_inspection_is_read_only()
             .env_clear()
             .output()?;
         assert!(!output.status.success());
-        assert_eq!(fs::read(h.store.paths().state_file())?, before);
+        assert_eq!(fs::read(h.store.paths().database_file())?, before);
     }
-    fs::write(h.root.join("observations.json"), b"invalid")?;
+    let corrupt_dir = h.root.join("corrupt-db");
+    fs::create_dir_all(&corrupt_dir)?;
+    fs::write(corrupt_dir.join("state.sqlite3"), b"invalid-sqlite")?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
         .args(["status", "--json", "--state-dir"])
-        .arg(&h.root)
+        .arg(&corrupt_dir)
         .env_clear()
         .output()?;
     assert!(!output.status.success());
-    assert_eq!(fs::read(h.store.paths().state_file())?, before);
+    assert_eq!(
+        fs::read(corrupt_dir.join("state.sqlite3"))?,
+        b"invalid-sqlite"
+    );
+    assert_eq!(fs::read(h.store.paths().database_file())?, before);
     Ok(())
 }
 

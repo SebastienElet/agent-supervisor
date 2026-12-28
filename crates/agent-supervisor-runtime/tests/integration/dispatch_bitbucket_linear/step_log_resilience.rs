@@ -398,7 +398,11 @@ fn direct_ci_fix_406_records_sanitized_diagnostic_dispatches_later_candidate_and
             .summary()
             .as_str(),
     );
-    let observations_json = fs::read_to_string(store.paths().observations_file())?;
+    let observations_json = serde_json::to_string(
+        &store
+            .load_observations::<serde_json::Value>()?
+            .ok_or("expected observations")?,
+    )?;
     for forbidden in [SECRET_TOKEN, SECRET_LOG_BODY, "Authorization", "Bearer"] {
         assert!(!observations_json.contains(forbidden));
     }

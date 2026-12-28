@@ -234,6 +234,24 @@ impl MachineState {
         self.adapter_memory.get(&id)
     }
 
+    pub(crate) const fn adapter_memory_map(&self) -> &BTreeMap<AdapterId, super::AdapterMemory> {
+        &self.adapter_memory
+    }
+
+    pub(crate) const fn history_mut(&mut self) -> &mut Vec<DecisionRecord> {
+        &mut self.history
+    }
+
+    /// Enforces explicit bounded retention across lifecycles, decision history, cleanups, and
+    /// planning maps while protecting active, in-flight, and referenced entries.
+    pub fn compact(
+        &mut self,
+        now: &Timestamp,
+        policy: &crate::retention::StoreRetentionPolicy,
+    ) -> crate::retention::StoreCompactionStats {
+        crate::retention::compact_machine_state(self, now, policy)
+    }
+
     pub fn collect_events(
         &mut self,
         result: &AdapterResult,

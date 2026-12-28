@@ -271,7 +271,8 @@ fn seed_realistic_loaded_state(store: &StateStore) -> Result<(), Box<dyn Error>>
     };
     lock.save_state(&state)?;
     lock.save_observations(&observations)?;
-    fs::write(store.paths().blocked_file(), blocked_json)?;
+    let blocked_value: serde_json::Value = serde_json::from_str(&blocked_json)?;
+    lock.save_blocked_file(RunMode::Live, &blocked_value)?;
     lock.release()?;
     Ok(())
 }

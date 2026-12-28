@@ -97,9 +97,8 @@ fn local_server_receives_authenticated_post_and_transitions_pending_to_sent_on_2
     let decision = persisted.decisions().first().ok_or("expected decision")?;
     assert_eq!(decision.status(), DecisionStatus::Sent);
     assert_eq!(decision.id().as_str(), meta.id.as_str());
-    let observations: serde_json::Value = serde_json::from_slice(&fs::read(
-        store.paths().state_dir().join("observations.json"),
-    )?)?;
+    let observations: serde_json::Value =
+        store.load_observations()?.ok_or("expected observations")?;
     assert_eq!(
         observations
             .pointer("/passes/1/webhook_delivery/status_code")
@@ -185,9 +184,8 @@ fn non_2xx_redirect_network_error_and_timeout_keep_decision_pending() -> Result<
         );
         assert!(!msg.contains(&secret_raw));
         assert_single_decision_status(&store, DecisionStatus::Pending)?;
-        let observations: serde_json::Value = serde_json::from_slice(&fs::read(
-            store.paths().state_dir().join("observations.json"),
-        )?)?;
+        let observations: serde_json::Value =
+            store.load_observations()?.ok_or("expected observations")?;
         let last = observations
             .get("passes")
             .and_then(serde_json::Value::as_array)

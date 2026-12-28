@@ -66,6 +66,14 @@ fn dry_run_and_live_stores_remain_strictly_isolated_in_paths_locks_and_payloads(
     let live = StateStore::new(temp.path(), RunMode::Live);
     let dry = StateStore::new(temp.path(), RunMode::DryRun);
 
+    assert_eq!(
+        live.paths().database_file(),
+        temp.path().join("state.sqlite3")
+    );
+    assert_eq!(
+        dry.paths().database_file(),
+        temp.path().join("dry-run").join("state.sqlite3")
+    );
     assert_eq!(live.paths().state_file(), temp.path().join("state.json"));
     assert_eq!(
         dry.paths().state_file(),
@@ -79,8 +87,8 @@ fn dry_run_and_live_stores_remain_strictly_isolated_in_paths_locks_and_payloads(
     dry_state.insert_pending_decision(sample_decision("dry-dec-1", "2026-12-15T14:00:00Z")?)?;
     dry_lock.save_state(&dry_state)?;
 
-    assert!(dry.paths().state_file().exists());
-    assert!(!live.paths().state_file().exists());
+    assert!(dry.paths().database_file().exists());
+    assert!(!live.paths().database_file().exists());
     assert!(!live.paths().lock_file().exists());
     assert_eq!(live.load_state()?, None);
 
@@ -97,7 +105,7 @@ fn dry_run_and_live_stores_remain_strictly_isolated_in_paths_locks_and_payloads(
             found: RunMode::DryRun
         })
     ));
-    assert!(!live.paths().state_file().exists());
+    assert!(!live.paths().database_file().exists());
 
     let mut live_state = MachineState::empty(RunMode::Live, ts("2026-12-15T14:05:00Z")?);
     live_state.insert_pending_decision(sample_decision("live-dec-1", "2026-12-15T14:05:00Z")?)?;
@@ -113,7 +121,7 @@ fn dry_run_and_live_stores_remain_strictly_isolated_in_paths_locks_and_payloads(
     assert_eq!(live.load_state()?, Some(live_state));
     assert_eq!(dry.load_state()?, Some(dry_state));
 
-    fs::copy(dry.paths().state_file(), live.paths().state_file())?;
+    fs::copy(dry.paths().database_file(), live.paths().database_file())?;
     assert!(matches!(
         live.load_state(),
         Err(StoreError::ModeMismatch {

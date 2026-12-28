@@ -251,7 +251,7 @@ fn transient_disconnects_preserve_state_then_recover() -> Result<(), Box<dyn Err
     };
     h.pass(0, &Source::new(), &dispatcher)?;
     h.pass(2, &Source::new(), &dispatcher)?;
-    let before = fs::read(h.store.paths().state_file())?;
+    let before = h.store.load_state()?.ok_or("state before")?;
     for (herdr, forge) in [
         (
             &OfflineHerdr as &dyn HerdrSource,
@@ -269,7 +269,7 @@ fn transient_disconnects_preserve_state_then_recover() -> Result<(), Box<dyn Err
             &h.policies,
         );
         assert!(result.is_err());
-        assert_eq!(fs::read(h.store.paths().state_file())?, before);
+        assert_eq!(h.store.load_state()?.as_ref(), Some(&before));
     }
     h.pass(16, &Source::new(), &dispatcher)?;
     assert_eq!(dispatcher.calls.get(), 1);

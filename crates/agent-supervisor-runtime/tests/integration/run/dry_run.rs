@@ -25,8 +25,8 @@ fn dry_run_distinguishes_events_decisions_and_wakeups_and_writes_only_dry_run_st
     assert_eq!(pass1.counters.events_detected, 0);
     assert_eq!(pass1.counters.decisions_needed, 0);
     assert_eq!(pass1.counters.wakeups, 0);
-    assert!(dry_store.paths().state_file().exists());
-    assert!(!live_store.paths().state_file().exists());
+    assert!(dry_store.paths().database_file().exists());
+    assert!(!live_store.paths().database_file().exists());
 
     let pr_t1 = PrBuilder::open(42, 'b', "2026-12-15T14:02:00Z")
         .ci(ci_done(
@@ -70,7 +70,7 @@ fn dry_run_distinguishes_events_decisions_and_wakeups_and_writes_only_dry_run_st
     assert_eq!(pass2.sent_decisions.len(), 2);
     assert!(pass2.pending_decisions.is_empty());
     assert!(dispatcher.batches().is_empty());
-    assert!(!live_store.paths().state_file().exists());
+    assert!(!live_store.paths().database_file().exists());
     assert!(!live_store.paths().lock_file().exists());
 
     let persisted = dry_store.load_state()?.ok_or("expected dry-run state")?;
@@ -115,7 +115,7 @@ fn dry_run_leaves_existing_live_state_untouched() -> Result<(), Box<dyn Error>> 
         &codexbar,
         &dispatcher,
     )?;
-    let live_bytes_before = fs::read(live_store.paths().state_file())?;
+    let live_bytes_before = fs::read(live_store.paths().database_file())?;
 
     let _ = run_pass(
         &dry_store,
@@ -127,10 +127,10 @@ fn dry_run_leaves_existing_live_state_untouched() -> Result<(), Box<dyn Error>> 
     )?;
 
     assert_eq!(
-        fs::read(live_store.paths().state_file())?,
+        fs::read(live_store.paths().database_file())?,
         live_bytes_before
     );
-    assert!(dry_store.paths().state_file().exists());
+    assert!(dry_store.paths().database_file().exists());
     Ok(())
 }
 

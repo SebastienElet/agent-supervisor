@@ -319,5 +319,20 @@ fn uncertain_probe_still_unknown_blocks_reemission_and_absent_advances_fencing_t
             ..
         }) if *tok > first_token
     ));
+    let journal = store.load_pass_journal(None)?;
+    assert_eq!(journal.len(), 4);
+    assert!(
+        journal
+            .iter()
+            .all(|entry| entry.status == "lifecycle_batch")
+    );
+    assert_eq!(
+        journal.first().map(|entry| entry.intentions_in_flight),
+        Some(1)
+    );
+    assert_eq!(
+        journal.last().map(|entry| entry.intentions_in_flight),
+        Some(0)
+    );
     Ok(())
 }

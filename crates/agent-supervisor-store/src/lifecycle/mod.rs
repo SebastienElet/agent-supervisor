@@ -43,6 +43,26 @@ impl LifecycleState {
         }
     }
 
+    pub(crate) const fn from_parts(
+        items: BTreeMap<String, LifecycleEntry>,
+        outbox: Vec<IntentionOutboxEntry>,
+        last_fencing_token: Option<FencingToken>,
+    ) -> Self {
+        Self {
+            items,
+            outbox,
+            last_fencing_token,
+        }
+    }
+
+    pub(crate) const fn is_entry_protected(entry: &LifecycleEntry) -> bool {
+        compaction::is_protected_entry(entry)
+    }
+
+    pub(crate) const fn is_entry_terminal(entry: &LifecycleEntry) -> bool {
+        compaction::is_terminal_entry(entry)
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && self.outbox.is_empty() && self.last_fencing_token.is_none()
