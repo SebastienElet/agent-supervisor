@@ -1,6 +1,5 @@
 mod actions;
 mod events;
-mod scope;
 
 pub use actions::{check_start_candidate, is_writable, join_session, write_priority};
 use events::collect_events;
@@ -11,7 +10,6 @@ use agent_supervisor_domain::{
 use agent_supervisor_planning::CandidateKind;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
-    incidents::IncidentMetrics,
     planning::PlanState,
     store::{MachineState, StateStore},
 };
@@ -74,11 +72,10 @@ pub fn read_snapshot_at(
         .map_err(|_| "cannot read state.json (I/O, schema or mode mismatch)")?;
     let observations =
         Observations::load(store.paths()).map_err(|_| "cannot read observations.json")?;
-    if let Some(state) = &mut state {
-        if !observations.adapters.is_empty() {
-            state.set_live_adapters(&observations.adapters);
-        }
-        scope::filter_incidents_for_inspection(state, &observations);
+    if let Some(state) = &mut state
+        && !observations.adapters.is_empty()
+    {
+        state.set_live_adapters(&observations.adapters);
     }
     let now = at
         .map_or_else(now_utc_timestamp, Timestamp::parse)
@@ -109,14 +106,13 @@ pub fn read_snapshot_at(
         "decisions": decisions,
         "deliveries": deliveries,
         "blocked_webhooks": blocked_webhooks,
-        "incidents": state.as_ref().map(|state| &state.planning().incidents),
         "plan": planned,
         "planned_queue": planned.items,
         "capacity": planned.capacity,
         "source_observed_at": observations.plan.as_ref().and_then(|plan| plan.input.as_ref()).map(|input| &input.evaluated_at),
         "planning_inputs_available": observations.plan.as_ref().is_some_and(|plan| plan.input.is_some()),
         "next_pass_in": countdown(observations.passes.last().map(|pass| &pass.at), &now),
-        "metrics": metrics(&planned, &observations, &now, state.as_ref()),
+        "metrics": metrics(&planned, &observations, &now),
         "cleanup_events": cleanup_events,
         "self_update": observations.last_self_update,
         "mode": store.mode(),
@@ -274,12 +270,7 @@ fn countdown(last: Option<&Timestamp>, now: &Timestamp) -> String {
     )
 }
 
-fn metrics(
-    plan: &Plan,
-    observations: &Observations,
-    now: &Timestamp,
-    state: Option<&MachineState>,
-) -> Value {
+fn metrics(plan: &Plan, observations: &Observations, now: &Timestamp) -> Value {
     let waits: Vec<_> = plan
         .items
         .iter()
@@ -289,7 +280,6 @@ fn metrics(
         })
         .collect();
     json!({
-        "incidents": state.map_or_else(IncidentMetrics::default, |state| state.planning().incidents.metrics()),
         "review_wait": waits,
         "reviewed_then_merged": observations.reviewed_then_merged.len(),
         "coverage": "Pull requests observed with a submitted review before a later merged snapshot or confirmed cleanup target; unavailable historical merges are not inferred."

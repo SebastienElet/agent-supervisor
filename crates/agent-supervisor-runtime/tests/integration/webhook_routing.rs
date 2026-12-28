@@ -327,7 +327,6 @@ fn run_test_pass(
         RunPassOptions {
             planning: policy,
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &wakeup,
             blocked_config: agent_supervisor_runtime::run::BlockedConfig::default(),

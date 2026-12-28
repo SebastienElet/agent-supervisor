@@ -90,9 +90,6 @@ struct BarMetrics {
     open_limit: usize,
     wakeups_used: usize,
     wakeups_limit: usize,
-    incidents: u64,
-    incident_blocked_secs: u64,
-    incident_unobserved_gap_secs: u64,
     errors: usize,
     warnings: usize,
     review_wait_secs: u64,
@@ -155,21 +152,6 @@ impl BarMetrics {
             open_limit: snapshot.planned.capacity.open.limit,
             wakeups_used: snapshot.planned.capacity.wakeups.used,
             wakeups_limit: snapshot.planned.capacity.wakeups.limit,
-            incidents: snapshot
-                .status
-                .pointer("/metrics/incidents/distinct_incidents")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_default(),
-            incident_blocked_secs: snapshot
-                .status
-                .pointer("/metrics/incidents/blocked_seconds")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_default(),
-            incident_unobserved_gap_secs: snapshot
-                .status
-                .pointer("/metrics/incidents/unobserved_gap_seconds")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_default(),
             errors,
             warnings,
             review_wait_secs,
@@ -313,19 +295,6 @@ fn wide_line(snapshot: &Snapshot, width: usize) -> Line<'static> {
             Color::Yellow,
         );
     }
-    if m.incidents > 0 {
-        let value = match (m.incident_blocked_secs, m.incident_unobserved_gap_secs) {
-            (0, 0) => m.incidents.to_string(),
-            (obs, 0) => format!("{} ({} obs)", m.incidents, human_duration(obs)),
-            (obs, gap) => format!(
-                "{} ({} obs + {} gap)",
-                m.incidents,
-                human_duration(obs),
-                human_duration(gap)
-            ),
-        };
-        metric_pair(&mut left, "INC", value, Color::Magenta);
-    }
     if m.errors > 0 {
         metric_pair(&mut left, "ERR", m.errors.to_string(), Color::Red);
     }
@@ -379,14 +348,6 @@ fn narrow_line(snapshot: &Snapshot, width: usize) -> Line<'static> {
         ),
         Style::default().fg(Color::White),
     ));
-    if m.incidents > 0 {
-        left.push(Span::styled(
-            format!(" I:{}", m.incidents),
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
     if m.errors > 0 {
         left.push(Span::styled(
             format!(" E:{}", m.errors),

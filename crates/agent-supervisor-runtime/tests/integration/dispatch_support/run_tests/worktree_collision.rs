@@ -665,7 +665,6 @@ fn pass_options<'a>(
     RunPassOptions {
         planning,
         cleanup: None,
-        incidents: None,
         self_update,
         policy: wakeup,
         blocked_config: BlockedConfig::default(),

@@ -7,10 +7,7 @@ use agent_supervisor_collect::github::is_rate_limit_skipped;
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AgentStatus, EventId, Forge, PartialError, Timestamp,
 };
-use agent_supervisor_process::{
-    herdr::{AgentSnapshot, HerdrId, HerdrSnapshot},
-    route::CodexbarRunner,
-};
+use agent_supervisor_process::{herdr::HerdrSnapshot, route::CodexbarRunner};
 use agent_supervisor_store::store::{DecisionId, MachineState, RunMode, StatePaths};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -284,34 +281,6 @@ impl PassInputs {
             policy,
             &self.now,
             paths,
-        )
-    }
-
-    pub(super) fn collect_incidents(
-        &self,
-        state: &mut MachineState,
-        plan: &crate::plan::Plan,
-    ) -> Result<(), RunError> {
-        crate::incidents::collect(
-            state,
-            &self.herdr_snapshot,
-            &self.active_worktrees,
-            &self.blocked_scope,
-            &self.now,
-            plan,
-        )
-        .map_err(|message| RunError::SourceConfig { message })
-    }
-
-    pub(super) fn scoped_terminals(
-        &self,
-        agents: &[AgentSnapshot],
-        state: &MachineState,
-    ) -> BTreeSet<HerdrId> {
-        self.blocked_scope.matching_terminals(
-            agents,
-            &self.active_worktrees,
-            &state.planning().executions,
         )
     }
 

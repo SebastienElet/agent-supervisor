@@ -273,10 +273,6 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
             blocked_scope: Some(&policies.blocked_scope),
             budget_policy: Some(&policies.budget),
             cleanup: Some(&cleanup),
-            incidents: sources
-                .incidents
-                .as_ref()
-                .filter(|_| !args.delivery.observation_only),
             self_update: self_update.as_ref(),
         };
         let outcome = execute_run_pass_with_lifecycle(

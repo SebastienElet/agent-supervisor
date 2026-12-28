@@ -1,6 +1,6 @@
 mod persist;
 mod self_update;
-pub(super) use persist::{cleanup_finished_workspaces, record_incidents};
+pub(super) use persist::cleanup_finished_workspaces;
 use persist::{persist_baseline, persist_diff_pass, run_github_lifecycle_stages};
 use self_update::run_post_lock_self_update;
 
@@ -261,7 +261,6 @@ pub(super) fn initialize_baseline_pass(
         &inputs.now,
         lock.paths(),
     )?;
-    inputs.collect_incidents(&mut baseline, &planned)?;
     persist_baseline(
         lock,
         &mut baseline,
@@ -280,7 +279,6 @@ pub(super) fn initialize_baseline_pass(
         github_lifecycle,
         options,
     )?;
-    let scoped_terminals = inputs.scoped_terminals(inputs.herdr_snapshot.agents(), &baseline);
     Ok(RunReport {
         preview: false,
         plan: Some(planned),
@@ -303,8 +301,6 @@ pub(super) fn initialize_baseline_pass(
         observed_agents: inputs.herdr_snapshot.agents().to_vec(),
         observed_adapters: inputs.adapter_results,
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
-        scoped_terminals,
-        scoped_repositories: Some(inputs.blocked_scope.repositories),
         github_lifecycle_shadow,
         github_lifecycle_pilot,
         ..locked_busy_report(inputs.mode, baseline.updated_at().clone(), String::new())
@@ -341,7 +337,6 @@ pub(super) fn evaluate_diff_pass(
         }
         prepared.planned = recovered?;
     }
-    record_incidents(lock, &mut state, &inputs, options, &prepared.planned)?;
     let (justified_pending, deferred_count) =
         classify_and_stamp_pending(&mut state, lock, &inputs, dispatcher, options)?;
     persist_diff_pass(lock, &mut state, &inputs, &prepared, options)?;
@@ -377,7 +372,6 @@ pub(super) fn evaluate_diff_pass(
     );
     let effective_plan = dispatch.plan.unwrap_or(prepared.planned);
     super::inputs::merge_herdr_partial_errors(&mut partial_errors, dispatch.herdr.as_ref());
-    let scoped_terminals = inputs.scoped_terminals(observed_herdr.agents(), &state);
     Ok(RunReport {
         preview: false,
         plan: Some(effective_plan),
@@ -399,8 +393,6 @@ pub(super) fn evaluate_diff_pass(
         observed_agents: observed_herdr.agents().to_vec(),
         observed_adapters: dispatch.adapters.unwrap_or(inputs.adapter_results),
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
-        scoped_terminals,
-        scoped_repositories: Some(inputs.blocked_scope.repositories),
         webhook_deliveries: dispatch.webhook_deliveries,
         blocked_webhooks: dispatch.blocked_webhooks,
         eligible_decisions: justified_pending.iter().map(|r| r.id().clone()).collect(),

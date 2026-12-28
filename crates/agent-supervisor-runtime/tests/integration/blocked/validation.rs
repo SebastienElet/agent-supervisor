@@ -209,21 +209,6 @@ fn reported_blocked_without_a_question_is_recorded_without_a_wakeup() -> Result<
     assert_eq!(pass(2, &spec)?.counters.wakeups, 0);
     assert_eq!(pass(11, &spec)?.counters.wakeups, 0);
     assert!(dispatcher.batches().is_empty());
-    let persisted = store.load_state()?.ok_or("state")?;
-    assert_eq!(persisted.planning().incidents.incidents.len(), 1);
-    let incident = persisted
-        .planning()
-        .incidents
-        .incidents
-        .values()
-        .next()
-        .ok_or("incident")?;
-    assert_eq!(incident.task, "herdr:work-bot");
-    assert_eq!(incident.blocked_seconds, 600);
-    assert_eq!(
-        incident.publication,
-        agent_supervisor_store::incidents::Publication::Arbitration
-    );
     Ok(())
 }
 

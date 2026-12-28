@@ -320,7 +320,6 @@ fn pass_options<'a>(
     RunPassOptions {
         planning: policy,
         cleanup: None,
-        incidents: None,
         self_update: None,
         policy: wakeup_policy,
         blocked_config: BlockedConfig::default(),

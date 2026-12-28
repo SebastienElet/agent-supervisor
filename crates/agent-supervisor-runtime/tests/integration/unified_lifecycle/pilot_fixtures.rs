@@ -83,7 +83,6 @@ pub(super) fn default_options<'a>(
     RunPassOptions {
         planning: policy,
         cleanup: None,
-        incidents: None,
         self_update: None,
         policy: wakeup,
         blocked_config: BlockedConfig::default(),

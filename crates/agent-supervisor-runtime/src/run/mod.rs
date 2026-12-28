@@ -46,10 +46,7 @@ use agent_supervisor_process::{
     herdr::{ActiveWorktree, HerdrSnapshot},
     route::{CodexbarRunner, RouteDecision},
 };
-use agent_supervisor_store::{
-    incidents::PublicationConfig,
-    store::{DecisionId, RunMode},
-};
+use agent_supervisor_store::store::{DecisionId, RunMode};
 use agent_supervisor_webhook::WebhookDelivery;
 
 pub use blocked::{
@@ -59,7 +56,7 @@ pub use blocked::{
     KIND_DECLARED_BLOCKED, PrProgress, ProgressSnapshot, ReviewProgress, TrackedWork, WorkKey,
     WorkObservation, blocked_state_path, read_blocked_state,
 };
-pub(crate) use blocked::{parse_issue_repository, parse_work_repository, resolve_agent_repository};
+pub(crate) use blocked::{parse_work_repository, resolve_agent_repository};
 pub use debounce::{
     DEFAULT_POLL_INTERVAL, DEFAULT_POLL_INTERVAL_SECS, evaluate_state_wakeup_gate,
     evaluate_wakeup_gate, extract_wakeup_timestamps, is_within_weekday_window,
@@ -89,7 +86,6 @@ pub use ports::{
 pub struct RunPassOptions<'a> {
     pub planning: &'a crate::plan::PlanPolicy,
     pub cleanup: Option<&'a crate::cleanup::CleanupConfig>,
-    pub incidents: Option<&'a PublicationConfig>,
     pub self_update: Option<&'a crate::self_update::SelfUpdateRunConfig>,
     pub policy: &'a WakeupPolicy,
     pub blocked_config: BlockedConfig,

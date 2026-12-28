@@ -22,25 +22,29 @@ fn help_lists_the_supervisor_commands() -> Result<(), Box<dyn Error>> {
             "{command} is missing from help: {help}"
         );
     }
-    assert!(
-        !help
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some("migrate")),
-        "removed legacy `migrate` subcommand still listed in help: {help}"
-    );
+    for removed in ["migrate", "incidents"] {
+        assert!(
+            !help
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(removed)),
+            "removed legacy `{removed}` subcommand still listed in help: {help}"
+        );
+    }
     Ok(())
 }
 
 #[test]
-fn removed_migrate_subcommand_is_rejected() -> Result<(), Box<dyn Error>> {
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .arg("migrate")
-        .output()?;
+fn removed_legacy_subcommands_are_rejected() -> Result<(), Box<dyn Error>> {
+    for removed in ["migrate", "incidents"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+            .arg(removed)
+            .output()?;
 
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(stderr.contains("unrecognized subcommand"), "{stderr}");
+        assert!(!output.status.success(), "{removed} should fail");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(stderr.contains("unrecognized subcommand"), "{stderr}");
+    }
     Ok(())
 }
 

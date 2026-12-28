@@ -322,7 +322,7 @@ pub struct ConfigDocument {
     pub workflows: BTreeMap<String, Workflow>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contexts: BTreeMap<String, ContextDefinition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub incidents: Option<PublicationConfig>,
     #[serde(default, skip_serializing)]
     pub session_events: Option<SessionEventConfig>,

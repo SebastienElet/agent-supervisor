@@ -179,7 +179,6 @@ fn run_reconcile_only_pass(
         RunPassOptions {
             planning: &fixture.policy,
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &WakeupPolicy::default(),
             blocked_config: BlockedConfig::default(),

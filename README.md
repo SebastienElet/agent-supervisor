@@ -3,8 +3,7 @@
 A local, deterministic supervisor for coding agents. It reads forge activity
 (`gh`, `bkt`, `linear`), Herdr sessions, and quotas (`codexbar`), plans work
 with `plan(snapshot, policy, state, now)`, and coordinates direct Herdr
-dispatch, webhooks, finished Herdr session closure, PR reviews, and blocked
-incidents.
+dispatch, webhooks, finished Herdr session closure, and PR reviews.
 
 ![Operator console pipeline showing a blocked agent and an accepted webhook using synthetic data](docs/operator-console.png)
 
@@ -18,7 +17,7 @@ flowchart TD
     plan --> preview["tick --dry-run: in-memory preview only"]
     plan --> dry["run --dry-run: isolated dry-run/ state"]
     plan --> obs["run --observation-only: live state + eligible cleanup"]
-    plan --> live["run: dispatch · webhooks · cleanup · incidents"]
+    plan --> live["run: dispatch · webhooks · cleanup"]
     live --> herdr["Herdr agent start / workspace close"]
     live --> hook["Signed webhook (optional)"]
     live --> state
@@ -63,7 +62,7 @@ agent-supervisor validate               # read-only: checks TOML, paths and secr
 agent-supervisor tick --dry-run --json  # read-only preview against live state; no lock or writes
 agent-supervisor run --dry-run          # persists simulated state under <state-dir>/dry-run/
 agent-supervisor run --observation-only # persists live state; suppresses dispatch and wake-ups
-agent-supervisor run                    # live pass: eligible dispatch, webhooks, cleanup, incidents
+agent-supervisor run                    # live pass: eligible dispatch, webhooks, cleanup
 agent-supervisor top                    # interactive console over saved state
 ```
 
@@ -72,20 +71,19 @@ agent-supervisor top                    # interactive console over saved state
 | Mode | Effect |
 | --- | --- |
 | `tick --dry-run` | Reads current sources and previews against live state with no persistence, lock, dispatch, or cleanup (`--dry-run` is required). |
-| `run --dry-run` | Keeps simulated state in `<state-dir>/dry-run/`; no webhooks, Herdr mutations, cleanup, or incident publication. |
-| `run --observation-only` | Persists live state and suppresses wake-ups, direct agent launches, and incident publication; finished sessions can still close for eligible configured repositories. |
+| `run --dry-run` | Keeps simulated state in `<state-dir>/dry-run/`; no webhooks, Herdr mutations, or cleanup. |
+| `run --observation-only` | Persists live state and suppresses wake-ups and direct agent launches; finished sessions can still close for eligible configured repositories. |
 
 - **`observe` repo policy** (default per repo in `config.toml`, unless set to
   `assigned` or `trusted`): blocks dispatch, finished session closure, and forge
-  writes for that repo (and vetoes `[incidents].target` writes when set on the
-  target).
-- **`--observation-only` flag** (pass-wide on `run`): suppresses wake-ups,
-  launches, and incident publication, but still allows live merged GitHub PR
-  cleanup on `assigned`/`trusted` repos.
+  writes for that repo.
+- **`--observation-only` flag** (pass-wide on `run`): suppresses wake-ups and
+  launches, but still allows live merged GitHub PR cleanup on
+  `assigned`/`trusted` repos.
 
 ## Commands and service units
 
-Run `cargo run --locked -- --help` for all 12 subcommands (`tick --help`,
+Run `cargo run --locked -- --help` for all 11 subcommands (`tick --help`,
 `run --help` for pass flags).
 
 - **Service units**: [com.example.agent-supervisor.plist](docs/examples/com.example.agent-supervisor.plist) · [agent-supervisor.service](docs/examples/agent-supervisor.service) · [agent-supervisor.timer](docs/examples/agent-supervisor.timer)

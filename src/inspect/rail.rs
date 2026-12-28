@@ -212,7 +212,6 @@ fn rail_title(snapshot: &Snapshot, view: View, filter: &str) -> String {
         View::Queue => format!(" Queue ({}) ", snapshot.planned.items.len()),
         View::Webhooks => format!(" Webhooks ({}) ", View::Webhooks.rows(snapshot).len()),
         View::Log => " Activity ".to_owned(),
-        View::Metrics => " Metrics ".to_owned(),
     };
     if filter.trim().is_empty() {
         base

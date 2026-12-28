@@ -152,11 +152,6 @@ fn completed_linear_ticket_looks_up_merged_pr_by_ticket_on_a_different_branch() 
             usize::from(expected_alert),
             "{key}"
         );
-        assert_eq!(
-            state.planning().incidents.active.contains_key("ACME-42"),
-            expected_alert,
-            "{key}"
-        );
         if !expected_alert {
             assert!(report.sent_decisions.is_empty());
             assert!(report.plan.ok_or("plan")?.items.iter().any(|item| {

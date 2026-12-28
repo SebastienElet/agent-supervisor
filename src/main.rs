@@ -2,7 +2,6 @@ mod config;
 mod digest;
 mod events;
 mod forge;
-mod incidents;
 mod inspect;
 mod linear;
 mod route;
@@ -50,8 +49,6 @@ enum SupervisorCommand {
     Validate(config::ValidateArgs),
     #[command(about = "Run an opted-in review workflow with revision-bound forge gates")]
     Review(forge::ReviewArgs),
-    #[command(about = "Diagnose blocked incidents and publish sanitized harness evidence")]
-    Incidents(incidents::IncidentArgs),
     #[command(about = "Record local agent decision events (questions and Linear update slots)")]
     Events(events::EventsArgs),
 }
@@ -68,7 +65,6 @@ fn main() -> ExitCode {
         SupervisorCommand::Top(args) => run_top(&args),
         SupervisorCommand::Validate(args) => config::run_validate(&args),
         SupervisorCommand::Review(args) => forge::run_cli(&args),
-        SupervisorCommand::Incidents(args) => incidents::run_cli(&args),
         SupervisorCommand::Events(args) => events::run_cli(&args),
     }
 }

@@ -1211,7 +1211,6 @@ fn dispatch_errors_still_run_workspace_cleanup() -> TestResult {
                 cleanup: Some(&CleanupConfig {
                     timeout: Duration::from_secs(1),
                 }),
-                incidents: None,
                 self_update: None,
                 policy: &WakeupPolicy::default(),
                 blocked_config: BlockedConfig::default(),

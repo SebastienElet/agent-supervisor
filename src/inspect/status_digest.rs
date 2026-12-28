@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
+use agent_supervisor_domain::build_id_label;
 use agent_supervisor_planning::Reason;
 use agent_supervisor_runtime::self_update::SelfUpdateStatus;
 
@@ -74,7 +75,7 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         terminal_text(last_pass),
         terminal_text(next_pass)
     );
-    super::incidents::render_status_build(out, &snapshot.status);
+    render_status_build(out, &snapshot.status);
 
     let cap = &snapshot.planned.capacity;
     let _ = writeln!(
@@ -122,10 +123,20 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         out,
         "Activity   passes {passes} ({pass_errors} err) · webhooks {webhooks} ({failed_wakeups} fail) · cleanups {cleanups}"
     );
-    if let Some(state) = &snapshot.state {
-        super::incidents::render_status_builds(out, state, &snapshot.status);
-    }
     render_provider_pools(out, snapshot);
+}
+
+fn render_status_build(out: &mut String, status: &serde_json::Value) {
+    let version = status
+        .pointer("/build/version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(agent_supervisor_domain::PACKAGE_VERSION);
+    let build_label = build_id_label(
+        status
+            .pointer("/build/build_id")
+            .and_then(serde_json::Value::as_str),
+    );
+    let _ = writeln!(out, "Build      {version} (build {build_label})");
 }
 
 fn render_provider_pools(out: &mut String, snapshot: &Snapshot) {
@@ -151,9 +162,6 @@ fn render_provider_pools(out: &mut String, snapshot: &Snapshot) {
 
 fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
     let mut alerts = Vec::new();
-    if let Some(alert) = super::incidents::active_alert(snapshot.state.as_ref()) {
-        alerts.push(alert);
-    }
     let blocked_agents = snapshot
         .pipeline
         .iter()

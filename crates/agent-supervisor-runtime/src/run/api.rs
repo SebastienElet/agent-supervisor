@@ -57,7 +57,6 @@ pub fn run_pass(
         dispatcher,
         RunPassOptions {
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &policy,
             blocked_config: BlockedConfig::default(),
@@ -94,7 +93,6 @@ pub fn run_pass_with_policy(
         dispatcher,
         RunPassOptions {
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy,
             blocked_config: BlockedConfig::default(),
@@ -129,7 +127,6 @@ pub fn run_pass_with_blocked_config(
         dispatcher,
         RunPassOptions {
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &policy,
             blocked_config,
@@ -173,7 +170,6 @@ pub fn run_pass_with_budget(
         dispatcher,
         RunPassOptions {
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
@@ -206,7 +202,6 @@ pub fn run_pass_with_sources(
         dispatcher,
         RunPassOptions {
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
@@ -239,7 +234,6 @@ pub fn run_pass_with_planning(
         dispatcher,
         RunPassOptions {
             cleanup: None,
-            incidents: None,
             self_update: None,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
