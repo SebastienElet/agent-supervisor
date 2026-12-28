@@ -1,4 +1,5 @@
 pub mod budget;
+mod calendar;
 mod capacity;
 mod eligibility;
 mod error;

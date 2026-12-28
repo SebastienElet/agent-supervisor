@@ -1,4 +1,3 @@
-mod calendar;
 mod error;
 mod guard;
 mod policy;

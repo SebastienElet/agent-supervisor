@@ -4,10 +4,13 @@ use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::Timestamp;
 
-use super::{
-    BudgetError, BudgetPolicy, GrokBotUsageProbe,
-    calendar::{InstantKey, LocalDayInfo, local_day_info, parse_instant},
-};
+use crate::calendar::{InstantKey, LocalDayInfo, local_day_info, parse_instant};
+
+use super::{BudgetError, BudgetPolicy, GrokBotUsageProbe};
+
+const fn calendar_error(reason: &'static str) -> BudgetError {
+    BudgetError::InvalidConfig { reason }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,8 +86,8 @@ pub fn evaluate_budget_gate(
     grok_bot_usage: &GrokBotUsageProbe,
     policy: &BudgetPolicy,
 ) -> Result<BudgetGate, BudgetError> {
-    let now_inst = parse_instant(now)?;
-    let now_day = local_day_info(now_inst, policy.timezone())?;
+    let now_inst = parse_instant(now).map_err(calendar_error)?;
+    let now_day = local_day_info(now_inst, policy.timezone()).map_err(calendar_error)?;
     let counters = compute_budget_counters(now, now_inst, now_day, wakeup_history, policy)?;
     let Some(grok_bot_limit_percent) = policy.max_grok_bot_usage_percent() else {
         return Ok(BudgetGate::Allow {
@@ -136,7 +139,7 @@ fn compute_budget_counters(
     let timezone = policy.timezone();
     let mut distinct_instants: BTreeSet<InstantKey> = BTreeSet::new();
     for stamp in wakeup_history {
-        let inst = parse_instant(stamp)?;
+        let inst = parse_instant(stamp).map_err(calendar_error)?;
         if inst > now_inst {
             return Err(BudgetError::ClockRegression {
                 previous: stamp.clone(),
@@ -149,7 +152,7 @@ fn compute_budget_counters(
     let mut wakeups_this_week: usize = 0;
     let mut wakeups_today: usize = 0;
     for inst in distinct_instants {
-        let day = local_day_info(inst, timezone)?;
+        let day = local_day_info(inst, timezone).map_err(calendar_error)?;
         if day.week_start_days == now_day.week_start_days {
             wakeups_this_week = wakeups_this_week.saturating_add(1);
             if day.local_days == now_day.local_days {

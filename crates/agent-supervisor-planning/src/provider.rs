@@ -45,6 +45,14 @@ struct PoolBlock {
     next_retry_at: Option<Timestamp>,
 }
 
+struct PoolGateContext<'a> {
+    candidate: &'a Candidate,
+    policy: &'a PlanPolicy<'a>,
+    state: &'a PlanState<'a>,
+    now: &'a Timestamp,
+    capacity: &'a Capacity,
+}
+
 pub fn evaluate_candidate_provider<P: Clone>(
     candidate: &Candidate,
     snapshot: &PlanSnapshot<P>,
@@ -53,250 +61,182 @@ pub fn evaluate_candidate_provider<P: Clone>(
     now: &Timestamp,
     capacity: &Capacity,
 ) -> ProviderEvaluation<P> {
+    let ctx = PoolGateContext {
+        candidate,
+        policy,
+        state,
+        now,
+        capacity,
+    };
     if let Some(route) = snapshot.profile_routes.get(&candidate.id) {
         if !route.options.is_empty() {
-            return evaluate_route_options(candidate, route, policy, state, now, capacity);
+            return ctx.evaluate_route_options(route);
         }
-        return evaluate_legacy_route(candidate, route, policy, state, now, capacity);
-    }
-    evaluate_default_route(candidate, snapshot, policy, state, now, capacity)
-}
-
-fn evaluate_route_options<P: Clone>(
-    candidate: &Candidate,
-    route: &ProfileRoute<P>,
-    policy: &PlanPolicy<'_>,
-    state: &PlanState<'_>,
-    now: &Timestamp,
-    capacity: &Capacity,
-) -> ProviderEvaluation<P> {
-    if !route.ordered_fallback
-        && let [option] = route.options.as_slice()
-    {
-        let outcome = evaluate_pool_gate(
-            &option.provider_pool,
-            option.quota_used_percent,
-            option.quota_detail.as_deref(),
-            candidate,
-            policy,
-            state,
-            now,
-            capacity,
-        );
-        return match outcome.blocking {
-            None => ProviderEvaluation {
-                profile: Some(option.profile.clone()),
-                selected_name: None,
-                provider_pool: Some(option.provider_pool.clone()),
-                skipped: Vec::new(),
-                blocking_reason: None,
-                blocking_pool: None,
-                next_retry_at: None,
-                is_recovery_probe: outcome.is_recovery_probe,
+        return ctx.evaluate_single_pool(
+            ProviderEvaluation {
+                profile: route.profile.clone(),
+                selected_name: route.selected_name.clone(),
+                skipped: route.skipped.clone(),
+                ..ProviderEvaluation::default()
             },
-            Some(block) => ProviderEvaluation {
-                profile: Some(option.profile.clone()),
-                selected_name: None,
-                provider_pool: Some(option.provider_pool.clone()),
-                skipped: Vec::new(),
-                blocking_reason: Some(block.reason),
-                blocking_pool: Some(option.provider_pool.clone()),
-                next_retry_at: block.next_retry_at,
-                is_recovery_probe: false,
-            },
-        };
-    }
-
-    let mut skipped = Vec::new();
-    for option in &route.options {
-        let outcome = evaluate_pool_gate(
-            &option.provider_pool,
-            option.quota_used_percent,
-            option.quota_detail.as_deref(),
-            candidate,
-            policy,
-            state,
-            now,
-            capacity,
-        );
-        match outcome.blocking {
-            None => {
-                return ProviderEvaluation {
-                    profile: Some(option.profile.clone()),
-                    selected_name: Some(option.name.clone()),
-                    provider_pool: Some(option.provider_pool.clone()),
-                    skipped,
-                    blocking_reason: None,
-                    blocking_pool: None,
-                    next_retry_at: None,
-                    is_recovery_probe: outcome.is_recovery_probe,
-                };
-            }
-            Some(block) => {
-                skipped.push(SkippedProfile {
-                    name: option.name.clone(),
-                    provider_pool: option.provider_pool.clone(),
-                    reason: block.reason,
-                    detail: block.detail,
-                    next_retry_at: block.next_retry_at,
-                });
-            }
-        }
-    }
-
-    let (blocking_reason, blocking_pool, next_retry_at) = aggregate_skipped_block(&skipped);
-    ProviderEvaluation {
-        profile: None,
-        selected_name: None,
-        provider_pool: blocking_pool.clone(),
-        skipped,
-        blocking_reason: Some(blocking_reason),
-        blocking_pool,
-        next_retry_at,
-        is_recovery_probe: false,
-    }
-}
-
-fn evaluate_legacy_route<P: Clone>(
-    candidate: &Candidate,
-    route: &ProfileRoute<P>,
-    policy: &PlanPolicy<'_>,
-    state: &PlanState<'_>,
-    now: &Timestamp,
-    capacity: &Capacity,
-) -> ProviderEvaluation<P> {
-    if let Some(pool) = route.provider_pool.as_deref() {
-        let outcome = evaluate_pool_gate(
-            pool,
+            route.provider_pool.as_deref(),
             route.quota_used_percent,
             None,
-            candidate,
-            policy,
-            state,
-            now,
-            capacity,
         );
-        return ProviderEvaluation {
-            profile: route.profile.clone(),
-            selected_name: route.selected_name.clone(),
-            provider_pool: Some(pool.to_owned()),
-            skipped: route.skipped.clone(),
-            blocking_reason: outcome.blocking.as_ref().map(|block| block.reason),
-            blocking_pool: outcome.blocking.as_ref().map(|_| pool.to_owned()),
-            next_retry_at: outcome.blocking.and_then(|block| block.next_retry_at),
-            is_recovery_probe: outcome.is_recovery_probe,
-        };
     }
-    let blocking_reason = quota_block(route.quota_used_percent, None, None).map(|b| b.reason);
-    ProviderEvaluation {
-        profile: route.profile.clone(),
-        selected_name: route.selected_name.clone(),
-        provider_pool: None,
-        skipped: route.skipped.clone(),
-        blocking_reason,
-        blocking_pool: None,
-        next_retry_at: None,
-        is_recovery_probe: false,
-    }
+    ctx.evaluate_single_pool(
+        ProviderEvaluation::default(),
+        snapshot.default_provider_pool.as_deref(),
+        snapshot.quota_used_percent,
+        None,
+    )
 }
 
-fn evaluate_default_route<P>(
-    candidate: &Candidate,
-    snapshot: &PlanSnapshot<P>,
-    policy: &PlanPolicy<'_>,
-    state: &PlanState<'_>,
-    now: &Timestamp,
-    capacity: &Capacity,
-) -> ProviderEvaluation<P> {
-    if let Some(pool) = snapshot.default_provider_pool.as_deref() {
-        let outcome = evaluate_pool_gate(
-            pool,
-            snapshot.quota_used_percent,
-            None,
-            candidate,
-            policy,
-            state,
-            now,
-            capacity,
-        );
-        return ProviderEvaluation {
+impl PoolGateContext<'_> {
+    fn evaluate_route_options<P: Clone>(&self, route: &ProfileRoute<P>) -> ProviderEvaluation<P> {
+        if !route.ordered_fallback
+            && let [option] = route.options.as_slice()
+        {
+            return self.evaluate_single_pool(
+                ProviderEvaluation {
+                    profile: Some(option.profile.clone()),
+                    ..ProviderEvaluation::default()
+                },
+                Some(&option.provider_pool),
+                option.quota_used_percent,
+                option.quota_detail.as_deref(),
+            );
+        }
+
+        let mut skipped = Vec::new();
+        for option in &route.options {
+            let outcome = self.evaluate_pool_gate(
+                &option.provider_pool,
+                option.quota_used_percent,
+                option.quota_detail.as_deref(),
+            );
+            match outcome.blocking {
+                None => {
+                    return ProviderEvaluation {
+                        profile: Some(option.profile.clone()),
+                        selected_name: Some(option.name.clone()),
+                        provider_pool: Some(option.provider_pool.clone()),
+                        skipped,
+                        blocking_reason: None,
+                        blocking_pool: None,
+                        next_retry_at: None,
+                        is_recovery_probe: outcome.is_recovery_probe,
+                    };
+                }
+                Some(block) => {
+                    skipped.push(SkippedProfile {
+                        name: option.name.clone(),
+                        provider_pool: option.provider_pool.clone(),
+                        reason: block.reason,
+                        detail: block.detail,
+                        next_retry_at: block.next_retry_at,
+                    });
+                }
+            }
+        }
+
+        let (blocking_reason, blocking_pool, next_retry_at) = aggregate_skipped_block(&skipped);
+        ProviderEvaluation {
             profile: None,
             selected_name: None,
+            provider_pool: blocking_pool.clone(),
+            skipped,
+            blocking_reason: Some(blocking_reason),
+            blocking_pool,
+            next_retry_at,
+            is_recovery_probe: false,
+        }
+    }
+
+    fn evaluate_single_pool<P>(
+        &self,
+        base: ProviderEvaluation<P>,
+        pool: Option<&str>,
+        quota_used_percent: Option<f64>,
+        quota_detail: Option<&str>,
+    ) -> ProviderEvaluation<P> {
+        let Some(pool) = pool else {
+            return ProviderEvaluation {
+                blocking_reason: quota_block(quota_used_percent, None, quota_detail)
+                    .map(|b| b.reason),
+                ..base
+            };
+        };
+        let outcome = self.evaluate_pool_gate(pool, quota_used_percent, quota_detail);
+        ProviderEvaluation {
             provider_pool: Some(pool.to_owned()),
-            skipped: Vec::new(),
             blocking_reason: outcome.blocking.as_ref().map(|block| block.reason),
             blocking_pool: outcome.blocking.as_ref().map(|_| pool.to_owned()),
             next_retry_at: outcome.blocking.and_then(|block| block.next_retry_at),
             is_recovery_probe: outcome.is_recovery_probe,
-        };
-    }
-    let blocking_reason = quota_block(snapshot.quota_used_percent, None, None).map(|b| b.reason);
-    ProviderEvaluation {
-        blocking_reason,
-        ..ProviderEvaluation::default()
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pool gate evaluates quota, circuit and shared capacity from pure plan inputs"
-)]
-fn evaluate_pool_gate(
-    pool: &str,
-    quota_used_percent: Option<f64>,
-    quota_detail: Option<&str>,
-    candidate: &Candidate,
-    policy: &PlanPolicy<'_>,
-    state: &PlanState<'_>,
-    now: &Timestamp,
-    capacity: &Capacity,
-) -> PoolGateOutcome {
-    let pool_policy = policy.provider_pools.get(pool);
-    if pool_policy.is_none_or(ProviderPoolPolicy::requires_measured_quota)
-        && let Some(block) = quota_block(quota_used_percent, Some(pool), quota_detail)
-    {
-        return PoolGateOutcome {
-            blocking: Some(block),
-            is_recovery_probe: false,
-        };
+            ..base
+        }
     }
 
-    let mut is_recovery_probe = false;
-    if let Some(circuit) = state.provider_circuits.get(pool) {
-        match evaluate_circuit(pool, circuit, candidate, now, capacity) {
-            CircuitGate::Allow { probe } => is_recovery_probe = probe,
-            CircuitGate::Block(block) => {
+    fn evaluate_pool_gate(
+        &self,
+        pool: &str,
+        quota_used_percent: Option<f64>,
+        quota_detail: Option<&str>,
+    ) -> PoolGateOutcome {
+        let pool_policy = self.policy.provider_pools.get(pool);
+        if pool_policy.is_none_or(ProviderPoolPolicy::requires_measured_quota)
+            && let Some(block) = quota_block(quota_used_percent, Some(pool), quota_detail)
+        {
+            return PoolGateOutcome {
+                blocking: Some(block),
+                is_recovery_probe: false,
+            };
+        }
+
+        let mut is_recovery_probe = false;
+        if let Some(circuit) = self.state.provider_circuits.get(pool) {
+            match evaluate_circuit(pool, circuit, self.candidate, self.now, self.capacity) {
+                CircuitGate::Allow { probe } => is_recovery_probe = probe,
+                CircuitGate::Block(block) => {
+                    return PoolGateOutcome {
+                        blocking: Some(block),
+                        is_recovery_probe: false,
+                    };
+                }
+            }
+        }
+
+        if let Some(cap) = pool_policy.and_then(|entry| entry.active_agents) {
+            let owns_pool_slot = !self.candidate.is_ticket_start()
+                && self
+                    .capacity
+                    .work_pools
+                    .get(&self.candidate.work_id)
+                    .map(String::as_str)
+                    == Some(pool);
+            let used = self
+                .capacity
+                .per_pool
+                .get(pool)
+                .copied()
+                .unwrap_or_default();
+            if !owns_pool_slot && used >= cap {
                 return PoolGateOutcome {
-                    blocking: Some(block),
+                    blocking: Some(PoolBlock {
+                        reason: Reason::ProviderCapacity,
+                        detail: Some(format!("provider pool {pool} busy ({used}/{cap})")),
+                        next_retry_at: None,
+                    }),
                     is_recovery_probe: false,
                 };
             }
         }
-    }
 
-    if let Some(cap) = pool_policy.and_then(|entry| entry.active_agents) {
-        let owns_pool_slot = !candidate.is_ticket_start()
-            && capacity
-                .work_pools
-                .get(&candidate.work_id)
-                .map(String::as_str)
-                == Some(pool);
-        let used = capacity.per_pool.get(pool).copied().unwrap_or_default();
-        if !owns_pool_slot && used >= cap {
-            return PoolGateOutcome {
-                blocking: Some(PoolBlock {
-                    reason: Reason::ProviderCapacity,
-                    detail: Some(format!("provider pool {pool} busy ({used}/{cap})")),
-                    next_retry_at: None,
-                }),
-                is_recovery_probe: false,
-            };
+        PoolGateOutcome {
+            blocking: None,
+            is_recovery_probe,
         }
-    }
-
-    PoolGateOutcome {
-        blocking: None,
-        is_recovery_probe,
     }
 }
 

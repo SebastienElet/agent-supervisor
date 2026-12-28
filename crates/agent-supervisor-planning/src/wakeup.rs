@@ -1,9 +1,6 @@
 mod calendar;
 pub use calendar::is_within_weekday_window;
-use calendar::{
-    add_duration, align_instant_to_window, europe_paris_offset_secs_at_utc, format_instant,
-    is_in_window_instant, parse_instant,
-};
+use calendar::{align_instant_to_window, is_in_window_instant};
 
 mod policy_input;
 
@@ -11,7 +8,13 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::PlanningError;
+use crate::{
+    PlanningError,
+    calendar::{
+        CET_OFFSET_SECS, InstantKey, SECONDS_PER_DAY, SECONDS_PER_MINUTE, add_duration,
+        europe_paris_offset_secs_at_utc, format_instant, parse_instant,
+    },
+};
 use agent_supervisor_domain::Timestamp;
 
 pub const DEFAULT_DEBOUNCE_INTERVAL_SECS: u64 = 10 * 60;
@@ -22,12 +25,10 @@ pub const DEFAULT_MAX_WAKEUPS_PER_HOUR: usize = 4;
 
 const MIN_UTC_OFFSET_MINUTES: i16 = -14 * 60;
 const MAX_UTC_OFFSET_MINUTES: i16 = 14 * 60;
-const SECONDS_PER_DAY: i64 = 86_400;
-const SECONDS_PER_HOUR: i64 = 3_600;
-const SECONDS_PER_MINUTE: i64 = 60;
-const NANOS_PER_SECOND: u32 = 1_000_000_000;
-const CET_OFFSET_SECS: i64 = SECONDS_PER_HOUR;
-const CEST_OFFSET_SECS: i64 = 2 * SECONDS_PER_HOUR;
+
+const fn calendar_error(reason: &'static str) -> PlanningError {
+    PlanningError::InvalidConfig { reason }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "i16")]
@@ -62,7 +63,7 @@ pub enum WindowTimezone {
 }
 
 impl WindowTimezone {
-    fn offset_secs_at_utc(self, unix_secs: i64) -> i64 {
+    pub(crate) fn offset_secs_at_utc(self, unix_secs: i64) -> i64 {
         match self {
             Self::Utc => 0,
             Self::Fixed(offset) => i64::from(offset.as_minutes()) * SECONDS_PER_MINUTE,
@@ -314,12 +315,6 @@ pub enum WakeupGate {
     Defer(WakeupDeferral),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct InstantKey {
-    secs: i64,
-    nanos: u32,
-}
-
 /// Deduplicates timestamps by instant and returns them in chronological order.
 ///
 /// # Errors
@@ -330,7 +325,7 @@ pub fn distinct_wakeup_timestamps<'a>(
     let mut by_instant = BTreeMap::new();
     for stamp in history {
         by_instant
-            .entry(parse_instant(stamp)?)
+            .entry(parse_instant(stamp).map_err(calendar_error)?)
             .or_insert_with(|| stamp.clone());
     }
     Ok(by_instant.into_values().collect())
@@ -351,10 +346,10 @@ pub fn evaluate_wakeup_gate(
     wakeup_history: &[Timestamp],
     policy: &WakeupPolicy,
 ) -> Result<WakeupGate, PlanningError> {
-    let now_inst = parse_instant(now)?;
+    let now_inst = parse_instant(now).map_err(calendar_error)?;
     let mut distinct: BTreeMap<InstantKey, Timestamp> = BTreeMap::new();
     for stamp in wakeup_history {
-        let inst = parse_instant(stamp)?;
+        let inst = parse_instant(stamp).map_err(calendar_error)?;
         if inst > now_inst {
             return Err(PlanningError::ClockRegression {
                 previous: stamp.clone(),
@@ -372,7 +367,7 @@ pub fn evaluate_wakeup_gate(
 
     let mut recent_instants = Vec::new();
     for &inst in distinct.keys() {
-        let expires_at = add_duration(inst, policy.hourly_window)?;
+        let expires_at = add_duration(inst, policy.hourly_window).map_err(calendar_error)?;
         if expires_at > now_inst {
             recent_instants.push((inst, expires_at));
         }
@@ -382,7 +377,7 @@ pub fn evaluate_wakeup_gate(
     let in_window = is_in_window_instant(now_inst, policy)?;
     let debounce_until = match last_wakeup {
         Some((last_inst, _)) => {
-            let ready = add_duration(last_inst, policy.min_interval)?;
+            let ready = add_duration(last_inst, policy.min_interval).map_err(calendar_error)?;
             (now_inst < ready).then_some(ready)
         }
         None => None,
