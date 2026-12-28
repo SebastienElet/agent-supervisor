@@ -11,7 +11,7 @@ use agent_supervisor_runtime::run::{
     dispatch::WorkflowDispatcher, dispatch::classify_failure,
 };
 use agent_supervisor_store::store::DecisionStatus;
-use dispatch_support::{Commands, Harness, TestResult, WORK, now};
+use dispatch_support::{Commands, Harness, REPO, TestResult, WORK, now};
 
 struct Quota;
 impl CodexbarRunner for Quota {
@@ -44,7 +44,7 @@ fn quota_route() -> RouteDecision {
 }
 
 #[test]
-fn reuses_existing_session_and_sends_rendered_markdown_and_resolved_skills() -> TestResult {
+fn reuses_existing_session_and_sends_rendered_markdown_prompt() -> TestResult {
     let mut h = Harness::new(false)?;
     let config = h.root.join("config.toml");
     let workflow = fs::read_to_string(&config)?
@@ -92,9 +92,10 @@ fn reuses_existing_session_and_sends_rendered_markdown_and_resolved_skills() -> 
         .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
         .and_then(|(_, args)| args.get(3))
         .ok_or("prompt")?;
-    assert!(prompt.contains("$implement $tdd"));
-    assert!(prompt.contains("Neutral task body"));
-    assert!(prompt.contains("acme-corp/service"));
+    let expected = format!(
+        "Implement \n```text\n{WORK}\n```\n in \n```text\n{REPO}\n```\n. \n```text\nNeutral task body\n```\n"
+    );
+    assert_eq!(prompt, &expected);
     assert!(!prompt.contains("{{"));
     assert!(
         h.state

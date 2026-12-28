@@ -299,15 +299,9 @@ pub(super) fn start_agent(
     Ok(session)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "binds the dispatch intent to the pre-launch topology and resulting terminal"
-)]
 pub(super) fn record_launch(
-    lock: &agent_supervisor_store::store::RunLock,
     state: &mut agent_supervisor_store::store::MachineState,
     candidate: &Candidate,
-    batch: &WakeupBatch,
     snapshot: &DispatchSnapshot,
     session: &Session,
     launch: super::workflow::Launch,
@@ -342,8 +336,7 @@ pub(super) fn record_launch(
             record.legacy_recovery_blocked = true;
         }
     }
-    let (execution, prompt) =
-        launch.into_execution(candidate, batch, &session.terminal_id, lock.paths().root());
+    let (execution, prompt) = launch.into_execution(candidate, &session.terminal_id);
     state
         .planning_mut()
         .executions
