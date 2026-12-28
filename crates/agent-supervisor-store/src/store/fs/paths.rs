@@ -20,6 +20,7 @@ const LOCK_FILE_NAME: &str = "run.lock";
 const PAUSED_FILE_NAME: &str = "paused";
 const IGNORED_DIR_NAME: &str = "ignored";
 const RELAUNCH_DIR_NAME: &str = "relaunch";
+const REVIEW_CONTINUATIONS_DIR_NAME: &str = "review-continue";
 
 /// Resolves the default machine-state root directory (`$XDG_STATE_HOME/agent-supervisor` when
 /// `XDG_STATE_HOME` is an absolute path, otherwise `$HOME/.local/state/agent-supervisor`).
@@ -165,6 +166,11 @@ impl StatePaths {
     }
 
     #[must_use]
+    pub fn review_continuations_dir(&self) -> PathBuf {
+        self.state_dir.join(REVIEW_CONTINUATIONS_DIR_NAME)
+    }
+
+    #[must_use]
     pub fn ignored_path(&self, id: &DecisionId) -> PathBuf {
         self.ignored_dir().join(id.as_str())
     }
@@ -172,5 +178,10 @@ impl StatePaths {
     #[must_use]
     pub fn relaunch_path(&self, id: &DecisionId) -> PathBuf {
         self.relaunch_dir().join(id.as_str())
+    }
+
+    #[must_use]
+    pub fn review_continuation_path(&self, id: &DecisionId) -> PathBuf {
+        self.review_continuations_dir().join(id.as_str())
     }
 }

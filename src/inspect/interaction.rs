@@ -29,6 +29,8 @@ pub(super) struct Interaction {
     overlay_text: Option<String>,
     overlay_target: Option<Target>,
     priority_target: Option<Target>,
+    answer_target: Option<Target>,
+    answer_input: String,
     selection: Option<String>,
 }
 
@@ -52,6 +54,8 @@ impl Interaction {
             overlay_text: None,
             overlay_target: None,
             priority_target: None,
+            answer_target: None,
+            answer_input: String::new(),
             selection: None,
         }
     }
@@ -104,6 +108,10 @@ impl Interaction {
             inspector_mode: self.inspector_mode,
             overlay_text: self.overlay_text.as_deref(),
             activity_filter: self.activity_filter,
+            answer_input: self
+                .answer_target
+                .as_ref()
+                .map(|_| self.answer_input.as_str()),
         };
         render(frame, snapshot, &state);
     }
@@ -134,6 +142,10 @@ impl Interaction {
             );
             return false;
         }
+        if self.answer_target.is_some() {
+            self.handle_answer_key(key, store, args);
+            return false;
+        }
         if self.filter_editing {
             self.handle_filter_key(key, snapshot);
             return false;
@@ -155,6 +167,34 @@ impl Interaction {
             self.execute(action, &target, store, args, commands);
         }
         false
+    }
+
+    fn handle_answer_key(&mut self, key: KeyEvent, store: &StateStore, args: &TopArgs) {
+        if key.code == KeyCode::Esc {
+            self.answer_target = None;
+            self.answer_input.clear();
+            "Review answer cancelled".clone_into(&mut self.message);
+        } else if key.code == KeyCode::Enter {
+            let target = self.answer_target.take().unwrap_or_default();
+            let raw = std::mem::take(&mut self.answer_input);
+            self.message = super::actions::submit_review_answer(store, args, &target, &raw)
+                .unwrap_or_else(|error| error);
+            if self.inspector_mode == InspectorMode::Arbitrate
+                && let Some(text) = &mut self.overlay_text
+            {
+                text.push('\n');
+                text.push_str(&self.message);
+            }
+        } else if key.code == KeyCode::Backspace {
+            self.answer_input.pop();
+        } else if let KeyCode::Char(c) = key.code
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+            && self.answer_input.len() < agent_supervisor_runtime::control::MAX_REVIEW_ANSWER_BYTES
+        {
+            self.answer_input.push(c);
+        }
     }
 
     fn handle_filter_key(&mut self, key: KeyEvent, snapshot: Option<&Snapshot>) {
@@ -203,7 +243,10 @@ impl Interaction {
             }
             if self.inspector_mode == InspectorMode::Arbitrate
                 && let Some(action) = Action::key(key)
-                && matches!(action, Action::Join | Action::Ignore | Action::Relaunch)
+                && matches!(
+                    action,
+                    Action::Join | Action::Ignore | Action::Relaunch | Action::AnswerReview
+                )
             {
                 let target = self
                     .overlay_target
@@ -393,6 +436,12 @@ impl Interaction {
             Ok(Outcome::Priority) => {
                 self.priority_target = Some(target.clone());
                 "Priority: 0=P0 1=P1 2=P2 3=P3; any other key cancels"
+                    .clone_into(&mut self.message);
+            }
+            Ok(Outcome::AnswerReview) => {
+                self.answer_target = Some(target.clone());
+                self.answer_input.clear();
+                "Type recorded answer or discussion reference; Enter submits, Esc cancels"
                     .clone_into(&mut self.message);
             }
             Ok(Outcome::Pass(work)) => match force_pass(store, args, work.as_deref()) {

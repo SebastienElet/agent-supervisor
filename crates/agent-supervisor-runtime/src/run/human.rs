@@ -198,7 +198,7 @@ pub(super) fn reconcile(
         {
             Some("The Linear ticket is no longer active".to_owned())
         } else if decision.kind().as_str() == REVIEW_REQUESTED {
-            review_obsolete_reason(decision, inputs, policy)
+            review_obsolete_reason(state, decision, inputs, policy)
         } else if matches!(
             decision.kind().as_str(),
             KIND_FINISHED_WITHOUT_PR | super::KIND_CI_INTERVENTION
@@ -290,6 +290,7 @@ fn has_handled_review(state: &MachineState, decision: &DecisionRecord) -> bool {
 }
 
 fn review_obsolete_reason(
+    state: &MachineState,
     decision: &DecisionRecord,
     inputs: &PassInputs,
     policy: &PlanPolicy,
@@ -316,7 +317,8 @@ fn review_obsolete_reason(
         let waiting_for_verdict = (super::dispatch::is_delivered_direct_review(decision)
             && (decision.status() == DecisionStatus::Sent
                 || decision.has_unverified_direct_submission())
-            || super::dispatch::is_review_verdict_wait(decision))
+            || super::dispatch::is_review_verdict_wait(decision)
+            || super::dispatch::is_direct_review_continuation(state, decision))
             && current.state() == PullRequestState::Open
             && !current.is_draft();
         if current.head_sha() != head_sha

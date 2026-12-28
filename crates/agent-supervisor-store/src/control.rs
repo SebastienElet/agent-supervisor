@@ -1,3 +1,5 @@
+mod review;
+
 use std::{
     collections::BTreeSet,
     fmt::Write as _,
@@ -10,6 +12,11 @@ use agent_supervisor_domain::{EventId, EventSubject, NonEmptyText, Timestamp, sh
 use crate::{
     atomic_fs::{self, ExclusivePublish},
     store::{DecisionId, DecisionRecord, MachineState, StatePaths, StateStore, StoreError},
+};
+
+pub use review::{
+    MAX_REVIEW_ANSWER_BYTES, REVIEWER_QUESTION_WAIT_REASON, continue_direct_review,
+    validate_direct_review_continuation_target, validate_review_answer,
 };
 
 const PAUSED_TEMP_PREFIX: &str = ".paused.tmp.";
@@ -258,21 +265,30 @@ pub fn apply(
         }
         completed.push(id);
     }
+    review::apply_review_continuations(state, paths, now, &mut completed)?;
     Ok(completed)
 }
 
-/// Removes applied relaunch control markers after the updated machine state is durable.
+/// Removes applied relaunch and review-continuation control markers after the updated machine
+/// state is durable.
 ///
 /// # Errors
-/// Returns [`StoreError::Io`] if removing a marker or syncing `relaunch/` fails.
+/// Returns [`StoreError::Io`] if removing a marker or syncing control directories fails.
 pub fn acknowledge(paths: &StatePaths, ids: &[DecisionId]) -> Result<(), StoreError> {
     if ids.is_empty() {
         return Ok(());
     }
-    for id in ids {
-        let path = paths.relaunch_path(id);
-        atomic_fs::remove_file_if_present(&path)?;
+    let relaunch_dir = paths.relaunch_dir();
+    if relaunch_dir
+        .try_exists()
+        .map_err(|source| atomic_fs::io_err("check relaunch directory", &relaunch_dir, source))?
+    {
+        for id in ids {
+            let path = paths.relaunch_path(id);
+            atomic_fs::remove_file_if_present(&path)?;
+        }
+        atomic_fs::sync_dir(&relaunch_dir)?;
     }
-    atomic_fs::sync_dir(&paths.relaunch_dir())?;
+    review::acknowledge_review_continuations(paths, ids)?;
     Ok(())
 }

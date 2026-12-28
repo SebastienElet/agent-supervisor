@@ -132,6 +132,14 @@ fn collect_protected_decision_ids(machine: &MachineState) -> BTreeSet<String> {
             protected.insert(retained.decision_id.clone());
         }
     }
+    for review in machine.planning().direct_reviews.values() {
+        if let Some(continuation) = &review.continuation
+            && (!review.verdict_observed || !continuation.consumed)
+        {
+            protected.insert(continuation.decision_id.to_string());
+            protected.insert(continuation.source_decision_id.to_string());
+        }
+    }
     protected
 }
 

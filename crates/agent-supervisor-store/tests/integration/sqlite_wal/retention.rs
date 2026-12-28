@@ -124,6 +124,7 @@ fn deterministic_retention_compacts_history_plan_maps_lifecycles_and_pass_journa
                 attempts: 1,
                 step_result: "ok".to_owned(),
                 verdict_observed: idx != 2,
+                continuation: None,
             },
         );
     }
@@ -348,5 +349,99 @@ fn deterministic_retention_compacts_history_plan_maps_lifecycles_and_pass_journa
     let repeat_stats = lock.compact_store(&now, &policy)?;
     assert_eq!(repeat_stats.total_evicted(), 0);
     lock.release()?;
+    Ok(())
+}
+
+#[test]
+fn direct_review_continuation_survives_sqlite_wal_and_compaction() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::NonEmptyText;
+    use agent_supervisor_store::{
+        control,
+        store::{DecisionId, DecisionKind, DecisionRecord, DeliveryChannel, HumanDecisionContext},
+    };
+
+    let temp = TempDir::new("sqlite-wal-review-continuation")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
+    let old = ts("2026-11-01T10:00:00Z")?;
+    let now = ts("2026-12-15T14:00:00Z")?;
+    let event: EventId =
+        "github:acme-corp/service#7:head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".parse()?;
+    let source_id = DecisionId::parse("review-wal-source")?;
+
+    let mut state = MachineState::empty(RunMode::Live, old.clone());
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        source_id.clone(),
+        DecisionKind::parse("review_requested")?,
+        vec![event.clone()],
+        NonEmptyText::parse("Review requested")?,
+        old.clone(),
+    )?)?;
+    state.mark_decision_sent_via(&source_id, old.clone(), DeliveryChannel::Direct)?;
+    state.await_decision_human(
+        &source_id,
+        old.clone(),
+        NonEmptyText::parse(control::REVIEWER_QUESTION_WAIT_REASON)?,
+    )?;
+    state.set_decision_human_context(
+        &source_id,
+        HumanDecisionContext {
+            work_id: NonEmptyText::parse("github:acme-corp/service#7")?,
+            question: Some(NonEmptyText::parse("Label A or B?")?),
+        },
+    )?;
+    state.planning_mut().direct_reviews.insert(
+        event.clone(),
+        DirectReview {
+            reviewer: "work-bot".to_owned(),
+            attempts: 2,
+            step_result: "steps.ticket.review.result".to_owned(),
+            verdict_observed: false,
+            continuation: None,
+        },
+    );
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("expected lock acquisition".into());
+    };
+    lock.save_state(&state)?;
+
+    let answer = NonEmptyText::parse("Use label A (comment #42)")?;
+    control::continue_direct_review(&store, &source_id, &answer, &old)?;
+    let applied = control::apply(&mut state, store.paths(), &old)?;
+    state.set_updated_at(now.clone())?;
+    lock.save_state(&state)?;
+    control::acknowledge(store.paths(), &applied)?;
+
+    let policy = StoreRetentionPolicy {
+        max_decision_history: 0,
+        decision_history_retention_secs: 60,
+        max_plan_entries: 0,
+        ..StoreRetentionPolicy::default()
+    };
+    lock.compact_store(&now, &policy)?;
+    lock.release()?;
+
+    let reloaded = store.load_state()?.ok_or("reloaded sqlite state")?;
+    let review = reloaded
+        .planning()
+        .direct_reviews
+        .get(&event)
+        .ok_or("persisted direct_review")?;
+    let continuation = review
+        .continuation
+        .as_ref()
+        .ok_or("persisted continuation")?;
+    assert_eq!(continuation.source_decision_id, source_id);
+    assert_eq!(continuation.answer, answer);
+    assert!(!continuation.consumed);
+    assert!(reloaded.historical_decision(&source_id).is_some());
+    assert!(
+        reloaded
+            .active_decision(&continuation.decision_id)
+            .is_some()
+    );
+
+    control::continue_direct_review(&store, &source_id, &answer, &now)?;
+    assert!(!store.paths().review_continuation_path(&source_id).exists());
     Ok(())
 }

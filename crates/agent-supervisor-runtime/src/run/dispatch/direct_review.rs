@@ -1,8 +1,15 @@
+mod continuation;
+
+pub(super) use continuation::append_continuation_note;
+use continuation::is_authorized_continuation;
+pub(in crate::run) use continuation::is_direct_review_continuation;
+
 use agent_supervisor_domain::{EventId, NonEmptyText, PullRequest, Timestamp};
 use agent_supervisor_forge::dispatch::{ReviewVerdict, review_verdict};
 use agent_supervisor_planning::{Candidate, RepositoryPolicy};
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
+    control::REVIEWER_QUESTION_WAIT_REASON,
     derive_decision_id,
     planning::DirectReview,
     store::{DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState},
@@ -19,7 +26,7 @@ const MAX_ATTEMPTS: u8 = 2;
 const MISSING_VERDICT: &str = "Review verdict missing after the direct review attempt limit";
 const UNSCOPED_VERDICT: &str = "Review commit comment cannot be attributed to this pull request";
 const UNCERTAIN_SUBMISSION: &str = "Review verdict missing after an unverified direct submission";
-const REVIEWER_QUESTION: &str = "Review verdict missing while an operator answer is pending";
+const REVIEWER_QUESTION: &str = REVIEWER_QUESTION_WAIT_REASON;
 const CHANGED_REVIEWER: &str = "The reviewing account changed on the reviewed head";
 const LEGACY_COMPLETION: &str = "Workflow step completed";
 
@@ -74,12 +81,23 @@ pub(super) fn record_attempt(
         .direct_reviews
         .get_mut(&event)
         .ok_or_else(|| super::error("Direct review submission has no verdict lookup"))?;
-    if review.attempts >= MAX_ATTEMPTS || review.verdict_observed {
+    let authorized_continuation = review
+        .continuation
+        .as_ref()
+        .is_some_and(|continuation| !continuation.consumed && continuation.decision_id == id);
+    if review.verdict_observed || (review.attempts >= MAX_ATTEMPTS && !authorized_continuation) {
         return Err(super::error(
             "Direct review already completed or at its attempt limit",
         ));
     }
-    review.attempts += 1;
+    review.attempts = review.attempts.saturating_add(1);
+    if let Some(continuation) = review
+        .continuation
+        .as_mut()
+        .filter(|continuation| !continuation.consumed && continuation.decision_id == id)
+    {
+        continuation.consumed = true;
+    }
     let step_result = review.step_result.clone();
     if let Some(results) = state
         .planning_mut()
@@ -148,6 +166,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 attempts: legacy_attempt,
                 step_result: step.result.clone(),
                 verdict_observed: false,
+                continuation: None,
             });
         match verdict {
             ReviewVerdict::Published => finish_review(
@@ -160,7 +179,12 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             ReviewVerdict::UnscopedCommitComment => {
                 park_review(state, decision, &batch.evaluated_at, UNSCOPED_VERDICT)?;
             }
-            ReviewVerdict::Missing if u32::from(progress.attempts) >= step.limit => {
+            ReviewVerdict::Missing
+                if u32::from(progress.attempts) >= step.limit
+                    && !progress.continuation.as_ref().is_some_and(|continuation| {
+                        !continuation.consumed && continuation.decision_id == *decision.id()
+                    }) =>
+            {
                 park_review(state, decision, &batch.evaluated_at, MISSING_VERDICT)?;
             }
             ReviewVerdict::Missing => {
@@ -222,8 +246,9 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let Some(reviewer) = human::review_account(pr, policy) else {
             return Ok(());
         };
+        let authorized_continuation = is_authorized_continuation(state, &event, &decision);
         if progress.is_some_and(|review| !same_account(&review.reviewer, reviewer)) {
-            if decision.status() == DecisionStatus::Sent {
+            if decision.status() == DecisionStatus::Sent || authorized_continuation {
                 park_review(state, &decision, now, CHANGED_REVIEWER)?;
             }
             return Ok(());
@@ -240,6 +265,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 attempts: 1,
                 step_result: step.result,
                 verdict_observed: false,
+                continuation: None,
             });
         if verdict == ReviewVerdict::Published {
             return finish_review(state, &decision, &event, &candidate.work_id, now);
@@ -269,31 +295,53 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         } else {
             decision
         };
-        if verdict == ReviewVerdict::UnscopedCommitComment {
-            park_review(state, &decision, now, UNSCOPED_VERDICT)?;
-        } else if decision.has_unverified_direct_submission() {
-            state
-                .verify_direct_submission(decision.id())
-                .map_err(RunError::Store)?;
-            park_review(state, &decision, now, UNCERTAIN_SUBMISSION)?;
-        } else if decision
-            .human_context()
-            .is_some_and(|context| context.question.is_some())
-        {
-            park_review(state, &decision, now, REVIEWER_QUESTION)?;
-        } else if u32::from(attempts) >= step.limit {
-            park_review(state, &decision, now, MISSING_VERDICT)?;
-        } else if decision.status() == DecisionStatus::Sent {
-            state
-                .requeue_decision_pending(
-                    decision.id(),
-                    now.clone(),
-                    note("Review verdict missing on the reviewed head")?,
-                )
-                .map_err(RunError::Store)?;
-        }
-        Ok(())
+        reconcile_unresolved_verdict(
+            state,
+            &decision,
+            verdict,
+            authorized_continuation,
+            attempts,
+            step.limit,
+            now,
+        )
     }
+}
+
+fn reconcile_unresolved_verdict(
+    state: &mut MachineState,
+    decision: &DecisionRecord,
+    verdict: ReviewVerdict,
+    authorized_continuation: bool,
+    attempts: u8,
+    limit: u32,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    if verdict == ReviewVerdict::UnscopedCommitComment {
+        park_review(state, decision, now, UNSCOPED_VERDICT)?;
+    } else if authorized_continuation {
+        return Ok(());
+    } else if decision.has_unverified_direct_submission() {
+        state
+            .verify_direct_submission(decision.id())
+            .map_err(RunError::Store)?;
+        park_review(state, decision, now, UNCERTAIN_SUBMISSION)?;
+    } else if decision
+        .human_context()
+        .is_some_and(|context| context.question.is_some())
+    {
+        park_review(state, decision, now, REVIEWER_QUESTION)?;
+    } else if u32::from(attempts) >= limit {
+        park_review(state, decision, now, MISSING_VERDICT)?;
+    } else if decision.status() == DecisionStatus::Sent {
+        state
+            .requeue_decision_pending(
+                decision.id(),
+                now.clone(),
+                note("Review verdict missing on the reviewed head")?,
+            )
+            .map_err(RunError::Store)?;
+    }
+    Ok(())
 }
 
 fn review_to_reconcile<'a>(
@@ -310,7 +358,8 @@ fn review_to_reconcile<'a>(
             if (is_delivered_direct_review(decision)
                 && (decision.status() == DecisionStatus::Sent
                     || decision.has_unverified_direct_submission()))
-                || is_review_verdict_wait(decision) =>
+                || is_review_verdict_wait(decision)
+                || is_authorized_continuation(state, event, decision) =>
         {
             Some(decision)
         }

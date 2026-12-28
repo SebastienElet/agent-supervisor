@@ -380,6 +380,16 @@ fn validate_planning(
             reason: "planning wake-up cannot exceed machine state timestamp",
         });
     }
+    for review in planning.direct_reviews.values() {
+        if let Some(continuation) = &review.continuation {
+            if &continuation.authorized_at > updated_at {
+                return Err(StoreError::InvalidCombination {
+                    reason: "direct review continuation timestamp cannot exceed machine state timestamp",
+                });
+            }
+            crate::control::validate_review_answer(&continuation.answer)?;
+        }
+    }
     for (pool, circuit) in &planning.provider_circuits {
         circuit
             .validate(pool, updated_at)

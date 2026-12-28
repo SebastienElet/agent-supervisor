@@ -182,6 +182,7 @@ fn keys_are_distinct_and_ignore_release_and_control_chords() {
         ('n', Action::Start),
         ('?', Action::Explain),
         ('a', Action::Arbitrate),
+        ('A', Action::AnswerReview),
         ('i', Action::Ignore),
         ('r', Action::Relaunch),
         ('f', Action::Force),
@@ -239,6 +240,7 @@ fn observe_execution_guards_block_every_mutation_even_with_a_stale_writable_fram
         Action::Start,
         Action::Ignore,
         Action::Relaunch,
+        Action::AnswerReview,
         Action::Force,
     ] {
         let error = perform(action, &h.store, &h.args, &h.target, &commands)
@@ -247,10 +249,12 @@ fn observe_execution_guards_block_every_mutation_even_with_a_stale_writable_fram
         assert!(error.contains("DISABLED: observe"), "{error}");
     }
     assert!(write_priority(&h.args, &h.target, Priority::P0, &commands).is_err());
+    assert!(submit_review_answer(&h.store, &h.args, &h.target, "Use label A").is_err());
     assert_eq!(before, fs::read(h.store.paths().database_file())?);
     assert!(!h.root.join("paused").exists());
     assert!(!h.root.join("ignored").exists());
     assert!(!h.root.join("relaunch").exists());
+    assert!(!h.root.join("review-continue").exists());
     assert!(commands.calls.borrow().is_empty());
     Ok(())
 }
@@ -364,3 +368,4 @@ fn incomplete_priority_metadata_and_unconfirmed_writes_fail_visibly() -> Result<
 }
 
 mod coverage;
+mod review_answer;

@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "run_tests/batch_isolation.rs"]
 mod batch_isolation;
+#[path = "run_tests/direct_review_resume.rs"]
+mod direct_review_resume;
 #[path = "run_tests/fetch_pr_base.rs"]
 mod fetch_pr_base;
 #[path = "run_tests/new_starts.rs"]

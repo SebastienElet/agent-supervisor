@@ -6,7 +6,7 @@ use super::{
     action_context::{self, Target},
     tui::TopArgs,
 };
-use agent_supervisor_domain::now_utc_timestamp;
+use agent_supervisor_domain::{NonEmptyText, now_utc_timestamp};
 use agent_supervisor_forge::priority::{CliPriorityAdapter, github_target};
 use agent_supervisor_planning::{CandidateKind, Priority, Reason, RepositoryPolicy};
 use agent_supervisor_process::herdr::HerdrCliAdapter;
@@ -24,6 +24,7 @@ pub(super) enum Action {
     Join,
     Explain,
     Arbitrate,
+    AnswerReview,
     Ignore,
     Relaunch,
     Force,
@@ -44,10 +45,10 @@ impl Action {
         let KeyCode::Char(code) = key.code else {
             return None;
         };
-        let code = if code == 'p' && key.modifiers.contains(KeyModifiers::SHIFT) {
-            'P'
-        } else {
-            code
+        let code = match (code, key.modifiers.contains(KeyModifiers::SHIFT)) {
+            ('p', true) => 'P',
+            ('a', true) => 'A',
+            _ => code,
         };
         match code {
             'p' => Some(Self::Pause),
@@ -55,6 +56,7 @@ impl Action {
             'n' => Some(Self::Start),
             '?' => Some(Self::Explain),
             'a' => Some(Self::Arbitrate),
+            'A' => Some(Self::AnswerReview),
             'i' => Some(Self::Ignore),
             'r' => Some(Self::Relaunch),
             'f' => Some(Self::Force),
@@ -68,6 +70,32 @@ pub(super) enum Outcome {
     Detail(String),
     Pass(Option<String>),
     Priority,
+    AnswerReview,
+}
+
+pub(super) fn submit_review_answer(
+    store: &StateStore,
+    args: &TopArgs,
+    target: &Target,
+    raw_answer: &str,
+) -> Result<String, String> {
+    let sources = action_context::sources(args)?;
+    if !action_context::writable(&sources.planning, target.repository.as_ref()) {
+        return Err(
+            "DISABLED: observe or unresolved repository; writes and launches blocked".to_owned(),
+        );
+    }
+    let id = target
+        .decision_id
+        .as_deref()
+        .ok_or("Select a parked direct review decision first")?;
+    let id = DecisionId::parse(id).map_err(|error| error.to_string())?;
+    let answer = NonEmptyText::parse(raw_answer.trim())
+        .map_err(|_| "Enter a non-empty answer or discussion reference".to_owned())?;
+    let now = now_utc_timestamp().map_err(|error| error.to_string())?;
+    control::continue_direct_review(store, &id, &answer, &now)
+        .map_err(|error| error.to_string())?;
+    Ok("Direct review continuation saved; verdict reconciliation remains enforced".to_owned())
 }
 
 pub(super) fn write_priority(
@@ -153,6 +181,16 @@ pub(super) fn perform(
             Ok(Outcome::Pass(Some(candidate.work_id.clone())))
         }
         Action::Force => Ok(Outcome::Pass(None)),
+        Action::AnswerReview => {
+            let id = target
+                .decision_id
+                .as_deref()
+                .ok_or("Select a parked direct review decision first")?;
+            let id = DecisionId::parse(id).map_err(|error| error.to_string())?;
+            control::validate_direct_review_continuation_target(store, &id)
+                .map_err(|error| error.to_string())?;
+            Ok(Outcome::AnswerReview)
+        }
         Action::Ignore | Action::Relaunch => {
             let id = target
                 .decision_id
@@ -178,7 +216,7 @@ pub(super) fn perform(
 
 fn explain(store: &StateStore, args: &TopArgs, target: &Target) -> Result<String, String> {
     let Some(item) = target.item.as_ref() else {
-        return target.detail.as_ref().map(|detail| format!("{detail}\nArbitration: Enter joins the agent; i ignores; r requests a guarded relaunch. Unknown repository identities remain read-only. Inspect ? on a queue item for the winning config rule.")).ok_or_else(|| "Select a planned item or blocked incident first".to_owned());
+        return target.detail.as_ref().map(|detail| format!("{detail}\nArbitration: Enter joins the agent; i ignores; r requests a guarded relaunch; A answers a parked direct review question. Unknown repository identities remain read-only. Inspect ? on a queue item for the winning config rule.")).ok_or_else(|| "Select a planned item or blocked incident first".to_owned());
     };
     let mut text = format!("{}\n{}\n", item.candidate.work_id, item.explanation);
     if let Some(next_retry) = &item.next_retry_at {
@@ -188,7 +226,7 @@ fn explain(store: &StateStore, args: &TopArgs, target: &Target) -> Result<String
         item.reason,
         Reason::NeedsTriage | Reason::Blocked | Reason::RunningDependencyConflict
     ) {
-        text.push_str("Arbitration: correct missing metadata or the unique target in the source configuration; resolve dependencies in the forge. Enter joins the agent; i ignores; r requests a guarded relaunch. n never overrides this blocker.\n");
+        text.push_str("Arbitration: correct missing metadata or the unique target in the source configuration; resolve dependencies in the forge. Enter joins the agent; i ignores; r requests a guarded relaunch; A answers a parked direct review question. n never overrides this blocker.\n");
     }
     let snapshot = Snapshot::read_at(store, args.state.at.as_deref())?;
     if let Some(input) = &snapshot.planned.input {

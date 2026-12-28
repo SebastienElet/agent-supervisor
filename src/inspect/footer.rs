@@ -26,6 +26,25 @@ fn key_hint(spans: &mut Vec<Span<'static>>, key: &'static str, label: &'static s
     }
 }
 
+fn render_input_prompt(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    prefix: &str,
+    value: &str,
+    hint: &'static str,
+) {
+    let line = Line::from(vec![
+        Span::styled(
+            format!("{prefix}{}_", terminal_text(value)),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(hint, Style::default().fg(Color::Gray)),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
+}
+
 pub(super) fn render(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -33,20 +52,24 @@ pub(super) fn render(
     state: &RenderState<'_>,
 ) {
     let narrow = area.width < WIDE_MIN_WIDTH;
+    if let Some(answer) = state.answer_input {
+        render_input_prompt(
+            frame,
+            area,
+            "Answer review: ",
+            answer,
+            "  (Enter submit · Esc cancel)",
+        );
+        return;
+    }
     if state.filter_editing {
-        let line = Line::from(vec![
-            Span::styled(
-                format!("Filter: /{}_", terminal_text(state.filter)),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "  (Enter apply · Esc clear)",
-                Style::default().fg(Color::Gray),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
+        render_input_prompt(
+            frame,
+            area,
+            "Filter: /",
+            state.filter,
+            "  (Enter apply · Esc clear)",
+        );
         return;
     }
 
@@ -94,6 +117,7 @@ pub(super) fn render(
             ("Enter", "join"),
             ("P", "prio"),
             ("a", "arb"),
+            ("A", "ans"),
             ("r", "retry"),
             ("f", "force"),
             ("?", "rules"),
@@ -109,6 +133,7 @@ pub(super) fn render(
             ("P", "prio"),
             ("n", "start"),
             ("a", "arb"),
+            ("A", "ans"),
             ("r", "retry"),
             ("i", "ign"),
             ("p", "pause"),

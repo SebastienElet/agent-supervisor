@@ -108,7 +108,7 @@ fn render_overlay_lines(mode: InspectorMode, overlay_text: Option<&str>) -> Vec<
     let hint = match mode {
         InspectorMode::Rules => "Esc/? return to Detail · PgUp/PgDn scroll",
         InspectorMode::Arbitrate => {
-            "Enter join · i ignore · r relaunch · Esc return to Detail · PgUp/PgDn scroll"
+            "Enter join · i ignore · r relaunch · A answer review · Esc return to Detail · PgUp/PgDn scroll"
         }
         InspectorMode::Detail => "",
     };
