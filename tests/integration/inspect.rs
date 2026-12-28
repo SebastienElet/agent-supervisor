@@ -537,6 +537,7 @@ fn seed_degraded_excluded_and_sent_state(root: &std::path::Path) -> Result<(), B
         profile_routes: std::collections::BTreeMap::new(),
         unresolved_workflow_events: std::collections::BTreeMap::new(),
         non_launching_steps: std::collections::BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let planned = plan(&snapshot, &policy, &PlanState::default(), &now)?;
 
@@ -677,11 +678,10 @@ fn status_hides_sent_decision_for_closed_ticket() -> Result<(), Box<dyn Error>> 
             active_cap: None,
         },
     );
-    let queued_at = Timestamp::parse("2026-12-23T15:00:00Z")?;
     let snapshot = PlanSnapshot {
         candidates: vec![test_issue_candidate(
             &repo,
-            &queued_at,
+            &Timestamp::parse("2026-12-23T15:00:00Z")?,
             42,
             &["alice"],
             false,
@@ -693,6 +693,7 @@ fn status_hides_sent_decision_for_closed_ticket() -> Result<(), Box<dyn Error>> 
         profile_routes: std::collections::BTreeMap::new(),
         unresolved_workflow_events: std::collections::BTreeMap::new(),
         non_launching_steps: std::collections::BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let planned = plan(&snapshot, &policy, &PlanState::default(), &now)?;
 

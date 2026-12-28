@@ -130,6 +130,7 @@ pub(super) fn resume_parked_reviews(
         .filter(|decision| {
             decision.is_parked_review_request()
                 && !super::dispatch::is_review_verdict_wait(decision)
+                && !super::dispatch::is_review_overlap_wait(decision)
                 && !super::dispatch::is_dispatch_human_wait(decision)
                 && !has_handled_review(state, decision)
         })
@@ -318,6 +319,7 @@ fn review_obsolete_reason(
             && (decision.status() == DecisionStatus::Sent
                 || decision.has_unverified_direct_submission())
             || super::dispatch::is_review_verdict_wait(decision)
+            || super::dispatch::is_review_overlap_wait(decision)
             || super::dispatch::is_direct_review_continuation(state, decision))
             && current.state() == PullRequestState::Open
             && !current.is_draft();

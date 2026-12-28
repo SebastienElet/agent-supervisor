@@ -29,6 +29,9 @@ pub enum Readiness {
     WaitingForCi,
     Blocked,
     DispatchBlocked,
+    ReviewYielded,
+    ReviewersIncomplete,
+    ReviewOverlap,
     ReviewVerdictHuman,
 }
 

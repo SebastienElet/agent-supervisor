@@ -111,6 +111,9 @@ pub fn pre_provider_reason<P>(
     match candidate.readiness {
         super::Readiness::WaitingForCi => return Some(Reason::WaitingForCi),
         super::Readiness::Blocked => return Some(Reason::Blocked),
+        super::Readiness::ReviewYielded => return Some(Reason::ReviewYielded),
+        super::Readiness::ReviewersIncomplete => return Some(Reason::ReviewersIncomplete),
+        super::Readiness::ReviewOverlap => return Some(Reason::ReviewOverlap),
         super::Readiness::ReviewVerdictHuman => return Some(Reason::ReviewVerdictHuman),
         super::Readiness::Ready | super::Readiness::DispatchBlocked => {}
     }

@@ -148,6 +148,8 @@ pub struct PlanSnapshot<P> {
     pub unresolved_workflow_events: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub non_launching_steps: BTreeMap<String, NonLaunchingStep>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub review_yield_details: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +240,9 @@ pub enum Reason {
     WaitingForCi,
     Blocked,
     ReviewNotRequested,
+    ReviewYielded,
+    ReviewersIncomplete,
+    ReviewOverlap,
     ReviewVerdictHuman,
     Observe,
     NotAssigned,
@@ -284,6 +289,9 @@ impl Reason {
             Self::WaitingForCi => "WAITING_FOR_CI",
             Self::Blocked => "BLOCKED",
             Self::ReviewNotRequested => "REVIEW_NOT_REQUESTED",
+            Self::ReviewYielded => "REVIEW_YIELDED",
+            Self::ReviewersIncomplete => "REVIEWERS_INCOMPLETE",
+            Self::ReviewOverlap => "REVIEW_OVERLAP",
             Self::ReviewVerdictHuman => "REVIEW_VERDICT_HUMAN",
             Self::Observe => "OBSERVE",
             Self::NotAssigned => "NOT_ASSIGNED",

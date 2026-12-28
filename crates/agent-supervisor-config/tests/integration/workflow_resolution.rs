@@ -657,3 +657,35 @@ fn omitted_global_caps_record_default_origin_while_explicit_caps_record_global_c
     assert_eq!(field.winner, "global.caps");
     Ok(())
 }
+
+#[test]
+fn review_yield_is_opt_in_per_repository_and_records_provenance() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_config::ReviewYieldPolicy;
+    use serde_json::json;
+
+    let harness = Harness::new()?;
+    harness.write(&BASE.replace(
+        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"",
+        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"\nreview_yield = \"withdraw\"",
+    ))?;
+    let loaded = harness.load()?;
+    let api = loaded.resolve_with_origins(
+        "work",
+        WorkflowForge::Github,
+        "acme-corp/api",
+        Some("work-bot"),
+    )?;
+    let web = loaded.resolve_with_origins(
+        "work",
+        WorkflowForge::Github,
+        "acme-corp/web",
+        Some("work-bot"),
+    )?;
+    assert_eq!(api.resolved.review_yield, ReviewYieldPolicy::Withdraw);
+    let field = api.fields.get("review_yield").ok_or("review_yield")?;
+    assert_eq!(field.value, json!("withdraw"));
+    assert_eq!(field.winner, "contexts.work.repositories.acme-corp/api");
+    assert_eq!(web.resolved.review_yield, ReviewYieldPolicy::Disabled);
+    assert!(!web.fields.contains_key("review_yield"));
+    Ok(())
+}

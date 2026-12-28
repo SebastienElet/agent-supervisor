@@ -1,8 +1,11 @@
 use agent_supervisor_config::{Permission, WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::CommitSha;
-use agent_supervisor_forge::{CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target};
+use agent_supervisor_forge::{
+    CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target, WithdrawReviewOutcome,
+};
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     error::Error,
     fs,
     path::PathBuf,
@@ -135,6 +138,7 @@ pub fn snapshot() -> std::result::Result<Snapshot, Box<dyn Error>> {
         head: CommitSha::parse(SHA)?,
         bot: "1001".into(),
         requested_reviewers: vec!["2001".into()],
+        reviewer_logins: BTreeMap::from([("2001".into(), "work-bot".into())]),
         open: true,
         ci_green: true,
         protections_satisfied: true,
@@ -151,6 +155,9 @@ pub fn snapshot() -> std::result::Result<Snapshot, Box<dyn Error>> {
 pub struct ForgeStub {
     pub current: RefCell<Snapshot>,
     pub writes: RefCell<Vec<(Permission, Evaluation)>>,
+    pub withdrawals: RefCell<Vec<String>>,
+    pub withdraw_outcome: Cell<WithdrawReviewOutcome>,
+    pub add_reviewer_at: RefCell<Option<(usize, String)>>,
     pub reads: Cell<usize>,
     pub change_at: Cell<Option<usize>>,
     pub fail_write: Cell<bool>,
@@ -161,6 +168,9 @@ impl ForgeStub {
         Ok(Self {
             current: RefCell::new(snapshot()?),
             writes: RefCell::new(vec![]),
+            withdrawals: RefCell::new(vec![]),
+            withdraw_outcome: Cell::new(WithdrawReviewOutcome::Withdrawn),
+            add_reviewer_at: RefCell::new(None),
             reads: Cell::new(0),
             change_at: Cell::new(None),
             fail_write: Cell::new(false),
@@ -177,6 +187,14 @@ impl ForgePort for ForgeStub {
         if self.change_at.get() == Some(self.reads.get()) {
             self.current.borrow_mut().head = CommitSha::parse(NEXT).map_err(|e| e.to_string())?;
         }
+        if let Some((at, reviewer)) = self.add_reviewer_at.borrow().as_ref()
+            && *at == self.reads.get()
+        {
+            self.current
+                .borrow_mut()
+                .requested_reviewers
+                .push(reviewer.clone());
+        }
         Ok(self.current.borrow().clone())
     }
     fn write(&self, _: &Target, permission: Permission, verdict: &Evaluation) -> Result<()> {
@@ -186,6 +204,19 @@ impl ForgePort for ForgeStub {
         } else {
             Ok(())
         }
+    }
+    fn withdraw_review_request(
+        &self,
+        _: &Target,
+        reviewer_login: &str,
+    ) -> Result<WithdrawReviewOutcome> {
+        let outcome = self.withdraw_outcome.get();
+        if outcome == WithdrawReviewOutcome::Withdrawn {
+            self.withdrawals
+                .borrow_mut()
+                .push(reviewer_login.to_owned());
+        }
+        Ok(outcome)
     }
 }
 

@@ -318,6 +318,7 @@ impl PrBuilder {
             ci_runs: self.ci_runs,
             reviews: self.reviews,
             requested_reviewers: None,
+            reviewer_assignments: None,
             review_viewer: None,
             comments: self.comments,
             threads: self.threads,

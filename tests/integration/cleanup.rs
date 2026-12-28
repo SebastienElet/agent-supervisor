@@ -597,6 +597,7 @@ fn ready_bitbucket_pr_closes_idle_linear_workspace() -> TestResult {
                 ci_runs: Vec::new(),
                 reviews: Vec::new(),
                 requested_reviewers: None,
+                reviewer_assignments: None,
                 review_viewer: None,
                 comments: Vec::new(),
                 threads: Vec::new(),
@@ -646,6 +647,7 @@ fn ready_bitbucket_pr_closes_idle_linear_workspace() -> TestResult {
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details: std::collections::BTreeMap::new(),
     };
     let result = plan(&snapshot, &fixture.policy, state.planning(), &time)?;
     assert!(matches!(result.items.as_slice(), [item] if item.reason == Reason::Handled));

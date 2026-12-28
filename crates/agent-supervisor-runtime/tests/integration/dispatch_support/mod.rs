@@ -175,6 +175,9 @@ pub struct Commands {
     pub pr_targets: RefCell<VecDeque<(Option<&'static str>, Option<&'static str>)>>,
     pub pr_head: RefCell<String>,
     pub review_lookup: RefCell<Result<Value, String>>,
+    pub reviewer_recheck_responses: RefCell<VecDeque<Result<Value, String>>>,
+    pub withdrawal_response: RefCell<Result<Value, String>>,
+    pub bkt_responses: RefCell<VecDeque<Result<Value, String>>>,
     pub pr_head_responses: RefCell<VecDeque<String>>,
     pub local_head: RefCell<Result<String, String>>,
     pub checkout_path: RefCell<Option<String>>,
@@ -211,6 +214,9 @@ impl Default for Commands {
             check_keys: RefCell::new(VecDeque::new()),
             pr_targets: RefCell::new(VecDeque::new()),
             review_lookup: RefCell::new(Ok(json!([[]]))),
+            reviewer_recheck_responses: RefCell::new(VecDeque::new()),
+            withdrawal_response: RefCell::new(Ok(json!({"requested_reviewers": []}))),
+            bkt_responses: RefCell::new(VecDeque::new()),
             pr_head: RefCell::new(SHA.to_owned()),
             pr_head_responses: RefCell::new(VecDeque::new()),
             local_head: RefCell::new(Ok(SHA.to_owned())),
@@ -296,6 +302,51 @@ impl Commands {
                 "--paginate",
                 "--slurp",
             ] if path.contains("/comments?") => Ok(json!([[]])),
+            ["api", "--hostname", "github.com", "graphql", ..] => {
+                if let Some(next) = self.reviewer_recheck_responses.borrow_mut().pop_front() {
+                    return next.map_err(|message| RunError::WakeupDispatch { message });
+                }
+                Ok(json!({
+                    "data": {
+                        "repository": {
+                            "nameWithOwner": REPO,
+                            "pullRequest": {
+                                "headRefOid": *self.pr_head.borrow(),
+                                "baseRefName": "develop",
+                                "state": "OPEN",
+                                "isDraft": false,
+                                "author": { "login": "contributor" },
+                                "reviewRequests": {
+                                    "pageInfo": { "hasNextPage": false },
+                                    "nodes": [
+                                        {
+                                            "requestedReviewer": {
+                                                "__typename": "User",
+                                                "login": "work-bot",
+                                                "databaseId": 1001
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }))
+            }
+            [
+                "api",
+                "--hostname",
+                "github.com",
+                path,
+                "--method",
+                "DELETE",
+                "-f",
+                _,
+            ] if path.ends_with("/requested_reviewers") => self
+                .withdrawal_response
+                .borrow()
+                .clone()
+                .map_err(|message| RunError::WakeupDispatch { message }),
             ["api", _] => {
                 let key = self
                     .check_keys
@@ -389,6 +440,16 @@ impl DispatchCommand for Commands {
                 }
             }
             ("gh", ["api", ..]) => self.github_api_response(&words),
+            ("bkt", ["api", ..]) => self
+                .bkt_responses
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(format!(
+                        "unexpected Bitbucket API fixture command {words:?}"
+                    ))
+                })
+                .map_err(|message| RunError::WakeupDispatch { message }),
             ("gh", ["pr", "list", ..]) => Ok(serde_json::json!([])),
             ("gh", ["pr", "view", ..]) => Ok(self.pull_request(&words)),
             ("gh", ["issue", "view", ..]) => Ok(

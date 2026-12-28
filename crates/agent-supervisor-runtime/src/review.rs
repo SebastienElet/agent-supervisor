@@ -1,4 +1,5 @@
 mod lock;
+mod yield_policy;
 
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ pub use lock::{
 pub enum Outcome {
     Disabled,
     WaitingForRequest,
+    Yielded(String),
     InProgress,
     Reverify,
     WaitingForCi,
@@ -99,13 +101,16 @@ impl LockedReview {
         mut self,
         target: &Target,
         forge: &dyn ForgePort,
-        permissions: &[Permission],
+        resolved: &ResolvedWorkflowConfig,
+        reviewer: &str,
         evaluation: &Evaluation,
     ) -> Result<Outcome> {
-        let outcome = publish(
+        let outcome = yield_policy::publish(
             target,
             forge,
-            permissions,
+            &resolved.permissions,
+            reviewer,
+            resolved.review_yield,
             evaluation,
             &mut self.progress,
             &mut |progress| save_review_progress(&self.lock, &mut self.state, &self.key, progress),
@@ -160,19 +165,20 @@ fn advance_unlocked_inner(
             }
             StepPreparation::ReadyToPublish {
                 resolved,
+                reviewer,
                 evaluation,
             } => {
-                let outcome = locked.publish_and_release(
-                    target,
-                    forge,
-                    &resolved.permissions,
-                    &evaluation,
-                )?;
+                let outcome =
+                    locked.publish_and_release(target, forge, &resolved, &reviewer, &evaluation)?;
                 if outcome != Outcome::Reverify {
                     return Ok(outcome);
                 }
             }
-            StepPreparation::NeedsEvaluation { resolved, snapshot } => {
+            StepPreparation::NeedsEvaluation {
+                resolved,
+                reviewer,
+                snapshot,
+            } => {
                 locked.release()?;
                 let evaluation = match coding.evaluate(config, target, &snapshot) {
                     Ok(evaluation) => evaluation,
@@ -185,7 +191,8 @@ fn advance_unlocked_inner(
                     store,
                     target,
                     forge,
-                    &resolved.permissions,
+                    &resolved,
+                    &reviewer,
                     &evaluation,
                     now,
                     lock_wait,
@@ -208,7 +215,8 @@ fn publish_after_evaluation(
     store: &StateStore,
     target: &Target,
     forge: &dyn ForgePort,
-    permissions: &[Permission],
+    resolved: &ResolvedWorkflowConfig,
+    reviewer: &str,
     evaluation: &Evaluation,
     now: &Timestamp,
     lock_wait: Duration,
@@ -227,7 +235,7 @@ fn publish_after_evaluation(
     locked.progress.started = true;
     locked.progress.evaluation = Some(evaluation.clone());
     locked.save_progress()?;
-    locked.publish_and_release(target, forge, permissions, evaluation)
+    locked.publish_and_release(target, forge, resolved, reviewer, evaluation)
 }
 
 /// Advances a configured review under the current supervisor lock.
@@ -269,10 +277,12 @@ enum StepPreparation {
     Finished(Outcome),
     NeedsEvaluation {
         resolved: ResolvedWorkflowConfig,
+        reviewer: String,
         snapshot: Snapshot,
     },
     ReadyToPublish {
         resolved: ResolvedWorkflowConfig,
+        reviewer: String,
         evaluation: Evaluation,
     },
 }
@@ -289,7 +299,11 @@ pub fn advance(
 ) -> Result<Outcome> {
     match prepare_step(config, target, forge, progress, checkpoint)? {
         StepPreparation::Finished(outcome) => Ok(outcome),
-        StepPreparation::NeedsEvaluation { resolved, snapshot } => {
+        StepPreparation::NeedsEvaluation {
+            resolved,
+            reviewer,
+            snapshot,
+        } => {
             let evaluation = match coding.evaluate(config, target, &snapshot) {
                 Ok(e) => e,
                 Err(e) => return Ok(Outcome::Human(e)),
@@ -299,10 +313,12 @@ pub fn advance(
             }
             progress.evaluation = Some(evaluation.clone());
             checkpoint(progress)?;
-            publish(
+            yield_policy::publish(
                 target,
                 forge,
                 &resolved.permissions,
+                &reviewer,
+                resolved.review_yield,
                 &evaluation,
                 progress,
                 checkpoint,
@@ -310,11 +326,14 @@ pub fn advance(
         }
         StepPreparation::ReadyToPublish {
             resolved,
+            reviewer,
             evaluation,
-        } => publish(
+        } => yield_policy::publish(
             target,
             forge,
             &resolved.permissions,
+            &reviewer,
+            resolved.review_yield,
             &evaluation,
             progress,
             checkpoint,
@@ -368,12 +387,30 @@ fn prepare_step(
             "Bot identity mismatch or PR is not open".into(),
         )));
     }
+    let reviewer = settings.reviewer.clone();
     if !progress.started {
-        if !snapshot.requested_reviewers.contains(&settings.reviewer) {
+        if !snapshot
+            .requested_reviewers
+            .iter()
+            .any(|assigned| yield_policy::same_account(assigned, &reviewer))
+        {
             return Ok(StepPreparation::Finished(Outcome::WaitingForRequest));
+        }
+        if let Some(outcome) = yield_policy::check_before_start(
+            target,
+            forge,
+            &reviewer,
+            resolved.review_yield,
+            &snapshot,
+        ) {
+            return Ok(StepPreparation::Finished(outcome));
         }
         progress.started = true;
         checkpoint(progress)?;
+    } else if let Some(outcome) =
+        yield_policy::check_in_flight_overlap(&reviewer, resolved.review_yield, &snapshot)
+    {
+        return Ok(StepPreparation::Finished(outcome));
     }
     if progress
         .evaluation
@@ -385,75 +422,17 @@ fn prepare_step(
         checkpoint(progress)?;
     }
     Ok(match progress.evaluation.clone() {
-        None => StepPreparation::NeedsEvaluation { resolved, snapshot },
+        None => StepPreparation::NeedsEvaluation {
+            resolved,
+            reviewer,
+            snapshot,
+        },
         Some(evaluation) => StepPreparation::ReadyToPublish {
             resolved,
+            reviewer,
             evaluation,
         },
     })
-}
-
-fn publish(
-    target: &Target,
-    forge: &dyn ForgePort,
-    permissions: &[Permission],
-    evaluation: &Evaluation,
-    progress: &mut Progress,
-    checkpoint: &mut dyn FnMut(&Progress) -> Result<()>,
-) -> Result<Outcome> {
-    for permission in [Permission::Publish, Permission::Approve, Permission::Merge] {
-        if progress.completed.contains(&permission) {
-            continue;
-        }
-        if !permissions.contains(&permission) {
-            return Ok(Outcome::Human(format!("Missing {permission:?} permission")));
-        }
-        if permission != Permission::Publish && target.context != "work" {
-            return Ok(Outcome::Human(
-                "Automatic approval and merge require the work context".into(),
-            ));
-        }
-        let current = match forge.snapshot(target) {
-            Ok(s) => s,
-            Err(e) => return Ok(Outcome::Human(e)),
-        };
-        if current.head != evaluation.head {
-            return Ok(Outcome::Reverify);
-        }
-        if current.bot != target.bot || !current.open {
-            return Ok(Outcome::Human("Bot identity mismatch or closed PR".into()));
-        }
-        let allowed = match permission {
-            Permission::Publish => current.can_publish,
-            Permission::Approve => current.can_approve,
-            Permission::Merge => current.can_merge,
-        };
-        if !allowed {
-            return Ok(Outcome::Human(format!("Forge denies {permission:?}")));
-        }
-        if permission != Permission::Publish {
-            if evaluation.needs_fix {
-                return Ok(Outcome::Human("Review still requires changes".into()));
-            }
-            if !current.ci_green {
-                return Ok(Outcome::WaitingForCi);
-            }
-            if !current.protections_satisfied || current.additional_approver {
-                return Ok(Outcome::Human(
-                    "Branch protections or another approver require a human".into(),
-                ));
-            }
-        }
-        progress.intent = Some(format!("{permission:?} on {}", evaluation.head));
-        checkpoint(progress)?;
-        if let Err(failure) = forge.write(target, permission, evaluation) {
-            return Ok(Outcome::Human(failure));
-        }
-        progress.completed.push(permission);
-        progress.intent = None;
-        checkpoint(progress)?;
-    }
-    Ok(Outcome::Done)
 }
 
 fn real_id(forge: WorkflowForge, value: &str) -> bool {

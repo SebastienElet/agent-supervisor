@@ -59,6 +59,7 @@ impl WorkflowConfig {
             exclude_destination_branches: repo.exclude_destination_branches.clone(),
             ci_fix_only_own_pull_requests: repo.ci_fix_only_own_pull_requests,
             exclude_ci_check_keys: repo.exclude_ci_check_keys.clone(),
+            review_yield: repo.review_yield,
         };
         let mut fields = super::provenance::initial(
             &resolved,
@@ -98,6 +99,7 @@ impl WorkflowConfig {
 
         let repo_settings = repo.as_settings();
         let repo_winner = format!("contexts.{context_name}.repositories.{repository}");
+        record_review_yield(&mut fields, resolved.review_yield, &repo_winner);
         super::provenance::record(&mut fields, &repo_settings, &repo_winner)?;
         apply(&mut resolved, &mut selected, &repo_settings)?;
 
@@ -120,6 +122,22 @@ impl WorkflowConfig {
                     .any(|name| field.starts_with(&format!("steps.{name}.")))
         });
         Ok(super::WorkflowResolution { resolved, fields })
+    }
+}
+
+fn record_review_yield(
+    fields: &mut std::collections::BTreeMap<String, super::FieldResolution>,
+    policy: super::ReviewYieldPolicy,
+    winner: &str,
+) {
+    if policy.is_enabled() {
+        fields.insert(
+            "review_yield".to_owned(),
+            super::FieldResolution {
+                value: serde_json::Value::String(policy.as_str().to_owned()),
+                winner: winner.to_owned(),
+            },
+        );
     }
 }
 

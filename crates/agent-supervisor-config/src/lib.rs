@@ -25,7 +25,8 @@ pub use document::{
 pub use lifecycle::GithubLifecycleMode;
 pub use model::{
     Action, BudgetConfig, CapOverrides, Permission, ProviderPoolPolicy, ProviderPoolQuota,
-    ResolvedWorkflowConfig, ReviewConfig, SelfUpdateConfig, Step, Workflow, WorkflowForge,
+    ResolvedWorkflowConfig, ReviewConfig, ReviewYieldPolicy, SelfUpdateConfig, Step, Workflow,
+    WorkflowForge,
 };
 pub use paths::{CONFIG_FILE_NAME, resolve_secret_file_path, validate_trusted_dir};
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};

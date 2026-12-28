@@ -299,7 +299,9 @@ fn pull_request(threads: u32) -> Result<Selection, DigestError> {
         "reviewRequests",
         20,
         "",
-        &Selection::new("requestedReviewer { __typename ... on User { login databaseId } }"),
+        &Selection::new(
+            "requestedReviewer { __typename ... on User { login databaseId } ... on Team { slug } ... on Bot { login } ... on Mannequin { login } }",
+        ),
     )?;
     pr.connection("comments", PR_COMMENTS, "", &comments())?;
     let mut thread = Selection::new("id isResolved isOutdated");

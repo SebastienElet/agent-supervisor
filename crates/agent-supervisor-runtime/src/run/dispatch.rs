@@ -20,12 +20,14 @@ pub(in crate::run) use finish_alerts::{
 };
 pub(super) use notifications::{NotificationDispatch, is_notification, notify};
 mod recovery;
+pub(in crate::run) mod review_yield;
 mod scope;
 pub(super) use recovery::is_dispatch_human_wait;
 pub(in crate::run) use recovery::prune_bindings;
 use recovery::{
     park_decision_for_human, park_incompatible_session_profile, session_profile_compatible,
 };
+pub(super) use review_yield::is_review_overlap_wait;
 pub(super) use scope::{direct_review_step, planning_allows_pr};
 mod start_alerts;
 pub(crate) use start_alerts::matches_start_unverified_alert;
@@ -118,7 +120,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
     fn dispatch_review(
         &self,
         lock: &RunLock,
-        state: &MachineState,
+        state: &mut MachineState,
         batch: &WakeupBatch,
     ) -> Result<WakeupOutcome, RunError> {
         use agent_supervisor_config::Permission;
@@ -126,7 +128,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         if lock.mode() != agent_supervisor_store::store::RunMode::Live {
             return Ok(WakeupOutcome::Skipped);
         }
-        let Some(pr) = ci::pull_request(batch, state) else {
+        let Some(pr) = ci::pull_request(batch, state).cloned() else {
             return Ok(WakeupOutcome::Skipped);
         };
         let Some(entry) = self.config.entry(pr.repository()) else {
@@ -154,32 +156,21 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 Some(&target.bot),
             )
             .map_err(|failure| error(failure.to_string()))?;
-        if !resolved.exclude_destination_branches.is_empty() {
-            let commands = CommandRunnerBridge(&self.commands);
-            let github = GithubDispatchAdapter {
-                commands: &commands,
-            };
-            let bitbucket = BitbucketDispatchAdapter {
-                commands: &commands,
-                context: Some(self.config.bkt_context.as_deref().unwrap_or(&entry.context)),
-            };
-            let forge: &dyn DispatchForgePort = match entry.forge {
-                WorkflowForge::Github => &github,
-                WorkflowForge::Bitbucket => &bitbucket,
-            };
-            let current = forge
-                .view_pull_request(pr.repository(), pr.number().get())
-                .map_err(error)?;
-            if current.head_ref_oid.as_deref() != Some(pr.head_sha().as_str())
-                || !scope::allows_target(
-                    &resolved,
-                    agent_supervisor_planning::CandidateKind::Review,
-                    current.base_ref_name.as_deref(),
-                    None,
-                )
-            {
-                return Ok(WakeupOutcome::Skipped);
-            }
+        let reviewer = resolved
+            .review
+            .as_ref()
+            .map_or(target.bot.as_str(), |settings| settings.reviewer.as_str());
+        let bkt_context = self.config.bkt_context.as_deref().or(Some(&entry.context));
+        if !review_yield::check_engine_review_pre_dispatch(
+            &self.commands,
+            bkt_context,
+            state,
+            batch,
+            &pr,
+            reviewer,
+            &resolved,
+        )? {
+            return Ok(WakeupOutcome::Skipped);
         }
         let key = crate::review::review_key(&target);
         if let Some(progress) = state.planning().reviews.get(&key) {

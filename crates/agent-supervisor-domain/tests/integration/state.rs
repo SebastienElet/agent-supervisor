@@ -154,6 +154,7 @@ fn base_pr_input() -> Result<PullRequestInput, Box<dyn Error>> {
         ci_runs: vec![],
         reviews: vec![],
         requested_reviewers: None,
+        reviewer_assignments: None,
         review_viewer: None,
         comments: vec![],
         threads: vec![],

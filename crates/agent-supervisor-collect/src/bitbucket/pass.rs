@@ -317,6 +317,7 @@ impl<T: super::BktTransport> Pass<'_, T> {
             && input.state == agent_supervisor_domain::PullRequestState::Open
         {
             input.requested_reviewers = parser::requested_reviewers(raw)?;
+            input.reviewer_assignments = parser::reviewer_assignments(raw)?;
             input.review_viewer.clone_from(&self.review_viewer);
         }
         PullRequest::new(input.clone())?;

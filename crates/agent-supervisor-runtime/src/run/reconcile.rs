@@ -345,7 +345,11 @@ pub(super) fn classify_pending_decisions(
         .filter(|d| d.status() == DecisionStatus::Pending && !d.has_unverified_direct_submission())
     {
         if decision.kind().as_str() == super::human::REVIEW_REQUESTED {
-            if super::human::review_is_justified(state, refreshed, decision, policy) {
+            if super::human::review_is_justified(state, refreshed, decision, policy)
+                && !super::dispatch::review_yield::is_blocked_by_yield_policy(
+                    state, decision, policy,
+                )
+            {
                 justified.push(decision.clone());
             }
             continue;

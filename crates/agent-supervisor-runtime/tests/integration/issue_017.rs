@@ -220,6 +220,7 @@ fn snapshot(at: &str, comment_ids: &[&str]) -> Result<AdapterResult, Box<dyn Err
         ci_runs: Vec::new(),
         reviews: Vec::new(),
         requested_reviewers: None,
+        reviewer_assignments: None,
         review_viewer: None,
         comments,
         threads: Vec::new(),

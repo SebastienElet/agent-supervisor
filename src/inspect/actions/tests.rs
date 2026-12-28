@@ -81,6 +81,7 @@ impl Harness {
                 profile_routes: std::collections::BTreeMap::new(),
                 unresolved_workflow_events: std::collections::BTreeMap::new(),
                 non_launching_steps: std::collections::BTreeMap::new(),
+                review_yield_details: std::collections::BTreeMap::new(),
                 candidates: vec![candidate],
                 workload: vec![],
                 quota_used_percent: Some(10.0),

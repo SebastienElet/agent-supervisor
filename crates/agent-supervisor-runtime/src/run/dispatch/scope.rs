@@ -118,6 +118,38 @@ pub(super) fn verify_before_submit(
             CandidateKind::Review | CandidateKind::CiFix
         ));
     };
+    if kind == CandidateKind::Review && config.review_yield.is_enabled() {
+        let Ok(live) = forge.view_pull_request_reviewers(pr.repository(), pr.number().get()) else {
+            return Ok(false);
+        };
+        if live.head_ref_oid.as_deref() != Some(pr.head_sha().as_str()) {
+            return Err(error("PR head changed before prompt submission"));
+        }
+        if !live.is_open
+            || live.is_draft
+            || !allows_target(
+                config,
+                kind,
+                live.base_ref_name.as_deref(),
+                live.author.as_deref(),
+            )
+        {
+            return Ok(false);
+        }
+        let Some(reviewer) = state
+            .planning()
+            .direct_reviews
+            .get(&pr.head_event_id())
+            .map(|review| review.reviewer.as_str())
+            .or(config.forge_account.as_deref())
+        else {
+            return Ok(false);
+        };
+        return Ok(matches!(
+            super::review_yield::evaluate_live_snapshot(reviewer, &live),
+            super::review_yield::ReviewYieldEvaluation::SoleReviewer
+        ));
+    }
     if matches!(kind, CandidateKind::Review | CandidateKind::CiFix)
         && (!config.exclude_destination_branches.is_empty()
             || kind == CandidateKind::CiFix && config.ci_fix_only_own_pull_requests)

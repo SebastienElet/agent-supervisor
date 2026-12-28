@@ -1,8 +1,9 @@
 mod continuation;
 
 pub(super) use continuation::append_continuation_note;
-use continuation::is_authorized_continuation;
 pub(in crate::run) use continuation::is_direct_review_continuation;
+use continuation::{is_authorized_continuation, legacy_review, recheck_legacy_review};
+use review_yield::same_account;
 
 use agent_supervisor_domain::{EventId, NonEmptyText, PullRequest, Timestamp};
 use agent_supervisor_forge::dispatch::{ReviewVerdict, review_verdict};
@@ -10,9 +11,8 @@ use agent_supervisor_planning::{Candidate, RepositoryPolicy};
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
     control::REVIEWER_QUESTION_WAIT_REASON,
-    derive_decision_id,
     planning::DirectReview,
-    store::{DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState},
+    store::{DecisionRecord, DecisionStatus, DeliveryChannel, MachineState},
 };
 
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
     run::{RunError, human, planning},
 };
 
-use super::{CommandRunnerBridge, DispatchCommand, WorkflowDispatcher, ci, workflow};
+use super::{CommandRunnerBridge, DispatchCommand, WorkflowDispatcher, ci, review_yield, workflow};
 
 const MAX_ATTEMPTS: u8 = 2;
 const MISSING_VERDICT: &str = "Review verdict missing after the direct review attempt limit";
@@ -130,7 +130,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let Some(decision) = batch.decisions.first() else {
             return Ok(false);
         };
-        let Some(pr) = ci::decision_pull_request(decision, state) else {
+        let Some(pr) = ci::decision_pull_request(decision, state).cloned() else {
             return Ok(false);
         };
         let event = pr.head_event_id();
@@ -140,9 +140,20 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let Some(step) = direct_step(state, policy, candidate, decision) else {
             return Ok(false);
         };
-        let Some(reviewer) = human::review_account(pr, policy).map(str::to_owned) else {
+        let Some(reviewer) = human::review_account(&pr, policy).map(str::to_owned) else {
             return Ok(false);
         };
+        if !review_yield::check_direct_review_pre_dispatch(
+            &self.commands,
+            self.config.bkt_context.as_deref(),
+            state,
+            batch,
+            &pr,
+            &reviewer,
+            policy,
+        )? {
+            return Ok(false);
+        }
         let progress = state.planning().direct_reviews.get(&event);
         if progress.is_some_and(|review| !same_account(&review.reviewer, &reviewer)) {
             park_review(state, decision, &batch.evaluated_at, CHANGED_REVIEWER)?;
@@ -151,7 +162,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let verdict = if progress.is_some_and(|review| review.verdict_observed) {
             ReviewVerdict::Published
         } else {
-            let Ok(verdict) = self.observe_verdict(pr, &reviewer) else {
+            let Ok(verdict) = self.observe_verdict(&pr, &reviewer) else {
                 return Ok(false);
             };
             verdict
@@ -218,11 +229,23 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         now: &Timestamp,
     ) -> Result<(), RunError> {
         let event = pr.head_event_id();
-        let progress = state.planning().direct_reviews.get(&event);
-        if progress.is_some_and(|review| review.verdict_observed) {
+        let recorded_reviewer = match state.planning().direct_reviews.get(&event) {
+            Some(review) if review.verdict_observed => return Ok(()),
+            Some(review) => Some(review.reviewer.clone()),
+            None => None,
+        };
+        let requested = human::awaits_review(pr, policy);
+        if review_yield::reconcile_pending_withdrawal(
+            &self.commands,
+            self.config.bkt_context.as_deref(),
+            state,
+            pr,
+            &event,
+            policy,
+            now,
+        )? {
             return Ok(());
         }
-        let requested = human::awaits_review(pr, policy);
         let Some(decision) = review_to_reconcile(state, &event, requested).cloned() else {
             return Ok(());
         };
@@ -232,14 +255,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let Some(step) = direct_step(state, policy, &candidate, &decision) else {
             return Ok(());
         };
-        if state
-            .planning()
-            .executions
-            .get(&candidate.work_id)
-            .is_some_and(|execution| {
-                execution.decision_id == decision.id().as_str()
-                    && !execution.is_completion_confirmed()
-            })
+        if (decision.status() == DecisionStatus::Sent
+            || decision.has_unverified_direct_submission())
+            && review_yield::park_in_flight_overlap(state, &decision, pr, policy, now)?
+            || has_unconfirmed_execution(state, &candidate.work_id, decision.id().as_str())
         {
             return Ok(());
         }
@@ -247,7 +266,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             return Ok(());
         };
         let authorized_continuation = is_authorized_continuation(state, &event, &decision);
-        if progress.is_some_and(|review| !same_account(&review.reviewer, reviewer)) {
+        if recorded_reviewer
+            .as_deref()
+            .is_some_and(|recorded| !same_account(recorded, reviewer))
+        {
             if decision.status() == DecisionStatus::Sent || authorized_continuation {
                 park_review(state, &decision, now, CHANGED_REVIEWER)?;
             }
@@ -307,6 +329,16 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
     }
 }
 
+fn has_unconfirmed_execution(state: &MachineState, work_id: &str, decision_id: &str) -> bool {
+    state
+        .planning()
+        .executions
+        .get(work_id)
+        .is_some_and(|execution| {
+            execution.decision_id == decision_id && !execution.is_completion_confirmed()
+        })
+}
+
 fn reconcile_unresolved_verdict(
     state: &mut MachineState,
     decision: &DecisionRecord,
@@ -359,57 +391,14 @@ fn review_to_reconcile<'a>(
                 && (decision.status() == DecisionStatus::Sent
                     || decision.has_unverified_direct_submission()))
                 || is_review_verdict_wait(decision)
-                || is_authorized_continuation(state, event, decision) =>
+                || is_authorized_continuation(state, event, decision)
+                || review_yield::is_review_overlap_wait(decision) =>
         {
             Some(decision)
         }
         None if requested == Some(true) => legacy_review(state, event),
         _ => None,
     }
-}
-
-fn legacy_review<'a>(state: &'a MachineState, event: &EventId) -> Option<&'a DecisionRecord> {
-    state.history().iter().rev().find(|previous| {
-        is_delivered_direct_review(previous)
-            && previous.status() == DecisionStatus::Handled
-            && previous.event_ids() == std::slice::from_ref(event)
-            && has_final_reason(previous, &[LEGACY_COMPLETION])
-    })
-}
-
-fn recheck_legacy_review(
-    state: &mut MachineState,
-    previous: &DecisionRecord,
-    work: &str,
-    step_result: &str,
-    now: &Timestamp,
-) -> Result<Option<DecisionRecord>, RunError> {
-    let kind = DecisionKind::parse("review_recheck").map_err(RunError::Store)?;
-    let id = derive_decision_id(&kind, previous.event_ids()).map_err(RunError::Store)?;
-    if state.find_decision(&id).is_some() {
-        return Ok(None);
-    }
-    let recheck = DecisionRecord::new_pending(
-        id,
-        previous.kind().clone(),
-        previous.event_ids().to_vec(),
-        note("Previously completed review has no verified verdict")?,
-        now.clone(),
-    )
-    .map_err(RunError::Store)?;
-    state
-        .insert_pending_decision(recheck.clone())
-        .map_err(RunError::Store)?;
-    if let Some(results) = state.planning_mut().step_results.get_mut(work) {
-        results.remove(step_result);
-    }
-    Ok(Some(recheck))
-}
-
-fn same_account(first: &str, second: &str) -> bool {
-    first
-        .trim_matches(['{', '}'])
-        .eq_ignore_ascii_case(second.trim_matches(['{', '}']))
 }
 
 struct DirectReviewStep {

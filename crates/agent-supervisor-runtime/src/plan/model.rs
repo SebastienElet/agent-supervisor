@@ -147,6 +147,17 @@ impl PlanPolicy {
     }
 
     #[must_use]
+    pub fn review_yield(
+        &self,
+        repository: &RepositoryId,
+    ) -> agent_supervisor_config::ReviewYieldPolicy {
+        self.workflow_resolutions.get(repository).map_or(
+            agent_supervisor_config::ReviewYieldPolicy::Disabled,
+            |entry| entry.resolved.review_yield,
+        )
+    }
+
+    #[must_use]
     pub fn requested_reviewer(&self, repository: &RepositoryId) -> Option<&str> {
         let resolved = self
             .workflow_resolutions

@@ -372,3 +372,187 @@ fn github_adapter_skips_in_progress_logs_keeps_completed_logs_and_propagates_oth
     assert_eq!(runner.calls.borrow().len(), calls_before_non_actions);
     Ok(())
 }
+
+#[test]
+fn github_dispatch_adapter_views_reviewers_detects_incomplete_and_withdraws_single_reviewer()
+-> Result<(), Box<dyn std::error::Error>> {
+    use agent_supervisor_forge::WithdrawReviewOutcome;
+
+    let repo = RepositoryId::parse("acme-corp/service")?;
+    let call_idx = std::cell::Cell::new(0usize);
+    let runner = StubRunner {
+        calls: RefCell::new(Vec::new()),
+        json: Box::new(move |program, args| {
+            assert_eq!(program, "gh");
+            if args.iter().any(|arg| arg == "DELETE") {
+                return Ok(json!({"requested_reviewers":[{"login":"casey"}]}));
+            }
+            let current = call_idx.get();
+            call_idx.set(current + 1);
+            if current == 0 {
+                Ok(json!({
+                    "data": {
+                        "repository": {
+                            "nameWithOwner": "acme-corp/service",
+                            "pullRequest": {
+                                "headRefOid": FULL_SHA,
+                                "baseRefName": "develop",
+                                "state": "OPEN",
+                                "isDraft": false,
+                                "author": { "login": "contributor" },
+                                "reviewRequests": {
+                                    "pageInfo": { "hasNextPage": false },
+                                    "nodes": [
+                                        { "requestedReviewer": { "__typename": "User", "login": "work-bot", "databaseId": 1001 } },
+                                        { "requestedReviewer": { "__typename": "User", "login": "casey", "databaseId": 2002 } },
+                                        { "requestedReviewer": { "__typename": "Team", "slug": "platform" } }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }))
+            } else {
+                Ok(json!({
+                    "data": {
+                        "repository": {
+                            "nameWithOwner": "acme-corp/service",
+                            "pullRequest": {
+                                "headRefOid": FULL_SHA,
+                                "baseRefName": "develop",
+                                "state": "OPEN",
+                                "isDraft": false,
+                                "author": { "login": "contributor" },
+                                "reviewRequests": {
+                                    "pageInfo": { "hasNextPage": true },
+                                    "nodes": []
+                                }
+                            }
+                        }
+                    }
+                }))
+            }
+        }),
+        text: Box::new(|_, _| Err("unexpected text call".to_owned())),
+    };
+    let adapter = GithubDispatchAdapter { commands: &runner };
+    let complete = adapter.view_pull_request_reviewers(&repo, 7)?;
+    assert_eq!(complete.head_ref_oid.as_deref(), Some(FULL_SHA));
+    assert!(complete.is_open && !complete.is_draft);
+    let reviewers = complete.reviewers.ok_or("reviewers")?;
+    assert_eq!(reviewers.len(), 3);
+    assert_eq!(
+        reviewers.first().and_then(|r| r.withdraw_login.as_deref()),
+        Some("work-bot")
+    );
+    assert_eq!(
+        reviewers.first().map(|r| r.aliases.as_slice()),
+        Some(["work-bot".to_owned(), "1001".to_owned()].as_slice())
+    );
+    assert_eq!(
+        reviewers.get(2).map(|r| r.aliases.as_slice()),
+        Some(["team:platform".to_owned()].as_slice())
+    );
+
+    let truncated = adapter.view_pull_request_reviewers(&repo, 7)?;
+    assert!(truncated.reviewers.is_none());
+
+    assert_eq!(
+        adapter.withdraw_review_request(&repo, 7, "work-bot")?,
+        WithdrawReviewOutcome::Withdrawn
+    );
+    let calls = runner.calls.borrow();
+    let delete_call = calls.last().ok_or("delete call")?;
+    assert_eq!(
+        delete_call.1,
+        vec![
+            "api",
+            "--hostname",
+            "github.com",
+            "repos/acme-corp/service/pulls/7/requested_reviewers",
+            "--method",
+            "DELETE",
+            "-f",
+            "reviewers[]=work-bot",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn bitbucket_dispatch_adapter_views_reviewers_and_refuses_unsafe_withdrawal_without_writing()
+-> Result<(), Box<dyn std::error::Error>> {
+    use agent_supervisor_forge::WithdrawReviewOutcome;
+
+    let repo = RepositoryId::parse("acme-corp/service")?;
+    let call_idx = std::cell::Cell::new(0usize);
+    let runner = StubRunner {
+        calls: RefCell::new(Vec::new()),
+        json: Box::new(move |program, args| {
+            assert_eq!(program, "bkt");
+            assert!(args.windows(2).any(|pair| pair == ["--method", "GET"]));
+            let current = call_idx.get();
+            call_idx.set(current + 1);
+            if current == 0 {
+                Ok(json!({
+                    "id": 7,
+                    "state": "OPEN",
+                    "draft": false,
+                    "source": { "commit": { "hash": FULL_SHA } },
+                    "destination": {
+                        "branch": { "name": "develop" },
+                        "repository": { "full_name": "acme-corp/service" }
+                    },
+                    "author": { "uuid": "{author-uuid}" },
+                    "reviewers": [
+                        { "uuid": "{bot-uuid}" },
+                        { "uuid": "{casey-uuid}" }
+                    ]
+                }))
+            } else {
+                Ok(json!({
+                    "id": 7,
+                    "state": "OPEN",
+                    "draft": false,
+                    "source": { "commit": { "hash": FULL_SHA } },
+                    "destination": {
+                        "branch": { "name": "develop" },
+                        "repository": { "full_name": "acme-corp/service" }
+                    },
+                    "author": { "uuid": "{author-uuid}" }
+                }))
+            }
+        }),
+        text: Box::new(|_, _| Err("unexpected text call".to_owned())),
+    };
+    let adapter = BitbucketDispatchAdapter {
+        commands: &runner,
+        context: Some("work-bkt"),
+    };
+    let complete = adapter.view_pull_request_reviewers(&repo, 7)?;
+    let reviewers = complete.reviewers.ok_or("reviewers")?;
+    assert_eq!(reviewers.len(), 2);
+    assert_eq!(
+        reviewers.first().map(|r| r.aliases.as_slice()),
+        Some(["{bot-uuid}".to_owned()].as_slice())
+    );
+    assert_eq!(
+        reviewers.get(1).map(|r| r.aliases.as_slice()),
+        Some(["{casey-uuid}".to_owned()].as_slice())
+    );
+
+    let incomplete = adapter.view_pull_request_reviewers(&repo, 7)?;
+    assert!(incomplete.reviewers.is_none());
+
+    let calls_before = runner.calls.borrow().len();
+    assert_eq!(
+        adapter.withdraw_review_request(&repo, 7, "{bot-uuid}")?,
+        WithdrawReviewOutcome::Unsupported
+    );
+    assert_eq!(
+        runner.calls.borrow().len(),
+        calls_before,
+        "Bitbucket Cloud withdrawal must not issue any PUT/write request"
+    );
+    Ok(())
+}

@@ -436,6 +436,7 @@ fn pr_snapshot(
         ci_runs,
         reviews: Vec::new(),
         requested_reviewers: None,
+        reviewer_assignments: None,
         review_viewer: None,
         comments,
         threads: Vec::new(),

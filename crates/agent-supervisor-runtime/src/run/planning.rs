@@ -35,6 +35,7 @@ pub(super) fn resolved_snapshot(
         .filter(|decision| {
             decision.status() == DecisionStatus::Pending
                 || super::dispatch::is_review_verdict_wait(decision)
+                || super::dispatch::is_review_overlap_wait(decision)
         })
         .filter_map(|decision| {
             let mut candidate = decision_candidate(decision, state, herdr)?;
@@ -69,6 +70,14 @@ pub(super) fn resolved_snapshot(
         })
         .collect();
     add_unrepresented_tickets(state, herdr, refreshed, policy, &mut candidates);
+    let mut review_yield_details = BTreeMap::new();
+    super::dispatch::review_yield::annotate_planning_reviews(
+        state,
+        refreshed,
+        policy,
+        &mut candidates,
+        &mut review_yield_details,
+    );
 
     let mut snapshot = PlanSnapshot {
         candidates,
@@ -78,6 +87,7 @@ pub(super) fn resolved_snapshot(
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
+        review_yield_details,
     };
     resolve_candidate_workflows(&mut snapshot, state, route, policy);
     snapshot
