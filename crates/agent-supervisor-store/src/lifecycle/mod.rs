@@ -14,7 +14,8 @@ use agent_supervisor_domain::{
     CoordinatorId, NonEmptyText, Timestamp, add_duration,
     lifecycle::{
         ActiveIntention, FencingToken, IdempotencyKey, IntentionKind, IntentionState,
-        OwnershipLease, ProbeOutcome, ProbeResolution, Repository, TicketIdentity, WorkItemId,
+        LifecycleError, OwnershipLease, ProbeOutcome, ProbeResolution, Repository, TicketIdentity,
+        WorkItemId, WorkItemLifecycle,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -138,11 +139,7 @@ impl LifecycleState {
         let expires_at = add_duration(&now, Duration::from_secs(lease_ttl_secs.max(1)))?;
         let lease = OwnershipLease::new(owner, next_token, now.clone(), expires_at)?;
 
-        let key = id.to_string();
-        let entry = self
-            .items
-            .get_mut(&key)
-            .ok_or_else(|| LifecycleStoreError::NotFound { id: id.clone() })?;
+        let entry = self.entry_mut_or_err(id)?;
         let attempt = entry.next_attempt;
         let next_attempt = attempt
             .checked_add(1)
@@ -183,34 +180,17 @@ impl LifecycleState {
         target_update: Option<IntentionTarget>,
         now: Timestamp,
     ) -> Result<(), LifecycleStoreError> {
-        let key = id.to_string();
-        let entry = self
-            .items
-            .get_mut(&key)
-            .ok_or_else(|| LifecycleStoreError::NotFound { id: id.clone() })?;
-        entry
-            .lifecycle
-            .mark_intention_dispatched(token, now.clone())?;
-        entry.updated_at = now.clone();
-        let idempotency_key = entry
-            .lifecycle
-            .active_intention()
-            .map(|intention| intention.idempotency_key().clone());
-        if let Some(idempotency_key) = idempotency_key
-            && let Some(outbox_entry) = self
-                .outbox
-                .iter_mut()
-                .find(|record| record.idempotency_key == idempotency_key)
-        {
-            outbox_entry.state = IntentionState::Dispatched {
-                dispatched_at: now.clone(),
-            };
-            if let Some(update) = target_update {
-                outbox_entry.target.merge_from(update);
-            }
-            outbox_entry.updated_at = now;
-        }
-        Ok(())
+        self.update_intention(
+            id,
+            now,
+            |lifecycle, at| lifecycle.mark_intention_dispatched(token, at),
+            |outbox_entry, (), at| {
+                outbox_entry.state = IntentionState::Dispatched { dispatched_at: at };
+                if let Some(update) = target_update {
+                    outbox_entry.target.merge_from(update);
+                }
+            },
+        )
     }
 
     /// Marks the active intention as `Uncertain` in both the aggregate and durable outbox.
@@ -225,32 +205,18 @@ impl LifecycleState {
         reason: NonEmptyText,
         now: Timestamp,
     ) -> Result<(), LifecycleStoreError> {
-        let key = id.to_string();
-        let entry = self
-            .items
-            .get_mut(&key)
-            .ok_or_else(|| LifecycleStoreError::NotFound { id: id.clone() })?;
-        entry
-            .lifecycle
-            .mark_intention_uncertain(token, now.clone(), reason.clone())?;
-        entry.updated_at = now.clone();
-        let idempotency_key = entry
-            .lifecycle
-            .active_intention()
-            .map(|intention| intention.idempotency_key().clone());
-        if let Some(idempotency_key) = idempotency_key
-            && let Some(outbox_entry) = self
-                .outbox
-                .iter_mut()
-                .find(|record| record.idempotency_key == idempotency_key)
-        {
-            outbox_entry.state = IntentionState::Uncertain {
-                uncertain_since: now.clone(),
-                reason,
-            };
-            outbox_entry.updated_at = now;
-        }
-        Ok(())
+        let outbox_reason = reason.clone();
+        self.update_intention(
+            id,
+            now,
+            |lifecycle, at| lifecycle.mark_intention_uncertain(token, at, reason),
+            |outbox_entry, (), at| {
+                outbox_entry.state = IntentionState::Uncertain {
+                    uncertain_since: at,
+                    reason: outbox_reason,
+                };
+            },
+        )
     }
 
     /// Confirms the active `Dispatched` intention and updates its durable outbox record.
@@ -264,29 +230,14 @@ impl LifecycleState {
         token: FencingToken,
         now: Timestamp,
     ) -> Result<(), LifecycleStoreError> {
-        let key = id.to_string();
-        let entry = self
-            .items
-            .get_mut(&key)
-            .ok_or_else(|| LifecycleStoreError::NotFound { id: id.clone() })?;
-        entry.lifecycle.confirm_intention(token, now.clone())?;
-        entry.updated_at = now.clone();
-        let idempotency_key = entry
-            .lifecycle
-            .active_intention()
-            .map(|intention| intention.idempotency_key().clone());
-        if let Some(idempotency_key) = idempotency_key
-            && let Some(outbox_entry) = self
-                .outbox
-                .iter_mut()
-                .find(|record| record.idempotency_key == idempotency_key)
-        {
-            outbox_entry.state = IntentionState::Confirmed {
-                confirmed_at: now.clone(),
-            };
-            outbox_entry.updated_at = now;
-        }
-        Ok(())
+        self.update_intention(
+            id,
+            now,
+            |lifecycle, at| lifecycle.confirm_intention(token, at),
+            |outbox_entry, (), at| {
+                outbox_entry.state = IntentionState::Confirmed { confirmed_at: at };
+            },
+        )
     }
 
     /// Clears a `Confirmed` intention from the aggregate after its effects have been absorbed.
@@ -300,27 +251,14 @@ impl LifecycleState {
         token: FencingToken,
         now: Timestamp,
     ) -> Result<(), LifecycleStoreError> {
-        let key = id.to_string();
-        let entry = self
-            .items
-            .get_mut(&key)
-            .ok_or_else(|| LifecycleStoreError::NotFound { id: id.clone() })?;
-        let idempotency_key = entry
-            .lifecycle
-            .active_intention()
-            .map(|intention| intention.idempotency_key().clone());
-        entry.lifecycle.clear_confirmed_intention(token)?;
-        entry.updated_at = now.clone();
-        if let Some(idempotency_key) = idempotency_key
-            && let Some(outbox_entry) = self
-                .outbox
-                .iter_mut()
-                .find(|record| record.idempotency_key == idempotency_key)
-        {
-            outbox_entry.cleared = true;
-            outbox_entry.updated_at = now;
-        }
-        Ok(())
+        self.update_intention(
+            id,
+            now,
+            |lifecycle, _| lifecycle.clear_confirmed_intention(token),
+            |outbox_entry, (), _| {
+                outbox_entry.cleared = true;
+            },
+        )
     }
 
     /// Resolves an `Uncertain` intention using an external probe result and synchronizes the
@@ -336,19 +274,44 @@ impl LifecycleState {
         outcome: &ProbeOutcome,
         now: Timestamp,
     ) -> Result<ProbeResolution, LifecycleStoreError> {
-        let key = id.to_string();
-        let entry = self
-            .items
-            .get_mut(&key)
-            .ok_or_else(|| LifecycleStoreError::NotFound { id: id.clone() })?;
+        self.update_intention(
+            id,
+            now,
+            |lifecycle, at| lifecycle.resolve_uncertain_intention(token, outcome, at),
+            |outbox_entry, resolution, at| match resolution {
+                ProbeResolution::Confirmed => {
+                    outbox_entry.state = IntentionState::Confirmed { confirmed_at: at };
+                }
+                ProbeResolution::ClearedForReemission => {
+                    outbox_entry.cleared = true;
+                }
+                ProbeResolution::RemainsUncertain => {}
+            },
+        )
+    }
+
+    fn entry_mut_or_err(
+        &mut self,
+        id: &WorkItemId,
+    ) -> Result<&mut LifecycleEntry, LifecycleStoreError> {
+        self.items
+            .get_mut(&id.to_string())
+            .ok_or_else(|| LifecycleStoreError::NotFound { id: id.clone() })
+    }
+
+    fn update_intention<T>(
+        &mut self,
+        id: &WorkItemId,
+        now: Timestamp,
+        transition: impl FnOnce(&mut WorkItemLifecycle, Timestamp) -> Result<T, LifecycleError>,
+        sync_outbox: impl FnOnce(&mut IntentionOutboxEntry, &T, Timestamp),
+    ) -> Result<T, LifecycleStoreError> {
+        let entry = self.entry_mut_or_err(id)?;
         let idempotency_key = entry
             .lifecycle
             .active_intention()
             .map(|intention| intention.idempotency_key().clone());
-        let resolution =
-            entry
-                .lifecycle
-                .resolve_uncertain_intention(token, outcome, now.clone())?;
+        let output = transition(&mut entry.lifecycle, now.clone())?;
         entry.updated_at = now.clone();
         if let Some(idempotency_key) = idempotency_key
             && let Some(outbox_entry) = self
@@ -356,20 +319,10 @@ impl LifecycleState {
                 .iter_mut()
                 .find(|record| record.idempotency_key == idempotency_key)
         {
-            match resolution {
-                ProbeResolution::Confirmed => {
-                    outbox_entry.state = IntentionState::Confirmed {
-                        confirmed_at: now.clone(),
-                    };
-                }
-                ProbeResolution::ClearedForReemission => {
-                    outbox_entry.cleared = true;
-                }
-                ProbeResolution::RemainsUncertain => {}
-            }
+            sync_outbox(outbox_entry, &output, now.clone());
             outbox_entry.updated_at = now;
         }
-        Ok(resolution)
+        Ok(output)
     }
 
     /// Opens the next work-item epoch for a reopened ticket while preserving fencing monotonicity.

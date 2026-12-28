@@ -296,6 +296,22 @@ impl DecisionRecord {
         Ok(())
     }
 
+    const fn set_direct_submission_unverified(
+        &mut self,
+        unverified: bool,
+    ) -> Result<(), StoreError> {
+        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook))
+            || self.webhook_route.is_some()
+        {
+            return Err(StoreError::InvalidCombination {
+                reason: "decision delivery_channel cannot change after delivery",
+            });
+        }
+        self.delivery_channel = Some(DeliveryChannel::Direct);
+        self.direct_submission_unverified = unverified;
+        Ok(())
+    }
+
     /// Persists an unverified direct submission before sending a prompt to Herdr.
     ///
     /// # Errors
@@ -307,16 +323,7 @@ impl DecisionRecord {
                 reason: "unverified direct submission is only valid while `pending`",
             });
         }
-        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook))
-            || self.webhook_route.is_some()
-        {
-            return Err(StoreError::InvalidCombination {
-                reason: "decision delivery_channel cannot change after delivery",
-            });
-        }
-        self.delivery_channel = Some(DeliveryChannel::Direct);
-        self.direct_submission_unverified = true;
-        Ok(())
+        self.set_direct_submission_unverified(true)
     }
 
     /// Clears the unverified flag once a direct submission start is observed.
@@ -324,16 +331,7 @@ impl DecisionRecord {
     /// # Errors
     /// Returns [`StoreError`] if the decision belongs to the webhook delivery channel.
     pub const fn verify_direct_submission(&mut self) -> Result<(), StoreError> {
-        if matches!(self.delivery_channel, Some(DeliveryChannel::Webhook))
-            || self.webhook_route.is_some()
-        {
-            return Err(StoreError::InvalidCombination {
-                reason: "decision delivery_channel cannot change after delivery",
-            });
-        }
-        self.delivery_channel = Some(DeliveryChannel::Direct);
-        self.direct_submission_unverified = false;
-        Ok(())
+        self.set_direct_submission_unverified(false)
     }
 
     /// Marks a direct workflow decision as completed (`handled`) while persisting its channel.
