@@ -71,12 +71,14 @@ pub(super) fn enqueue_open_issues(
         if state.planning().session_cleanups.values().any(|record| {
             record.work_id == work
                 && record.blocks_ticket_start()
-                && !record.requires_publication_check()
+                && (!record.requires_publication_check()
+                    || super::pr_links::ready_cleanup_merged(state, record))
         }) || sessions.contains(ticket.key())
             || execution.is_some_and(|execution| {
                 !execution.verified || !execution.is_completion_confirmed()
             })
             || completed_ticket_revision(state, work, std::slice::from_ref(&event))
+            || delivered_ticket_revision(state, work, std::slice::from_ref(&event), policy)
             || candidate.dependencies.iter().any(|dependency| {
                 dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
             })
@@ -126,6 +128,26 @@ pub(super) fn enqueue_open_issues(
         created.push(id);
     }
     Ok(created)
+}
+
+pub(super) fn has_handled_ticket_revision(state: &MachineState, events: &[EventId]) -> bool {
+    state.history().iter().any(|origin| {
+        origin.status() == DecisionStatus::Handled
+            && !super::dispatch::is_notification(origin)
+            && events.iter().any(|event| {
+                matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
+            })
+    })
+}
+
+pub(super) fn delivered_ticket_revision(
+    state: &MachineState,
+    work: &str,
+    events: &[EventId],
+    policy: &PlanPolicy,
+) -> bool {
+    has_handled_ticket_revision(state, events)
+        && super::pr_links::work_is_published(state, work, policy)
 }
 
 pub(super) fn completed_ticket_revision(

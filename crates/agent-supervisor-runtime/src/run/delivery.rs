@@ -380,7 +380,7 @@ pub(super) fn verify_dispatch(
         );
         results.push(result);
     }
-    super::pr_links::project(&mut results, policy, sources.adapters);
+    super::pr_links::project(&mut results, Some(state), policy, sources.adapters);
     verified.set_live_adapters(&results);
     super::dispatch::prune_bindings(&mut verified, &fresh_herdr, now)?;
     planning::refresh_ignored(&mut verified, &fresh_herdr, paths)?;

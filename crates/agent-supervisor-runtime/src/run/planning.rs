@@ -223,9 +223,22 @@ pub(super) fn evaluate_snapshot(
     snapshot: &PlanSnapshot,
 ) -> Result<Plan, RunError> {
     let mut planning = state.planning().clone();
-    planning
-        .session_cleanups
-        .retain(|_, record| !record.requires_publication_check());
+    planning.session_cleanups.retain(|_, record| {
+        !record.requires_publication_check() || super::pr_links::ready_cleanup_merged(state, record)
+    });
+    for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
+        let event = ticket.event_id();
+        if super::personal::delivered_ticket_revision(
+            state,
+            ticket.key().as_str(),
+            std::slice::from_ref(&event),
+            policy,
+        ) {
+            planning
+                .handled_events
+                .insert(format!("issue:{}", ticket.key()));
+        }
+    }
     planning.wakeups = super::extract_wakeup_timestamps(state)?;
     let claims = ClaimStore::new(paths.clone());
     for decision in state.decisions() {
@@ -249,6 +262,20 @@ pub(super) fn evaluate_snapshot(
                     .handled_events
                     .insert(format!("issue:{}", candidate.work_id));
             }
+        } else if decision.status() == DecisionStatus::Pending
+            && matches!(
+                decision.kind().as_str(),
+                super::evaluate::KIND_ISSUE_START | super::KIND_TICKET_UPDATE
+            )
+            && let Some(candidate) = decision_candidate(decision, state, herdr)
+            && super::personal::delivered_ticket_revision(
+                state,
+                &candidate.work_id,
+                decision.event_ids(),
+                policy,
+            )
+        {
+            planning.handled_events.insert(decision.id().to_string());
         }
     }
     plan(snapshot, policy, &planning, now)
