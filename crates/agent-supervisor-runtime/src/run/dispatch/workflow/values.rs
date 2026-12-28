@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use agent_supervisor_config::WorkflowForge;
-use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchLinearPort};
+use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchIssue, DispatchLinearPort};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_store::store::MachineState;
 
@@ -51,17 +51,7 @@ pub(super) fn resolve_values(
             .ok_or_else(|| error("missing PR branch"))?
     } else if super::is_linear_ticket(batch.decisions.first(), candidate) {
         let details = linear.view_issue(&candidate.work_id).map_err(error)?;
-        values.insert("ticket.id".to_owned(), candidate.work_id.clone());
-        for (variable, value) in [
-            ("ticket.title", details.title),
-            ("ticket.description", details.body),
-            ("ticket.links", details.url),
-            ("ticket.acceptance", details.body_text),
-        ] {
-            if let Some(value) = value {
-                values.insert(variable.to_owned(), value);
-            }
-        }
+        insert_ticket_values(&mut values, &candidate.work_id, details);
         format!("{}-workflow", candidate.work_id)
     } else {
         let number = candidate
@@ -70,18 +60,26 @@ pub(super) fn resolve_values(
             .map(|(_, number)| number)
             .ok_or_else(|| error("ticket has no forge number"))?;
         let details = forge.view_issue(repo, number).map_err(error)?;
-        values.insert("ticket.id".to_owned(), candidate.work_id.clone());
-        for (variable, value) in [
-            ("ticket.title", details.title),
-            ("ticket.description", details.body),
-            ("ticket.links", details.url),
-            ("ticket.acceptance", details.body_text),
-        ] {
-            if let Some(value) = value {
-                values.insert(variable.to_owned(), value);
-            }
-        }
+        insert_ticket_values(&mut values, &candidate.work_id, details);
         format!("issue-{number}-workflow")
     };
     Ok((values, branch))
+}
+
+fn insert_ticket_values(
+    values: &mut BTreeMap<String, String>,
+    work_id: &str,
+    details: DispatchIssue,
+) {
+    values.insert("ticket.id".to_owned(), work_id.to_owned());
+    for (variable, value) in [
+        ("ticket.title", details.title),
+        ("ticket.description", details.body),
+        ("ticket.links", details.url),
+        ("ticket.acceptance", details.body_text),
+    ] {
+        if let Some(value) = value {
+            values.insert(variable.to_owned(), value);
+        }
+    }
 }

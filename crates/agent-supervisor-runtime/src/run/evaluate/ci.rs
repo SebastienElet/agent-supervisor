@@ -1,7 +1,6 @@
-use super::{ReevaluationOutcome, find_pr};
+use super::{ReevaluationOutcome, find_pr, require_open_pr};
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, CiConclusion, CiRun, CiStatus, EventId, ExternalId, PullRequestKey,
-    PullRequestState,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -28,16 +27,10 @@ pub(super) fn evaluate_ci_failure(
             continue;
         };
         matched_any = true;
-        let Some(pull_request) = find_pr(adapters, pr) else {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is no longer open"),
-            };
+        let pull_request = match require_open_pr(adapters, pr) {
+            Ok(pull_request) => pull_request,
+            Err(outcome) => return outcome,
         };
-        if pull_request.state() != PullRequestState::Open {
-            return ReevaluationOutcome::Obsolete {
-                reason: format!("pull request {pr} is no longer open"),
-            };
-        }
         let Some(current_run) = pull_request
             .ci_runs()
             .iter()
@@ -105,16 +98,10 @@ pub(super) fn evaluate_ci_passed(
             reason: "ci_passed decision lacks a passing CI run event".to_owned(),
         };
     };
-    let Some(pull_request) = find_pr(adapters, pr_key) else {
-        return ReevaluationOutcome::Obsolete {
-            reason: format!("pull request {pr_key} is no longer open"),
-        };
+    let pull_request = match require_open_pr(adapters, pr_key) {
+        Ok(pull_request) => pull_request,
+        Err(outcome) => return outcome,
     };
-    if pull_request.state() != PullRequestState::Open {
-        return ReevaluationOutcome::Obsolete {
-            reason: format!("pull request {pr_key} is no longer open"),
-        };
-    }
     if pull_request.is_draft() {
         return ReevaluationOutcome::Obsolete {
             reason: format!("pull request {pr_key} is marked as draft"),

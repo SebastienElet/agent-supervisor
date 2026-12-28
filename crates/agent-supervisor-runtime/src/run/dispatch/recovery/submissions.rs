@@ -32,32 +32,34 @@ pub(in crate::run::dispatch) fn has_unverified_submission(
     decision_unverified || execution_unverified
 }
 
-pub(in crate::run::dispatch) fn record_submission(
+fn update_active_submission(
     state: &mut MachineState,
     candidate_id: &str,
+    update: impl FnOnce(
+        &mut MachineState,
+        &DecisionId,
+    ) -> Result<(), agent_supervisor_store::store::StoreError>,
 ) -> Result<(), RunError> {
     if let Ok(id) = DecisionId::parse(candidate_id)
         && state.active_decision(&id).is_some()
     {
-        state
-            .record_direct_submission(&id)
-            .map_err(RunError::Store)?;
+        update(state, &id).map_err(RunError::Store)?;
     }
     Ok(())
+}
+
+pub(in crate::run::dispatch) fn record_submission(
+    state: &mut MachineState,
+    candidate_id: &str,
+) -> Result<(), RunError> {
+    update_active_submission(state, candidate_id, MachineState::record_direct_submission)
 }
 
 pub(in crate::run::dispatch) fn verify_submission(
     state: &mut MachineState,
     candidate_id: &str,
 ) -> Result<(), RunError> {
-    if let Ok(id) = DecisionId::parse(candidate_id)
-        && state.active_decision(&id).is_some()
-    {
-        state
-            .verify_direct_submission(&id)
-            .map_err(RunError::Store)?;
-    }
-    Ok(())
+    update_active_submission(state, candidate_id, MachineState::verify_direct_submission)
 }
 
 pub(in crate::run::dispatch) fn stamp_launch_origin_context(

@@ -5,6 +5,7 @@ pub use agent_supervisor_store::control;
 pub mod inspection;
 pub mod lifecycle;
 pub mod observations;
+mod path;
 pub mod plan;
 pub mod projection;
 pub mod review;

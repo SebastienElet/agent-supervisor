@@ -162,9 +162,15 @@ pub trait WakeupDispatcher {
 
     /// Dispatches a grouped wake-up carrying all justified `pending` decisions.
     ///
+    /// Implementors must override at least one of [`Self::dispatch`] or
+    /// [`Self::dispatch_with_receipt`].
+    ///
     /// # Errors
     /// Returns [`RunError`] if delivery fails.
-    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError>;
+    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
+        self.dispatch_with_receipt(batch)
+            .map(|(outcome, _)| outcome)
+    }
 
     /// # Errors
     /// Returns the dispatch error if delivery fails.

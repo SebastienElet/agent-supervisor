@@ -159,11 +159,6 @@ impl<T: WebhookTransport> WakeupDispatcher for RoutedWebhookDispatcher<T> {
         self.routing.resolve_decision_target(decision, state, herdr)
     }
 
-    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
-        self.dispatch_with_receipt(batch)
-            .map(|(outcome, _)| outcome)
-    }
-
     fn dispatch_with_receipt(
         &self,
         batch: &WakeupBatch,

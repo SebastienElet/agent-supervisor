@@ -4,9 +4,7 @@ use agent_supervisor_config::{
     Action, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step, StepProfileSelection,
     WorkflowConfig, WorkflowForge, WorkflowResolution,
 };
-use agent_supervisor_domain::{
-    AdapterResult, EventId, PullRequest, PullRequestState, RepositoryId, Tracker,
-};
+use agent_supervisor_domain::{AdapterResult, PullRequest, PullRequestState, RepositoryId};
 use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchLinearPort};
 use agent_supervisor_planning::{Candidate, CandidateKind, RepositoryPolicy};
 use agent_supervisor_store::store::{DecisionRecord, MachineState};
@@ -14,7 +12,7 @@ use agent_supervisor_store::store::{DecisionRecord, MachineState};
 use super::{DispatchConfig, DispatchRepository, error};
 use crate::{
     plan::PlanPolicy,
-    run::{RunError, WakeupBatch},
+    run::{RunError, WakeupBatch, has_linear_ticket_event},
 };
 
 pub(super) struct Launch {
@@ -201,21 +199,7 @@ fn select(
 }
 
 pub(super) fn is_linear_ticket(decision: Option<&DecisionRecord>, candidate: &Candidate) -> bool {
-    candidate.kind == CandidateKind::LinearIssue
-        || decision.is_some_and(|decision| {
-            decision.event_ids().iter().any(|event| {
-                matches!(
-                    event,
-                    EventId::Ticket {
-                        tracker: Tracker::Linear,
-                        ..
-                    } | EventId::TicketComment {
-                        tracker: Tracker::Linear,
-                        ..
-                    }
-                )
-            })
-        })
+    candidate.kind == CandidateKind::LinearIssue || decision.is_some_and(has_linear_ticket_event)
 }
 
 fn first_unmet_condition<'a>(
@@ -265,6 +249,21 @@ pub(in crate::run) fn resolved_step_for_candidate(
     })
 }
 
+fn resolve_workflow(
+    loaded: &WorkflowConfig,
+    entry: &DispatchRepository,
+    repo: &RepositoryId,
+) -> Result<ResolvedWorkflowConfig, RunError> {
+    loaded
+        .resolve(
+            &entry.context,
+            entry.forge,
+            repo.as_str(),
+            entry.bot.as_deref(),
+        )
+        .map_err(|failure| error(failure.to_string()))
+}
+
 pub(super) fn human_step_ready(
     loaded: &WorkflowConfig,
     config: &DispatchConfig,
@@ -278,14 +277,7 @@ pub(super) fn human_step_ready(
     let Some(entry) = config.entry(repo) else {
         return Ok(false);
     };
-    let resolved = loaded
-        .resolve(
-            &entry.context,
-            entry.forge,
-            repo.as_str(),
-            entry.bot.as_deref(),
-        )
-        .map_err(|failure| error(failure.to_string()))?;
+    let resolved = resolve_workflow(loaded, entry, repo)?;
     let Ok((_, _, step)) = selected_step(&resolved, candidate, Some(decision), state) else {
         return Ok(false);
     };
@@ -359,14 +351,7 @@ pub(super) fn can_locally_handle_ci_failed(
         return Ok(false);
     }
     let loaded = config.load_config()?;
-    let resolved = loaded
-        .resolve(
-            &entry.context,
-            entry.forge,
-            repo.as_str(),
-            entry.bot.as_deref(),
-        )
-        .map_err(|failure| error(failure.to_string()))?;
+    let resolved = resolve_workflow(&loaded, entry, repo)?;
     let work_id = super::super::planning::pr_work_id(&pr.key().to_string(), state);
     let Some((name, id, step)) = matching_step(
         &resolved,

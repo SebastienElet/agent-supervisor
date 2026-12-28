@@ -7,7 +7,7 @@ pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_d
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_supervisor_domain::{AdapterId, AdapterResult, NonEmptyText, Timestamp};
+use agent_supervisor_domain::{AdapterId, AdapterResult, Timestamp};
 use agent_supervisor_planning::{CandidateKind, Readiness, Reason};
 use agent_supervisor_process::{
     herdr::{AgentStatus, HerdrSnapshot},
@@ -446,18 +446,7 @@ pub(super) fn discard_ineligible_pending(
             })
         })
         .collect();
-    let mut ids = Vec::new();
-    for (id, reason) in obsolete {
-        state
-            .mark_decision_obsolete(
-                &id,
-                now.clone(),
-                NonEmptyText::parse(reason).map_err(RunError::Validation)?,
-            )
-            .map_err(RunError::Store)?;
-        ids.push(id);
-    }
-    Ok(ids)
+    super::mark_decisions_obsolete(state, now, obsolete)
 }
 
 pub(super) fn refresh_ignored(
