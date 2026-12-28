@@ -8,6 +8,13 @@ use super::{
     CheckRunEvidence, DispatchForgePort, DispatchIssue, DispatchPullRequest, string_or_u64,
 };
 
+const IN_PROGRESS_LOGS_ERROR: &str =
+    "is still in progress; logs will be available when it is complete";
+
+fn is_in_progress_run_logs_error(error: &str) -> bool {
+    error.to_ascii_lowercase().contains(IN_PROGRESS_LOGS_ERROR)
+}
+
 pub struct GithubDispatchAdapter<'a> {
     pub commands: &'a dyn CommandRunner,
 }
@@ -167,7 +174,7 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
         else {
             return Ok(None);
         };
-        let logs = self.commands.run_text(
+        match self.commands.run_text(
             "gh",
             &[
                 "run".to_owned(),
@@ -178,7 +185,10 @@ impl DispatchForgePort for GithubDispatchAdapter<'_> {
                 job.to_string(),
                 "--log-failed".to_owned(),
             ],
-        )?;
-        Ok(Some(logs))
+        ) {
+            Ok(logs) => Ok(Some(logs)),
+            Err(error) if is_in_progress_run_logs_error(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }

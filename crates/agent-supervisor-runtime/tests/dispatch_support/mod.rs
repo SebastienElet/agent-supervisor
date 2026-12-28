@@ -192,6 +192,8 @@ pub struct Commands {
     pub branch_responses: RefCell<VecDeque<String>>,
     pub origin_responses: RefCell<VecDeque<String>>,
     pub evidence: RefCell<String>,
+    pub check_details_url: RefCell<Option<String>>,
+    pub failed_job_logs: RefCell<Option<Result<String, String>>>,
 }
 impl Default for Commands {
     fn default() -> Self {
@@ -226,6 +228,8 @@ impl Default for Commands {
             branch_responses: RefCell::new(VecDeque::new()),
             origin_responses: RefCell::new(VecDeque::new()),
             evidence: RefCell::new("test failed: assertion mismatch".to_owned()),
+            check_details_url: RefCell::new(None),
+            failed_job_logs: RefCell::new(None),
         }
     }
 }
@@ -308,7 +312,7 @@ impl Commands {
                     .pop_front()
                     .unwrap_or(Some("test"));
                 Ok(
-                    json!({"name":key,"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","output":{"summary":*self.evidence.borrow()}}),
+                    json!({"name":key,"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","details_url":*self.check_details_url.borrow(),"output":{"summary":*self.evidence.borrow()}}),
                 )
             }
             _ => Err(RunError::WakeupDispatch {
@@ -424,6 +428,16 @@ impl DispatchCommand for Commands {
                 .local_head
                 .borrow()
                 .clone()
+                .map_err(|message| RunError::WakeupDispatch { message }),
+            ("gh", ["run", "view", "--repo", _, "--job", _, "--log-failed"]) => self
+                .failed_job_logs
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| {
+                    Err(format!(
+                        "unexpected fixture text command {program} {words:?}"
+                    ))
+                })
                 .map_err(|message| RunError::WakeupDispatch { message }),
             _ => Err(RunError::WakeupDispatch {
                 message: format!("unexpected fixture text command {program} {words:?}"),
