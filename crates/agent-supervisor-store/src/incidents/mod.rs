@@ -1,9 +1,7 @@
 mod memory;
 mod metrics;
 mod model;
-use agent_supervisor_domain::{RepositoryId, Timestamp};
-
-use crate::claims::elapsed_seconds;
+use agent_supervisor_domain::{RepositoryId, Timestamp, elapsed_seconds};
 pub use memory::{FixAssessment, FixLead, FixScope, ValidatedFix, version};
 pub use metrics::{
     BuildMetrics, DEFAULT_MAX_OBSERVATION_GAP_SECS, IncidentMetrics, IncidentTimeDefinition,

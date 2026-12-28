@@ -12,11 +12,8 @@ use agent_supervisor_domain::{
 };
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_store::{
-    claims::ClaimStore,
     planning::ReservationDelivery,
-    store::{
-        DecisionRecord, DecisionStatus, DecisionTransition, MachineState, StateStore, StoreError,
-    },
+    store::{DecisionRecord, DecisionStatus, DecisionTransition, MachineState, StateStore},
 };
 
 use crate::{observations::Observations, plan::PlanPolicy, webhook::DecisionRetryPolicy};
@@ -42,14 +39,13 @@ pub struct DecisionRow {
 /// Builds decision projection rows for inspection and observation recording.
 ///
 /// # Errors
-/// Returns an error if handled records, claim leases, or retry timestamps cannot be read.
+/// Returns an error if retry timestamps cannot be computed.
 pub fn decision_rows(
     state: &MachineState,
-    store: &StateStore,
+    _store: &StateStore,
     now: &Timestamp,
     observations: &Observations,
 ) -> Result<Vec<DecisionRow>, String> {
-    let claims = ClaimStore::new(store.paths().clone());
     let default_policy = PlanPolicy::default();
     let policy = observations
         .plan
@@ -59,28 +55,7 @@ pub fn decision_rows(
     let retry = policy.webhook_retry;
     let mut rows = Vec::new();
     for decision in state.decisions().iter().chain(state.history()) {
-        let mut status = decision.status().as_str().to_owned();
-        if decision.status().is_active() {
-            let handled = match store.read_handled_record(decision.id()) {
-                Ok(record) => record.is_some(),
-                Err(StoreError::InvalidJson { .. }) => true,
-                Err(StoreError::InvalidCombination { .. }) => false,
-                Err(error) => return Err(format!("cannot read handled record: {error}")),
-            };
-            if handled {
-                "handled".clone_into(&mut status);
-            } else if let Some(lease) = claims
-                .read_lease(decision.id())
-                .map_err(|_| "cannot read claim lease")?
-            {
-                if lease.is_expired_at(now) {
-                    "expired"
-                } else {
-                    "claimed"
-                }
-                .clone_into(&mut status);
-            }
-        }
+        let status = decision.status().as_str().to_owned();
         let mut source = sources(decision, state);
         if source.iter().any(|source| source.url.is_none())
             && let Some(saved) = observations.sources.get(decision.id().as_str())
@@ -317,8 +292,8 @@ pub struct HistoryRow {
 /// Builds chronological decision history rows for inspection.
 ///
 /// # Errors
-/// Returns an error if handled records cannot be inspected.
-pub fn history_rows(state: &MachineState, store: &StateStore) -> Result<Vec<HistoryRow>, String> {
+/// Never returns an error; kept fallible for caller compatibility.
+pub fn history_rows(state: &MachineState, _store: &StateStore) -> Result<Vec<HistoryRow>, String> {
     let mut rows = Vec::new();
     for decision in state.decisions().iter().chain(state.history()) {
         for transition in decision.transitions() {
@@ -334,18 +309,6 @@ pub fn history_rows(state: &MachineState, store: &StateStore) -> Result<Vec<Hist
                 decision_id: decision.id().to_string(),
                 event,
             });
-        }
-        if decision.status().is_active() {
-            match store.read_handled_record(decision.id()) {
-                Ok(Some(handled)) => rows.push(HistoryRow {
-                    at: handled.handled_at().clone(),
-                    decision_id: decision.id().to_string(),
-                    event: "acknowledged",
-                }),
-                Ok(None)
-                | Err(StoreError::InvalidJson { .. } | StoreError::InvalidCombination { .. }) => {}
-                Err(error) => return Err(format!("cannot read handled record: {error}")),
-            }
         }
     }
     rows.sort_by(|a, b| {

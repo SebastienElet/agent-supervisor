@@ -67,19 +67,9 @@ fn dry_run_and_live_stores_remain_strictly_isolated_in_paths_locks_and_payloads(
     let dry = StateStore::new(temp.path(), RunMode::DryRun);
 
     assert_eq!(live.paths().state_file(), temp.path().join("state.json"));
-    assert_eq!(live.paths().claims_dir(), temp.path().join("claims"));
-    assert_eq!(live.paths().handled_dir(), temp.path().join("handled"));
     assert_eq!(
         dry.paths().state_file(),
         temp.path().join("dry-run").join("state.json")
-    );
-    assert_eq!(
-        dry.paths().claims_dir(),
-        temp.path().join("dry-run").join("claims")
-    );
-    assert_eq!(
-        dry.paths().handled_dir(),
-        temp.path().join("dry-run").join("handled")
     );
 
     let RunLockAcquisition::Acquired(dry_lock) = dry.try_acquire_run_lock()? else {
@@ -92,16 +82,13 @@ fn dry_run_and_live_stores_remain_strictly_isolated_in_paths_locks_and_payloads(
     assert!(dry.paths().state_file().exists());
     assert!(!live.paths().state_file().exists());
     assert!(!live.paths().lock_file().exists());
-    assert!(!live.paths().claims_dir().exists());
-    assert!(!live.paths().handled_dir().exists());
     assert_eq!(live.load_state()?, None);
 
     let RunLockAcquisition::Acquired(live_lock) = live.try_acquire_run_lock()? else {
         return Err("expected live lock acquisition while dry-run holds its own lock".into());
     };
     live_lock.ensure_layout()?;
-    assert!(live.paths().claims_dir().is_dir());
-    assert!(live.paths().handled_dir().is_dir());
+    assert!(live.paths().state_dir().is_dir());
 
     assert!(matches!(
         live_lock.save_state(&dry_state),
@@ -141,53 +128,12 @@ fn dry_run_and_live_stores_remain_strictly_isolated_in_paths_locks_and_payloads(
 }
 
 #[test]
-fn handled_records_are_atomic_idempotent_and_reject_conflicts() -> Result<(), Box<dyn Error>> {
-    let temp = TempTestDir::new("handled-records")?;
+fn corrupt_state_file_is_rejected_on_load() -> Result<(), Box<dyn Error>> {
+    let temp = TempTestDir::new("corrupt-state")?;
     let store = StateStore::new(temp.path(), RunMode::Live);
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("expected lock acquisition".into());
     };
-
-    let d1 = DecisionId::parse("dec-1")?;
-    let d2 = DecisionId::parse("dec-2")?;
-    let d3 = DecisionId::parse("dec-3")?;
-    let rec1 = HandledRecord::new(
-        d1.clone(),
-        ts("2026-12-15T14:10:00Z")?,
-        Some(nz(1)?),
-        Some(text("Relaunched worker")?),
-    );
-    let rec2 = HandledRecord::new(d2.clone(), ts("2026-12-15T14:12:00Z")?, None, None);
-
-    let path1 = lock.write_handled_record(&rec1)?;
-    assert_eq!(path1, store.paths().handled_path(&d1));
-    assert_eq!(store.read_handled_record(&d1)?, Some(rec1.clone()));
-
-    assert_eq!(lock.write_handled_record(&rec1)?, path1);
-
-    let conflicting = HandledRecord::new(
-        d1.clone(),
-        ts("2026-12-15T14:15:00Z")?,
-        Some(nz(2)?),
-        Some(text("Different completion")?),
-    );
-    assert!(matches!(
-        lock.write_handled_record(&conflicting),
-        Err(StoreError::HandledRecordConflict { .. })
-    ));
-    assert_eq!(store.read_handled_record(&d1)?, Some(rec1));
-
-    lock.write_handled_record(&rec2)?;
-    assert_eq!(store.list_handled_ids()?, vec![d1.clone(), d2]);
-
-    fs::copy(
-        store.paths().handled_path(&d1),
-        store.paths().handled_path(&d3),
-    )?;
-    assert!(matches!(
-        store.read_handled_record(&d3),
-        Err(StoreError::InvalidCombination { .. })
-    ));
 
     fs::write(store.paths().state_file(), b"")?;
     assert!(matches!(

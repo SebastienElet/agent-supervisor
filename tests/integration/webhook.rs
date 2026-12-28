@@ -28,7 +28,7 @@ use agent_supervisor_process::route::{
 };
 use agent_supervisor_runtime::run::{AdapterSource, HerdrSource, RunError, RunReport, RunStatus};
 use agent_supervisor_store::store::{
-    DecisionRecord, DecisionStatus, HandledRecord, RunLockAcquisition, RunMode, StateStore,
+    DecisionRecord, DecisionStatus, RunLockAcquisition, RunMode, StateStore,
 };
 use agent_supervisor_webhook::{
     CurlWebhookTransport, WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV, WebhookConfig, WebhookPayload,

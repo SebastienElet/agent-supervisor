@@ -4,7 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{DecisionId, RunMode, StoreError};
+use super::{RunMode, StoreError};
+use crate::store::DecisionId;
 
 const APP_DIR_NAME: &str = "agent-supervisor";
 const DRY_RUN_DIR_NAME: &str = "dry-run";
@@ -12,8 +13,6 @@ const STATE_FILE_NAME: &str = "state.json";
 const BLOCKED_FILE_NAME: &str = "blocked.json";
 const OBSERVATIONS_FILE_NAME: &str = "observations.json";
 const LOCK_FILE_NAME: &str = "run.lock";
-const CLAIMS_DIR_NAME: &str = "claims";
-const HANDLED_DIR_NAME: &str = "handled";
 const PAUSED_FILE_NAME: &str = "paused";
 const IGNORED_DIR_NAME: &str = "ignored";
 const RELAUNCH_DIR_NAME: &str = "relaunch";
@@ -67,8 +66,6 @@ pub struct StatePaths {
     state_dir: PathBuf,
     state_file: PathBuf,
     lock_file: PathBuf,
-    claims_dir: PathBuf,
-    handled_dir: PathBuf,
 }
 
 impl StatePaths {
@@ -81,16 +78,12 @@ impl StatePaths {
         };
         let state_file = state_dir.join(STATE_FILE_NAME);
         let lock_file = state_dir.join(LOCK_FILE_NAME);
-        let claims_dir = state_dir.join(CLAIMS_DIR_NAME);
-        let handled_dir = state_dir.join(HANDLED_DIR_NAME);
         Self {
             root,
             mode,
             state_dir,
             state_file,
             lock_file,
-            claims_dir,
-            handled_dir,
         }
     }
 
@@ -130,16 +123,6 @@ impl StatePaths {
     }
 
     #[must_use]
-    pub fn claims_dir(&self) -> &Path {
-        &self.claims_dir
-    }
-
-    #[must_use]
-    pub fn handled_dir(&self) -> &Path {
-        &self.handled_dir
-    }
-
-    #[must_use]
     pub fn paused_file(&self) -> PathBuf {
         self.state_dir.join(PAUSED_FILE_NAME)
     }
@@ -152,16 +135,6 @@ impl StatePaths {
     #[must_use]
     pub fn relaunch_dir(&self) -> PathBuf {
         self.state_dir.join(RELAUNCH_DIR_NAME)
-    }
-
-    #[must_use]
-    pub fn claim_path(&self, id: &DecisionId) -> PathBuf {
-        self.claims_dir.join(id.as_str())
-    }
-
-    #[must_use]
-    pub fn handled_path(&self, id: &DecisionId) -> PathBuf {
-        self.handled_dir.join(id.as_str())
     }
 
     #[must_use]

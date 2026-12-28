@@ -1,12 +1,9 @@
 use std::collections::BTreeMap;
 
-use agent_supervisor_domain::{NonEmptyText, Timestamp};
+use agent_supervisor_domain::{NonEmptyText, Timestamp, add_duration};
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
-use agent_supervisor_store::{
-    claims::add_duration,
-    store::{
-        DecisionId, DecisionRecord, DeliveryChannel, MachineState, PersistedWebhookRoute, RunLock,
-    },
+use agent_supervisor_store::store::{
+    DecisionId, DecisionRecord, DeliveryChannel, MachineState, PersistedWebhookRoute, RunLock,
 };
 
 use super::{
@@ -17,18 +14,17 @@ use crate::webhook::{DecisionRetryPolicy, WebhookRouteTarget};
 
 pub(in crate::run) fn classify_and_stamp_pending(
     state: &mut MachineState,
-    lock: &RunLock,
+    _lock: &RunLock,
     inputs: &crate::run::PassInputs,
     dispatcher: &dyn WakeupDispatcher,
     options: crate::run::RunPassOptions<'_>,
 ) -> Result<(Vec<DecisionRecord>, usize), RunError> {
     let (justified_pending, deferred_count) = crate::run::classify_pending_decisions(
         state,
-        lock.paths(),
         &inputs.degraded,
         &inputs.herdr_snapshot,
         options.planning,
-    )?;
+    );
     stamp_decision_contexts(
         state,
         &inputs.herdr_snapshot,

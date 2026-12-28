@@ -13,9 +13,8 @@ use agent_supervisor_process::{
     herdr::{AgentStatus, HerdrSnapshot},
     route::RouteDecision,
 };
-use agent_supervisor_store::{
-    claims::ClaimStore,
-    store::{DecisionId, DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths},
+use agent_supervisor_store::store::{
+    DecisionId, DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths,
 };
 
 use crate::plan::{Plan, PlanPolicy, PlanSnapshot, plan};
@@ -219,7 +218,7 @@ pub(super) fn evaluate_snapshot(
     herdr: &HerdrSnapshot,
     policy: &PlanPolicy,
     now: &Timestamp,
-    paths: &StatePaths,
+    _paths: &StatePaths,
     snapshot: &PlanSnapshot,
 ) -> Result<Plan, RunError> {
     let mut planning = state.planning().clone();
@@ -240,23 +239,11 @@ pub(super) fn evaluate_snapshot(
         }
     }
     planning.wakeups = super::extract_wakeup_timestamps(state)?;
-    let claims = ClaimStore::new(paths.clone());
     for decision in state.decisions() {
-        let leased = claims
-            .read_lease(decision.id())
-            .map_err(|error| RunError::WakeupDispatch {
-                message: error.to_string(),
-            })?
-            .is_some();
-        if leased
-            || matches!(
-                decision.status(),
-                DecisionStatus::Sent | DecisionStatus::Claimed | DecisionStatus::AwaitingHuman
-            )
-        {
-            if leased {
-                planning.handled_events.insert(decision.id().to_string());
-            }
+        if matches!(
+            decision.status(),
+            DecisionStatus::Sent | DecisionStatus::Claimed | DecisionStatus::AwaitingHuman
+        ) {
             if let Some(candidate) = decision_candidate(decision, state, herdr) {
                 planning
                     .handled_events

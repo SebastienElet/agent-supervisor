@@ -5,10 +5,9 @@ use std::{
     collections::BTreeMap,
     env,
     error::Error,
-    fs, io,
+    fs,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
 };
 
 use agent_supervisor_domain::{
@@ -36,7 +35,6 @@ use agent_supervisor_runtime::{
     },
 };
 use agent_supervisor_store::{
-    claims::{ActionMarker, ClaimAcquisition, ClaimNumber, ClaimStore, ExecutionId, ManualClock},
     planning::{Reservation, ReservationDelivery},
     store::{DecisionRecord, DecisionStatus, RunLockAcquisition, RunMode, StateStore},
 };
@@ -397,71 +395,6 @@ fn unclaimed_issue_start_retries_at_30_minutes_under_original_id_without_second_
 }
 
 #[test]
-fn renewed_lease_and_completion_suppress_issue_start_retries() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let herdr = StubHerdr::empty()?;
-    let ticket = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-    let clock = ManualClock::new(Timestamp::parse("2026-12-15T14:02:00Z")?);
-
-    h.pass("2026-12-15T14:00:00Z", &herdr, vec![ticket.clone()])?;
-    let sent = h.pass("2026-12-15T14:02:00Z", &herdr, vec![ticket.clone()])?;
-    let id = sent.sent_decisions.first().ok_or("sent id")?.clone();
-    let claims = ClaimStore::from_store(&h.store);
-    let state = h.store.load_state()?.ok_or("state")?;
-    let ClaimAcquisition::Acquired(lease) = claims.try_acquire_for_decision(
-        state.active_decision(&id).ok_or("decision")?,
-        &ExecutionId::parse("issue-routine")?,
-        &clock,
-    )?
-    else {
-        return Err("expected lease acquisition".into());
-    };
-    let token = lease.token();
-
-    for minute in ["14:17:00Z", "14:32:00Z", "14:47:00Z"] {
-        clock.advance(Duration::from_mins(15))?;
-        claims.renew_lease(&token, &clock)?;
-        let report = h.pass(
-            &format!("2026-12-15T{minute}"),
-            &herdr,
-            vec![ticket.clone()],
-        )?;
-        assert!(report.sent_decisions.is_empty());
-        assert_eq!(h.deliveries()?.len(), 1);
-    }
-
-    let mut actions = Vec::new();
-    claims.execute_guarded(&token, &clock, |auth| -> Result<(), io::Error> {
-        actions.push(auth.marker());
-        Ok(())
-    })?;
-    claims.complete_lease(&token, None, &clock)?;
-    assert_eq!(actions.len(), 1);
-
-    for at in ["2026-12-15T14:52:00Z", "2026-12-15T15:25:00Z"] {
-        let completed = h.pass(at, &herdr, vec![ticket.clone()])?;
-        assert!(
-            completed.sent_decisions.is_empty(),
-            "completed issue_start must not retry at {at}"
-        );
-        assert!(
-            completed.created_decisions.is_empty(),
-            "completed issue_start must not re-enqueue unchanged ticket at {at}"
-        );
-        assert_eq!(h.deliveries()?.len(), 1);
-        let persisted = h.store.load_state()?.ok_or("state")?;
-        assert!(persisted.active_decision(&id).is_none());
-        assert_eq!(
-            persisted
-                .historical_decision(&id)
-                .map(DecisionRecord::status),
-            Some(DecisionStatus::Handled)
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn timeout_rechecks_pr_session_and_eligibility() -> Result<(), Box<dyn Error>> {
     {
         let h = Harness::new()?;
@@ -530,57 +463,32 @@ fn timeout_rechecks_pr_session_and_eligibility() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn timeout_rechecks_action_traces() -> Result<(), Box<dyn Error>> {
-    {
-        let h = Harness::new()?;
-        let empty = StubHerdr::empty()?;
-        let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-        h.pass("2026-12-15T14:00:00Z", &empty, vec![open.clone()])?;
-        let sent = h.pass("2026-12-15T14:02:00Z", &empty, vec![open.clone()])?;
-        let id = sent.sent_decisions.first().ok_or("id")?.clone();
-        let marker = ActionMarker::new(id.clone(), ClaimNumber::first()).render_token();
-        let traced_herdr = StubHerdr::with_agent(&marker, AgentStatus::Done, None)?;
-        let after = h.pass("2026-12-15T14:32:00Z", &traced_herdr, vec![open])?;
-        assert!(after.sent_decisions.is_empty());
-        assert!(after.created_decisions.is_empty());
-        assert_eq!(h.deliveries()?.len(), 1);
-        let persisted = h.store.load_state()?.ok_or("state")?;
-        assert_eq!(
-            persisted
-                .historical_decision(&id)
-                .map(DecisionRecord::status),
-            Some(DecisionStatus::Handled)
-        );
-        assert!(h.store.read_handled_record(&id)?.is_some());
-    }
-
-    {
-        let h = Harness::new()?;
-        let empty = StubHerdr::empty()?;
-        let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-        h.pass("2026-12-15T14:00:00Z", &empty, vec![open.clone()])?;
-        let sent = h.pass("2026-12-15T14:02:00Z", &empty, vec![open.clone()])?;
-        let id = sent.sent_decisions.first().ok_or("id")?.clone();
-        let done_herdr = StubHerdr::with_agent(
-            "ws-issue-11",
-            AgentStatus::Done,
-            Some("acme-corp/service#11"),
-        )?;
-        let after = h.pass("2026-12-15T14:32:00Z", &done_herdr, vec![open])?;
-        assert!(after.sent_decisions.is_empty());
-        assert_eq!(h.deliveries()?.len(), 1);
-        let persisted = h.store.load_state()?.ok_or("state")?;
-        let decision = persisted.active_decision(&id).ok_or("awaiting human")?;
-        assert_eq!(decision.status(), DecisionStatus::AwaitingHuman);
-        let reason = decision
-            .transitions()
-            .last()
-            .and_then(|t| t.reason())
-            .map(|r| r.as_str().to_ascii_lowercase())
-            .unwrap_or_default();
-        assert!(reason.contains("trace") || reason.contains("uncertain"));
-        assert!(reason.contains("relaunch"));
-    }
+fn timeout_rechecks_unmarked_traces() -> Result<(), Box<dyn Error>> {
+    let h = Harness::new()?;
+    let empty = StubHerdr::empty()?;
+    let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
+    h.pass("2026-12-15T14:00:00Z", &empty, vec![open.clone()])?;
+    let sent = h.pass("2026-12-15T14:02:00Z", &empty, vec![open.clone()])?;
+    let id = sent.sent_decisions.first().ok_or("id")?.clone();
+    let done_herdr = StubHerdr::with_agent(
+        "ws-issue-11",
+        AgentStatus::Done,
+        Some("acme-corp/service#11"),
+    )?;
+    let after = h.pass("2026-12-15T14:32:00Z", &done_herdr, vec![open])?;
+    assert!(after.sent_decisions.is_empty());
+    assert_eq!(h.deliveries()?.len(), 1);
+    let persisted = h.store.load_state()?.ok_or("state")?;
+    let decision = persisted.active_decision(&id).ok_or("awaiting human")?;
+    assert_eq!(decision.status(), DecisionStatus::AwaitingHuman);
+    let reason = decision
+        .transitions()
+        .last()
+        .and_then(|t| t.reason())
+        .map(|r| r.as_str().to_ascii_lowercase())
+        .unwrap_or_default();
+    assert!(reason.contains("trace") || reason.contains("uncertain"));
+    assert!(reason.contains("relaunch"));
     Ok(())
 }
 
@@ -612,7 +520,7 @@ fn uncertain_delivery_and_pending_lease_expose_reason_and_prevent_duplicate_disp
         .is_err()
     );
 
-    let waiting = h.pass("2026-12-15T14:14:00Z", &herdr, vec![open.clone()])?;
+    let waiting = h.pass("2026-12-15T14:14:00Z", &herdr, vec![open])?;
     assert!(waiting.sent_decisions.is_empty());
     assert_eq!(h.deliveries()?.len(), 0);
     let plan = waiting.plan.as_ref().ok_or("plan")?;
@@ -667,18 +575,6 @@ fn uncertain_delivery_and_pending_lease_expose_reason_and_prevent_duplicate_disp
         "expected recovery action in `{}`",
         qrow.waiting_for
     );
-
-    let claims = ClaimStore::from_store(&h.store);
-    let clock = ManualClock::new(Timestamp::parse("2026-12-15T14:20:00Z")?);
-    let _ = claims.try_acquire(
-        &id,
-        ClaimNumber::first(),
-        &ExecutionId::parse("late-consumer")?,
-        &clock,
-    )?;
-    let after_expiry = h.pass("2026-12-15T14:35:00Z", &herdr, vec![open])?;
-    assert!(after_expiry.sent_decisions.is_empty());
-    assert_eq!(h.deliveries()?.len(), 0);
     Ok(())
 }
 

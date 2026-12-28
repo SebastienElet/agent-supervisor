@@ -21,9 +21,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use agent_supervisor_domain::{Timestamp, sha256};
+use agent_supervisor_domain::{Timestamp, add_duration, sha256};
 use agent_supervisor_store::{
-    claims::{Clock, add_duration},
+    clock::Clock,
     store::{DecisionId, DecisionRecord, DecisionStatus, RunMode, StoreError},
 };
 

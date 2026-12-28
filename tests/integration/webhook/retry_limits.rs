@@ -91,8 +91,7 @@ fn configured_retry_deadline_and_limit_survive_passes_and_are_visible() -> Resul
         assert!(output.status.success());
         assert!(String::from_utf8(output.stdout)?.contains(expected));
     }
-    let record = HandledRecord::new(id.clone(), ts("2026-12-16T14:16:00Z")?, None, None);
-    write_handled(&store, &record)?;
+    mark_handled(&store, id, ts("2026-12-16T14:16:00Z")?)?;
     assert_eq!(pass("2026-12-16T14:16:00Z", true)?.counters.wakeups, 0);
     assert!(
         store
@@ -104,11 +103,17 @@ fn configured_retry_deadline_and_limit_survive_passes_and_are_visible() -> Resul
     Ok(())
 }
 
-fn write_handled(store: &StateStore, record: &HandledRecord) -> Result<(), Box<dyn Error>> {
+fn mark_handled(
+    store: &StateStore,
+    id: &agent_supervisor_store::store::DecisionId,
+    at: Timestamp,
+) -> Result<(), Box<dyn Error>> {
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("lock busy".into());
     };
-    lock.write_handled_record(record)?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    state.mark_decision_handled(id, at, None, None)?;
+    lock.save_state(&state)?;
     lock.release()?;
     Ok(())
 }

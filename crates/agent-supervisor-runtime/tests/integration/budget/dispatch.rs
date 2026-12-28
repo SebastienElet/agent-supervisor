@@ -260,7 +260,6 @@ fn assert_weekly_counts_do_not_block_dispatch(mode: RunMode) -> Result<(), Box<d
     assert_eq!(tue_sent.counters.wakeups, 1);
     assert_eq!(tue_sent.sent_decisions.len(), 1);
     assert!(tue_sent.budget_deferral.is_none());
-    h.record_handled(&tue_sent.sent_decisions, &h.clock.now()?)?;
     let state = h.store.load_state()?.ok_or("expected Tuesday state")?;
     let tue_kinds: Vec<&str> = state
         .decisions()
@@ -276,6 +275,7 @@ fn assert_weekly_counts_do_not_block_dispatch(mode: RunMode) -> Result<(), Box<d
         1
     );
     assert!(!tue_kinds.contains(&KIND_DECLARED_BLOCKED));
+    h.record_handled(&tue_sent.sent_decisions, &h.clock.now()?)?;
 
     h.clock.set(ts("2026-12-16T08:00:00Z")?)?;
     let t_wed = h.clock.now()?;

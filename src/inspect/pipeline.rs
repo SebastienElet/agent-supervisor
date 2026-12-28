@@ -1,16 +1,13 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId, Timestamp};
+use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId, Timestamp, elapsed_seconds};
 use agent_supervisor_process::{herdr::HerdrId, route::Agent};
 use agent_supervisor_runtime::{
     observations::{Observations, PassObservation},
     projection::{DecisionRow, Source, event_source},
     run::{BlockedTrackerState, read_blocked_state},
 };
-use agent_supervisor_store::{
-    claims::elapsed_seconds,
-    store::{MachineState, RunMode, StateStore},
-};
+use agent_supervisor_store::store::{MachineState, RunMode, StateStore};
 
 use super::{
     format::{clock_time, human_duration, humanize_summary_text, is_human_decision_id},

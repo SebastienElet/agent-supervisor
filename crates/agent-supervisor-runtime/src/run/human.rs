@@ -15,11 +15,10 @@ use agent_supervisor_domain::{
     AdapterId, EventId, NonEmptyText, PullRequest, PullRequestState, find_ticket,
 };
 use agent_supervisor_store::{
-    claims::ClaimStore,
     derive_decision_id,
     store::{
         DecisionId, DecisionKind, DecisionRecord, DecisionStatus, HumanDecisionContext,
-        MachineState, StatePaths,
+        MachineState,
     },
 };
 
@@ -123,7 +122,6 @@ pub(super) fn requested_reviews(
 pub(super) fn resume_parked_reviews(
     state: &mut MachineState,
     inputs: &PassInputs,
-    paths: &StatePaths,
     policy: &PlanPolicy,
 ) -> Result<(), RunError> {
     let ids: Vec<_> = state
@@ -165,19 +163,10 @@ pub(super) fn resume_parked_reviews(
         })
         .map(|decision| decision.id().clone())
         .collect();
-    let claims = ClaimStore::new(paths.clone());
     for id in ids {
-        if claims
-            .read_lease(&id)
-            .map_err(|error| RunError::WakeupDispatch {
-                message: error.to_string(),
-            })?
-            .is_none()
-        {
-            state
-                .resume_parked_review_request(&id, inputs.now.clone())
-                .map_err(RunError::Store)?;
-        }
+        state
+            .resume_parked_review_request(&id, inputs.now.clone())
+            .map_err(RunError::Store)?;
     }
     Ok(())
 }

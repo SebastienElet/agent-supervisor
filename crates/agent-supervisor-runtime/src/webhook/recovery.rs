@@ -1,12 +1,9 @@
 use std::{error::Error, fmt, num::NonZeroU32, time::Duration};
 
-use agent_supervisor_domain::{NonEmptyText, Timestamp};
-use agent_supervisor_store::{
-    claims::{ClaimError, ClaimStore},
-    store::{
-        DecisionId, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState, StatePaths,
-        StateStore, StoreError,
-    },
+use agent_supervisor_domain::{NonEmptyText, Timestamp, ValidationError};
+use agent_supervisor_store::store::{
+    DecisionId, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState, StatePaths,
+    StoreError,
 };
 
 use super::DecisionRetryPolicy;
@@ -28,7 +25,7 @@ pub enum WebhookRecoveryError {
         current: Timestamp,
     },
     Store(StoreError),
-    Claim(ClaimError),
+    Validation(ValidationError),
 }
 
 impl fmt::Display for WebhookRecoveryError {
@@ -45,7 +42,7 @@ impl fmt::Display for WebhookRecoveryError {
                 "webhook reconciliation timestamp `{current}` precedes decision timestamp `{previous}`"
             ),
             Self::Store(err) => write!(f, "webhook state store error: {err}"),
-            Self::Claim(err) => write!(f, "webhook claim store error: {err}"),
+            Self::Validation(err) => write!(f, "webhook timestamp validation error: {err}"),
         }
     }
 }
@@ -54,7 +51,7 @@ impl Error for WebhookRecoveryError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Store(err) => Some(err),
-            Self::Claim(err) => Some(err),
+            Self::Validation(err) => Some(err),
             Self::InvalidConfig { .. } | Self::ClockRegression { .. } => None,
         }
     }
@@ -66,9 +63,9 @@ impl From<StoreError> for WebhookRecoveryError {
     }
 }
 
-impl From<ClaimError> for WebhookRecoveryError {
-    fn from(value: ClaimError) -> Self {
-        Self::Claim(value)
+impl From<ValidationError> for WebhookRecoveryError {
+    fn from(value: ValidationError) -> Self {
+        Self::Validation(value)
     }
 }
 
@@ -119,21 +116,19 @@ pub fn is_direct_delivery(decision: &DecisionRecord, state: &MachineState) -> bo
     }
 }
 
-/// Reconciles handled records for all active decisions and bounds unclaimed webhook retries.
+/// Reconciles active sent decisions and bounds unclaimed webhook retries.
 ///
-/// Claims, including expired leases, prevent automatic retries. Exhausted decisions wait for
+/// Historical claimed decisions are not automatically retried. Exhausted decisions wait for
 /// human input and remain eligible for acknowledgement and PR-lifecycle obsoletion.
 ///
 /// # Errors
-/// Returns an error on corrupt records, clock regression or invalid state transitions.
+/// Returns an error on clock regression or invalid state transitions.
 pub fn reconcile_decisions(
     state: &mut MachineState,
-    paths: &StatePaths,
+    _paths: &StatePaths,
     now: &Timestamp,
     policy: DecisionRetryPolicy,
 ) -> Result<SentReconcileSummary, WebhookRecoveryError> {
-    let store = StateStore::new(paths.root(), paths.mode());
-    let claims = ClaimStore::new(paths.clone());
     let ids: Vec<_> = state
         .decisions()
         .iter()
@@ -150,20 +145,6 @@ pub fn reconcile_decisions(
                 previous: decision.updated_at().clone(),
                 current: now.clone(),
             });
-        }
-        if let Some(handled) = store.read_handled_record(&id)? {
-            state.mark_decision_handled(
-                &id,
-                now.clone(),
-                handled.claim_number(),
-                handled.summary().cloned(),
-            )?;
-            summary.handled_decisions.push(id);
-            continue;
-        }
-        if claims.read_lease(&id)?.is_some() {
-            summary.claimed_decisions.push(id);
-            continue;
         }
         if is_direct_delivery(&decision, state) || decision.status() == DecisionStatus::Claimed {
             continue;

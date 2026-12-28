@@ -7,11 +7,10 @@ use agent_supervisor_domain::{
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
-    claims::ClaimStore,
     derive_decision_id,
     store::{
         DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState,
-        StatePaths, StateStore,
+        StatePaths,
     },
 };
 
@@ -36,8 +35,6 @@ pub(super) fn enqueue_open_issues(
     }
     let sessions = herdr.active_issue_sessions();
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
-    let claims = ClaimStore::new(paths.clone());
-    let store = StateStore::new(paths.root(), paths.mode());
     let mut created = Vec::new();
     let tickets: Vec<_> = state
         .adapters()
@@ -99,16 +96,9 @@ pub(super) fn enqueue_open_issues(
         {
             continue;
         }
-        let Some(attempt) = next_ticket_start(
-            state,
-            &ticket,
-            execution,
-            &claims,
-            &store,
-            now,
-            |decision| !is_unresolved_pending_comment(decision, state, herdr, policy),
-        )?
-        else {
+        let Some(attempt) = next_ticket_start(state, &ticket, execution, |decision| {
+            !is_unresolved_pending_comment(decision, state, herdr, policy)
+        }) else {
             continue;
         };
         let kind = DecisionKind::parse(KIND_ISSUE_START).map_err(RunError::Store)?;
@@ -202,11 +192,8 @@ fn next_ticket_start(
     state: &MachineState,
     ticket: &Ticket,
     execution: Option<&agent_supervisor_store::planning::Execution>,
-    claims: &ClaimStore,
-    store: &StateStore,
-    now: &Timestamp,
     blocks_start: impl Fn(&DecisionRecord) -> bool,
-) -> Result<Option<usize>, RunError> {
+) -> Option<usize> {
     let event = ticket.event_id();
     let key = crate::control::work_key(&event);
     let work = ticket.key().as_str();
@@ -226,7 +213,7 @@ fn next_ticket_start(
             && !super::dispatch::is_notification(decision)
             && blocks_start(decision)
     }) {
-        return Ok(None);
+        return None;
     }
     let terminal = execution.map(|execution| execution.terminal_id.as_str());
     if state.decisions().iter().any(|decision| {
@@ -249,25 +236,20 @@ fn next_ticket_start(
         })
         .count()
         >= MAX_TICKET_STARTS
-        || has_live_lease(&related, claims, now)?
     {
-        return Ok(None);
+        return None;
     }
     for decision in &related {
         if decision.kind().as_str() == KIND_ISSUE_START
             && decision.delivery_channel() != Some(DeliveryChannel::Direct)
             && decision.event_ids().contains(&event)
-            && (decision.last_claim_number().is_some()
-                && decision.status() == DecisionStatus::Handled
-                || store
-                    .read_handled_record(decision.id())
-                    .map_err(RunError::Store)?
-                    .is_some())
+            && decision.last_claim_number().is_some()
+            && decision.status() == DecisionStatus::Handled
         {
-            return Ok(None);
+            return None;
         }
     }
-    Ok(Some(related.len()))
+    Some(related.len())
 }
 
 fn can_start_ticket(ticket: &Ticket) -> bool {
@@ -278,25 +260,6 @@ fn can_start_ticket(ticket: &Ticket) -> bool {
             (ticket.tracker(), ticket.state().as_str()),
             (Tracker::GithubIssues, "open") | (Tracker::Linear, "backlog" | "todo" | "in_progress")
         )
-}
-
-fn has_live_lease(
-    related: &[&DecisionRecord],
-    claims: &ClaimStore,
-    now: &Timestamp,
-) -> Result<bool, RunError> {
-    for decision in related {
-        if claims
-            .read_lease(decision.id())
-            .map_err(|error| RunError::WakeupDispatch {
-                message: error.to_string(),
-            })?
-            .is_some_and(|lease| !lease.is_expired_at(now))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 pub fn is_personal(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {

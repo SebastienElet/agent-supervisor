@@ -1,6 +1,6 @@
 mod atomic_fs;
-pub mod claims;
 pub mod cleanup;
+pub mod clock;
 pub mod control;
 mod decision_id;
 pub mod incidents;

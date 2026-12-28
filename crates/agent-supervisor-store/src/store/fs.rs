@@ -4,13 +4,11 @@ mod persistence;
 pub use paths::{StatePaths, default_state_root, resolve_state_root};
 use persistence::{
     create_dir_all_checked, ensure_layout_for, io_err, load_blocked_for, load_observations_for,
-    load_state_for, read_blocked_for, read_handled_record_for, save_blocked_for,
-    save_observations_for, write_lock_metadata,
+    load_state_for, read_blocked_for, save_blocked_for, save_observations_for, write_lock_metadata,
 };
 
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
-    io,
     path::{Path, PathBuf},
 };
 
@@ -18,11 +16,10 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::atomic_fs;
 
-use super::{DecisionId, HandledRecord, MachineState, RunMode, StoreError};
+use super::{MachineState, RunMode, StoreError};
 
 const STATE_TEMP_PREFIX: &str = ".state.json.tmp.";
 const BLOCKED_TEMP_PREFIX: &str = ".blocked.json.tmp.";
-const HANDLED_TEMP_PREFIX: &str = ".handled.tmp.";
 
 /// Reads persisted observations from `observations.json` without acquiring a lock.
 ///
@@ -79,7 +76,7 @@ impl StateStore {
         self.paths.mode()
     }
 
-    /// Creates the state directory layout (`state_dir`, `claims/`, `handled/`) for this mode.
+    /// Creates the state directory layout (`state_dir`) for this mode.
     ///
     /// # Errors
     /// Returns [`StoreError::Io`] if any directory cannot be created.
@@ -110,10 +107,6 @@ impl StateStore {
                 write_lock_metadata(&mut file, lock_path)?;
                 atomic_fs::cleanup_temp_files_in_dir(self.paths.state_dir(), STATE_TEMP_PREFIX)?;
                 atomic_fs::cleanup_temp_files_in_dir(self.paths.state_dir(), BLOCKED_TEMP_PREFIX)?;
-                atomic_fs::cleanup_temp_files_in_dir(
-                    self.paths.handled_dir(),
-                    HANDLED_TEMP_PREFIX,
-                )?;
                 Ok(RunLockAcquisition::Acquired(RunLock {
                     file,
                     paths: self.paths.clone(),
@@ -150,49 +143,6 @@ impl StateStore {
     pub fn read_blocked_file<T: DeserializeOwned>(&self) -> Result<Option<T>, StoreError> {
         read_blocked_for(&self.paths)
     }
-
-    /// Reads a persisted `handled/<decision-id>` record if present.
-    ///
-    /// # Errors
-    /// Returns [`StoreError`] if reading or JSON parsing fails, or if the record's `decision_id`
-    /// does not match `id`.
-    pub fn read_handled_record(
-        &self,
-        id: &DecisionId,
-    ) -> Result<Option<HandledRecord>, StoreError> {
-        read_handled_record_for(&self.paths, id)
-    }
-
-    /// Lists all decision IDs recorded under `handled/`, sorted lexicographically.
-    ///
-    /// # Errors
-    /// Returns [`StoreError`] if reading `handled/` fails or an unexpected invalid entry exists.
-    pub fn list_handled_ids(&self) -> Result<Vec<DecisionId>, StoreError> {
-        let dir = self.paths.handled_dir();
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(source) => return Err(io_err("read handled directory", dir, source)),
-        };
-
-        let mut ids = Vec::new();
-        for entry_res in entries {
-            let entry = entry_res.map_err(|source| io_err("read handled entry", dir, source))?;
-            let file_name = entry.file_name();
-            let Some(name_str) = file_name.to_str() else {
-                return Err(StoreError::InvalidField {
-                    field: "handled_entry",
-                    reason: "non-UTF-8 filename in handled directory",
-                });
-            };
-            if name_str.starts_with('.') {
-                continue;
-            }
-            ids.push(DecisionId::parse(name_str)?);
-        }
-        ids.sort();
-        Ok(ids)
-    }
 }
 
 #[derive(Debug)]
@@ -219,7 +169,7 @@ impl RunLock {
         self.paths.mode()
     }
 
-    /// Creates the state directory layout (`state_dir`, `claims/`, `handled/`) for this mode.
+    /// Creates the state directory layout (`state_dir`) for this mode.
     ///
     /// # Errors
     /// Returns [`StoreError::Io`] if any directory cannot be created.
@@ -299,40 +249,6 @@ impl RunLock {
             });
         }
         save_blocked_for(&self.paths, value)
-    }
-
-    /// Atomically persists a `handled/<decision-id>` record.
-    ///
-    /// Replaying an identical record is idempotent; attempting to overwrite an existing record with
-    /// different content returns [`StoreError::HandledRecordConflict`].
-    ///
-    /// # Errors
-    /// Returns [`StoreError`] if an incompatible record already exists or atomic persistence fails.
-    pub fn write_handled_record(&self, record: &HandledRecord) -> Result<PathBuf, StoreError> {
-        let target_path = self.paths.handled_path(record.decision_id());
-        if let Some(existing) = read_handled_record_for(&self.paths, record.decision_id())? {
-            if existing == *record {
-                return Ok(target_path);
-            }
-            return Err(StoreError::HandledRecordConflict {
-                id: record.decision_id().to_string(),
-            });
-        }
-
-        let mut payload =
-            serde_json::to_vec_pretty(record).map_err(|source| StoreError::InvalidJson {
-                path: target_path.display().to_string(),
-                source,
-            })?;
-        payload.push(b'\n');
-
-        atomic_fs::write_atomic(
-            self.paths.handled_dir(),
-            HANDLED_TEMP_PREFIX,
-            &target_path,
-            &payload,
-        )?;
-        Ok(target_path)
     }
 
     /// Explicitly unlocks the run lock so callers can observe unlock errors.
