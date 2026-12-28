@@ -290,20 +290,9 @@ fn proves_merge(
 }
 
 fn pr_matches_dependency(pr: &agent_supervisor_domain::PullRequest, key: &str) -> bool {
-    if pr_mentions(pr, key) {
-        return true;
-    }
-    pr.forge() == Forge::Github
-        && key.rsplit_once('#').is_some_and(|(_, number)| {
-            let hash = format!("#{number}");
-            agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), &hash)
-                || pr.source_branch().is_some_and(|branch| {
-                    let branch = branch.as_str();
-                    branch.starts_with(&format!("issue-{number}-"))
-                        || branch == format!("issue/{number}")
-                        || branch.starts_with(&format!("issue/{number}/"))
-                })
-        })
+    pr_mentions(pr, key)
+        || (pr.forge() == Forge::Github
+            && agent_supervisor_domain::pr_matches_github_issue(pr, key))
 }
 
 fn pr_mentions(pr: &agent_supervisor_domain::PullRequest, key: &str) -> bool {

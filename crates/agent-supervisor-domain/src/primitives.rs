@@ -1,12 +1,12 @@
 mod clock;
 pub use clock::{
-    add_duration, elapsed_seconds, now_utc_timestamp, now_utc_timestamp_precise,
-    timestamp_from_unix, timestamp_from_unix_secs,
+    add_duration, civil_from_days, days_from_civil, elapsed_seconds, now_utc_timestamp,
+    now_utc_timestamp_precise, timestamp_from_unix, timestamp_from_unix_secs, timestamp_to_unix,
 };
 mod identifiers;
 pub use identifiers::{ActorId, CommitSha, ExternalId, PullRequestNumber, RepositoryId, TicketKey};
 mod text;
-pub use text::{CoordinatorId, ErrorCode, NonEmptyText, TicketState};
+pub use text::{CoordinatorId, ErrorCode, NonEmptyText, TicketState, validate_lowercase_token};
 mod timestamp;
 pub use timestamp::{Timestamp, UtcInstant};
 

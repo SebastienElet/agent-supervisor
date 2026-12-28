@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
-    AdapterResult, EventId, Forge, PullRequestKey, RepositoryId, Ticket, Tracker,
+    AdapterResult, EventId, EventSubject, Forge, PullRequestKey, RepositoryId, Ticket, Tracker,
 };
 use agent_supervisor_store::store::{DecisionRecord, MachineState};
 
@@ -72,22 +72,13 @@ pub(super) fn ticket_source(ticket: &Ticket) -> Source {
 
 #[must_use]
 pub fn event_source(event: &EventId, state: &MachineState) -> Source {
-    match event {
-        EventId::PullRequestHead { pr, .. }
-        | EventId::CiRun { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => pr_source(pr),
-        EventId::Ticket {
-            tracker, ticket_id, ..
-        }
-        | EventId::TicketComment {
-            tracker, ticket_id, ..
-        } => state
+    match event.subject() {
+        EventSubject::PullRequest(pr) => pr_source(pr),
+        EventSubject::Ticket { tracker, ticket_id } => state
             .adapters()
             .values()
             .flat_map(AdapterResult::tickets)
-            .find(|ticket| ticket.tracker() == *tracker && ticket.id() == ticket_id)
+            .find(|ticket| ticket.tracker() == tracker && ticket.id() == ticket_id)
             .map_or_else(
                 || Source {
                     reference: format!("{tracker}:{ticket_id}"),
@@ -96,7 +87,7 @@ pub fn event_source(event: &EventId, state: &MachineState) -> Source {
                 },
                 ticket_source,
             ),
-        EventId::Herdr { .. } => Source {
+        EventSubject::Herdr { .. } => Source {
             reference: event.to_string(),
             repository: None,
             url: None,

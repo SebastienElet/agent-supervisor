@@ -12,7 +12,7 @@ use std::{
 use agent_supervisor_config::{
     SourceContexts, WebhookDestinationConfig, WorkflowConfig, WorkflowForge,
 };
-use agent_supervisor_domain::{EventId, RepositoryId};
+use agent_supervisor_domain::RepositoryId;
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
 use agent_supervisor_store::store::{DecisionRecord, MachineState, PersistedWebhookRoute};
 
@@ -374,21 +374,14 @@ impl WebhookRoutingConfig {
 
         let mut lookup = ContextLookup::default();
         for event in decision.event_ids() {
-            match event {
-                EventId::PullRequestHead { pr, .. }
-                | EventId::CiRun { pr, .. }
-                | EventId::Review { pr, .. }
-                | EventId::Comment { pr, .. }
-                | EventId::Task { pr, .. } => {
-                    if let Ok(forge) = WorkflowForge::try_from(pr.forge()) {
-                        match_repository_contexts(
-                            self,
-                            &RepoLookup::Forge(forge, pr.repository().to_string()),
-                            &mut lookup,
-                        );
-                    }
-                }
-                EventId::Ticket { .. } | EventId::TicketComment { .. } | EventId::Herdr { .. } => {}
+            if let Some(pr) = event.pull_request()
+                && let Ok(forge) = WorkflowForge::try_from(pr.forge())
+            {
+                match_repository_contexts(
+                    self,
+                    &RepoLookup::Forge(forge, pr.repository().to_string()),
+                    &mut lookup,
+                );
             }
         }
         if !lookup.unmatched_repositories.is_empty() {

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, Forge, NonEmptyText, RepositoryId, Ticket, TicketKey,
-    Timestamp, Tracker,
+    AdapterId, AdapterResult, EventId, EventSubject, Forge, NonEmptyText, RepositoryId, Ticket,
+    TicketKey, Timestamp, Tracker,
 };
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::HerdrSnapshot;
@@ -291,18 +291,9 @@ fn event_allows_dispatch(
             .human_context()
             .and_then(|ctx| work_repository(ctx.work_id.as_str(), policy))
     };
-    let (repo, forge) = match event {
-        EventId::PullRequestHead { pr, .. }
-        | EventId::CiRun { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => (Some(pr.repository().clone()), Some(pr.forge())),
-        EventId::Ticket {
-            tracker, ticket_id, ..
-        }
-        | EventId::TicketComment {
-            tracker, ticket_id, ..
-        } => {
+    let (repo, forge) = match event.subject() {
+        EventSubject::PullRequest(pr) => (Some(pr.repository().clone()), Some(pr.forge())),
+        EventSubject::Ticket { tracker, ticket_id } => {
             let forge = match tracker {
                 Tracker::GithubIssues => Some(Forge::Github),
                 Tracker::GitlabIssues => Some(Forge::Gitlab),
@@ -312,12 +303,12 @@ fn event_allows_dispatch(
                 .adapters()
                 .values()
                 .flat_map(AdapterResult::tickets)
-                .find(|t| t.tracker() == *tracker && t.id() == ticket_id)
+                .find(|t| t.tracker() == tracker && t.id() == ticket_id)
                 .and_then(|t| work_repository(t.key().as_str(), policy))
                 .or_else(from_ctx);
             (repo, forge)
         }
-        EventId::Herdr { terminal_id, .. } => {
+        EventSubject::Herdr { terminal_id, .. } => {
             let tid = terminal_id.as_str();
             let repo = state
                 .planning()
@@ -379,27 +370,18 @@ pub fn has_active_session(
     state: &MachineState,
     sessions: &[TicketKey],
 ) -> bool {
-    decision.event_ids().iter().any(|event| match event {
-        EventId::Ticket {
-            tracker, ticket_id, ..
-        }
-        | EventId::TicketComment {
-            tracker, ticket_id, ..
-        } => state
-            .adapters()
-            .values()
-            .flat_map(AdapterResult::tickets)
-            .any(|ticket| {
-                ticket.tracker() == *tracker
-                    && ticket.id() == ticket_id
-                    && sessions.contains(ticket.key())
-            }),
-        EventId::PullRequestHead { .. }
-        | EventId::CiRun { .. }
-        | EventId::Review { .. }
-        | EventId::Comment { .. }
-        | EventId::Task { .. }
-        | EventId::Herdr { .. } => false,
+    decision.event_ids().iter().any(|event| {
+        event.ticket().is_some_and(|(tracker, ticket_id)| {
+            state
+                .adapters()
+                .values()
+                .flat_map(AdapterResult::tickets)
+                .any(|ticket| {
+                    ticket.tracker() == tracker
+                        && ticket.id() == ticket_id
+                        && sessions.contains(ticket.key())
+                })
+        })
     })
 }
 

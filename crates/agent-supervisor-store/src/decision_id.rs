@@ -24,10 +24,18 @@ pub fn derive_decision_id(
         payload.push(b'\n');
     }
 
-    let digest = sha256(&payload);
-    let mut id = String::with_capacity(kind.as_str().len() + 1 + DIGEST_HEX_BYTES * 2);
-    id.push_str(kind.as_str());
-    id.push('-');
+    derive_hashed_decision_id(&format!("{}-", kind.as_str()), &payload)
+}
+
+/// Derives a deterministic, filename-safe [`DecisionId`] by appending the first 16 SHA-256 bytes
+/// (32 lowercase hex characters) of `payload` to `prefix`.
+///
+/// # Errors
+/// Returns [`StoreError`] if the derived identifier fails [`DecisionId`] validation.
+pub fn derive_hashed_decision_id(prefix: &str, payload: &[u8]) -> Result<DecisionId, StoreError> {
+    let digest = sha256(payload);
+    let mut id = String::with_capacity(prefix.len() + DIGEST_HEX_BYTES * 2);
+    id.push_str(prefix);
     for byte in digest.iter().take(DIGEST_HEX_BYTES) {
         use std::fmt::Write as _;
         let _ = write!(id, "{byte:02x}");

@@ -108,3 +108,22 @@ pub fn mentions_ticket_key(text: &str, key: &str) -> bool {
             && following.is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
     })
 }
+
+#[must_use]
+pub fn branch_matches_github_issue(branch: &str, key: &str) -> bool {
+    key.rsplit_once('#').is_some_and(|(_, number)| {
+        branch.starts_with(&format!("issue-{number}-"))
+            || branch == format!("issue/{number}")
+            || branch.starts_with(&format!("issue/{number}/"))
+    })
+}
+
+#[must_use]
+pub fn pr_matches_github_issue(pr: &crate::PullRequest, key: &str) -> bool {
+    key.rsplit_once('#').is_some_and(|(_, number)| {
+        let hash = format!("#{number}");
+        mentions_ticket_key(pr.title().as_str(), &hash)
+    }) || pr
+        .source_branch()
+        .is_some_and(|branch| branch_matches_github_issue(branch.as_str(), key))
+}

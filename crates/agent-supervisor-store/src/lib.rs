@@ -35,4 +35,4 @@ pub mod outcome_metrics;
 pub mod planning;
 pub mod session_events;
 pub mod store;
-pub use decision_id::derive_decision_id;
+pub use decision_id::{derive_decision_id, derive_hashed_decision_id};

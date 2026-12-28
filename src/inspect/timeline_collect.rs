@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use agent_supervisor_domain::EventId;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_runtime::{
+    inspection::delivery_decision_ids,
     observations::{Observations, PassObservation},
     projection::{DecisionRow, HistoryRow, event_source},
     self_update::SelfUpdateStatus,
@@ -288,14 +289,7 @@ fn collect_pass_deliveries(
     entries: &mut Vec<TimelineEntry>,
 ) {
     for delivery in deliveries {
-        let decision_ids: Vec<String> = if delivery.decisions.is_empty() {
-            pass.sent_decisions
-                .iter()
-                .map(ToString::to_string)
-                .collect()
-        } else {
-            delivery.decisions.iter().map(ToString::to_string).collect()
-        };
+        let decision_ids = delivery_decision_ids(pass, delivery);
         let destination = delivery.destination.as_deref().unwrap_or("Grok Bot");
         let summary = if mode == RunMode::DryRun {
             format!("{destination} · simulated ({})", delivery.delivery_id)

@@ -54,6 +54,79 @@ pub enum EventId {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventSubject<'a> {
+    PullRequest(&'a PullRequestKey),
+    Ticket {
+        tracker: Tracker,
+        ticket_id: &'a ExternalId,
+    },
+    Herdr {
+        terminal_id: &'a HerdrId,
+        status: AgentStatus,
+        state_change_seq: u64,
+    },
+}
+
+impl EventId {
+    #[must_use]
+    pub const fn subject(&self) -> EventSubject<'_> {
+        match self {
+            Self::PullRequestHead { pr, .. }
+            | Self::CiRun { pr, .. }
+            | Self::Review { pr, .. }
+            | Self::Comment { pr, .. }
+            | Self::Task { pr, .. } => EventSubject::PullRequest(pr),
+            Self::Ticket {
+                tracker, ticket_id, ..
+            }
+            | Self::TicketComment {
+                tracker, ticket_id, ..
+            } => EventSubject::Ticket {
+                tracker: *tracker,
+                ticket_id,
+            },
+            Self::Herdr {
+                terminal_id,
+                status,
+                state_change_seq,
+            } => EventSubject::Herdr {
+                terminal_id,
+                status: *status,
+                state_change_seq: *state_change_seq,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn pull_request(&self) -> Option<&PullRequestKey> {
+        match self.subject() {
+            EventSubject::PullRequest(pr) => Some(pr),
+            EventSubject::Ticket { .. } | EventSubject::Herdr { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn ticket(&self) -> Option<(Tracker, &ExternalId)> {
+        match self.subject() {
+            EventSubject::Ticket { tracker, ticket_id } => Some((tracker, ticket_id)),
+            EventSubject::PullRequest(_) | EventSubject::Herdr { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn herdr(&self) -> Option<(&HerdrId, AgentStatus, u64)> {
+        match self.subject() {
+            EventSubject::Herdr {
+                terminal_id,
+                status,
+                state_change_seq,
+            } => Some((terminal_id, status, state_change_seq)),
+            EventSubject::PullRequest(_) | EventSubject::Ticket { .. } => None,
+        }
+    }
+}
+
 impl fmt::Display for EventId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

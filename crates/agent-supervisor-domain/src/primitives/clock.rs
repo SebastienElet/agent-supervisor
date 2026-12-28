@@ -121,7 +121,11 @@ pub fn elapsed_seconds(start: &Timestamp, end: &Timestamp) -> Option<u64> {
     u64::try_from(seconds).ok()
 }
 
-fn timestamp_to_unix(timestamp: &Timestamp) -> Result<(i64, u32), ValidationError> {
+/// Converts a canonical UTC [`Timestamp`] into signed Unix seconds and nanoseconds.
+///
+/// # Errors
+/// Returns [`ValidationError`] if the Unix seconds representation overflows `i64`.
+pub fn timestamp_to_unix(timestamp: &Timestamp) -> Result<(i64, u32), ValidationError> {
     let (year, month, day, hour, minute, second, nanos) = timestamp.instant().components();
     let days = days_from_civil(i64::from(year), month, day);
     let secs = days
@@ -133,7 +137,8 @@ fn timestamp_to_unix(timestamp: &Timestamp) -> Result<(i64, u32), ValidationErro
     Ok((secs, nanos))
 }
 
-fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
+#[must_use]
+pub fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
     let adjusted_year = if month <= 2 { year - 1 } else { year };
     let era = adjusted_year.div_euclid(400);
     let yoe = adjusted_year - era * 400;
@@ -143,7 +148,11 @@ fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(days_since_epoch: i64) -> Result<(i64, u8, u8), ValidationError> {
+/// Converts days since the Unix epoch into a proleptic Gregorian `(year, month, day)` triple.
+///
+/// # Errors
+/// Returns [`ValidationError`] if the day count overflows `i64` or month/day fall outside `u8`.
+pub fn civil_from_days(days_since_epoch: i64) -> Result<(i64, u8, u8), ValidationError> {
     let shifted = days_since_epoch
         .checked_add(719_468)
         .ok_or_else(|| clock_error("day count overflow"))?;

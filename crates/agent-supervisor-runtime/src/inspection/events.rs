@@ -51,7 +51,8 @@ fn self_update_event_line(update: &SelfUpdateObservation) -> String {
     )
 }
 
-fn self_update_summary(report: &SelfUpdateReport) -> String {
+#[must_use]
+pub fn self_update_summary(report: &SelfUpdateReport) -> String {
     match report.status {
         SelfUpdateStatus::UpToDate => "up_to_date".to_owned(),
         SelfUpdateStatus::Updated => "rebuilt release binary".to_owned(),

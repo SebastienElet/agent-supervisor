@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use agent_supervisor_config::WorkflowForge;
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, HerdrId, RepositoryId, TicketKey, Tracker,
+    AdapterId, AdapterResult, EventId, EventSubject, HerdrId, RepositoryId, TicketKey, Tracker,
 };
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
 use agent_supervisor_store::store::{DecisionId, DecisionRecord, MachineState};
@@ -46,25 +46,16 @@ pub(super) fn collect_decision_contexts(
     let mut herdr_terminals = BTreeSet::new();
 
     for event in decision.event_ids() {
-        match event {
-            EventId::PullRequestHead { pr, .. }
-            | EventId::CiRun { pr, .. }
-            | EventId::Review { pr, .. }
-            | EventId::Comment { pr, .. }
-            | EventId::Task { pr, .. } => {
+        match event.subject() {
+            EventSubject::PullRequest(pr) => {
                 if let Ok(forge) = WorkflowForge::try_from(pr.forge()) {
                     repositories.insert(RepoLookup::Forge(forge, pr.repository().to_string()));
                 }
             }
-            EventId::Ticket {
-                tracker, ticket_id, ..
+            EventSubject::Ticket { tracker, ticket_id } => {
+                collect_ticket_lookups(routing, tracker, ticket_id, state, &mut repositories);
             }
-            | EventId::TicketComment {
-                tracker, ticket_id, ..
-            } => {
-                collect_ticket_lookups(routing, *tracker, ticket_id, state, &mut repositories);
-            }
-            EventId::Herdr { terminal_id, .. } => {
+            EventSubject::Herdr { terminal_id, .. } => {
                 herdr_terminals.insert(terminal_id.clone());
                 collect_herdr_terminal_evidence(
                     routing,
@@ -194,25 +185,11 @@ fn ticket_key_from_memory(
         Tracker::GitlabIssues => AdapterId::Gitlab,
     };
     let memory = state.adapter_memory(adapter_id)?;
-    memory.events.iter().find_map(|(event, key)| match event {
-        EventId::Ticket {
-            tracker: mem_tracker,
-            ticket_id: mem_id,
-            ..
-        }
-        | EventId::TicketComment {
-            tracker: mem_tracker,
-            ticket_id: mem_id,
-            ..
-        } if *mem_tracker == tracker && mem_id == ticket_id => key.clone(),
-        EventId::PullRequestHead { .. }
-        | EventId::CiRun { .. }
-        | EventId::Review { .. }
-        | EventId::Comment { .. }
-        | EventId::Task { .. }
-        | EventId::Ticket { .. }
-        | EventId::TicketComment { .. }
-        | EventId::Herdr { .. } => None,
+    memory.events.iter().find_map(|(event, key)| {
+        event
+            .ticket()
+            .filter(|(mem_tracker, mem_id)| *mem_tracker == tracker && *mem_id == ticket_id)
+            .and_then(|_| key.clone())
     })
 }
 

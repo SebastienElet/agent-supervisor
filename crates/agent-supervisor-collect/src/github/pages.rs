@@ -273,23 +273,11 @@ fn collect_merged_pull_requests(
 }
 
 fn pr_matches_target(pr: &agent_supervisor_domain::PullRequest, target: &str) -> bool {
-    if agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), target)
+    agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), target)
         || pr.source_branch().is_some_and(|branch| {
             agent_supervisor_domain::mentions_ticket_key(branch.as_str(), target)
         })
-    {
-        return true;
-    }
-    target.rsplit_once('#').is_some_and(|(_, number)| {
-        let hash = format!("#{number}");
-        agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), &hash)
-            || pr.source_branch().is_some_and(|branch| {
-                let branch = branch.as_str();
-                branch.starts_with(&format!("issue-{number}-"))
-                    || branch == format!("issue/{number}")
-                    || branch.starts_with(&format!("issue/{number}/"))
-            })
-    })
+        || agent_supervisor_domain::pr_matches_github_issue(pr, target)
 }
 
 fn refresh_threads(

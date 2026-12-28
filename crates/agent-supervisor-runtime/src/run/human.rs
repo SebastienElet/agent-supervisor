@@ -12,7 +12,7 @@ pub(super) use agent_output::{
 };
 
 use agent_supervisor_domain::{
-    AdapterId, EventId, NonEmptyText, PullRequest, PullRequestState, find_ticket,
+    AdapterId, EventId, EventSubject, NonEmptyText, PullRequest, PullRequestState, find_ticket,
 };
 use agent_supervisor_store::{
     derive_decision_id,
@@ -375,7 +375,7 @@ fn context_for(
     let work_id = decision
         .event_ids()
         .iter()
-        .find_map(|event| event_pr(event).map(ToString::to_string))
+        .find_map(|event| event.pull_request().map(ToString::to_string))
         .or_else(|| bound.map(|(work, _)| work.clone()))
         .or_else(|| {
             decision
@@ -397,40 +397,26 @@ fn context_for(
     })
 }
 
-const fn event_pr(event: &EventId) -> Option<&agent_supervisor_domain::PullRequestKey> {
-    match event {
-        EventId::PullRequestHead { pr, .. }
-        | EventId::CiRun { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => Some(pr),
-        EventId::Ticket { .. } | EventId::TicketComment { .. } | EventId::Herdr { .. } => None,
-    }
-}
-
 fn work_from_event(state: &MachineState, inputs: &PassInputs, event: &EventId) -> Option<String> {
-    match event {
-        EventId::Ticket {
-            tracker, ticket_id, ..
+    match event.subject() {
+        EventSubject::Ticket { tracker, ticket_id } => {
+            find_ticket(state.adapters(), tracker, ticket_id)
+                .map(|ticket| ticket.key().to_string())
+                .or_else(|| {
+                    [AdapterId::Github, AdapterId::Gitlab, AdapterId::Linear]
+                        .into_iter()
+                        .find_map(|adapter| {
+                            state
+                                .adapter_memory(adapter)?
+                                .events
+                                .get(event)?
+                                .as_ref()
+                                .map(ToString::to_string)
+                        })
+                })
+                .or_else(|| Some(format!("{tracker}:{ticket_id}")))
         }
-        | EventId::TicketComment {
-            tracker, ticket_id, ..
-        } => find_ticket(state.adapters(), *tracker, ticket_id)
-            .map(|ticket| ticket.key().to_string())
-            .or_else(|| {
-                [AdapterId::Github, AdapterId::Gitlab, AdapterId::Linear]
-                    .into_iter()
-                    .find_map(|adapter| {
-                        state
-                            .adapter_memory(adapter)?
-                            .events
-                            .get(event)?
-                            .as_ref()
-                            .map(ToString::to_string)
-                    })
-            })
-            .or_else(|| Some(format!("{tracker}:{ticket_id}"))),
-        EventId::Herdr { terminal_id, .. } => inputs
+        EventSubject::Herdr { terminal_id, .. } => inputs
             .herdr_snapshot
             .agents()
             .iter()
@@ -438,11 +424,7 @@ fn work_from_event(state: &MachineState, inputs: &PassInputs, event: &EventId) -
             .and_then(|agent| agent.issue_key())
             .map(ToString::to_string)
             .or_else(|| Some(format!("session:{terminal_id}"))),
-        EventId::PullRequestHead { .. }
-        | EventId::CiRun { .. }
-        | EventId::Review { .. }
-        | EventId::Comment { .. }
-        | EventId::Task { .. } => None,
+        EventSubject::PullRequest(_) => None,
     }
 }
 
@@ -476,7 +458,7 @@ pub(super) fn blocks_ticket_restart(
         || decision.event_ids().iter().any(|other|
             crate::control::work_key(other) == crate::control::work_key(event)
                 || matches!(other, EventId::Herdr { terminal_id, .. } if terminal == Some(terminal_id.as_str()))
-                || event_pr(other).is_some_and(|pr| super::planning::pr_work_id(&pr.to_string(), state) == work))
+                || other.pull_request().is_some_and(|pr| super::planning::pr_work_id(&pr.to_string(), state) == work))
     )
 }
 

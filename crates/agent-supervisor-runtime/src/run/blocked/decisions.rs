@@ -1,12 +1,11 @@
-use super::{
-    DIGEST_HEX_BYTES, KIND_DECLARED_BLOCKED, ProgressSnapshot, RunError, WorkKey, WorkObservation,
-    sha256,
-};
+use super::{KIND_DECLARED_BLOCKED, ProgressSnapshot, RunError, WorkKey, WorkObservation};
 use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp};
 use agent_supervisor_process::herdr::AgentStatus;
-use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
+use agent_supervisor_store::{
+    derive_hashed_decision_id,
+    store::{DecisionId, DecisionKind, DecisionRecord},
+};
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::time::Duration;
 
 pub(super) fn index_observations(
@@ -84,12 +83,5 @@ fn derive_blocked_decision_id(
     payload.push(0);
     payload.extend_from_slice(&progress_json);
 
-    let digest = sha256(&payload);
-    let mut id = String::with_capacity(kind.as_str().len() + 1 + DIGEST_HEX_BYTES * 2);
-    id.push_str(kind.as_str());
-    id.push('-');
-    for byte in digest.iter().take(DIGEST_HEX_BYTES) {
-        let _ = write!(id, "{byte:02x}");
-    }
-    DecisionId::parse(id).map_err(RunError::Store)
+    derive_hashed_decision_id(&format!("{}-", kind.as_str()), &payload).map_err(RunError::Store)
 }

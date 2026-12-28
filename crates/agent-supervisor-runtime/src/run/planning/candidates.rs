@@ -1,5 +1,6 @@
 use agent_supervisor_domain::{
-    AdapterResult, EventId, Forge, RepositoryId, Ticket, TicketKey, Timestamp, Tracker, find_ticket,
+    AdapterResult, EventId, EventSubject, Forge, RepositoryId, Ticket, TicketKey, Timestamp,
+    Tracker, find_ticket,
 };
 use agent_supervisor_planning::{Candidate, CandidateKind, Priority, Readiness, StepTrigger};
 use agent_supervisor_process::herdr::{AgentStatus, HerdrSnapshot};
@@ -59,14 +60,9 @@ pub(in crate::run) fn decision_candidate(
         return None;
     }
     let event = decision.event_ids().first()?;
-    let mut candidate = match event {
-        EventId::Ticket {
-            tracker, ticket_id, ..
-        }
-        | EventId::TicketComment {
-            tracker, ticket_id, ..
-        } => {
-            let ticket = find_ticket(state.adapters(), *tracker, ticket_id)?;
+    let mut candidate = match event.subject() {
+        EventSubject::Ticket { tracker, ticket_id } => {
+            let ticket = find_ticket(state.adapters(), tracker, ticket_id)?;
             issue_candidate(
                 ticket,
                 decision.id().to_string(),
@@ -74,17 +70,13 @@ pub(in crate::run) fn decision_candidate(
                 decision.created_at(),
             )
         }
-        EventId::PullRequestHead { pr, .. }
-        | EventId::CiRun { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => {
+        EventSubject::PullRequest(pr) => {
             if !matches!(pr.forge(), Forge::Github | Forge::Bitbucket) {
                 return None;
             }
             pull_request_candidate(decision, pr, state)
         }
-        EventId::Herdr { .. } => return None,
+        EventSubject::Herdr { .. } => return None,
     };
     if candidate.kind == CandidateKind::LinearIssue && candidate.linked_pr {
         return Some(candidate);

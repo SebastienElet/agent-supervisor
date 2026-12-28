@@ -17,9 +17,9 @@ use ticket::{
 use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, AgentStatus, CiConclusion, EventId, ExternalId, NonEmptyText,
-    PullRequest, PullRequestKey, PullRequestState, ReviewDecision, TaskState, ThreadStatus,
-    TicketState, Timestamp, Tracker,
+    AdapterId, AdapterResult, AgentStatus, CiConclusion, EventId, EventSubject, ExternalId,
+    NonEmptyText, PullRequest, PullRequestKey, PullRequestState, ReviewDecision, TaskState,
+    ThreadStatus, TicketState, Timestamp, Tracker,
 };
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
@@ -137,16 +137,12 @@ struct DerivationContext<'a> {
 
 impl DerivationContext<'_> {
     fn note(&mut self, event: &EventId, reason: &str) {
-        let supported = match event {
-            EventId::PullRequestHead { pr, .. }
-            | EventId::CiRun { pr, .. }
-            | EventId::Review { pr, .. }
-            | EventId::Comment { pr, .. }
-            | EventId::Task { pr, .. } => self.refreshed_adapter.supports_forge(pr.forge()),
-            EventId::Ticket { tracker, .. } | EventId::TicketComment { tracker, .. } => {
-                self.refreshed_adapter.supports_tracker(*tracker)
+        let supported = match event.subject() {
+            EventSubject::PullRequest(pr) => self.refreshed_adapter.supports_forge(pr.forge()),
+            EventSubject::Ticket { tracker, .. } => {
+                self.refreshed_adapter.supports_tracker(tracker)
             }
-            EventId::Herdr { .. } => false,
+            EventSubject::Herdr { .. } => false,
         };
         if supported {
             self.reasons.insert(event.clone(), reason.to_owned());

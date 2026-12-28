@@ -67,13 +67,8 @@ fn pr_covers_work(
         || repo.is_some_and(|repo| {
             pr.forge() == Forge::Github
                 && same_repository(repo, pr.repository())
-                && work.rsplit_once('#').is_some_and(|(_, number)| {
-                    pr.source_branch().is_some_and(|branch| {
-                        let branch = branch.as_str();
-                        branch.starts_with(&format!("issue-{number}-"))
-                            || branch == format!("issue/{number}")
-                            || branch.starts_with(&format!("issue/{number}/"))
-                    })
+                && pr.source_branch().is_some_and(|branch| {
+                    agent_supervisor_domain::branch_matches_github_issue(branch.as_str(), work)
                 })
         })
 }

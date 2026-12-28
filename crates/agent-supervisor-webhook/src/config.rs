@@ -1,6 +1,6 @@
-use std::{env, fmt, time::Duration};
+use std::{fmt, time::Duration};
 
-use super::WebhookError;
+use super::{WebhookError, env::read_env_utf8};
 
 pub const WEBHOOK_URL_ENV: &str = "AGENT_SUPERVISOR_WEBHOOK_URL";
 pub const WEBHOOK_SECRET_ENV: &str = "AGENT_SUPERVISOR_WEBHOOK_SECRET";
@@ -303,16 +303,14 @@ impl WebhookConfig {
         Ok(Self::new(url, secret))
     }
 
-    /// Loads an optional [`WebhookConfig`] from process environment variables.
-    ///
-    /// Returns `Ok(None)` only when neither `AGENT_SUPERVISOR_WEBHOOK_URL` nor
-    /// `AGENT_SUPERVISOR_WEBHOOK_SECRET` is set. Partial or non-UTF-8 configuration fails closed.
+    /// Parses an optional `(url, secret)` pair, failing closed if only one side is present.
     ///
     /// # Errors
-    /// Returns [`WebhookError`] if only one variable is set, is non-UTF-8, or fails validation.
-    pub fn optional_from_env() -> Result<Option<Self>, WebhookError> {
-        let raw_url = read_env_utf8(WEBHOOK_URL_ENV, "url")?;
-        let raw_secret = read_env_utf8(WEBHOOK_SECRET_ENV, "secret")?;
+    /// Returns [`WebhookError`] if only one value is present or either value fails validation.
+    pub fn from_optional_pair(
+        raw_url: Option<String>,
+        raw_secret: Option<String>,
+    ) -> Result<Option<Self>, WebhookError> {
         match (raw_url, raw_secret) {
             (None, None) => Ok(None),
             (Some(_), None) => Err(WebhookError::MissingSecret),
@@ -323,6 +321,19 @@ impl WebhookConfig {
                 Ok(Some(Self::new(url, secret)))
             }
         }
+    }
+
+    /// Loads an optional [`WebhookConfig`] from process environment variables.
+    ///
+    /// Returns `Ok(None)` only when neither `AGENT_SUPERVISOR_WEBHOOK_URL` nor
+    /// `AGENT_SUPERVISOR_WEBHOOK_SECRET` is set. Partial or non-UTF-8 configuration fails closed.
+    ///
+    /// # Errors
+    /// Returns [`WebhookError`] if only one variable is set, is non-UTF-8, or fails validation.
+    pub fn optional_from_env() -> Result<Option<Self>, WebhookError> {
+        let raw_url = read_env_utf8(WEBHOOK_URL_ENV, "url")?;
+        let raw_secret = read_env_utf8(WEBHOOK_SECRET_ENV, "secret")?;
+        Self::from_optional_pair(raw_url, raw_secret)
     }
 
     /// Loads an optional [`WebhookConfig`] from an explicit environment reader.
@@ -336,16 +347,7 @@ impl WebhookConfig {
     where
         F: FnMut(&str) -> Option<String>,
     {
-        match (lookup(WEBHOOK_URL_ENV), lookup(WEBHOOK_SECRET_ENV)) {
-            (None, None) => Ok(None),
-            (Some(_), None) => Err(WebhookError::MissingSecret),
-            (None, Some(_)) => Err(WebhookError::MissingUrl),
-            (Some(raw_url), Some(raw_secret)) => {
-                let url = WebhookUrl::parse(raw_url)?;
-                let secret = WebhookSecret::parse(raw_secret)?;
-                Ok(Some(Self::new(url, secret)))
-            }
-        }
+        Self::from_optional_pair(lookup(WEBHOOK_URL_ENV), lookup(WEBHOOK_SECRET_ENV))
     }
 
     /// Loads an optional named destination [`WebhookConfig`] from process environment variables.
@@ -394,24 +396,23 @@ impl WebhookConfig {
         raw_url: Option<String>,
         raw_secret: Option<String>,
     ) -> Result<Option<Self>, WebhookError> {
-        match (raw_url, raw_secret) {
-            (None, None) => Ok(None),
-            (Some(_), None) => Err(WebhookError::MissingDestinationEnv {
-                destination: destination.to_owned(),
-                field: "secret",
-                env_var: secret_env.to_owned(),
-            }),
-            (None, Some(_)) => Err(WebhookError::MissingDestinationEnv {
-                destination: destination.to_owned(),
-                field: "URL",
-                env_var: url_env.to_owned(),
-            }),
-            (Some(url_str), Some(secret_str)) => {
-                let url = WebhookUrl::parse(url_str)?;
-                let secret = WebhookSecret::parse(secret_str)?;
-                Ok(Some(Self::new(url, secret)))
+        Self::from_optional_pair(raw_url, raw_secret).map_err(|err| {
+            if matches!(err, WebhookError::MissingSecret) {
+                WebhookError::MissingDestinationEnv {
+                    destination: destination.to_owned(),
+                    field: "secret",
+                    env_var: secret_env.to_owned(),
+                }
+            } else if matches!(err, WebhookError::MissingUrl) {
+                WebhookError::MissingDestinationEnv {
+                    destination: destination.to_owned(),
+                    field: "URL",
+                    env_var: url_env.to_owned(),
+                }
+            } else {
+                err
             }
-        }
+        })
     }
 
     /// Overrides the HTTP request timeout.
@@ -481,15 +482,4 @@ pub fn sanitize_diagnostic(raw: &str) -> String {
         }
     }
     out.trim().to_owned()
-}
-
-fn read_env_utf8(key: &str, field: &'static str) -> Result<Option<String>, WebhookError> {
-    env::var_os(key).map_or(Ok(None), |raw| {
-        raw.into_string()
-            .map(Some)
-            .map_err(|_| WebhookError::InvalidConfig {
-                field,
-                reason: "environment variable is not valid UTF-8",
-            })
-    })
 }

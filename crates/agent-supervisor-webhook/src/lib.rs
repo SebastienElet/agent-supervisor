@@ -1,4 +1,5 @@
 mod config;
+mod env;
 mod error;
 mod payload;
 mod secret_file;
@@ -11,6 +12,7 @@ pub use config::{
     DEFAULT_WEBHOOK_TIMEOUT, DEFAULT_WEBHOOK_TIMEOUT_SECS, WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV,
     WebhookConfig, WebhookSecret, WebhookUrl, sanitize_diagnostic,
 };
+pub use env::read_env_utf8;
 pub use error::WebhookError;
 pub use payload::{
     WEBHOOK_SCHEMA_VERSION, WebhookBatch, WebhookBatchInput, WebhookDecisionMeta, WebhookPayload,

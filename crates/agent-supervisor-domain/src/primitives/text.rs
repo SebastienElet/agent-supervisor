@@ -3,33 +3,26 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-fn validate_lowercase_token(value: &str, field: &'static str) -> Result<(), ValidationError> {
+/// Validates a canonical lowercase slug/token (`[a-z][a-z0-9_-]{0,63}`).
+///
+/// # Errors
+/// Returns a static diagnostic reason if `value` is empty, exceeds 64 bytes, does not start
+/// with a lowercase ASCII letter, or contains disallowed characters.
+pub fn validate_lowercase_token(value: &str) -> Result<(), &'static str> {
     if value.is_empty() || value.len() > MAX_TOKEN_BYTES {
-        return Err(ValidationError::InvalidField {
-            field,
-            reason: "must be between 1 and 64 bytes",
-        });
+        return Err("must be between 1 and 64 bytes");
     }
     let Some(&first) = value.as_bytes().first() else {
-        return Err(ValidationError::InvalidField {
-            field,
-            reason: "must not be empty",
-        });
+        return Err("must not be empty");
     };
     if !first.is_ascii_lowercase() {
-        return Err(ValidationError::InvalidField {
-            field,
-            reason: "must start with a lowercase ASCII letter",
-        });
+        return Err("must start with a lowercase ASCII letter");
     }
     if !value
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
     {
-        return Err(ValidationError::InvalidField {
-            field,
-            reason: "may only contain lowercase ASCII letters, digits, `_`, and `-`",
-        });
+        return Err("may only contain lowercase ASCII letters, digits, `_`, and `-`");
     }
     Ok(())
 }
@@ -45,7 +38,10 @@ impl TicketState {
     /// Returns [`ValidationError`] if the state token is invalid.
     pub fn parse(raw: impl Into<String>) -> Result<Self, ValidationError> {
         let value = raw.into();
-        validate_lowercase_token(&value, "state")?;
+        validate_lowercase_token(&value).map_err(|reason| ValidationError::InvalidField {
+            field: "state",
+            reason,
+        })?;
         Ok(Self(value))
     }
 
@@ -99,7 +95,10 @@ impl ErrorCode {
     /// Returns [`ValidationError`] if the error code is invalid.
     pub fn parse(raw: impl Into<String>) -> Result<Self, ValidationError> {
         let value = raw.into();
-        validate_lowercase_token(&value, "code")?;
+        validate_lowercase_token(&value).map_err(|reason| ValidationError::InvalidField {
+            field: "code",
+            reason,
+        })?;
         Ok(Self(value))
     }
 
