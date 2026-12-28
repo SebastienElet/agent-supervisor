@@ -1,11 +1,13 @@
+mod persist;
+pub(super) use persist::{cleanup_finished_workspaces, record_incidents};
+use persist::{persist_baseline, persist_diff_pass};
+
 use super::{
     AdapterSource, DispatchSources, HerdrSource, PassInputs, RunCounters, RunError, RunPassOptions,
-    RunReport, RunStatus, WakeupDispatcher,
-    advisories::{evaluate_advisories, evaluate_worktree_overlaps},
+    RunPassOutcome, RunReport, RunStatus, WakeupDispatcher,
+    advisories::{self, evaluate_advisories, evaluate_worktree_overlaps},
     blocked, collect_inputs,
-    delivery::{
-        classify_and_stamp_pending, dispatch_and_record_human_steps, stamp_decision_contexts,
-    },
+    delivery::{self, classify_and_stamp_pending, dispatch_and_record_human_steps},
     locked_busy_report, pending_decision_ids, personal, planning, prepare_pass,
     queue_new_decisions,
 };
@@ -17,22 +19,31 @@ use agent_supervisor_store::store::{
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
-use crate::{loop_detection::LoopDetectionReport, worktree_overlaps::WorktreeOverlapReport};
+use crate::self_update::{SelfUpdateReport, SelfUpdateRunConfig, SelfUpdateRunner};
 
-/// Executes one locked supervisor pass with explicit options, persisting observations and state.
-///
-/// # Errors
-/// Returns [`RunError`] on lock/store I/O errors, collection, planning, validation, or delivery
-/// failures.
-pub fn execute_run_pass(
+const fn err_outcome(error: RunError) -> RunPassOutcome {
+    RunPassOutcome {
+        result: Err(error),
+        self_update: None,
+    }
+}
+
+/// Executes one locked supervisor pass with an optional custom self-update runner, returning both
+/// the pass result and any self-update outcome executed under the run lock.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "injects runtime ports alongside pass options for deterministic testing"
+)]
+pub fn execute_run_pass_with_self_update_runner(
     store: &StateStore,
     now: Timestamp,
     herdr: &dyn HerdrSource,
     adapters: &[&dyn AdapterSource],
     codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
+    self_update_runner: Option<&dyn SelfUpdateRunner>,
     options: RunPassOptions<'_>,
-) -> Result<RunReport, RunError> {
+) -> RunPassOutcome {
     let mut planning_policy = options.planning.clone();
     planning_policy.wakeup = *options.policy;
     let options = RunPassOptions {
@@ -42,39 +53,104 @@ pub fn execute_run_pass(
     let mode = store.mode();
     let state_path = store.paths().state_file().display().to_string();
 
-    let lock = match store.try_acquire_run_lock().map_err(RunError::Store)? {
-        RunLockAcquisition::Acquired(lock) => lock,
-        RunLockAcquisition::Busy => return Ok(locked_busy_report(mode, now, state_path)),
+    let lock = match store.try_acquire_run_lock().map_err(RunError::Store) {
+        Ok(RunLockAcquisition::Acquired(lock)) => lock,
+        Ok(RunLockAcquisition::Busy) => {
+            return RunPassOutcome {
+                result: Ok(locked_busy_report(mode, now, state_path)),
+                self_update: None,
+            };
+        }
+        Err(error) => return err_outcome(error),
     };
 
-    let result = if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
-        let mut report = locked_busy_report(mode, now.clone(), state_path);
-        report.status = RunStatus::Paused;
-        Ok(report)
-    } else {
-        execute_locked_pass(
+    let mut outcome = match crate::control::is_paused(store.paths()).map_err(RunError::Store) {
+        Ok(true) => {
+            let mut report = locked_busy_report(mode, now.clone(), state_path);
+            report.status = RunStatus::Paused;
+            RunPassOutcome {
+                result: Ok(report),
+                self_update: None,
+            }
+        }
+        Ok(false) => execute_locked_pass(
             &lock,
             now.clone(),
             herdr,
             adapters,
             codexbar,
             dispatcher,
+            self_update_runner,
             options,
-        )
+        ),
+        Err(error) => err_outcome(error),
     };
-    if let Err(error) = crate::observations::record_pass(&lock, store, &now, &result, dispatcher) {
+    if let Err(error) = crate::observations::record_pass_with_self_update(
+        &lock,
+        store,
+        &now,
+        &outcome.result,
+        outcome.self_update.as_ref(),
+        dispatcher,
+    ) {
         let _ = writeln!(
             std::io::stderr().lock(),
             "run: could not persist inspection observations: {error}"
         );
     }
-    if result.is_ok() {
-        lock.release().map_err(RunError::Store)?;
+    if outcome.result.is_ok()
+        && let Err(error) = lock.release().map_err(RunError::Store)
+    {
+        outcome.result = Err(error);
     }
-    result
+    outcome
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "executes locked pass with runtime ports and optional self-update runner"
+)]
 pub(super) fn execute_locked_pass(
+    lock: &RunLock,
+    now: Timestamp,
+    herdr: &dyn HerdrSource,
+    adapters: &[&dyn AdapterSource],
+    codexbar: &dyn CodexbarRunner,
+    dispatcher: &dyn WakeupDispatcher,
+    self_update_runner: Option<&dyn SelfUpdateRunner>,
+    options: RunPassOptions<'_>,
+) -> RunPassOutcome {
+    let mode = lock.mode();
+    match execute_locked_pass_core(lock, now, herdr, adapters, codexbar, dispatcher, options) {
+        Ok(mut report) => {
+            match run_self_update_if_allowed(lock, mode, options.self_update, self_update_runner) {
+                Ok(self_update) => {
+                    report.self_update.clone_from(&self_update);
+                    RunPassOutcome {
+                        result: Ok(report),
+                        self_update,
+                    }
+                }
+                Err(error) => err_outcome(error),
+            }
+        }
+        Err(error) => {
+            let self_update = if error.is_wakeup_failure() {
+                run_self_update_if_allowed(lock, mode, options.self_update, self_update_runner)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            RunPassOutcome {
+                result: Err(error),
+                self_update,
+            }
+        }
+    }
+}
+
+fn execute_locked_pass_core(
     lock: &RunLock,
     now: Timestamp,
     herdr: &dyn HerdrSource,
@@ -85,7 +161,6 @@ pub(super) fn execute_locked_pass(
 ) -> Result<RunReport, RunError> {
     let mode = lock.mode();
     let state_path = lock.paths().state_file().display().to_string();
-
     let previous_state = lock.load_state().map_err(RunError::Store)?;
     let pass_inputs = collect_inputs(
         previous_state.as_ref(),
@@ -99,9 +174,8 @@ pub(super) fn execute_locked_pass(
         options.blocked_scope,
         options.planning,
     )?;
-
-    let mut report = match previous_state {
-        None => initialize_baseline_pass(lock, pass_inputs, dispatcher, options)?,
+    match previous_state {
+        None => initialize_baseline_pass(lock, pass_inputs, dispatcher, options),
         Some(state) => evaluate_diff_pass(
             lock,
             state,
@@ -113,14 +187,26 @@ pub(super) fn execute_locked_pass(
             },
             dispatcher,
             options,
-        )?,
-    };
-    if mode == RunMode::Live
-        && let Some(self_update) = options.self_update
-    {
-        report.self_update = Some(crate::self_update::run(self_update));
+        ),
     }
-    Ok(report)
+}
+
+fn run_self_update_if_allowed(
+    lock: &RunLock,
+    mode: RunMode,
+    config: Option<&SelfUpdateRunConfig>,
+    runner: Option<&dyn SelfUpdateRunner>,
+) -> Result<Option<SelfUpdateReport>, RunError> {
+    let Some(config) = config.filter(|_| mode == RunMode::Live) else {
+        return Ok(None);
+    };
+    if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
+        return Ok(None);
+    }
+    Ok(Some(runner.map_or_else(
+        || crate::self_update::run(config),
+        |runner| crate::self_update::run_with_runner(config, runner),
+    )))
 }
 
 pub(super) fn initialize_baseline_pass(
@@ -349,129 +435,4 @@ const fn diff_counters(
         decisions_deferred: deferred_count,
         wakeups,
     }
-}
-
-pub(super) fn publish_incidents(
-    lock: &RunLock,
-    state: &mut MachineState,
-    options: RunPassOptions<'_>,
-) -> Result<(), RunError> {
-    if let Some(config) = options.incidents.filter(|_| lock.mode() == RunMode::Live) {
-        crate::incidents::publish_checkpoint(
-            lock,
-            state,
-            config,
-            options.planning,
-            &agent_supervisor_forge::incidents::GithubIssues {
-                commands: &agent_supervisor_process::command::SystemJsonCommandRunner {
-                    timeout: std::time::Duration::from_secs(20),
-                },
-            },
-        )
-        .map_err(|message| RunError::SourceConfig { message })?;
-    }
-    Ok(())
-}
-
-pub(super) fn record_incidents(
-    lock: &RunLock,
-    state: &mut MachineState,
-    inputs: &PassInputs,
-    options: RunPassOptions<'_>,
-    planned: &crate::plan::Plan,
-    session_events: Option<&super::SessionEventsPassReport>,
-    had_partial_reads: bool,
-) -> Result<
-    (
-        Option<LoopDetectionReport>,
-        Option<agent_supervisor_store::outcome_metrics::AutonomousOutcomeMetrics>,
-    ),
-    RunError,
-> {
-    inputs.collect_incidents(state, planned)?;
-    lock.save_state(state).map_err(RunError::Store)?;
-    publish_incidents(lock, state, options)?;
-    evaluate_advisories(
-        state,
-        inputs,
-        planned,
-        session_events,
-        had_partial_reads,
-        options,
-    )
-}
-
-fn persist_baseline(
-    lock: &RunLock,
-    baseline: &mut MachineState,
-    consumed_session_events: &[std::path::PathBuf],
-    blocked_baseline: &blocked::BlockedTrackerState,
-    inputs: &PassInputs,
-    dispatcher: &dyn WakeupDispatcher,
-    options: RunPassOptions<'_>,
-) -> Result<Option<WorktreeOverlapReport>, RunError> {
-    stamp_decision_contexts(
-        baseline,
-        &inputs.herdr_snapshot,
-        &inputs.active_worktrees,
-        dispatcher,
-    )?;
-    lock.save_state(baseline).map_err(RunError::Store)?;
-    super::session_events::acknowledge_after_commit(
-        lock.paths(),
-        consumed_session_events,
-        options.session_events,
-    )?;
-    publish_incidents(lock, baseline, options)?;
-    blocked::save_blocked_state(lock, blocked_baseline)?;
-    Ok(evaluate_worktree_overlaps(lock, inputs, options))
-}
-
-fn persist_diff_pass(
-    lock: &RunLock,
-    state: &MachineState,
-    prepared: &super::PreparedPass,
-    options: RunPassOptions<'_>,
-) -> Result<(), RunError> {
-    for record in &prepared.recovered_handled {
-        lock.write_handled_record(record).map_err(RunError::Store)?;
-    }
-    lock.save_state(state).map_err(RunError::Store)?;
-    crate::control::acknowledge(lock.paths(), &prepared.applied_controls)
-        .map_err(RunError::Store)?;
-    super::session_events::acknowledge_after_commit(
-        lock.paths(),
-        &prepared.consumed_session_events,
-        options.session_events,
-    )?;
-    blocked::save_blocked_state(lock, &prepared.blocked_state)?;
-    Ok(())
-}
-
-pub(super) fn cleanup_finished_workspaces(
-    lock: &RunLock,
-    state: &mut MachineState,
-    inputs: &PassInputs,
-    sources: super::DispatchSources<'_>,
-    options: RunPassOptions<'_>,
-    dispatch: Option<&super::DispatchResult>,
-) -> Result<Vec<agent_supervisor_store::store::DecisionId>, RunError> {
-    let Some(cleanup) = options.cleanup else {
-        return Ok(Vec::new());
-    };
-    crate::cleanup::run(
-        lock,
-        state,
-        cleanup,
-        &crate::cleanup::CleanupInputs {
-            policy: options.planning,
-            snapshot: dispatch
-                .and_then(|result| result.herdr.as_ref())
-                .unwrap_or(&inputs.herdr_snapshot),
-            adapters: dispatch
-                .and_then(|result| result.adapters.as_deref())
-                .unwrap_or(&inputs.adapter_results),
-            sources: sources.adapters,
-        },
-    )
 }

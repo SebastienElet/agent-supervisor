@@ -150,7 +150,7 @@ fn append_loop_warnings(summary: &mut String, report: &RunReport) {
     }
 }
 
-fn format_self_update(update: &SelfUpdateReport) -> String {
+pub(super) fn format_self_update(update: &SelfUpdateReport) -> String {
     match update.status {
         SelfUpdateStatus::UpToDate => {
             let commit = update.from_commit.as_deref().map(short_commit);

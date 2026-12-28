@@ -162,12 +162,35 @@ pub fn record_pass(
     result: &Result<RunReport, RunError>,
     dispatcher: &dyn crate::run::WakeupDispatcher,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let self_update = result
+        .as_ref()
+        .ok()
+        .and_then(|report| report.self_update.as_ref());
+    record_pass_with_self_update(lock, store, now, result, self_update, dispatcher)
+}
+
+pub(crate) fn record_pass_with_self_update(
+    lock: &RunLock,
+    store: &StateStore,
+    now: &Timestamp,
+    result: &Result<RunReport, RunError>,
+    self_update: Option<&SelfUpdateReport>,
+    dispatcher: &dyn crate::run::WakeupDispatcher,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut observations = Observations::load(store.paths())?;
     observations
         .passes
-        .push(build_pass_observation(now, result));
-    if let Ok(report) = result {
-        apply_report_observations(&mut observations, report, now);
+        .push(build_pass_observation(now, result, self_update));
+    match result {
+        Ok(report) => apply_report_observations(&mut observations, report, now),
+        Err(_) => {
+            if let Some(update) = self_update {
+                observations.last_self_update = Some(SelfUpdateObservation {
+                    at: now.clone(),
+                    report: update.clone(),
+                });
+            }
+        }
     }
     if observations.passes.len() > 20 {
         observations.passes.remove(0);
@@ -215,6 +238,7 @@ pub fn record_pass(
 fn build_pass_observation(
     now: &Timestamp,
     result: &Result<RunReport, RunError>,
+    self_update: Option<&SelfUpdateReport>,
 ) -> PassObservation {
     match result {
         Ok(report) => PassObservation {
@@ -253,12 +277,7 @@ fn build_pass_observation(
             at: now.clone(),
             outcome: "failed".to_owned(),
             errors: vec![error_code(error)],
-            failed_wakeup: matches!(
-                error,
-                RunError::WakeupDispatch { .. }
-                    | RunError::WebhookOriginUnresolved { .. }
-                    | RunError::WebhookRejected { .. }
-            ),
+            failed_wakeup: error.is_wakeup_failure(),
             counters: None,
             deferred_by: None,
             events: Vec::new(),
@@ -270,7 +289,7 @@ fn build_pass_observation(
             eligible_decisions: Vec::new(),
             delivery_skipped: false,
             event_reasons: BTreeMap::new(),
-            self_update: None,
+            self_update: self_update.cloned(),
             webhook_rejected_status: if let RunError::WebhookRejected { status_code } = error {
                 Some(*status_code)
             } else {

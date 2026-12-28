@@ -65,6 +65,24 @@ pub enum RunError {
     },
 }
 
+impl RunError {
+    #[must_use]
+    pub(crate) const fn is_wakeup_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::WakeupDispatch { .. }
+                | Self::WebhookOriginUnresolved { .. }
+                | Self::WebhookRejected { .. }
+        )
+    }
+}
+
+#[derive(Debug)]
+pub struct RunPassOutcome {
+    pub result: Result<RunReport, RunError>,
+    pub self_update: Option<crate::self_update::SelfUpdateReport>,
+}
+
 impl From<agent_supervisor_planning::PlanningError> for RunError {
     fn from(error: agent_supervisor_planning::PlanningError) -> Self {
         use agent_supervisor_planning::PlanningError;
