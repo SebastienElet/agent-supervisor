@@ -601,6 +601,7 @@ mod pass_dispatch_regression {
         version_banner: String,
         lock_probe: Option<StateStore>,
         observed_lock_busy: std::sync::atomic::AtomicBool,
+        observed_update_lock_busy: std::sync::atomic::AtomicBool,
         git_calls: AtomicUsize,
         build_calls: AtomicUsize,
         verify_calls: AtomicUsize,
@@ -612,6 +613,7 @@ mod pass_dispatch_regression {
                 version_banner: version_banner.to_owned(),
                 lock_probe,
                 observed_lock_busy: std::sync::atomic::AtomicBool::new(false),
+                observed_update_lock_busy: std::sync::atomic::AtomicBool::new(false),
                 git_calls: AtomicUsize::new(0),
                 build_calls: AtomicUsize::new(0),
                 verify_calls: AtomicUsize::new(0),
@@ -636,6 +638,12 @@ mod pass_dispatch_regression {
             if let Some(store) = &self.lock_probe {
                 let busy = matches!(store.try_acquire_run_lock(), Ok(RunLockAcquisition::Busy));
                 self.observed_lock_busy.store(busy, Ordering::SeqCst);
+                let update_busy = matches!(
+                    agent_supervisor_runtime::self_update::try_acquire_lock(store.paths()),
+                    Ok(agent_supervisor_runtime::self_update::SelfUpdateLockAcquisition::Busy)
+                );
+                self.observed_update_lock_busy
+                    .store(update_busy, Ordering::SeqCst);
             }
             let release_dir = root.join("target").join("release");
             fs::create_dir_all(&release_dir).map_err(|error| error.to_string())?;
@@ -782,7 +790,7 @@ mod pass_dispatch_regression {
     }
 
     #[test]
-    fn wakeup_dispatch_error_still_runs_simulated_self_update_under_lock_and_records_observations()
+    fn wakeup_dispatch_error_runs_simulated_self_update_outside_run_lock_and_records_observations()
     -> Result<(), Box<dyn Error>> {
         let repo = TempCheckout::new("pass-dispatch-failure")?;
         let after_head = repo.push_main_commit("2.0.0", "println!(\"agent-supervisor 2.0.0\");")?;
@@ -830,8 +838,12 @@ mod pass_dispatch_regression {
             outcome.result
         );
         assert!(
-            updater.observed_lock_busy.load(Ordering::SeqCst),
-            "expected run lock to remain held during simulated self-update"
+            !updater.observed_lock_busy.load(Ordering::SeqCst),
+            "run lock must be released before simulated self-update runs"
+        );
+        assert!(
+            updater.observed_update_lock_busy.load(Ordering::SeqCst),
+            "dedicated self-update lock must be held during simulated self-update"
         );
         assert_eq!(updater.build_calls.load(Ordering::SeqCst), 1);
         assert_eq!(updater.verify_calls.load(Ordering::SeqCst), 1);
@@ -1077,6 +1089,99 @@ mod pass_dispatch_regression {
         assert_eq!(locked_updater.total_calls(), 0);
 
         assert_eq!(repo.checkout_head()?, before_head);
+        Ok(())
+    }
+
+    #[test]
+    fn successful_pass_releases_run_lock_and_concurrent_pass_skips_duplicate_self_update()
+    -> Result<(), Box<dyn Error>> {
+        let repo = TempCheckout::new("pass-concurrent-self-update")?;
+        let after_head = repo.push_main_commit("2.0.0", "println!(\"agent-supervisor 2.0.0\");")?;
+        let store = StateStore::new(repo.root.join("state"), RunMode::Live);
+        let herdr = empty_herdr()?;
+        let planning = trusted_planning()?;
+        let wakeup = WakeupPolicy::default();
+        seed_baseline(&store, &herdr, &planning, &wakeup)?;
+
+        let self_update_cfg = SelfUpdateRunConfig {
+            checkout: Some(repo.checkout.clone()),
+            current_exe: None,
+            git_timeout: Duration::from_secs(30),
+            build_timeout: Duration::from_secs(30),
+        };
+        let updater =
+            SimulatedSelfUpdateRunner::new("agent-supervisor 2.0.0-unlocked", Some(store.clone()));
+        let adapter = StaticAdapter(adapter_snapshot("2026-12-15T14:05:00Z", Vec::new())?);
+        let outcome = execute_run_pass_with_self_update_runner(
+            &store,
+            Timestamp::parse("2026-12-15T14:05:00Z")?,
+            &herdr,
+            &[&adapter],
+            &CodexEligible,
+            &DisabledWakeupDispatcher,
+            Some(&updater),
+            pass_options(&planning, &wakeup, Some(&self_update_cfg)),
+        );
+        let report = outcome.result?;
+        assert_eq!(report.status, RunStatus::Evaluated);
+        assert!(
+            !updater.observed_lock_busy.load(Ordering::SeqCst),
+            "run lock must be free during self-update build"
+        );
+        assert!(
+            updater.observed_update_lock_busy.load(Ordering::SeqCst),
+            "dedicated self-update lock must be held during self-update build"
+        );
+        let update_report = report
+            .self_update
+            .as_ref()
+            .ok_or("expected self_update report")?;
+        assert_eq!(update_report.status, SelfUpdateStatus::Updated);
+        assert_eq!(
+            update_report.to_commit.as_deref(),
+            Some(after_head.as_str())
+        );
+
+        let agent_supervisor_runtime::self_update::SelfUpdateLockAcquisition::Acquired(
+            held_update_lock,
+        ) = agent_supervisor_runtime::self_update::try_acquire_lock(store.paths())?
+        else {
+            return Err("self-update lock must be released after update finishes".into());
+        };
+        let skipped_updater = SimulatedSelfUpdateRunner::new("unused", None);
+        let next_adapter = StaticAdapter(adapter_snapshot("2026-12-15T14:07:00Z", Vec::new())?);
+        let concurrent_outcome = execute_run_pass_with_self_update_runner(
+            &store,
+            Timestamp::parse("2026-12-15T14:07:00Z")?,
+            &herdr,
+            &[&next_adapter],
+            &CodexEligible,
+            &DisabledWakeupDispatcher,
+            Some(&skipped_updater),
+            pass_options(&planning, &wakeup, Some(&self_update_cfg)),
+        );
+        held_update_lock.release()?;
+
+        let concurrent_report = concurrent_outcome.result?;
+        assert_eq!(concurrent_report.status, RunStatus::Evaluated);
+        let skipped = concurrent_report
+            .self_update
+            .as_ref()
+            .ok_or("expected skipped self_update report")?;
+        assert_eq!(skipped.status, SelfUpdateStatus::Skipped);
+        assert_eq!(skipped.reason.as_deref(), Some("update_in_progress"));
+        assert_eq!(skipped_updater.total_calls(), 0);
+
+        let observations = Observations::load(store.paths())?;
+        let last_update = observations
+            .last_self_update
+            .as_ref()
+            .ok_or("expected last_self_update preserved")?;
+        assert_eq!(last_update.report.status, SelfUpdateStatus::Updated);
+        assert_eq!(
+            last_update.report.to_commit.as_deref(),
+            Some(after_head.as_str())
+        );
         Ok(())
     }
 }

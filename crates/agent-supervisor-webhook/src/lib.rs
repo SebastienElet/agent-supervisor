@@ -16,10 +16,7 @@ pub use payload::{
     WEBHOOK_SCHEMA_VERSION, WebhookBatch, WebhookBatchInput, WebhookDecisionMeta, WebhookPayload,
 };
 pub use secret_file::read_secret_file;
-pub use sign::{
-    HEADER_SIGNATURE, SIGNATURE_PREFIX, derive_delivery_id, hmac_sha256, sign_payload,
-    verify_signature,
-};
+pub use sign::derive_delivery_id;
 pub use transport::{
     CurlWebhookTransport, WebhookHttpResponse, WebhookRequest, WebhookTransport,
     parse_http_status_code,

@@ -465,6 +465,100 @@ tests = ["cargo", "test"]
 }
 
 #[test]
+fn configured_review_engine_spawns_detached_worker_with_idempotency_guard() -> TestResult {
+    use agent_supervisor_config::{Permission, WorkflowForge};
+    use agent_supervisor_forge::Target;
+    use agent_supervisor_runtime::review::{
+        Progress, ReviewLockAcquisition, review_key, try_acquire_review_lock,
+    };
+
+    let mut h = Harness::new(false)?;
+    configure(&mut h, "", Some("codex"))?;
+    let path = h.root.join("config.toml");
+    let config = fs::read_to_string(&path)?
+        .replace(
+            "[workflows.ticket.steps.review]",
+            "[workflows.review.steps.review]",
+        )
+        .replace(
+            r#"workflows = ["ticket"]"#,
+            r#"workflows = ["ticket", "review"]"#,
+        );
+    fs::write(
+        path,
+        format!(
+            r#"{config}
+[contexts.work.repositories."{REPO}".bots.work-bot.review]
+workflow = "review"
+reviewer = "work-bot"
+checkout = "/tmp/review-checkout"
+agent_home = "/tmp/review-agent"
+tests = ["cargo", "test"]
+"#
+        ),
+    )?;
+    h.config()?.configure_policy(&mut h.policy)?;
+    let source = source(&h, Some("develop"), "contributor", None, true)?;
+    save(&h)?;
+
+    let disp = dispatcher(&h)?;
+    let first = run(&h, &source, &disp, 12)?;
+    assert!(first.sent_decisions.is_empty());
+    let detached = disp.commands.detached_calls.borrow().clone();
+    assert_eq!(detached.len(), 1, "expected one detached review spawn");
+    let (_, args) = detached.first().ok_or("detached args")?;
+    assert_eq!(args.first().map(String::as_str), Some("review"));
+    assert!(args.windows(2).any(|pair| pair == ["--repo", REPO]));
+    assert!(args.windows(2).any(|pair| pair == ["--pr", "7"]));
+    assert!(args.windows(2).any(|pair| pair == ["--context", "work"]));
+    assert!(args.windows(2).any(|pair| pair == ["--bot", "work-bot"]));
+
+    let target = Target {
+        context: "work".to_owned(),
+        forge: WorkflowForge::Github,
+        repository: REPO.to_owned(),
+        number: 7,
+        bot: "work-bot".to_owned(),
+    };
+    let ReviewLockAcquisition::Acquired(review_lock) =
+        try_acquire_review_lock(h.store.paths(), &target)?
+    else {
+        return Err("expected to acquire review lock for idempotency test".into());
+    };
+    let second_disp = dispatcher(&h)?;
+    let second = run(&h, &source, &second_disp, 14)?;
+    review_lock.release()?;
+    assert!(second.sent_decisions.is_empty());
+    assert!(
+        second_disp.commands.detached_calls.borrow().is_empty(),
+        "idempotency guard must prevent duplicate review spawns while review lock is held"
+    );
+
+    let lock = h.lock()?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    state.planning_mut().reviews.insert(
+        review_key(&target),
+        Progress {
+            started: true,
+            evaluation: None,
+            completed: vec![Permission::Publish, Permission::Approve, Permission::Merge],
+            intent: None,
+        },
+    );
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let third_disp = dispatcher(&h)?;
+    let third = run(&h, &source, &third_disp, 16)?;
+    assert_eq!(third.sent_decisions.len(), 1);
+    assert!(
+        third_disp.commands.detached_calls.borrow().is_empty(),
+        "already merged review must mark decision sent without spawning a worker"
+    );
+    Ok(())
+}
+
+#[test]
 fn excluded_or_missing_review_destination_leaves_the_slot_to_the_ticket() -> TestResult {
     for destination in [Some("staging"), None] {
         let mut h = Harness::new(false)?;

@@ -115,10 +115,14 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
     fn dispatch_review(
         &self,
         lock: &RunLock,
-        state: &mut MachineState,
+        state: &MachineState,
         batch: &WakeupBatch,
     ) -> Result<WakeupOutcome, RunError> {
-        use agent_supervisor_forge::{Bitbucket, CodexAgent, ForgePort, Github, Target};
+        use agent_supervisor_config::Permission;
+        use agent_supervisor_forge::Target;
+        if lock.mode() != agent_supervisor_store::store::RunMode::Live {
+            return Ok(WakeupOutcome::Skipped);
+        }
         let Some(pr) = ci::pull_request(batch, state) else {
             return Ok(WakeupOutcome::Skipped);
         };
@@ -138,18 +142,6 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             number: pr.number().get(),
             bot,
         };
-        let commands = CommandRunnerBridge(&self.commands);
-        let github = Github {
-            commands: &commands,
-        };
-        let bitbucket = Bitbucket {
-            commands: &commands,
-            context: self.config.bkt_context.as_deref().unwrap_or(&entry.context),
-        };
-        let forge: &dyn ForgePort = match entry.forge {
-            WorkflowForge::Github => &github,
-            WorkflowForge::Bitbucket => &bitbucket,
-        };
         let loaded = self.config.load_config()?;
         let resolved = loaded
             .resolve(
@@ -160,6 +152,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             )
             .map_err(|failure| error(failure.to_string()))?;
         if !resolved.exclude_destination_branches.is_empty() {
+            let commands = CommandRunnerBridge(&self.commands);
             let github = GithubDispatchAdapter {
                 commands: &commands,
             };
@@ -185,22 +178,38 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 return Ok(WakeupOutcome::Skipped);
             }
         }
-        let outcome = crate::review::advance_locked(
-            &loaded,
-            &target,
-            forge,
-            &CodexAgent {
-                timeout: std::time::Duration::from_secs(600),
-            },
-            lock,
-            state,
-        )
-        .map_err(error)?;
-        Ok(if outcome == crate::review::Outcome::Done {
-            WakeupOutcome::Sent
-        } else {
-            WakeupOutcome::Skipped
-        })
+        if state
+            .planning()
+            .incidents
+            .fix_work
+            .contains_key(&format!("{}#{}", target.repository, target.number))
+        {
+            return Ok(WakeupOutcome::Skipped);
+        }
+        let key = crate::review::review_key(&target);
+        if let Some(progress) = state.planning().reviews.get(&key) {
+            if progress.completed.contains(&Permission::Merge) {
+                return Ok(WakeupOutcome::Sent);
+            }
+            if progress.intent.is_some()
+                || progress.completed.contains(&Permission::Publish)
+                    && progress
+                        .evaluation
+                        .as_ref()
+                        .is_some_and(|eval| eval.head == *pr.head_sha() && eval.needs_fix)
+            {
+                return Ok(WakeupOutcome::Skipped);
+            }
+        }
+        if crate::review::is_review_in_progress(lock.paths(), &target).map_err(error)? {
+            return Ok(WakeupOutcome::Skipped);
+        }
+        let exe = std::env::current_exe()
+            .map_err(|err| error(format!("cannot resolve supervisor executable: {err}")))?;
+        let args = command::review_worker_args(&self.config, &target, lock.paths().root());
+        self.commands
+            .spawn_detached(&exe.to_string_lossy(), &args)?;
+        Ok(WakeupOutcome::Skipped)
     }
 
     #[expect(

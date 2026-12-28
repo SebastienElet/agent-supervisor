@@ -1,18 +1,224 @@
-use agent_supervisor_config::{Permission, WorkflowConfig, WorkflowForge};
+mod lock;
+
+use std::time::Duration;
+
+use agent_supervisor_config::{Permission, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge};
+use agent_supervisor_domain::Timestamp;
+use agent_supervisor_store::store::{MachineState, RunLock, StateStore};
 use serde::Serialize;
 
 pub use agent_supervisor_forge::{CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target};
 pub use agent_supervisor_store::planning::Progress;
+use lock::acquire_run_lock_briefly;
+pub use lock::{
+    ReviewLock, ReviewLockAcquisition, is_review_in_progress, review_key, review_lock_path,
+    try_acquire_review_lock,
+};
+
+const INCIDENT_FIX_REASON: &str = "Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled";
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", content = "reason", rename_all = "snake_case")]
 pub enum Outcome {
     Disabled,
     WaitingForRequest,
+    InProgress,
     Reverify,
     WaitingForCi,
     Human(String),
     Done,
+}
+
+fn has_incident_fix_work(state: &MachineState, target: &Target) -> bool {
+    state
+        .planning()
+        .incidents
+        .fix_work
+        .contains_key(&format!("{}#{}", target.repository, target.number))
+}
+
+/// Advances a configured review without holding [`RunLock`] during [`CodingAgent::evaluate`],
+/// using a dedicated per-target review lock to prevent duplicate concurrent reviews.
+///
+/// # Errors
+/// Returns configuration, lock, evidence, or durable checkpoint failures before further effects.
+pub fn advance_unlocked(
+    store: &StateStore,
+    config: &WorkflowConfig,
+    target: &Target,
+    forge: &dyn ForgePort,
+    coding: &dyn CodingAgent,
+    now: &Timestamp,
+    lock_wait: Duration,
+) -> Result<Outcome> {
+    let review_lock = match try_acquire_review_lock(store.paths(), target)? {
+        ReviewLockAcquisition::Acquired(lock) => lock,
+        ReviewLockAcquisition::Busy => return Ok(Outcome::InProgress),
+    };
+    let key = review_key(target);
+    let outcome =
+        advance_unlocked_inner(store, config, target, forge, coding, now, lock_wait, &key);
+    let release_result = review_lock.release();
+    let outcome = outcome?;
+    release_result?;
+    Ok(outcome)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "coordinates unlocked coding evaluation with brief locked state checkpoints"
+)]
+fn advance_unlocked_inner(
+    store: &StateStore,
+    config: &WorkflowConfig,
+    target: &Target,
+    forge: &dyn ForgePort,
+    coding: &dyn CodingAgent,
+    now: &Timestamp,
+    lock_wait: Duration,
+    key: &str,
+) -> Result<Outcome> {
+    for _ in 0..3 {
+        let lock = acquire_run_lock_briefly(store, lock_wait)?;
+        let mut state = lock
+            .load_state()
+            .map_err(|error| error.to_string())?
+            .unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
+        if has_incident_fix_work(&state, target) {
+            lock.release().map_err(|error| error.to_string())?;
+            return Ok(Outcome::Human(INCIDENT_FIX_REASON.into()));
+        }
+        let mut progress = state
+            .planning()
+            .reviews
+            .get(key)
+            .cloned()
+            .unwrap_or_default();
+        let prepared = prepare_step(config, target, forge, &mut progress, &mut |progress| {
+            state
+                .planning_mut()
+                .reviews
+                .insert(key.to_owned(), progress.clone());
+            lock.save_state(&state).map_err(|error| error.to_string())
+        })?;
+        match prepared {
+            StepPreparation::Finished(outcome) => {
+                lock.release().map_err(|error| error.to_string())?;
+                return Ok(outcome);
+            }
+            StepPreparation::ReadyToPublish {
+                resolved,
+                evaluation,
+            } => {
+                let outcome = publish(
+                    target,
+                    forge,
+                    &resolved.permissions,
+                    &evaluation,
+                    &mut progress,
+                    &mut |progress| {
+                        state
+                            .planning_mut()
+                            .reviews
+                            .insert(key.to_owned(), progress.clone());
+                        lock.save_state(&state).map_err(|error| error.to_string())
+                    },
+                )?;
+                lock.release().map_err(|error| error.to_string())?;
+                if outcome != Outcome::Reverify {
+                    return Ok(outcome);
+                }
+            }
+            StepPreparation::NeedsEvaluation { resolved, snapshot } => {
+                lock.release().map_err(|error| error.to_string())?;
+                let evaluation = match coding.evaluate(config, target, &snapshot) {
+                    Ok(evaluation) => evaluation,
+                    Err(failure) => return Ok(Outcome::Human(failure)),
+                };
+                if evaluation.head != snapshot.head {
+                    continue;
+                }
+                let outcome = publish_after_evaluation(
+                    store,
+                    target,
+                    forge,
+                    &resolved.permissions,
+                    &evaluation,
+                    now,
+                    lock_wait,
+                    key,
+                )?;
+                if outcome != Outcome::Reverify {
+                    return Ok(outcome);
+                }
+            }
+        }
+    }
+    Ok(Outcome::Reverify)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reloads state under a brief RunLock to checkpoint evaluation and publish forge actions"
+)]
+fn publish_after_evaluation(
+    store: &StateStore,
+    target: &Target,
+    forge: &dyn ForgePort,
+    permissions: &[Permission],
+    evaluation: &Evaluation,
+    now: &Timestamp,
+    lock_wait: Duration,
+    key: &str,
+) -> Result<Outcome> {
+    let lock = acquire_run_lock_briefly(store, lock_wait)?;
+    let mut state = lock
+        .load_state()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_else(|| MachineState::empty(store.mode(), now.clone()));
+    if has_incident_fix_work(&state, target) {
+        lock.release().map_err(|error| error.to_string())?;
+        return Ok(Outcome::Human(INCIDENT_FIX_REASON.into()));
+    }
+    let mut progress = state
+        .planning()
+        .reviews
+        .get(key)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(intent) = &progress.intent {
+        lock.release().map_err(|error| error.to_string())?;
+        return Ok(Outcome::Human(format!(
+            "Reconcile uncertain {intent} before retrying"
+        )));
+    }
+    if progress.completed.contains(&Permission::Merge) {
+        lock.release().map_err(|error| error.to_string())?;
+        return Ok(Outcome::Done);
+    }
+    progress.started = true;
+    progress.evaluation = Some(evaluation.clone());
+    state
+        .planning_mut()
+        .reviews
+        .insert(key.to_owned(), progress.clone());
+    lock.save_state(&state).map_err(|error| error.to_string())?;
+    let outcome = publish(
+        target,
+        forge,
+        permissions,
+        evaluation,
+        &mut progress,
+        &mut |progress| {
+            state
+                .planning_mut()
+                .reviews
+                .insert(key.to_owned(), progress.clone());
+            lock.save_state(&state).map_err(|error| error.to_string())
+        },
+    )?;
+    lock.release().map_err(|error| error.to_string())?;
+    Ok(outcome)
 }
 
 /// Advances a configured review under the current supervisor lock.
@@ -24,23 +230,13 @@ pub fn advance_locked(
     target: &Target,
     forge: &dyn ForgePort,
     coding: &dyn CodingAgent,
-    lock: &agent_supervisor_store::store::RunLock,
-    state: &mut agent_supervisor_store::store::MachineState,
+    lock: &RunLock,
+    state: &mut MachineState,
 ) -> Result<Outcome> {
-    if state
-        .planning()
-        .incidents
-        .fix_work
-        .contains_key(&format!("{}#{}", target.repository, target.number))
-    {
-        return Ok(Outcome::Human(
-            "Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled".into(),
-        ));
+    if has_incident_fix_work(state, target) {
+        return Ok(Outcome::Human(INCIDENT_FIX_REASON.into()));
     }
-    let key = format!(
-        "{}/{:?}/{}/{}#{}",
-        target.context, target.forge, target.bot, target.repository, target.number
-    );
+    let key = review_key(target);
     let mut progress = state
         .planning()
         .reviews
@@ -69,6 +265,18 @@ pub fn advance_locked(
     Ok(Outcome::Reverify)
 }
 
+enum StepPreparation {
+    Finished(Outcome),
+    NeedsEvaluation {
+        resolved: ResolvedWorkflowConfig,
+        snapshot: Snapshot,
+    },
+    ReadyToPublish {
+        resolved: ResolvedWorkflowConfig,
+        evaluation: Evaluation,
+    },
+}
+
 /// # Errors
 /// Returns configuration, evidence or durable checkpoint failures before further effects.
 pub fn advance(
@@ -79,6 +287,48 @@ pub fn advance(
     progress: &mut Progress,
     checkpoint: &mut dyn FnMut(&Progress) -> Result<()>,
 ) -> Result<Outcome> {
+    match prepare_step(config, target, forge, progress, checkpoint)? {
+        StepPreparation::Finished(outcome) => Ok(outcome),
+        StepPreparation::NeedsEvaluation { resolved, snapshot } => {
+            let evaluation = match coding.evaluate(config, target, &snapshot) {
+                Ok(e) => e,
+                Err(e) => return Ok(Outcome::Human(e)),
+            };
+            if evaluation.head != snapshot.head {
+                return Ok(Outcome::Reverify);
+            }
+            progress.evaluation = Some(evaluation.clone());
+            checkpoint(progress)?;
+            publish(
+                target,
+                forge,
+                &resolved.permissions,
+                &evaluation,
+                progress,
+                checkpoint,
+            )
+        }
+        StepPreparation::ReadyToPublish {
+            resolved,
+            evaluation,
+        } => publish(
+            target,
+            forge,
+            &resolved.permissions,
+            &evaluation,
+            progress,
+            checkpoint,
+        ),
+    }
+}
+
+fn prepare_step(
+    config: &WorkflowConfig,
+    target: &Target,
+    forge: &dyn ForgePort,
+    progress: &mut Progress,
+    checkpoint: &mut dyn FnMut(&Progress) -> Result<()>,
+) -> Result<StepPreparation> {
     let resolved = config
         .resolve(
             &target.context,
@@ -87,46 +337,45 @@ pub fn advance(
             Some(&target.bot),
         )
         .map_err(|e| e.to_string())?;
-    let Some(settings) = resolved.review else {
-        return Ok(Outcome::Disabled);
+    let Some(settings) = &resolved.review else {
+        return Ok(StepPreparation::Finished(Outcome::Disabled));
     };
     if !resolved.workflows.contains_key(&settings.workflow) {
-        return Ok(Outcome::Disabled);
+        return Ok(StepPreparation::Finished(Outcome::Disabled));
     }
     if target.number == 0
         || !real_id(target.forge, &target.bot)
         || !real_id(target.forge, &settings.reviewer)
     {
-        return Ok(Outcome::Human(
+        return Ok(StepPreparation::Finished(Outcome::Human(
             "Stable forge account IDs are required".into(),
-        ));
-    }
-    if let Some(intent) = &progress.intent {
-        return Ok(Outcome::Human(format!(
-            "Reconcile uncertain {intent} before retrying"
         )));
     }
+    if let Some(intent) = &progress.intent {
+        return Ok(StepPreparation::Finished(Outcome::Human(format!(
+            "Reconcile uncertain {intent} before retrying"
+        ))));
+    }
     if progress.completed.contains(&Permission::Merge) {
-        return Ok(Outcome::Done);
+        return Ok(StepPreparation::Finished(Outcome::Done));
     }
     let snapshot = match forge.snapshot(target) {
         Ok(s) => s,
-        Err(e) => return Ok(Outcome::Human(e)),
+        Err(e) => return Ok(StepPreparation::Finished(Outcome::Human(e))),
     };
     if snapshot.bot != target.bot || !snapshot.open {
-        return Ok(Outcome::Human(
+        return Ok(StepPreparation::Finished(Outcome::Human(
             "Bot identity mismatch or PR is not open".into(),
-        ));
+        )));
     }
     if incident_fix(&snapshot) {
-        return Ok(Outcome::Human(
-            "Incident-loop fixes require a regression test and human review; automatic approval and merge are disabled"
-                .into(),
-        ));
+        return Ok(StepPreparation::Finished(Outcome::Human(
+            INCIDENT_FIX_REASON.into(),
+        )));
     }
     if !progress.started {
         if !snapshot.requested_reviewers.contains(&settings.reviewer) {
-            return Ok(Outcome::WaitingForRequest);
+            return Ok(StepPreparation::Finished(Outcome::WaitingForRequest));
         }
         progress.started = true;
         checkpoint(progress)?;
@@ -140,26 +389,13 @@ pub fn advance(
         progress.completed.clear();
         checkpoint(progress)?;
     }
-    if progress.evaluation.is_none() {
-        let evaluation = match coding.evaluate(config, target, &snapshot) {
-            Ok(e) => e,
-            Err(e) => return Ok(Outcome::Human(e)),
-        };
-        if evaluation.head != snapshot.head {
-            return Ok(Outcome::Reverify);
-        }
-        progress.evaluation = Some(evaluation);
-        checkpoint(progress)?;
-    }
-    let evaluation = progress.evaluation.clone().ok_or("Missing evaluation")?;
-    publish(
-        target,
-        forge,
-        &resolved.permissions,
-        &evaluation,
-        progress,
-        checkpoint,
-    )
+    Ok(match progress.evaluation.clone() {
+        None => StepPreparation::NeedsEvaluation { resolved, snapshot },
+        Some(evaluation) => StepPreparation::ReadyToPublish {
+            resolved,
+            evaluation,
+        },
+    })
 }
 
 fn publish(

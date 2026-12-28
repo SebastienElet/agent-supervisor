@@ -568,6 +568,7 @@ fn parked_review_request_from_worktree_collision_is_not_auto_resumed() -> TestRe
 struct SimulatedUpdater {
     store: StateStore,
     observed_lock_busy: AtomicBool,
+    observed_update_lock_busy: AtomicBool,
     build_calls: AtomicUsize,
 }
 
@@ -600,6 +601,12 @@ impl SelfUpdateRunner for SimulatedUpdater {
             Ok(RunLockAcquisition::Busy)
         ) {
             self.observed_lock_busy.store(true, Ordering::SeqCst);
+        }
+        if matches!(
+            agent_supervisor_runtime::self_update::try_acquire_lock(self.store.paths()),
+            Ok(agent_supervisor_runtime::self_update::SelfUpdateLockAcquisition::Busy)
+        ) {
+            self.observed_update_lock_busy.store(true, Ordering::SeqCst);
         }
         let binary = root.join("target/release/agent-supervisor");
         if let Some(parent) = binary.parent() {
@@ -706,6 +713,7 @@ fn assert_live_pass_updater_case(dispatch_fails: bool) -> TestResult {
     let updater = SimulatedUpdater {
         store: h.store.clone(),
         observed_lock_busy: AtomicBool::new(false),
+        observed_update_lock_busy: AtomicBool::new(false),
         build_calls: AtomicUsize::new(0),
     };
     let dispatcher = WorkflowDispatcher {
@@ -739,7 +747,8 @@ fn assert_live_pass_updater_case(dispatch_fails: bool) -> TestResult {
     );
 
     assert_eq!(dispatcher.commands.herdr_worktree_open_calls(), 0);
-    assert!(updater.observed_lock_busy.load(Ordering::SeqCst));
+    assert!(!updater.observed_lock_busy.load(Ordering::SeqCst));
+    assert!(updater.observed_update_lock_busy.load(Ordering::SeqCst));
     assert_eq!(updater.build_calls.load(Ordering::SeqCst), 1);
     let update = outcome.self_update.as_ref().ok_or("expected self_update")?;
     assert_eq!(update.status, SelfUpdateStatus::Updated, "{update:?}");
