@@ -662,6 +662,29 @@ fn source_with_pending_comments(
     Ok((source, comment_ids))
 }
 
+fn source_with_resumed_ticket_comment(
+    adapter: &agent_supervisor_domain::AdapterResult,
+) -> Result<Source, Box<dyn std::error::Error>> {
+    let mut with_new_comment = serde_json::to_value(adapter)?;
+    *with_new_comment
+        .pointer_mut("/tickets/3/comments")
+        .ok_or("ticket 4 comments")? = json!([
+        {
+            "id": "comment-3",
+            "author": "reviewer",
+            "created_at": now()?,
+            "updated_at": now()?,
+        },
+        {
+            "id": "comment-3-resume",
+            "author": "reviewer",
+            "created_at": "2026-12-15T14:13:00Z",
+            "updated_at": "2026-12-15T14:13:00Z",
+        }
+    ]);
+    Ok(Source(serde_json::from_value(with_new_comment)?))
+}
+
 #[test]
 fn unresolved_ticket_comments_allow_multiple_starts_in_one_pass() -> TestResult {
     let mut h = Harness::new(false)?;
@@ -701,10 +724,8 @@ fn unresolved_ticket_comments_allow_multiple_starts_in_one_pass() -> TestResult 
     let report = pass("2026-12-15T14:02:00Z", &policies)?;
     let plan = report.plan.ok_or("plan")?;
     for id in &comment_ids {
-        assert!(plan.items.iter().any(|item| {
-            item.candidate.id == id.as_str() && item.reason == Reason::UnresolvedWorkflowStep
-        }));
-        assert!(report.pending_decisions.contains(id));
+        assert!(report.obsoleted_decisions.contains(id));
+        assert!(!report.pending_decisions.contains(id));
     }
     assert_eq!(report.sent_decisions.len(), 3);
     assert_eq!(report.created_decisions.len(), 4);
@@ -742,12 +763,19 @@ fn unresolved_ticket_comments_allow_multiple_starts_in_one_pass() -> TestResult 
         ),
     )?;
     dispatcher.config.configure_policy(&mut policies.planning)?;
-    let next = pass("2026-12-15T14:14:00Z", &policies)?;
-    assert!(next.created_decisions.is_empty());
-    assert_eq!(
-        next.sent_decisions,
-        std::slice::from_ref(comment_ids.last().ok_or("deferred ticket comment")?)
-    );
+    let resumed_source = source_with_resumed_ticket_comment(&source.0)?;
+    let next = run_pass_with_planning(
+        &h.store,
+        Timestamp::parse("2026-12-15T14:14:00Z")?,
+        &dispatcher.commands,
+        &[&resumed_source],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(next.created_decisions.len(), 1);
+    let resume_id = next.created_decisions.first().ok_or("resume comment")?;
+    assert_eq!(next.sent_decisions, std::slice::from_ref(resume_id));
     assert!(next.plan.ok_or("plan")?.items.iter().any(|item| {
         item.candidate.id == deferred.candidate.id && item.reason == Reason::Blocked
     }));

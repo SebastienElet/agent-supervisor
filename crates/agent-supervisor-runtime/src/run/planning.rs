@@ -363,25 +363,73 @@ fn resolve_candidate_workflows(
     }
 }
 
+pub(super) fn unresolved_resume_workflow_event(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    policy: &PlanPolicy,
+) -> Option<&'static str> {
+    if decision.has_unverified_direct_submission() {
+        return None;
+    }
+    let candidate = decision_candidate(decision, state, herdr)?;
+    if candidate.kind != CandidateKind::Resume {
+        return None;
+    }
+    let resolution = policy
+        .candidate_repository(&candidate)
+        .and_then(|repo| policy.workflow_resolutions.get(repo))?;
+    super::dispatch::resolved_step_for_candidate(resolution, &candidate, Some(decision), state)
+        .err()
+}
+
+pub(super) fn filter_resolved_candidates(
+    candidates: Vec<DecisionRecord>,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    policy: &PlanPolicy,
+    event_reasons: &mut BTreeMap<agent_supervisor_domain::EventId, String>,
+) -> Vec<DecisionRecord> {
+    let mut kept = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if let Some(event) = unresolved_resume_workflow_event(&candidate, state, herdr, policy) {
+            let reason = format!("No configured workflow step for `{event}`");
+            for event_id in candidate.event_ids() {
+                event_reasons.insert(event_id.clone(), reason.clone());
+            }
+            continue;
+        }
+        kept.push(candidate);
+    }
+    kept
+}
+
 pub(super) fn discard_ineligible_pending(
     state: &mut MachineState,
     herdr: &HerdrSnapshot,
     policy: &PlanPolicy,
     now: &Timestamp,
 ) -> Result<Vec<DecisionId>, RunError> {
-    let obsolete: Vec<_> = state
+    let obsolete: Vec<(DecisionId, String)> = state
         .decisions()
         .iter()
         .filter(|decision| decision.status() == DecisionStatus::Pending)
-        .filter(|decision| {
-            matches!(
+        .filter_map(|decision| {
+            if let Some(event) = unresolved_resume_workflow_event(decision, state, herdr, policy) {
+                return Some((
+                    decision.id().clone(),
+                    format!("No configured workflow step for `{event}`"),
+                ));
+            }
+            if !(matches!(
                 decision.kind().as_str(),
                 super::evaluate::KIND_ISSUE_START
                     | super::KIND_TICKET_UPDATE
                     | super::KIND_TICKET_COMMENT
-            ) || decision.id().as_str().starts_with("relaunch-")
-        })
-        .filter_map(|decision| {
+            ) || decision.id().as_str().starts_with("relaunch-"))
+            {
+                return None;
+            }
             let mut candidate = decision_candidate(decision, state, herdr)?;
             if candidate.repository.is_none() {
                 candidate.repository = policy.candidate_repository(&candidate).cloned();
@@ -389,7 +437,10 @@ pub(super) fn discard_ineligible_pending(
             if candidate.dependencies.iter().any(|dependency| {
                 dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
             }) {
-                return Some((decision.id().clone(), Reason::WaitDependency));
+                return Some((
+                    decision.id().clone(),
+                    format!("Planning eligibility changed: {:?}", Reason::WaitDependency),
+                ));
             }
             let reason = crate::plan::eligibility(&candidate, policy)?;
             matches!(
@@ -400,7 +451,12 @@ pub(super) fn discard_ineligible_pending(
                     | Reason::Closed
                     | Reason::LinkedPr
             )
-            .then_some((decision.id().clone(), reason))
+            .then(|| {
+                (
+                    decision.id().clone(),
+                    format!("Planning eligibility changed: {reason:?}"),
+                )
+            })
         })
         .collect();
     let mut ids = Vec::new();
@@ -409,8 +465,7 @@ pub(super) fn discard_ineligible_pending(
             .mark_decision_obsolete(
                 &id,
                 now.clone(),
-                NonEmptyText::parse(format!("Planning eligibility changed: {reason:?}"))
-                    .map_err(RunError::Validation)?,
+                NonEmptyText::parse(reason).map_err(RunError::Validation)?,
             )
             .map_err(RunError::Store)?;
         ids.push(id);

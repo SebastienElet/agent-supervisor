@@ -128,7 +128,7 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         "Activity   passes {passes} ({pass_errors} err) · hooks {hooks} · webhooks {webhooks} ({failed_wakeups} fail) · cleanups {cleanups}"
     );
     if let Some(state) = &snapshot.state {
-        super::incidents::render_status_builds(out, &state.planning().incidents.metrics());
+        super::incidents::render_status_builds(out, state, &snapshot.status);
     }
     render_provider_pools(out, snapshot);
 }
@@ -156,34 +156,8 @@ fn render_provider_pools(out: &mut String, snapshot: &Snapshot) {
 
 fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
     let mut alerts = Vec::new();
-    let incidents = snapshot
-        .status
-        .pointer("/metrics/incidents/distinct_incidents")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_default();
-    let incident_blocked = snapshot
-        .status
-        .pointer("/metrics/incidents/blocked_seconds")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_default();
-    let incident_gap = snapshot
-        .status
-        .pointer("/metrics/incidents/unobserved_gap_seconds")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_default();
-    if incidents > 0 {
-        match (incident_blocked, incident_gap) {
-            (0, 0) => alerts.push(format!("{incidents} incident(s)")),
-            (obs, 0) => alerts.push(format!(
-                "{incidents} incident(s) ({} obs blocked)",
-                human_duration(obs)
-            )),
-            (obs, gap) => alerts.push(format!(
-                "{incidents} incident(s) ({} obs blocked, {} unobserved gap)",
-                human_duration(obs),
-                human_duration(gap)
-            )),
-        }
+    if let Some(alert) = super::incidents::active_alert(snapshot.state.as_ref()) {
+        alerts.push(alert);
     }
     let blocked_agents = snapshot
         .pipeline
@@ -270,6 +244,11 @@ fn render_items_table(out: &mut String, snapshot: &Snapshot) {
             !row.observation
                 && (!row.webhook || row.status == "ERROR")
                 && !rail::is_closed_status(&row.status)
+                && !super::pipeline_plan::is_closed_ticket_row(
+                    row,
+                    snapshot.state.as_ref(),
+                    &snapshot.planned,
+                )
                 && row.status != "CLEANUP"
                 && !row.historical_pass
         })

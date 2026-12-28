@@ -1,7 +1,7 @@
 pub use agent_supervisor_domain::DegradedScopes;
 use agent_supervisor_domain::find_ticket;
 mod lifecycle;
-pub(in crate::run) use lifecycle::closed_pr_reason;
+pub(in crate::run) use lifecycle::{closed_pr_reason, closed_ticket_reason, closed_work_reason};
 mod ci;
 use ci::{evaluate_ci_failure, evaluate_ci_passed};
 mod pull_request;
@@ -98,6 +98,10 @@ fn evaluate_decision_with_session(
     }
 
     if let Some(reason) = closed_pr_reason(decision, refreshed_adapter, degraded, adapters) {
+        return ReevaluationOutcome::Obsolete { reason };
+    }
+
+    if let Some(reason) = closed_ticket_reason(decision, refreshed_adapter, degraded, adapters) {
         return ReevaluationOutcome::Obsolete { reason };
     }
 
