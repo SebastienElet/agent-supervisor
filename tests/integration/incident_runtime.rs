@@ -19,7 +19,6 @@ use agent_supervisor_runtime::{
 };
 use agent_supervisor_store::{
     incidents::{Evidence, Publication},
-    session_events::SessionEventConfig,
     store::{MachineState, RunLockAcquisition, RunMode, StateStore},
 };
 use incidents_support::{MemoryForge, TestResult, setup, time};
@@ -269,7 +268,6 @@ fn run_pass_with_incident_config(
             cleanup: None,
             incidents: Some(config),
             self_update: None,
-            session_events: SessionEventConfig::default(),
         },
     )
 }

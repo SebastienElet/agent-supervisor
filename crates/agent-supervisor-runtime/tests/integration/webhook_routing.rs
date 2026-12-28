@@ -333,7 +333,6 @@ fn run_test_pass(
             blocked_config: agent_supervisor_runtime::run::BlockedConfig::default(),
             blocked_scope: None,
             budget_policy: None,
-            session_events: agent_supervisor_store::session_events::SessionEventConfig::default(),
         },
     )
 }

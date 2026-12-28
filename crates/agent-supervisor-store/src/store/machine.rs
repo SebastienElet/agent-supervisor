@@ -362,7 +362,6 @@ fn validate_planning(
             reason: "planning wake-up cannot exceed machine state timestamp",
         });
     }
-    planning.session_events.validate(updated_at)?;
     for (pool, circuit) in &planning.provider_circuits {
         circuit
             .validate(pool, updated_at)

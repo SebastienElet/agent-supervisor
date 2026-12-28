@@ -282,10 +282,6 @@ fn is_default_step_scores(scores: &StepScores) -> bool {
     *scores == StepScores::default()
 }
 
-fn is_default_session_events(config: &SessionEventConfig) -> bool {
-    *config == SessionEventConfig::default()
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigDocument {
@@ -328,8 +324,8 @@ pub struct ConfigDocument {
     pub contexts: BTreeMap<String, ContextDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incidents: Option<PublicationConfig>,
-    #[serde(default, skip_serializing_if = "is_default_session_events")]
-    pub session_events: SessionEventConfig,
+    #[serde(default, skip_serializing)]
+    pub session_events: Option<SessionEventConfig>,
     #[serde(default, skip_serializing)]
     pub worktree_overlaps: Option<WorktreeOverlapConfig>,
     #[serde(default, skip_serializing)]
@@ -370,7 +366,7 @@ impl Default for ConfigDocument {
             workflows: BTreeMap::new(),
             contexts: BTreeMap::new(),
             incidents: None,
-            session_events: SessionEventConfig::default(),
+            session_events: None,
             worktree_overlaps: None,
             loop_detection: None,
             outcome_metrics: None,

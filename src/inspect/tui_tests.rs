@@ -119,21 +119,31 @@ fn wide_and_narrow_snapshots_render_cleanly_without_broken_borders() -> Result<(
 }
 
 fn seed_correlated_state(store: &StateStore) -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::PullRequestNumber;
+    use agent_supervisor_store::cleanup::{CleanupEvent, CleanupRecord};
+
     let now = Timestamp::parse("2026-12-23T10:15:00Z")?;
     let mut state = MachineState::empty(RunMode::Live, now.clone());
-    state.planning_mut().session_events = serde_json::from_str(
-        r#"{
-        "sessions": {
-            "sess-a": {"session":"sess-a","source":"claude_code","terminal_id":"term-a","work_id":"acme-corp/service#10","current_attempt":1,"last_event_id":"evt-a2","last_kind":"permission_wait","last_error_class":"none","last_event_at":"2026-12-23T10:12:00Z","last_ingested_at":"2026-12-23T10:15:00Z","reconciliation":"corroborated","stop_observed":false,"permission_wait_observed":true,"starts":1,"permission_waits":1,"tool_failures":1,"api_errors":0,"stops":0},
-            "sess-b": {"session":"sess-b","source":"claude_code","terminal_id":"term-b","work_id":"acme-corp/other#99","current_attempt":1,"last_event_id":"evt-b1","last_kind":"api_error","last_error_class":"rate_limit","last_event_at":"2026-12-23T10:13:00Z","last_ingested_at":"2026-12-23T10:15:00Z","reconciliation":"observed","stop_observed":false,"permission_wait_observed":false,"starts":0,"permission_waits":0,"tool_failures":0,"api_errors":1,"stops":0}
-        },
-        "recent_events": [
-            {"event_id":"evt-a1","source":"claude_code","session":"sess-a","terminal_id":"term-a","attempt":1,"timestamp":"2026-12-23T10:11:00Z","ingested_at":"2026-12-23T10:15:00Z","kind":"tool_failure","error_class":"timeout","reconciliation":"corroborated"},
-            {"event_id":"evt-a2","source":"claude_code","session":"sess-a","terminal_id":"term-a","attempt":1,"timestamp":"2026-12-23T10:12:00Z","ingested_at":"2026-12-23T10:15:00Z","kind":"permission_wait","error_class":"none","reconciliation":"observed"},
-            {"event_id":"evt-b1","source":"claude_code","session":"sess-b","terminal_id":"term-b","attempt":1,"timestamp":"2026-12-23T10:13:00Z","ingested_at":"2026-12-23T10:15:00Z","kind":"api_error","error_class":"rate_limit","reconciliation":"observed"}
-        ]
-    }"#,
-    )?;
+    state.cleanups_mut().push(CleanupRecord {
+        repository: RepositoryId::parse("acme-corp/service")?,
+        number: PullRequestNumber::new(10)?,
+        target: None,
+        complete: false,
+        events: vec![CleanupEvent {
+            at: Timestamp::parse("2026-12-23T10:12:00Z")?,
+            outcome: "deferred_unpushed".to_owned(),
+        }],
+    });
+    state.cleanups_mut().push(CleanupRecord {
+        repository: RepositoryId::parse("acme-corp/other")?,
+        number: PullRequestNumber::new(99)?,
+        target: None,
+        complete: false,
+        events: vec![CleanupEvent {
+            at: Timestamp::parse("2026-12-23T10:13:00Z")?,
+            outcome: "cleanup_skipped_other".to_owned(),
+        }],
+    });
 
     let mut policy = PlanPolicy::default();
     policy.repositories.insert(
@@ -226,14 +236,11 @@ fn correlated_timeline_isolates_item_events_and_collapses_quiet_passes()
         132,
         36,
     )?;
-    assert!(
-        queue_frame.contains("tool_failure:timeout"),
-        "{queue_frame}"
-    );
-    assert!(queue_frame.contains("permission_wait"), "{queue_frame}");
+    assert!(queue_frame.contains("deferred_unpushed"), "{queue_frame}");
     assert!(!queue_frame.contains("OVERLAP"), "{queue_frame}");
+    assert!(!queue_frame.contains("HOOK"), "{queue_frame}");
     assert!(
-        !queue_frame.contains("api_error:rate_limit"),
+        !queue_frame.contains("cleanup_skipped_other"),
         "unrelated event leaked:\n{queue_frame}"
     );
 
@@ -252,47 +259,18 @@ fn correlated_timeline_isolates_item_events_and_collapses_quiet_passes()
         "{activity_all}"
     );
     assert!(
-        activity_all.contains("api_error:rate_limit"),
+        activity_all.contains("cleanup_skipped_other"),
         "{activity_all}"
     );
-
-    let activity_hooks = render_to_string(
-        &snapshot,
-        &RenderState {
-            view: View::Log,
-            activity_filter: ActivityFilter::SessionHooks,
-            ..RenderState::default()
-        },
-        132,
-        36,
-    )?;
-    assert!(
-        activity_hooks.contains("tool_failure:timeout"),
-        "{activity_hooks}"
-    );
-    assert!(
-        activity_hooks.contains("api_error:rate_limit"),
-        "{activity_hooks}"
-    );
-    assert!(
-        !activity_hooks.contains("3 quiet passes"),
-        "{activity_hooks}"
-    );
-    assert!(!activity_hooks.contains("OVERLAP"), "{activity_hooks}");
+    assert!(!activity_all.contains("HOOK"), "{activity_all}");
 
     let digest = status_digest::render(&snapshot);
-    for token in [
-        "AGENT SUPERVISOR [LIVE]",
-        "PRIO",
-        "NEXT / BLOCKER",
-        "Session",
-        "1 tool_failure",
-        "1 permission_wait",
-        "1 api_error",
-    ] {
+    for token in ["AGENT SUPERVISOR [LIVE]", "PRIO", "NEXT / BLOCKER"] {
         assert!(digest.contains(token), "missing {token}:\n{digest}");
     }
     assert!(!digest.contains("Overlaps"), "{digest}");
+    assert!(!digest.contains("Session"), "{digest}");
+    assert!(!digest.contains(" · hooks "), "{digest}");
 
     fs::remove_dir_all(root)?;
     Ok(())
@@ -371,7 +349,7 @@ fn interactive_rules_subtab_live_filter_and_activity_toggle_have_no_collisions()
     assert!(!send(&mut ui, KeyCode::Char('c')));
     assert_eq!(ui.activity_filter, ActivityFilter::Urgent);
     assert!(!send(&mut ui, KeyCode::Tab));
-    assert_eq!(ui.activity_filter, ActivityFilter::SessionHooks);
+    assert_eq!(ui.activity_filter, ActivityFilter::Webhooks);
     assert!(!send(&mut ui, KeyCode::Char('t')));
     assert_eq!(ui.view, View::Attention);
 

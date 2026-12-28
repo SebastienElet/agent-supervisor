@@ -244,13 +244,12 @@ pub(super) fn initialize_baseline_pass(
         lock.paths(),
         &mut BTreeMap::new(),
     )?);
-    let prepared_session_events = super::provider_circuits::ingest_baseline_session_events(
+    super::provider_circuits::reconcile_circuits(
         &mut baseline,
         &inputs.herdr_snapshot,
-        lock.paths(),
-        &inputs.now,
-        options.session_events,
         options.planning,
+        &inputs.now,
+        &[],
     )?;
     planning::refresh_ignored(&mut baseline, &inputs.herdr_snapshot, lock.paths())?;
     let planned = planning::evaluate(
@@ -266,7 +265,6 @@ pub(super) fn initialize_baseline_pass(
     persist_baseline(
         lock,
         &mut baseline,
-        &prepared_session_events.consumed,
         &blocked_baseline,
         &inputs,
         dispatcher,
@@ -307,7 +305,6 @@ pub(super) fn initialize_baseline_pass(
         blocked_threshold_secs: Some(inputs.blocked_config.threshold().as_secs()),
         scoped_terminals,
         scoped_repositories: Some(inputs.blocked_scope.repositories),
-        session_events: prepared_session_events.report,
         github_lifecycle_shadow,
         github_lifecycle_pilot,
         ..locked_busy_report(inputs.mode, baseline.updated_at().clone(), String::new())
@@ -329,13 +326,7 @@ pub(super) fn evaluate_diff_pass(
     state
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
-    let mut prepared = prepare_pass(
-        &mut state,
-        &inputs,
-        lock.paths(),
-        options.planning,
-        options.session_events,
-    )?;
+    let mut prepared = prepare_pass(&mut state, &inputs, lock.paths(), options.planning)?;
     if inputs.mode == RunMode::Live {
         let recovered = super::provider_circuits::recover_live_pass(
             lock,
@@ -418,7 +409,6 @@ pub(super) fn evaluate_diff_pass(
         wakeup_deferral: dispatch.wakeup_deferral,
         budget_deferral: dispatch.budget_deferral,
         self_update: None,
-        session_events: prepared.session_events_report,
         github_lifecycle_shadow,
         github_lifecycle_pilot,
     })

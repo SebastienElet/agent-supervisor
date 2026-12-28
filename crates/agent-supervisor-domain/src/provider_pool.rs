@@ -2,9 +2,7 @@ use std::{fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    SafeErrorClass, SessionEventKind, Timestamp, ValidationError, add_duration, profile::identifier,
-};
+use crate::{SafeErrorClass, Timestamp, ValidationError, add_duration, profile::identifier};
 
 pub const MAX_COOLDOWN_SECS: u64 = 7 * 24 * 60 * 60;
 pub const MEASURED_PROVIDER_POOLS: [&str; 3] = ["codex", "antigravity", "cursor"];
@@ -320,20 +318,6 @@ impl ProviderCircuit {
 #[must_use]
 pub fn is_measured_provider_pool(pool: &str) -> bool {
     MEASURED_PROVIDER_POOLS.contains(&pool)
-}
-
-#[must_use]
-pub const fn is_provider_infrastructure_failure(
-    kind: SessionEventKind,
-    error_class: SafeErrorClass,
-) -> bool {
-    matches!(
-        (kind, error_class),
-        (
-            SessionEventKind::ApiError,
-            SafeErrorClass::ProviderOutage | SafeErrorClass::NetworkError | SafeErrorClass::Timeout
-        )
-    )
 }
 
 /// Validates a provider pool policy definition.

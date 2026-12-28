@@ -1,18 +1,10 @@
-use std::collections::BTreeMap;
-
-use agent_supervisor_domain::{
-    AgentStatus, CircuitStatus, NonEmptyText, SessionEventKind, SessionEventRecord, Timestamp,
-    is_provider_infrastructure_failure,
-};
+use agent_supervisor_domain::{AgentStatus, CircuitStatus, NonEmptyText, Timestamp};
 use agent_supervisor_process::herdr::HerdrSnapshot;
-use agent_supervisor_store::{
-    session_events::{ReconciliationStatus, SessionEventConfig},
-    store::{DecisionStatus, MachineState, RunLock, StatePaths},
-};
+use agent_supervisor_store::store::{DecisionStatus, MachineState, RunLock};
 
 use crate::plan::PlanPolicy;
 
-use super::{PassInputs, RunError, WakeupDispatcher, session_events::PreparedSessionEvents};
+use super::{PassInputs, RunError, WakeupDispatcher};
 
 #[must_use]
 pub(super) fn infer_pool_from_agent_kind(kind: Option<&str>) -> Option<String> {
@@ -22,49 +14,6 @@ pub(super) fn infer_pool_from_agent_kind(kind: Option<&str>) -> Option<String> {
         Some("cursor") => Some("cursor".to_owned()),
         _ => None,
     }
-}
-
-pub(super) fn capture_terminal_pools(state: &MachineState) -> BTreeMap<String, (String, String)> {
-    let mut pools = BTreeMap::new();
-    for (work_id, execution) in &state.planning().executions {
-        if let Some(profile) = &execution.profile {
-            pools.insert(
-                execution.terminal_id.clone(),
-                (work_id.clone(), profile.definition.provider_pool.clone()),
-            );
-        }
-    }
-    pools
-}
-
-pub(super) fn record_accepted_session_event(
-    state: &mut MachineState,
-    policy: &PlanPolicy,
-    now: &Timestamp,
-    provider_pool: Option<&str>,
-    record: &SessionEventRecord,
-) -> Result<(), RunError> {
-    if !is_provider_infrastructure_failure(record.kind(), record.error_class()) {
-        return Ok(());
-    }
-    let Some(pool) = provider_pool else {
-        return Ok(());
-    };
-    let Some((threshold, cooldown_secs)) = policy
-        .provider_pools
-        .get(pool)
-        .and_then(agent_supervisor_domain::ProviderPoolPolicy::circuit_config)
-    else {
-        return Ok(());
-    };
-    let circuit = state
-        .planning_mut()
-        .provider_circuits
-        .entry(pool.to_owned())
-        .or_default();
-    circuit
-        .record_infrastructure_failure(now, record.error_class(), threshold, cooldown_secs)
-        .map_err(RunError::Validation)
 }
 
 pub(super) fn activate_probe_if_due(
@@ -86,14 +35,6 @@ pub(super) fn activate_probe_if_due(
 }
 
 pub(super) fn record_completed_execution(state: &mut MachineState, pool: &str, work_id: &str) {
-    let probe_started = state
-        .planning()
-        .provider_circuits
-        .get(pool)
-        .and_then(|circuit| circuit.probe_started_at.clone());
-    if session_had_infra_failure(state, work_id, probe_started.as_ref()) {
-        return;
-    }
     if let Some(circuit) = state.planning_mut().provider_circuits.get_mut(pool) {
         match circuit.status {
             CircuitStatus::HalfOpen if circuit.probe_work_id.as_deref() == Some(work_id) => {
@@ -106,27 +47,6 @@ pub(super) fn record_completed_execution(state: &mut MachineState, pool: &str, w
         }
     }
     prune_clean_circuits(state);
-}
-
-pub(super) fn ingest_baseline_session_events(
-    state: &mut MachineState,
-    herdr: &HerdrSnapshot,
-    paths: &StatePaths,
-    now: &Timestamp,
-    config: SessionEventConfig,
-    policy: &PlanPolicy,
-) -> Result<PreparedSessionEvents, RunError> {
-    let prepared = super::session_events::ingest_and_reconcile(
-        state,
-        herdr,
-        paths,
-        now,
-        config,
-        policy,
-        &BTreeMap::new(),
-    )?;
-    reconcile_circuits(state, herdr, policy, now, &[])?;
-    Ok(prepared)
 }
 
 pub(super) fn recover_live_pass(
@@ -189,8 +109,7 @@ pub(super) fn reconcile_circuits(
         .collect();
 
     for (pool, work_id, probe_started) in half_open {
-        let had_infra_failure = session_had_infra_failure(state, &work_id, probe_started.as_ref());
-        if !had_infra_failure && probe_succeeded(state, herdr, &work_id, probe_started.as_ref()) {
+        if probe_succeeded(state, herdr, &work_id, probe_started.as_ref()) {
             if let Some(circuit) = state.planning_mut().provider_circuits.get_mut(&pool) {
                 circuit.record_success();
             }
@@ -212,41 +131,6 @@ pub(super) fn reconcile_circuits(
         }
     }
 
-    let closed_with_failures: Vec<String> = state
-        .planning()
-        .provider_circuits
-        .iter()
-        .filter(|(_, circuit)| {
-            circuit.status == CircuitStatus::Closed && circuit.consecutive_failures > 0
-        })
-        .map(|(pool, _)| pool.clone())
-        .collect();
-    for pool in closed_with_failures {
-        let last_failure = state
-            .planning()
-            .provider_circuits
-            .get(&pool)
-            .and_then(|circuit| circuit.last_failure_at.clone());
-        let has_clean_completion = state
-            .planning()
-            .session_events
-            .sessions
-            .values()
-            .any(|obs| {
-                obs.provider_pool.as_deref() == Some(pool.as_str())
-                    && obs.last_kind == SessionEventKind::Stop
-                    && obs.reconciliation == ReconciliationStatus::Corroborated
-                    && last_failure
-                        .as_ref()
-                        .is_none_or(|failed_at| &obs.last_ingested_at > failed_at)
-            });
-        if has_clean_completion
-            && let Some(circuit) = state.planning_mut().provider_circuits.get_mut(&pool)
-        {
-            circuit.record_success();
-        }
-    }
-
     prune_clean_circuits(state);
     Ok(())
 }
@@ -262,20 +146,6 @@ fn probe_succeeded(
     if herdr_done {
         return true;
     }
-    let corroborated_stop = state
-        .planning()
-        .session_events
-        .sessions
-        .values()
-        .any(|obs| {
-            obs.work_id.as_deref() == Some(work_id)
-                && obs.last_kind == SessionEventKind::Stop
-                && obs.reconciliation == ReconciliationStatus::Corroborated
-                && probe_started.is_none_or(|started| &obs.last_ingested_at >= started)
-        });
-    if corroborated_stop {
-        return true;
-    }
     state.history().iter().any(|decision| {
         decision.status() == DecisionStatus::Handled
             && probe_started.is_none_or(|started| decision.updated_at() >= started)
@@ -285,39 +155,6 @@ fn probe_succeeded(
                 .get(work_id)
                 .is_some_and(|execution| execution.decision_id == decision.id().as_str())
     })
-}
-
-fn session_had_infra_failure(
-    state: &MachineState,
-    work_id: &str,
-    since: Option<&Timestamp>,
-) -> bool {
-    let terminal_id = state
-        .planning()
-        .executions
-        .get(work_id)
-        .map(|execution| execution.terminal_id.as_str());
-    state
-        .planning()
-        .session_events
-        .recent_events
-        .iter()
-        .any(|event| {
-            let matches_work = terminal_id.is_some_and(|tid| {
-                event
-                    .terminal_id
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() == tid)
-            }) || state
-                .planning()
-                .session_events
-                .sessions
-                .get(&event.session)
-                .is_some_and(|obs| obs.work_id.as_deref() == Some(work_id));
-            matches_work
-                && is_provider_infrastructure_failure(event.kind, event.error_class)
-                && since.is_none_or(|started| &event.ingested_at >= started)
-        })
 }
 
 fn matching_herdr_agent<'a>(

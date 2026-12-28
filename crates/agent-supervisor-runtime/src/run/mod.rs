@@ -32,10 +32,8 @@ mod ports;
 mod pr_links;
 mod preview;
 mod provider_circuits;
-pub mod session_events;
 pub mod sources;
-pub use preview::{preview_pass, preview_pass_with_session_events};
-pub use session_events::SessionEventsPassReport;
+pub use preview::preview_pass;
 
 use std::collections::BTreeMap;
 
@@ -50,7 +48,6 @@ use agent_supervisor_process::{
 };
 use agent_supervisor_store::{
     incidents::PublicationConfig,
-    session_events::SessionEventConfig,
     store::{DecisionId, RunMode},
 };
 use agent_supervisor_webhook::WebhookDelivery;
@@ -98,7 +95,6 @@ pub struct RunPassOptions<'a> {
     pub blocked_config: BlockedConfig,
     pub blocked_scope: Option<&'a BlockedScope>,
     pub budget_policy: Option<&'a BudgetPolicy>,
-    pub session_events: SessionEventConfig,
 }
 
 struct PreparedPass {
@@ -108,8 +104,6 @@ struct PreparedPass {
     created_decisions: Vec<DecisionId>,
     event_reasons: BTreeMap<EventId, String>,
     applied_controls: Vec<DecisionId>,
-    consumed_session_events: Vec<std::path::PathBuf>,
-    session_events_report: Option<SessionEventsPassReport>,
     planned: crate::plan::Plan,
 }
 

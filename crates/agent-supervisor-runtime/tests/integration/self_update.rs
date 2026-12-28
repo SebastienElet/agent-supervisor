@@ -498,7 +498,6 @@ mod pass_dispatch_regression {
     };
     use agent_supervisor_store::{
         control,
-        session_events::SessionEventConfig,
         store::{MachineState, RunLock, RunLockAcquisition, RunMode, StateStore},
     };
     use std::{collections::BTreeMap, sync::atomic::AtomicUsize};
@@ -747,7 +746,6 @@ mod pass_dispatch_regression {
             blocked_config: BlockedConfig::default(),
             blocked_scope: None,
             budget_policy: None,
-            session_events: SessionEventConfig::default(),
         }
     }
 

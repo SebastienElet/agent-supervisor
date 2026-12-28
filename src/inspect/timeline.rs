@@ -19,18 +19,16 @@ const BURST_COLLAPSE_THRESHOLD: usize = 3;
 pub(super) enum ActivityFilter {
     All,
     Urgent,
-    SessionHooks,
     Webhooks,
 }
 
 impl ActivityFilter {
-    pub(super) const ALL: [Self; 4] = [Self::All, Self::Urgent, Self::SessionHooks, Self::Webhooks];
+    pub(super) const ALL: [Self; 3] = [Self::All, Self::Urgent, Self::Webhooks];
 
     pub(super) const fn next(self) -> Self {
         match self {
             Self::All => Self::Urgent,
-            Self::Urgent => Self::SessionHooks,
-            Self::SessionHooks => Self::Webhooks,
+            Self::Urgent => Self::Webhooks,
             Self::Webhooks => Self::All,
         }
     }
@@ -39,7 +37,6 @@ impl ActivityFilter {
         match self {
             Self::All => "All",
             Self::Urgent => "Urgent",
-            Self::SessionHooks => "Hooks",
             Self::Webhooks => "Webhooks",
         }
     }
@@ -51,7 +48,6 @@ impl ActivityFilter {
                 entry.severity,
                 TimelineSeverity::Error | TimelineSeverity::Warning
             ),
-            Self::SessionHooks => matches!(entry.category, EntryCategory::SessionHook),
             Self::Webhooks => matches!(entry.category, EntryCategory::Webhook),
         }
     }
@@ -60,7 +56,6 @@ impl ActivityFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EntryCategory {
     Pass,
-    SessionHook,
     Decision,
     Webhook,
     Cleanup,
@@ -99,7 +94,6 @@ pub(super) struct TimelineEntry {
     pub decision_ids: Vec<String>,
     pub work_ids: Vec<String>,
     pub terminal_id: Option<String>,
-    pub session_id: Option<String>,
     pub repository: Option<String>,
     pub quiet_pass: bool,
     pub burst_kind: Option<&'static str>,
@@ -122,7 +116,6 @@ impl TimelineEntry {
             decision_ids: Vec::new(),
             work_ids: Vec::new(),
             terminal_id: None,
-            session_id: None,
             repository: None,
             quiet_pass: false,
             burst_kind: None,
@@ -143,7 +136,6 @@ pub(super) struct CorrelationKeys {
     pub decisions: BTreeSet<String>,
     pub works: BTreeSet<String>,
     pub terminals: BTreeSet<String>,
-    pub sessions: BTreeSet<String>,
 }
 
 impl CorrelationKeys {
@@ -151,7 +143,7 @@ impl CorrelationKeys {
         row: &PipelineRow,
         decisions: &[DecisionRow],
         agents: &[AgentSnapshot],
-        state: Option<&MachineState>,
+        _state: Option<&MachineState>,
     ) -> Self {
         let mut keys = Self::default();
         if let Some(id) = &row.decision_id {
@@ -191,20 +183,6 @@ impl CorrelationKeys {
                 }
             }
         }
-        if let Some(state) = state {
-            for (session_id, obs) in &state.planning().session_events.sessions {
-                let tid_match = obs
-                    .terminal_id
-                    .as_ref()
-                    .is_some_and(|tid| keys.terminals.contains(tid.as_str()));
-                let work_match = obs.work_id.as_deref().is_some_and(|w| {
-                    keys.works.contains(w) || keys.works.contains(&normalize_work_key(w))
-                });
-                if tid_match || work_match {
-                    keys.sessions.insert(session_id.to_string());
-                }
-            }
-        }
         keys
     }
 
@@ -223,13 +201,6 @@ impl CorrelationKeys {
             .terminal_id
             .as_ref()
             .is_some_and(|tid| self.terminals.contains(tid))
-        {
-            return true;
-        }
-        if entry
-            .session_id
-            .as_ref()
-            .is_some_and(|sid| self.sessions.contains(sid))
         {
             return true;
         }
@@ -387,10 +358,6 @@ fn entry_matches_query(entry: &TimelineEntry, query_lower: &str) -> bool {
             .work_ids
             .iter()
             .any(|w| w.to_ascii_lowercase().contains(query_lower))
-        || entry
-            .session_id
-            .as_deref()
-            .is_some_and(|s| s.to_ascii_lowercase().contains(query_lower))
 }
 
 pub(super) fn repo_from_work_id(work_id: &str) -> Option<String> {

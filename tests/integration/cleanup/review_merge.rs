@@ -14,7 +14,6 @@ use agent_supervisor_runtime::run::{
 };
 use agent_supervisor_store::{
     planning::DirectReview,
-    session_events::SessionEventConfig,
     store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel},
 };
 
@@ -186,7 +185,6 @@ fn run_reconcile_only_pass(
             blocked_config: BlockedConfig::default(),
             blocked_scope: None,
             budget_policy: None,
-            session_events: SessionEventConfig::default(),
         },
     )?;
     assert!(report.sent_decisions.is_empty());

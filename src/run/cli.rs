@@ -31,7 +31,7 @@ use agent_supervisor_runtime::{
         DisabledWakeupDispatcher, GithubAdapterSource, LinearAdapterSource, RunError,
         RunPassOptions, RunPolicies, WakeupDispatcher,
         dispatch::{SystemDispatchCommand, WorkflowDispatcher},
-        execute_run_pass_with_lifecycle, preview_pass_with_session_events,
+        execute_run_pass_with_lifecycle, preview_pass,
         sources::{RunSources, SourceOverrides},
     },
     self_update::{DEFAULT_BUILD_TIMEOUT_SECS, SelfUpdateReport, SelfUpdateRunConfig},
@@ -264,15 +264,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
         .as_ref()
         .map(|config| self_update_config(args, config));
     let report = if preview {
-        preview_pass_with_session_events(
-            &store,
-            now,
-            &herdr,
-            &adapter_refs,
-            &codexbar,
-            &policies,
-            sources.session_events,
-        )?
+        preview_pass(&store, now, &herdr, &adapter_refs, &codexbar, &policies)?
     } else {
         let options = RunPassOptions {
             planning: &policies.planning,
@@ -286,7 +278,6 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
                 .as_ref()
                 .filter(|_| !args.delivery.observation_only),
             self_update: self_update.as_ref(),
-            session_events: sources.session_events,
         };
         let outcome = execute_run_pass_with_lifecycle(
             &store,

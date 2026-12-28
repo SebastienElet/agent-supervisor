@@ -25,11 +25,8 @@ pub struct Reservation {
 #[serde(default, deny_unknown_fields)]
 pub struct PlanState {
     pub incidents: crate::incidents::IncidentState,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::session_events::SessionEventState::is_empty"
-    )]
-    pub session_events: crate::session_events::SessionEventState,
+    #[serde(default, skip_serializing)]
+    pub session_events: crate::session_events::SessionEventConfig,
     #[serde(default, skip_serializing)]
     pub loop_detection: crate::loop_detection::LoopDetectionState,
     #[serde(default, skip_serializing)]
@@ -66,7 +63,7 @@ impl PlanState {
     pub const fn empty() -> Self {
         Self {
             incidents: crate::incidents::IncidentState::empty(),
-            session_events: crate::session_events::SessionEventState::empty(),
+            session_events: crate::session_events::SessionEventConfig,
             loop_detection: crate::loop_detection::LoopDetectionState::empty(),
             outcome_metrics: crate::outcome_metrics::OutcomeMetricsConfig,
             reviews: BTreeMap::new(),

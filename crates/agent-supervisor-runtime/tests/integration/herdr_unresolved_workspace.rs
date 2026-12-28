@@ -32,7 +32,6 @@ use agent_supervisor_runtime::{
 };
 use agent_supervisor_store::{
     planning::{CompletionConfirmation, Execution},
-    session_events::SessionEventConfig,
     store::{
         DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunMode, StateStore,
     },
@@ -327,7 +326,6 @@ fn pass_options<'a>(
         blocked_config: BlockedConfig::default(),
         blocked_scope: Some(scope),
         budget_policy: None,
-        session_events: SessionEventConfig::default(),
     }
 }
 

@@ -110,7 +110,6 @@ pub fn read_snapshot_at(
         "deliveries": deliveries,
         "blocked_webhooks": blocked_webhooks,
         "incidents": state.as_ref().map(|state| &state.planning().incidents),
-        "session_events": state.as_ref().map(|state| &state.planning().session_events),
         "plan": planned,
         "planned_queue": planned.items,
         "capacity": planned.capacity,

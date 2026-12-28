@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_supervisor_domain::{EventId, SafeErrorClass, SessionEventKind};
+use agent_supervisor_domain::EventId;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_runtime::{
     observations::{Observations, PassObservation},
@@ -78,7 +78,6 @@ pub(super) fn collect(
     let index = DecisionIndex::build(decisions, &observations.agents);
     let mut entries = Vec::new();
     if let Some(state) = state {
-        collect_session_events(state, observations, &mut entries);
         collect_decisions(state, history, &index, &mut entries);
         timeline_advisories::collect_cleanups(state, &mut entries);
     }
@@ -95,13 +94,12 @@ pub(super) fn collect(
 
 const fn category_order(category: EntryCategory) -> u8 {
     match category {
-        EntryCategory::SessionHook => 0,
-        EntryCategory::DetectedEvent => 1,
-        EntryCategory::Decision => 2,
-        EntryCategory::Webhook => 3,
-        EntryCategory::Pass => 4,
-        EntryCategory::Cleanup => 5,
-        EntryCategory::SelfUpdate => 6,
+        EntryCategory::DetectedEvent => 0,
+        EntryCategory::Decision => 1,
+        EntryCategory::Webhook => 2,
+        EntryCategory::Pass => 3,
+        EntryCategory::Cleanup => 4,
+        EntryCategory::SelfUpdate => 5,
     }
 }
 
@@ -160,63 +158,6 @@ fn format_compact_event(event: &EventId, source_ref: Option<&str>) -> String {
             status,
             ..
         } => format!("herdr {terminal_id} {status}"),
-    }
-}
-
-fn collect_session_events(
-    state: &MachineState,
-    observations: &Observations,
-    entries: &mut Vec<TimelineEntry>,
-) {
-    let session_state = &state.planning().session_events;
-    for event in &session_state.recent_events {
-        let session_obs = session_state.sessions.get(&event.session);
-        let terminal_id = event
-            .terminal_id
-            .as_ref()
-            .or_else(|| session_obs.and_then(|obs| obs.terminal_id.as_ref()))
-            .map(ToString::to_string);
-        let mut work_ids = BTreeSet::new();
-        if let Some(work_id) = session_obs.and_then(|obs| obs.work_id.as_ref()) {
-            work_ids.insert(work_id.clone());
-            work_ids.insert(normalize_work_key(work_id));
-        }
-        if let Some(tid) = &terminal_id
-            && let Some(agent) = observations
-                .agents
-                .iter()
-                .find(|a| a.terminal_id().as_str() == tid)
-            && let Some(issue_key) = agent.issue_key()
-        {
-            work_ids.insert(issue_key.to_string());
-        }
-        let kind_label = if event.error_class == SafeErrorClass::None {
-            event.kind.as_str().to_owned()
-        } else {
-            format!("{}:{}", event.kind, event.error_class)
-        };
-        let severity = match event.kind {
-            SessionEventKind::ToolFailure | SessionEventKind::ApiError => TimelineSeverity::Error,
-            SessionEventKind::PermissionWait => TimelineSeverity::Warning,
-            SessionEventKind::Start | SessionEventKind::Stop => TimelineSeverity::Info,
-        };
-        let mut entry = TimelineEntry::new(
-            event.timestamp.to_string(),
-            EntryCategory::SessionHook,
-            severity,
-            "HOOK",
-            format!(
-                "{} {} [{}]",
-                event.source,
-                kind_label,
-                event.reconciliation.as_str()
-            ),
-        );
-        entry.repository = work_ids.iter().find_map(|id| repo_from_work_id(id));
-        entry.work_ids = work_ids.into_iter().collect();
-        entry.terminal_id = terminal_id;
-        entry.session_id = Some(event.session.to_string());
-        entries.push(entry);
     }
 }
 

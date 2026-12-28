@@ -1135,7 +1135,6 @@ fn dispatch_errors_still_run_workspace_cleanup() -> TestResult {
             WakeupOutcome, execute_run_pass,
         },
     };
-    use agent_supervisor_store::session_events::SessionEventConfig;
     use std::time::Duration;
 
     struct Snapshot(HerdrSnapshot);
@@ -1218,7 +1217,6 @@ fn dispatch_errors_still_run_workspace_cleanup() -> TestResult {
                 blocked_config: BlockedConfig::default(),
                 blocked_scope: None,
                 budget_policy: None,
-                session_events: SessionEventConfig::default(),
             },
         );
         assert!(

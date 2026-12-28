@@ -214,10 +214,6 @@ fn validate_runtime_sections(config: &WorkflowConfig) -> Result<(), ConfigError>
             }
         }
     }
-    document
-        .session_events
-        .validate()
-        .map_err(|error| ConfigError(error.to_string()))?;
     Ok(())
 }
 

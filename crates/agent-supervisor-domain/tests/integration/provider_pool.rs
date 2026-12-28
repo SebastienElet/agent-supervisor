@@ -1,6 +1,6 @@
 use agent_supervisor_domain::{
     CircuitStatus, ProviderCircuit, ProviderPoolPolicy, ProviderPoolQuota, SafeErrorClass,
-    SessionEventKind, Timestamp, is_provider_infrastructure_failure, validate_pool_policy,
+    Timestamp, validate_pool_policy,
 };
 
 #[test]
@@ -95,46 +95,6 @@ fn provider_pool_policy_validation_enforces_positive_bounds_and_measured_quotas(
         assert!(
             validate_pool_policy(pool, &policy, hard).is_err(),
             "expected invalid policy for {pool}: {policy:?}"
-        );
-    }
-}
-
-#[test]
-fn only_provider_api_infrastructure_failures_qualify() {
-    for class in [
-        SafeErrorClass::ProviderOutage,
-        SafeErrorClass::NetworkError,
-        SafeErrorClass::Timeout,
-    ] {
-        assert!(is_provider_infrastructure_failure(
-            SessionEventKind::ApiError,
-            class
-        ));
-        assert!(!is_provider_infrastructure_failure(
-            SessionEventKind::ToolFailure,
-            class
-        ));
-    }
-    for (kind, class) in [
-        (SessionEventKind::Start, SafeErrorClass::None),
-        (SessionEventKind::PermissionWait, SafeErrorClass::None),
-        (SessionEventKind::Stop, SafeErrorClass::None),
-        (SessionEventKind::ApiError, SafeErrorClass::RateLimit),
-        (SessionEventKind::ApiError, SafeErrorClass::InvalidRequest),
-        (SessionEventKind::ApiError, SafeErrorClass::ContextLimit),
-        (SessionEventKind::ApiError, SafeErrorClass::Unknown),
-        (
-            SessionEventKind::ToolFailure,
-            SafeErrorClass::ToolExecutionFailed,
-        ),
-        (
-            SessionEventKind::ToolFailure,
-            SafeErrorClass::PermissionDenied,
-        ),
-    ] {
-        assert!(
-            !is_provider_infrastructure_failure(kind, class),
-            "unexpected infra match for {kind}/{class}"
         );
     }
 }
