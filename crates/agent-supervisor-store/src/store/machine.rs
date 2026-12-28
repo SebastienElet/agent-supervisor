@@ -42,6 +42,8 @@ pub struct MachineStateInput {
     #[serde(default)]
     pub planning: crate::planning::PlanState,
     #[serde(default)]
+    pub lifecycles: crate::lifecycle::LifecycleState,
+    #[serde(default)]
     pub cleanups: Vec<crate::cleanup::CleanupRecord>,
     pub schema_version: u32,
     pub mode: RunMode,
@@ -58,6 +60,11 @@ pub struct MachineStateInput {
 #[serde(try_from = "MachineStateInput")]
 pub struct MachineState {
     planning: crate::planning::PlanState,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::lifecycle::LifecycleState::is_empty"
+    )]
+    lifecycles: crate::lifecycle::LifecycleState,
     cleanups: Vec<crate::cleanup::CleanupRecord>,
     schema_version: u32,
     mode: RunMode,
@@ -79,11 +86,21 @@ impl MachineState {
         &mut self.planning
     }
 
+    #[must_use]
+    pub const fn lifecycles(&self) -> &crate::lifecycle::LifecycleState {
+        &self.lifecycles
+    }
+
+    pub const fn lifecycles_mut(&mut self) -> &mut crate::lifecycle::LifecycleState {
+        &mut self.lifecycles
+    }
+
     /// Creates an empty validated machine state for the given mode and timestamp.
     #[must_use]
     pub const fn empty(mode: RunMode, updated_at: Timestamp) -> Self {
         Self {
             planning: crate::planning::PlanState::empty(),
+            lifecycles: crate::lifecycle::LifecycleState::empty(),
             cleanups: Vec::new(),
             schema_version: STATE_SCHEMA_VERSION,
             mode,
@@ -152,6 +169,7 @@ impl MachineState {
         }
 
         validate_planning(&input.planning, &input.updated_at)?;
+        input.lifecycles.validate(&input.updated_at)?;
         let mut adapter_memory = input.adapter_memory;
         for (id, result) in &input.adapters {
             adapter_memory
@@ -163,6 +181,7 @@ impl MachineState {
         }
         Ok(Self {
             planning: input.planning,
+            lifecycles: input.lifecycles,
             cleanups: input.cleanups,
             schema_version: input.schema_version,
             mode: input.mode,
@@ -359,6 +378,7 @@ fn validate_planning(
 impl PartialEq for MachineState {
     fn eq(&self, other: &Self) -> bool {
         self.planning == other.planning
+            && self.lifecycles == other.lifecycles
             && self.cleanups == other.cleanups
             && self.schema_version == other.schema_version
             && self.mode == other.mode

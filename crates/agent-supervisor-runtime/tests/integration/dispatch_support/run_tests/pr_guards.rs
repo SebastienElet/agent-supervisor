@@ -255,9 +255,11 @@ fn direct_review_without_published_verdict_is_not_completed() -> TestResult {
 
     finish_session(&dispatcher, 1);
     let stopped = run(&h, &source, &dispatcher, 14)?;
-    assert_eq!(stopped.plan.ok_or("plan")?.capacity.active.used, 0);
+    assert_eq!(stopped.plan.ok_or("plan")?.capacity.active.used, 1);
     *dispatcher.commands.review_lookup.borrow_mut() = Err("fixture forge unavailable".into());
-    assert!(run(&h, &source, &dispatcher, 20)?.sent_decisions.is_empty());
+    let confirmed = run(&h, &source, &dispatcher, 20)?;
+    assert!(confirmed.sent_decisions.is_empty());
+    assert_eq!(confirmed.plan.ok_or("plan")?.capacity.active.used, 0);
     let state = h.store.load_state()?.ok_or("state")?;
     assert_eq!(
         state

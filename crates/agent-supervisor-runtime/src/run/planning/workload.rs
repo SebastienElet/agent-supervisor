@@ -38,11 +38,18 @@ pub(super) fn live_workload(
             .iter()
             .find(|(_, execution)| execution.terminal_id == agent.terminal_id().as_str());
         let managed = binding.is_some();
+        let completion_unconfirmed = binding.is_some_and(|(_, execution)| {
+            execution.submitted
+                && (!execution.verified
+                    || !execution.is_completion_confirmed()
+                    || execution.completion.as_ref().is_some_and(|completion| {
+                        agent.completion_seq() != Some(completion.completion_seq)
+                    }))
+        });
         let active = matches!(
             agent.status(),
             AgentStatus::Working | AgentStatus::Unknown | AgentStatus::Blocked
-        ) || binding
-            .is_some_and(|(_, execution)| execution.submitted && !execution.verified);
+        ) || completion_unconfirmed;
         if !active && !managed {
             continue;
         }
@@ -101,5 +108,9 @@ pub(super) fn live_workload(
             });
         }
     }
+    workload.extend(crate::lifecycle::lifecycle_capacity_workloads(
+        state,
+        &mut active_works,
+    ));
     workload
 }

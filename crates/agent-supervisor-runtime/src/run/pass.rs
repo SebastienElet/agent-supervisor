@@ -323,7 +323,7 @@ pub(super) fn evaluate_diff_pass(
     )?;
     let (justified_pending, deferred_count) =
         classify_and_stamp_pending(&mut state, lock, &inputs, dispatcher, options)?;
-    persist_diff_pass(lock, &state, &prepared, options)?;
+    persist_diff_pass(lock, &mut state, &inputs, &prepared, options)?;
     let dispatch = dispatch_and_record_human_steps(
         lock,
         &mut state,
