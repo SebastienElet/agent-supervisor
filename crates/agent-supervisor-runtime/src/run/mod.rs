@@ -118,6 +118,7 @@ struct DispatchResult {
     skipped: bool,
     webhook_deliveries: Vec<WebhookDelivery>,
     blocked_webhooks: Vec<BlockedWebhookDelivery>,
+    partial_errors: Vec<agent_supervisor_domain::PartialError>,
     sent_decisions: Vec<DecisionId>,
     obsoleted_decisions: Vec<DecisionId>,
     wakeups: usize,

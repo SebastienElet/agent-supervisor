@@ -9,7 +9,11 @@ use agent_supervisor_process::{
 };
 use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState};
 
-use super::{DispatchConfig, error, recovery};
+use super::{
+    DispatchConfig,
+    ci_logs::{CheckClassification, check_fingerprint, classify_check_run},
+    error, recovery,
+};
 use crate::{
     plan::PlanPolicy,
     run::{CiInterventionAction, KIND_CI_FAILURE, KIND_CI_INTERVENTION, RunError, WakeupBatch},
@@ -123,21 +127,11 @@ pub(super) fn is_failing_check(check: &CheckRunEvidence) -> bool {
         )
 }
 
-fn classify_check_run(
-    forge: &dyn DispatchForgePort,
-    pr: &PullRequest,
-    check_id: &str,
-    check: &CheckRunEvidence,
-) -> Result<FailureClass, RunError> {
-    let mut class = classify_failure(&check.evidence);
-    if class == FailureClass::Unknown
-        && let Some(logs) = forge
-            .view_failed_check_logs(pr.repository(), check_id, check.details_url.as_deref())
-            .map_err(error)?
-    {
-        class = classify_failure(&logs);
-    }
-    Ok(class)
+struct CheckInspection {
+    pr_key: String,
+    fingerprint: String,
+    expected_head: CommitSha,
+    classification: CheckClassification,
 }
 
 fn inspect(
@@ -145,7 +139,7 @@ fn inspect(
     batch: &WakeupBatch,
     state: &MachineState,
     config: &agent_supervisor_config::ResolvedWorkflowConfig,
-) -> Result<Option<(String, String, CommitSha, FailureClass)>, RunError> {
+) -> Result<Option<CheckInspection>, RunError> {
     let pr = pull_request(batch, state).ok_or_else(|| error("CI failure has no current PR"))?;
     let decision = batch
         .decisions
@@ -172,14 +166,22 @@ fn inspect(
     if !super::scope::allows_check(config, check.key.as_deref()) {
         return Ok(None);
     }
-    let class = classify_check_run(forge, pr, event.as_str(), &check)?;
-    let fingerprint = format!("{}:{expected_head}:{event}", pr.key());
-    Ok(Some((
-        pr.key().to_string(),
+    let fingerprint = check_fingerprint(pr, expected_head.as_str(), event.as_str());
+    if state.planning().ci_failures.contains(&fingerprint) {
+        return Ok(None);
+    }
+    let cached_diagnostic = state
+        .planning()
+        .ci_log_diagnostics
+        .get(&fingerprint)
+        .map(String::as_str);
+    let classification = classify_check_run(forge, pr, event.as_str(), &check, cached_diagnostic);
+    Ok(Some(CheckInspection {
+        pr_key: pr.key().to_string(),
         fingerprint,
-        expected_head.clone(),
-        class,
-    )))
+        expected_head: expected_head.clone(),
+        classification,
+    }))
 }
 
 pub(super) fn evaluate_intervention(
@@ -259,9 +261,27 @@ pub(super) fn evaluate_intervention(
     if active_local_execution || pending_local_ci_failure {
         return Ok(CiInterventionAction::SuppressLocallyHandled);
     }
-    match classify_check_run(forge, pr, ci_id.as_str(), &check)? {
+    let fingerprint = check_fingerprint(pr, expected_head, ci_id.as_str());
+    let cached_diagnostic = state
+        .planning()
+        .ci_log_diagnostics
+        .get(&fingerprint)
+        .map(String::as_str);
+    let classification = classify_check_run(forge, pr, ci_id.as_str(), &check, cached_diagnostic);
+    match classification.class {
         FailureClass::Code => Ok(CiInterventionAction::SuppressLocallyHandled),
-        FailureClass::Infrastructure | FailureClass::Unknown => Ok(CiInterventionAction::Deliver),
+        FailureClass::Infrastructure | FailureClass::Unknown => {
+            if classification.newly_recorded
+                && let Some(diagnostic) = classification.log_diagnostic
+            {
+                Ok(CiInterventionAction::DeliverLogUnavailable {
+                    fingerprint,
+                    diagnostic,
+                })
+            } else {
+                Ok(CiInterventionAction::Deliver)
+            }
+        }
     }
 }
 
@@ -286,13 +306,20 @@ pub(super) fn gate(
     if candidate.kind != CandidateKind::CiFix {
         return Ok(CiGate::Launch(None));
     }
-    let Some((pr_key, fingerprint, expected_head, class)) =
-        inspect(forge_port, batch, state, config)?
+    let Some(CheckInspection {
+        pr_key,
+        fingerprint,
+        expected_head,
+        classification,
+    }) = inspect(forge_port, batch, state, config)?
     else {
         return Ok(CiGate::Skip);
     };
-    if state.planning().ci_failures.contains(&fingerprint) {
-        return Ok(CiGate::Skip);
+    if let Some(diagnostic) = &classification.log_diagnostic {
+        state
+            .planning_mut()
+            .ci_log_diagnostics
+            .insert(fingerprint.clone(), diagnostic.clone());
     }
     let attempts = state
         .planning()
@@ -300,13 +327,18 @@ pub(super) fn gate(
         .get(&pr_key)
         .copied()
         .unwrap_or(0);
-    let message = match class {
-        FailureClass::Infrastructure => {
-            Some("External outage or transient infrastructure failure; no code fix launched")
-        }
-        FailureClass::Unknown => Some("CI failure cause is unknown; human diagnosis required"),
+    let message = match classification.class {
+        FailureClass::Infrastructure => Some(
+            "External outage or transient infrastructure failure; no code fix launched".to_owned(),
+        ),
+        FailureClass::Unknown => Some(classification.log_diagnostic.as_deref().map_or_else(
+            || "CI failure cause is unknown; human diagnosis required".to_owned(),
+            |diagnostic| {
+                format!("CI failure cause is unknown; human diagnosis required ({diagnostic})")
+            },
+        )),
         FailureClass::Code if attempts >= MAX_CI_FIX_ATTEMPTS => {
-            Some("Two CI fix attempts exhausted; human intervention required")
+            Some("Two CI fix attempts exhausted; human intervention required".to_owned())
         }
         FailureClass::Code => None,
     };
@@ -315,7 +347,7 @@ pub(super) fn gate(
             state,
             &batch.decisions,
             KIND_CI_INTERVENTION,
-            message,
+            &message,
             &batch.evaluated_at,
         )?;
         state.planning_mut().ci_failures.insert(fingerprint);
@@ -328,7 +360,7 @@ pub(super) fn gate(
                     .mark_decision_obsolete(
                         decision.id(),
                         batch.evaluated_at.clone(),
-                        NonEmptyText::parse(message).map_err(RunError::Validation)?,
+                        NonEmptyText::parse(message.as_str()).map_err(RunError::Validation)?,
                     )
                     .map_err(RunError::Store)?;
             }

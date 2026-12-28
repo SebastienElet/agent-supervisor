@@ -46,6 +46,7 @@ use serde_json::{Value, json};
 
 mod discovery;
 mod finished_pr;
+mod step_log_resilience;
 
 type TestResult = Result<(), Box<dyn Error>>;
 

@@ -33,7 +33,10 @@ impl BitbucketDispatchAdapter<'_> {
     }
 
     fn api_text(&self, path: &str) -> Result<String> {
-        self.commands.run_text("bkt", &self.api_args(path))
+        let mut args = self.api_args(path);
+        args.push("--header".to_owned());
+        args.push("Accept: */*".to_owned());
+        self.commands.run_text("bkt", &args)
     }
 
     fn resolve_commit_sha(&self, repository: &RepositoryId, raw_hash: &str) -> Result<String> {

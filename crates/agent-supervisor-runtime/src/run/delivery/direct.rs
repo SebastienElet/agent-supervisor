@@ -65,6 +65,12 @@ pub(super) fn dispatch_direct_batch(
         if let Some(receipt) = receipt {
             result.webhook_deliveries.push(receipt);
         }
+        crate::run::dispatch::collect_new_log_partial_errors(
+            &previous,
+            state,
+            decision,
+            &mut result.partial_errors,
+        )?;
         match outcome {
             WakeupOutcome::Sent => {
                 any_sent = true;

@@ -372,6 +372,11 @@ pub(super) fn evaluate_diff_pass(
     );
     let effective_plan = dispatch.plan.unwrap_or(prepared.planned);
     super::inputs::merge_herdr_partial_errors(&mut partial_errors, dispatch.herdr.as_ref());
+    for err in dispatch.partial_errors {
+        if !partial_errors.contains(&err) {
+            partial_errors.push(err);
+        }
+    }
     Ok(RunReport {
         preview: false,
         plan: Some(effective_plan),
