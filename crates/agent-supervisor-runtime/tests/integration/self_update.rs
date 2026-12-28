@@ -743,7 +743,6 @@ mod pass_dispatch_regression {
             cleanup: None,
             incidents: None,
             self_update,
-            loop_detection: None,
             outcome_metrics: None,
             policy: wakeup,
             blocked_config: BlockedConfig::default(),

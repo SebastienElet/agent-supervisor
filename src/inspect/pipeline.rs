@@ -323,7 +323,6 @@ pub(super) fn rows(
     {
         result.push(row);
     }
-    result.extend(super::loops::rows(observations));
     for row in decisions {
         result.push(decision_row(
             row,
@@ -347,7 +346,7 @@ fn row_sort_rank(row: &PipelineRow) -> u8 {
         }
         "WATCHING" => 1,
         "ERROR" => 2,
-        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED" | "WARNING" => 3,
+        "PENDING" | "SENT" | "CLAIMED" | "EXPIRED" => 3,
         "DEFERRED" => 4,
         _ => 5,
     }

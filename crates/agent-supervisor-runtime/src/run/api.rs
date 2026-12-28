@@ -7,8 +7,7 @@ use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::{budget::BudgetPolicy, wakeup::WakeupPolicy};
 use agent_supervisor_process::route::CodexbarRunner;
 use agent_supervisor_store::{
-    loop_detection::LoopDetectionConfig, outcome_metrics::OutcomeMetricsConfig,
-    session_events::SessionEventConfig, store::StateStore,
+    outcome_metrics::OutcomeMetricsConfig, session_events::SessionEventConfig, store::StateStore,
 };
 
 /// Executes one locked supervisor pass with explicit options, persisting observations and state.
@@ -62,7 +61,6 @@ pub fn run_pass(
             cleanup: None,
             incidents: None,
             self_update: None,
-            loop_detection: None,
             outcome_metrics: None,
             policy: &policy,
             blocked_config: BlockedConfig::default(),
@@ -102,7 +100,6 @@ pub fn run_pass_with_policy(
             cleanup: None,
             incidents: None,
             self_update: None,
-            loop_detection: None,
             outcome_metrics: None,
             policy,
             blocked_config: BlockedConfig::default(),
@@ -140,7 +137,6 @@ pub fn run_pass_with_blocked_config(
             cleanup: None,
             incidents: None,
             self_update: None,
-            loop_detection: None,
             outcome_metrics: None,
             policy: &policy,
             blocked_config,
@@ -159,7 +155,6 @@ pub struct RunPolicies {
     pub budget: BudgetPolicy,
     pub blocked: BlockedConfig,
     pub blocked_scope: BlockedScope,
-    pub loop_detection: Option<LoopDetectionConfig>,
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
 }
 
@@ -189,7 +184,6 @@ pub fn run_pass_with_budget(
             cleanup: None,
             incidents: None,
             self_update: None,
-            loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
@@ -225,7 +219,6 @@ pub fn run_pass_with_sources(
             cleanup: None,
             incidents: None,
             self_update: None,
-            loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
@@ -261,7 +254,6 @@ pub fn run_pass_with_planning(
             cleanup: None,
             incidents: None,
             self_update: None,
-            loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,

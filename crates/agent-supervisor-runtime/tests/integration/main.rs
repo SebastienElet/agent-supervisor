@@ -25,7 +25,6 @@ mod issue_017;
 mod issue_020;
 mod issue_113;
 mod linear_polling;
-mod loop_detection;
 mod plan;
 mod plan_run;
 mod provider_pools;

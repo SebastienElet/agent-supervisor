@@ -3,39 +3,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use super::{
-    Snapshot,
-    format::{normalize_work_key, terminal_text},
-    pipeline::PipelineRow,
-};
-
-pub(super) fn related_loop_callout(row: &PipelineRow, snapshot: &Snapshot) -> Option<String> {
-    if row.status == "WARNING" {
-        return None;
-    }
-    let work_key = normalize_work_key(row.work_id.as_deref()?);
-    let report = snapshot
-        .observations
-        .loop_warnings
-        .as_ref()
-        .filter(|r| r.enabled)?;
-    let warning = report.active_warnings.iter().find(|w| {
-        w.task
-            .as_deref()
-            .is_some_and(|t| normalize_work_key(t) == work_key)
-    })?;
-    let linked = if warning.confirmed_incident.is_some() {
-        " · Warning only · linked incident"
-    } else {
-        " · Warning only"
-    };
-    Some(format!(
-        "! {} ({}/{}){linked}",
-        warning.kind.label(),
-        warning.count,
-        warning.threshold
-    ))
-}
+use super::format::terminal_text;
 
 pub(super) fn push_styled_detail_line(lines: &mut Vec<Line<'static>>, raw: &str) {
     let clean = terminal_text(raw);

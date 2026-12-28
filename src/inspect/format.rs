@@ -168,8 +168,8 @@ pub(super) fn status_color(status: &str) -> Color {
         "EXPIRED" | "ERROR" | "BLOCKED" | "AWAITING_HUMAN" | "WORKFLOW_HUMAN"
         | "PROVIDER_OUTAGE" => Color::Red,
         "ARBITRATION" | "SUSPENDED" => Color::Magenta,
-        "WATCHING" | "PENDING" | "DEFERRED" | "WARNING" | "NEEDS_TRIAGE" | "DEGRADED"
-        | "PAUSED" | "PROVIDER_CAPACITY" => Color::Yellow,
+        "WATCHING" | "PENDING" | "DEFERRED" | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED"
+        | "PROVIDER_CAPACITY" => Color::Yellow,
         "SENT" | "CLAIMED" | "HANDLED" | "READY" | "SELECTED" | "UPDATED" | "CLEANUP"
         | "ACTIVE_SESSION" => Color::Green,
         _ => Color::Gray,
@@ -184,7 +184,6 @@ pub(super) fn status_glyph(status: &str) -> &'static str {
         "PENDING" | "DEFERRED" | "NEEDS_TRIAGE" | "DEGRADED" | "PAUSED" | "PROVIDER_CAPACITY" => {
             "◌"
         }
-        "WARNING" => "!",
         "SENT" | "CLAIMED" | "READY" | "SELECTED" | "UPDATED" | "ACTIVE_SESSION" => "●",
         "CLEANUP" | "HANDLED" => "✓",
         _ => "·",
@@ -200,7 +199,6 @@ pub(super) fn compact_status(status: &str) -> &str {
         "OBSERVED" => "OBSRV",
         "NEEDS_TRIAGE" => "TRIAGE",
         "SUSPENDED" => "SUSP",
-        "WARNING" => "WARN",
         "SELECTED" => "READY",
         "PROVIDER_OUTAGE" => "OUTAGE",
         "PROVIDER_CAPACITY" => "POOL",

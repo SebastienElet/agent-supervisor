@@ -181,15 +181,6 @@ fn collect_alerts(snapshot: &Snapshot) -> Vec<String> {
     if errors > 0 {
         alerts.push(format!("{errors} error(s)"));
     }
-    let loop_warnings = snapshot
-        .observations
-        .loop_warnings
-        .as_ref()
-        .filter(|report| report.enabled)
-        .map_or(0, |report| report.active_warnings.len());
-    if loop_warnings > 0 {
-        alerts.push(format!("{loop_warnings} loop warning(s)"));
-    }
     append_advisory_alerts(&mut alerts, snapshot);
     alerts
 }
@@ -420,18 +411,6 @@ fn append_delivery_and_advisory_sections(
         sections.push((
             "Blocked".to_owned(),
             super::pipeline_webhooks::status_blocked_summary(&snapshot.blocked_webhooks),
-        ));
-    }
-
-    if let Some(report) = snapshot
-        .observations
-        .loop_warnings
-        .as_ref()
-        .filter(|r| r.enabled && !r.active_warnings.is_empty())
-    {
-        sections.push((
-            "Loops".to_owned(),
-            format!("{} active warning(s)", report.active_warnings.len()),
         ));
     }
 

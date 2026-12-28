@@ -121,7 +121,7 @@ impl BarMetrics {
             snapshot,
             &["ERROR", "EXPIRED", "AWAITING_HUMAN", "PROVIDER_OUTAGE"],
         );
-        let warnings = count_pipeline_statuses(snapshot, &["WARNING", "WATCHING"]);
+        let warnings = count_pipeline_statuses(snapshot, &["WATCHING"]);
         let review_wait_secs = snapshot
             .status
             .pointer("/metrics/review_wait")

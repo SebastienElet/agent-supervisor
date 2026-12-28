@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use crate::{loop_detection::LoopDetectionReport, plan::Plan};
+use crate::plan::Plan;
 
 #[derive(Debug)]
 pub enum RunError {
@@ -251,8 +251,6 @@ pub struct RunReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_events: Option<super::SessionEventsPassReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub loop_warnings: Option<LoopDetectionReport>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_metrics: Option<AutonomousOutcomeMetrics>,
 }
 
@@ -297,7 +295,6 @@ pub const fn locked_busy_report(mode: RunMode, now: Timestamp, state_path: Strin
         budget_deferral: None,
         self_update: None,
         session_events: None,
-        loop_warnings: None,
         outcome_metrics: None,
     }
 }

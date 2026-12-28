@@ -102,3 +102,21 @@ fn legacy_worktree_overlaps_section_is_discarded_on_load() -> Result<(), Box<dyn
     assert!(!serialized.contains("worktree_overlaps"), "{serialized}");
     Ok(())
 }
+
+#[test]
+fn legacy_loop_detection_section_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
+    let document: super::ConfigDocument = toml::from_str(
+        r#"
+        version = 1
+
+        [loop_detection]
+        enabled = true
+        repeated_failure_threshold = 3
+        oscillation_cycles = 2
+        unknown_legacy_key = "ignored"
+    "#,
+    )?;
+    let serialized = toml::to_string(&document)?;
+    assert!(!serialized.contains("loop_detection"), "{serialized}");
+    Ok(())
+}

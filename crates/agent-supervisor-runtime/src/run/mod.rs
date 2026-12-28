@@ -51,7 +51,6 @@ use agent_supervisor_process::{
 };
 use agent_supervisor_store::{
     incidents::PublicationConfig,
-    loop_detection::LoopDetectionConfig,
     outcome_metrics::OutcomeMetricsConfig,
     session_events::SessionEventConfig,
     store::{DecisionId, HandledRecord, RunMode},
@@ -89,7 +88,6 @@ pub struct RunPassOptions<'a> {
     pub cleanup: Option<&'a crate::cleanup::CleanupConfig>,
     pub incidents: Option<&'a PublicationConfig>,
     pub self_update: Option<&'a crate::self_update::SelfUpdateRunConfig>,
-    pub loop_detection: Option<LoopDetectionConfig>,
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
     pub policy: &'a WakeupPolicy,
     pub blocked_config: BlockedConfig,

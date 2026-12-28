@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_process::route::CodexbarRunner;
 use agent_supervisor_store::{
@@ -82,7 +80,6 @@ pub fn preview_pass_with_session_events(
             cleanup: None,
             incidents: None,
             self_update: None,
-            loop_detection: policies.loop_detection,
             outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
@@ -137,7 +134,7 @@ pub fn preview_pass_with_session_events(
     report.session_events = prepared.session_events_report;
     report.event_reasons = prepared.event_reasons;
     populate_preview_inputs(&mut report, &inputs, &state);
-    attach_preview_advisories(&mut report, &mut state, &inputs, &policy, policies)?;
+    attach_preview_advisories(&mut report, &mut state, &inputs, &policy, policies);
     report.delivery_skipped = true;
     if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
         report.status = RunStatus::Paused;
@@ -171,43 +168,8 @@ fn attach_preview_advisories(
     inputs: &super::PassInputs,
     policy: &crate::plan::PlanPolicy,
     policies: &RunPolicies,
-) -> Result<(), RunError> {
-    report.loop_warnings = preview_loop_detection(
-        state,
-        inputs,
-        report.plan.as_ref(),
-        report.session_events.as_ref(),
-        policies,
-    )?;
+) {
     report.outcome_metrics = preview_outcome_metrics(state, inputs, report, policy, policies);
-    Ok(())
-}
-
-fn preview_loop_detection(
-    state: &mut MachineState,
-    inputs: &super::PassInputs,
-    planned: Option<&crate::plan::Plan>,
-    session_events: Option<&super::SessionEventsPassReport>,
-    policies: &RunPolicies,
-) -> Result<Option<crate::loop_detection::LoopDetectionReport>, RunError> {
-    let Some(config) = policies.loop_detection.filter(|config| config.enabled) else {
-        return Ok(None);
-    };
-    let Some(planned) = planned else {
-        return Ok(None);
-    };
-    let reconciled = session_events.map_or(&[][..], |report| report.reconciled.as_slice());
-    crate::loop_detection::evaluate_pass(
-        state,
-        &inputs.herdr_snapshot,
-        &inputs.active_worktrees,
-        planned,
-        reconciled,
-        config,
-        &inputs.now,
-        Duration::from_secs(15),
-    )
-    .map(Some)
 }
 
 fn preview_outcome_metrics(

@@ -118,8 +118,9 @@ fn previous_state_fixtures_load_and_migrate_renamed_fields_without_loss()
     assert_eq!(current.planning().executions.len(), 1);
     assert_eq!(current.planning().provider_circuits.len(), 1);
     assert_eq!(current.planning().session_events.sessions.len(), 1);
-    assert_eq!(current.planning().loop_detection.attempts.len(), 1);
     assert_eq!(current.planning().outcome_metrics.tasks.len(), 1);
+    let current_json: Value = serde_json::to_value(&current)?;
+    assert!(current_json.pointer("/planning/loop_detection").is_none());
     let round_tripped: MachineState =
         serde_json::from_str(&serde_json::to_string_pretty(&current)?)?;
     assert_eq!(round_tripped, current);

@@ -2,7 +2,6 @@ use super::{
     DispatchSources, PassInputs, RunError, RunPassOptions, WakeupDispatcher, blocked,
     delivery::stamp_decision_contexts, evaluate_advisories,
 };
-use crate::loop_detection::LoopDetectionReport;
 use agent_supervisor_store::store::{MachineState, RunLock, RunMode};
 
 pub(in crate::run) fn publish_incidents(
@@ -33,28 +32,20 @@ pub(in crate::run) fn record_incidents(
     inputs: &PassInputs,
     options: RunPassOptions<'_>,
     planned: &crate::plan::Plan,
-    session_events: Option<&crate::run::SessionEventsPassReport>,
     had_partial_reads: bool,
-) -> Result<
-    (
-        Option<LoopDetectionReport>,
-        Option<agent_supervisor_store::outcome_metrics::AutonomousOutcomeMetrics>,
-    ),
-    RunError,
-> {
+) -> Result<Option<agent_supervisor_store::outcome_metrics::AutonomousOutcomeMetrics>, RunError> {
     inputs.collect_incidents(state, planned)?;
     if options.incidents.is_some() && lock.mode() == RunMode::Live {
         lock.save_state(state).map_err(RunError::Store)?;
         publish_incidents(lock, state, options)?;
     }
-    evaluate_advisories(
+    Ok(evaluate_advisories(
         state,
         inputs,
         planned,
-        session_events,
         had_partial_reads,
         options,
-    )
+    ))
 }
 
 pub(super) fn persist_baseline(

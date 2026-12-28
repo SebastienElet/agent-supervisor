@@ -363,7 +363,6 @@ fn validate_planning(
         });
     }
     planning.session_events.validate(updated_at)?;
-    planning.loop_detection.validate(updated_at)?;
     planning.outcome_metrics.validate(updated_at)?;
     for (pool, circuit) in &planning.provider_circuits {
         circuit

@@ -63,7 +63,6 @@ pub(super) enum EntryCategory {
     SessionHook,
     Decision,
     Webhook,
-    LoopWarning,
     Cleanup,
     SelfUpdate,
     DetectedEvent,
