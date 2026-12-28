@@ -1290,3 +1290,130 @@ fn pending_ci_intervention_without_an_agent_question_never_wakes() -> TestResult
     }
     Ok(())
 }
+
+fn assert_github_actions_log_case(mode: &str, log_result: Result<String, String>) -> TestResult {
+    let mut h = Harness::new(true)?;
+    configure_fix_ci_workflow(&h.root)?;
+    h.config()?.configure_policy(&mut h.policy)?;
+    let dispatcher = WorkflowDispatcher {
+        config: h.config()?,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    "Process exited with code 1".clone_into(&mut dispatcher.commands.evidence.borrow_mut());
+    *dispatcher.commands.check_details_url.borrow_mut() =
+        Some("https://github.com/acme-corp/service/actions/runs/42/job/99".to_owned());
+    *dispatcher.commands.failed_job_logs.borrow_mut() = Some(log_result);
+    let initial_adapter = h
+        .state
+        .adapter(agent_supervisor_domain::AdapterId::Github)
+        .ok_or("adapter")?
+        .clone();
+    let policies = agent_supervisor_runtime::run::RunPolicies {
+        planning: h.policy.clone(),
+        ..agent_supervisor_runtime::run::RunPolicies::default()
+    };
+    let baseline = run_tests::Source(pr_adapter_with_head(
+        &initial_adapter,
+        dispatch_support::SHA,
+        "10",
+        "in_progress",
+        None,
+    )?);
+    agent_supervisor_runtime::run::run_pass_with_planning(
+        &h.store,
+        now()?,
+        &dispatcher.commands,
+        &[&baseline],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    let failing = run_tests::Source(pr_adapter_with_head(
+        &initial_adapter,
+        dispatch_support::SHA,
+        "10",
+        "completed",
+        Some("failure"),
+    )?);
+    let outcome = agent_supervisor_runtime::run::run_pass_with_planning(
+        &h.store,
+        agent_supervisor_domain::Timestamp::parse("2026-12-15T14:02:00Z")?,
+        &dispatcher.commands,
+        &[&failing],
+        &Quota,
+        &dispatcher,
+        &policies,
+    );
+    let expected_args = [
+        "run",
+        "view",
+        "--repo",
+        dispatch_support::REPO,
+        "--job",
+        "99",
+        "--log-failed",
+    ];
+    assert!(
+        dispatcher
+            .commands
+            .calls
+            .borrow()
+            .iter()
+            .any(|(prog, args)| prog == "gh" && args == &expected_args),
+        "{mode}: expected gh run view --log-failed call"
+    );
+    match mode {
+        "in_progress_run" => {
+            assert!(outcome?.sent_decisions.is_empty(), "{mode}");
+            let follow_up = agent_supervisor_runtime::run::run_pass_with_planning(
+                &h.store,
+                agent_supervisor_domain::Timestamp::parse("2026-12-15T14:04:00Z")?,
+                &dispatcher.commands,
+                &[&failing],
+                &Quota,
+                &dispatcher,
+                &policies,
+            )?;
+            assert!(follow_up.sent_decisions.is_empty(), "{mode} follow-up");
+            let prompted = dispatcher
+                .commands
+                .calls
+                .borrow()
+                .iter()
+                .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"));
+            assert!(!prompted, "{mode}");
+        }
+        "completed_job_logs" => assert_eq!(outcome?.sent_decisions.len(), 1, "{mode}"),
+        _ => {
+            let err = outcome.err().ok_or("expected gh failure to abort pass")?;
+            assert!(err.to_string().contains("HTTP 500"), "{mode}: {err}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn github_actions_failed_job_logs_skip_in_progress_runs_use_completed_logs_and_keep_other_errors()
+-> TestResult {
+    for (mode, log_result) in [
+        (
+            "in_progress_run",
+            Err(
+                "gh rejected operation: run 42 is still in progress; logs will be available when it is complete\n"
+                    .to_owned(),
+            ),
+        ),
+        (
+            "completed_job_logs",
+            Ok("error[E0308]: mismatched types\n".to_owned()),
+        ),
+        (
+            "other_gh_error",
+            Err("gh rejected operation: HTTP 500: Internal Server Error".to_owned()),
+        ),
+    ] {
+        assert_github_actions_log_case(mode, log_result)?;
+    }
+    Ok(())
+}

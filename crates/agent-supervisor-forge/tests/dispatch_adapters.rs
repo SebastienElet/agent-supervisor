@@ -2,7 +2,8 @@ use std::cell::RefCell;
 
 use agent_supervisor_domain::RepositoryId;
 use agent_supervisor_forge::dispatch::{
-    BitbucketDispatchAdapter, DispatchForgePort, DispatchLinearPort, LinearDispatchAdapter,
+    BitbucketDispatchAdapter, DispatchForgePort, DispatchLinearPort, GithubDispatchAdapter,
+    LinearDispatchAdapter,
 };
 use agent_supervisor_process::command::{JsonCommandRunner, TextCommandRunner};
 use serde_json::{Value, json};
@@ -234,5 +235,82 @@ fn linear_adapter_reads_issue_passes_workspace_and_fails_closed_on_errors()
     assert!(adapter.view_issue("ACME-ERR").is_err());
     assert!(adapter.view_issue("ACME-MISSING").is_err());
     assert!(adapter.view_issue("   ").is_err());
+    Ok(())
+}
+
+#[test]
+fn github_adapter_skips_in_progress_logs_keeps_completed_logs_and_propagates_other_errors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let repo = RepositoryId::parse("acme-corp/service")?;
+    let runner = StubRunner {
+        calls: RefCell::new(Vec::new()),
+        json: Box::new(|_, _| Err("unexpected json call".to_owned())),
+        text: Box::new(|program, args| {
+            assert_eq!(program, "gh");
+            let job = args
+                .windows(2)
+                .find(|pair| pair.first().map(String::as_str) == Some("--job"))
+                .and_then(|pair| pair.get(1))
+                .map(String::as_str);
+            match job {
+                Some("101") => Ok("error[E0308]: mismatched types\n".to_owned()),
+                Some("102") => Err(
+                    "gh rejected operation: run 42 is still in progress; logs will be available when it is complete\n"
+                        .to_owned(),
+                ),
+                Some("103") => Err(
+                    "gh rejected operation: job 103 is still in progress; logs will be available when it is complete\n"
+                        .to_owned(),
+                ),
+                Some("104") => {
+                    Err("gh rejected operation: HTTP 500: Internal Server Error".to_owned())
+                }
+                other => Err(format!("unexpected gh job: {other:?}")),
+            }
+        }),
+    };
+
+    let adapter = GithubDispatchAdapter { commands: &runner };
+    assert_eq!(
+        adapter.view_failed_check_logs(
+            &repo,
+            "101",
+            Some("https://github.com/acme-corp/service/actions/runs/42/job/101"),
+        )?,
+        Some("error[E0308]: mismatched types\n".to_owned())
+    );
+    assert_eq!(
+        adapter.view_failed_check_logs(
+            &repo,
+            "102",
+            Some("https://github.com/acme-corp/service/actions/runs/42/job/102"),
+        )?,
+        None
+    );
+    assert_eq!(
+        adapter.view_failed_check_logs(
+            &repo,
+            "103",
+            Some("https://github.com/acme-corp/service/actions/runs/42/job/103"),
+        )?,
+        None
+    );
+    let err = adapter
+        .view_failed_check_logs(
+            &repo,
+            "104",
+            Some("https://github.com/acme-corp/service/actions/runs/42/job/104"),
+        )
+        .err()
+        .ok_or("expected non-in-progress gh error to remain fatal")?;
+    assert!(err.contains("HTTP 500"), "{err}");
+
+    let calls_before_non_actions = runner.calls.borrow().len();
+    assert_eq!(
+        adapter.view_failed_check_logs(&repo, "105", Some("https://ci.example.com/builds/99"))?,
+        None
+    );
+    assert_eq!(adapter.view_failed_check_logs(&repo, "106", None)?, None);
+    assert_eq!(runner.calls.borrow().len(), calls_before_non_actions);
     Ok(())
 }
