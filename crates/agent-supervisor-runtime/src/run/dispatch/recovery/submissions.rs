@@ -8,6 +8,10 @@ use crate::run::{RunError, WakeupBatch, WakeupOutcome};
 pub(in crate::run) const INCOMPATIBLE_SESSION_PROFILE_REASON: &str =
     "existing session profile is incompatible or unverified; human review required";
 pub(in crate::run) const WORKTREE_COLLISION_PREFIX: &str = "colliding worktree checkout ";
+pub(in crate::run) const STALE_CHECKOUT_PREFIX: &str = "unaligned PR checkout ";
+pub(in crate::run) const MISSING_BASE_COMMIT_PREFIX: &str = "missing worktree base commit ";
+pub(in crate::run) const WORKTREE_DISPATCH_CONFLICT_PREFIX: &str =
+    "worktree preparation conflict: ";
 
 pub(in crate::run::dispatch) fn has_unverified_submission(
     state: &MachineState,
@@ -83,6 +87,11 @@ pub(in crate::run) fn is_dispatch_human_wait(decision: &DecisionRecord) -> bool 
             .is_some_and(|reason| {
                 reason.as_str() == INCOMPATIBLE_SESSION_PROFILE_REASON
                     || reason.as_str().starts_with(WORKTREE_COLLISION_PREFIX)
+                    || reason.as_str().starts_with(STALE_CHECKOUT_PREFIX)
+                    || reason.as_str().starts_with(MISSING_BASE_COMMIT_PREFIX)
+                    || reason
+                        .as_str()
+                        .starts_with(WORKTREE_DISPATCH_CONFLICT_PREFIX)
             })
 }
 

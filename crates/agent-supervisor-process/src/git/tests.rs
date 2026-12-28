@@ -86,3 +86,124 @@ fn repository_matches_distinguishes_github_and_bitbucket_origins() -> Result<(),
     }
     Ok(())
 }
+
+struct SequenceRunner {
+    responses: std::cell::RefCell<std::collections::VecDeque<Result<String, String>>>,
+    calls: std::cell::RefCell<Vec<Vec<String>>>,
+}
+
+impl SequenceRunner {
+    fn new(responses: Vec<Result<String, String>>) -> Self {
+        Self {
+            responses: std::cell::RefCell::new(responses.into()),
+            calls: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl TextCommandRunner for SequenceRunner {
+    fn run_text(&self, _program: &str, args: &[String]) -> Result<String, String> {
+        self.calls.borrow_mut().push(args.to_vec());
+        self.responses
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Err("unexpected call".to_owned()))
+    }
+}
+
+#[test]
+fn worktree_path_commit_exists_clean_fetch_ancestor_and_ff_merge_follow_git_contract()
+-> Result<(), String> {
+    let listing = Listing(
+        "worktree /tmp/checkout\0HEAD abc\0branch refs/heads/task-long\0\0worktree /tmp/wt\0HEAD def\0branch refs/heads/task\0\0"
+            .to_owned(),
+    );
+    let git = JsonGitAdapter { commands: &listing };
+    assert_eq!(
+        git.worktree_path(Path::new("/tmp/checkout"), "task")?,
+        Some(PathBuf::from("/tmp/wt"))
+    );
+    assert_eq!(
+        git.worktree_path(Path::new("/tmp/checkout"), "other")?,
+        None
+    );
+
+    let sha = CommitSha::parse("a".repeat(40)).map_err(|err| err.to_string())?;
+    let runner = SequenceRunner::new(vec![
+        Ok(String::new()),
+        Err("git rejected operation: fatal: Not a valid object name".to_owned()),
+        Err("git execution failed: SpawnFailed".to_owned()),
+        Ok(String::new()),
+        Ok(" M src/lib.rs".to_owned()),
+        Ok(String::new()),
+        Ok(sha.as_str().to_owned()),
+        Ok(String::new()),
+        Err("git rejected operation: ".to_owned()),
+        Ok(String::new()),
+    ]);
+    let git = JsonGitAdapter { commands: &runner };
+    assert!(git.commit_exists(Path::new("/repo"), &sha)?);
+    assert!(!git.commit_exists(Path::new("/repo"), &sha)?);
+    assert!(git.commit_exists(Path::new("/repo"), &sha).is_err());
+    assert!(git.is_worktree_clean("/wt")?);
+    assert!(!git.is_worktree_clean("/wt")?);
+    assert_eq!(git.fetch_ref(Path::new("/wt"), "refs/heads/task")?, sha);
+    assert!(git.is_ancestor("/wt", "HEAD", "FETCH_HEAD")?);
+    assert!(!git.is_ancestor("/wt", "HEAD", "FETCH_HEAD")?);
+    git.merge_ff_only("/wt", "FETCH_HEAD")?;
+
+    let calls = runner.calls.borrow();
+    assert_eq!(
+        calls.first().map(Vec::as_slice),
+        Some(
+            [
+                "-C".to_owned(),
+                "/repo".to_owned(),
+                "cat-file".to_owned(),
+                "-e".to_owned(),
+                format!("{sha}^{{commit}}"),
+            ]
+            .as_slice()
+        )
+    );
+    assert_eq!(
+        calls.get(5).map(Vec::as_slice),
+        Some(
+            [
+                "-C".to_owned(),
+                "/wt".to_owned(),
+                "fetch".to_owned(),
+                "origin".to_owned(),
+                "refs/heads/task".to_owned(),
+            ]
+            .as_slice()
+        )
+    );
+    assert_eq!(
+        calls.get(6).map(Vec::as_slice),
+        Some(
+            [
+                "-C".to_owned(),
+                "/wt".to_owned(),
+                "rev-parse".to_owned(),
+                "--verify".to_owned(),
+                "FETCH_HEAD^{commit}".to_owned(),
+            ]
+            .as_slice()
+        )
+    );
+    assert_eq!(
+        calls.get(9).map(Vec::as_slice),
+        Some(
+            [
+                "-C".to_owned(),
+                "/wt".to_owned(),
+                "merge".to_owned(),
+                "--ff-only".to_owned(),
+                "FETCH_HEAD".to_owned(),
+            ]
+            .as_slice()
+        )
+    );
+    Ok(())
+}

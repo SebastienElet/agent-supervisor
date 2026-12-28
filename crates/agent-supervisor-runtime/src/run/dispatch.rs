@@ -310,6 +310,14 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         {
             return park_incompatible_session_profile(lock, state, batch, candidate);
         }
+        let expected_local_head = ci
+            .as_ref()
+            .map(|fix| fix.expected_head.clone())
+            .or_else(|| {
+                (candidate.kind == agent_supervisor_planning::CandidateKind::Review)
+                    .then(|| ci::pull_request(batch, state).map(|pr| pr.head_sha().clone()))
+                    .flatten()
+            });
         let prepared = match herdr::prepare_workspace(
             ports.herdr,
             ports.git,
@@ -320,24 +328,20 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             forge_kind,
             cwd,
             state,
+            expected_local_head.as_ref(),
         )? {
             herdr::WorkspacePreparation::Ready(prepared) => prepared,
             herdr::WorkspacePreparation::IncompatibleProfile => {
                 return park_incompatible_session_profile(lock, state, batch, candidate);
             }
-            herdr::WorkspacePreparation::CheckoutCollision(reason) => {
+            herdr::WorkspacePreparation::ParkForHuman(reason) => {
                 return park_decision_for_human(lock, state, batch, candidate, &reason);
             }
+            herdr::WorkspacePreparation::DeferRemoteHeadMoved => {
+                return Ok(WakeupOutcome::Skipped);
+            }
         };
-        let expected_local_head = ci
-            .as_ref()
-            .map(|fix| fix.expected_head.clone())
-            .or_else(|| {
-                (candidate.kind == agent_supervisor_planning::CandidateKind::Review)
-                    .then(|| ci::pull_request(batch, state).map(|pr| pr.head_sha().clone()))
-                    .flatten()
-            });
-        let Some(session) = herdr::verify_and_start_session(
+        let session = match herdr::verify_and_start_session(
             ports,
             lock,
             state,
@@ -349,9 +353,12 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             &launch,
             &resolved,
             expected_local_head.as_ref(),
-        )?
-        else {
-            return Ok(WakeupOutcome::Skipped);
+        )? {
+            herdr::VerifyStartOutcome::Ready(session) => session,
+            herdr::VerifyStartOutcome::Skipped => return Ok(WakeupOutcome::Skipped),
+            herdr::VerifyStartOutcome::ParkForHuman(reason) => {
+                return park_decision_for_human(lock, state, batch, candidate, &reason);
+            }
         };
         let created_workspace = prepared.created_workspace;
         recovery::stamp_launch_origin_context(state, candidate, entry)?;

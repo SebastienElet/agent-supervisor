@@ -365,6 +365,13 @@ impl DispatchCommand for ProfileCommands {
                     }
                 }))
             }
+            ("herdr", ["workspace", "close", workspace_id]) => {
+                self.state
+                    .borrow_mut()
+                    .sessions
+                    .retain(|session| session.workspace_id != *workspace_id);
+                Ok(json!({"result": {"type": "ok"}}))
+            }
             ("herdr", ["agent", "start", ..]) => self.start_agent(&words),
             ("herdr", ["agent", "prompt", pane_id, ..]) => self.prompt_agent(pane_id),
             ("gh", _) => self.gh_command(&words),
@@ -397,6 +404,9 @@ impl DispatchCommand for ProfileCommands {
             }
             ("git", ["-C", _, "rev-parse", "--verify", "HEAD^{commit}"]) => {
                 Ok(self.state.borrow().local_head.clone())
+            }
+            ("git", ["-C", _, "cat-file", "-e", _] | ["-C", _, "status", "--porcelain"]) => {
+                Ok(String::new())
             }
             _ => Err(RunError::WakeupDispatch {
                 message: format!("unexpected profile text command {program} {words:?}"),
@@ -771,6 +781,20 @@ fn assert_early_pre_submit_exit_case(mode: &str) -> TestResult {
         !state_after_pass1.planning().profiled_work.contains(WORK),
         "{mode}"
     );
+    if mode == "stale_local_head" {
+        assert!(
+            dispatcher.commands.state.borrow().sessions.is_empty(),
+            "stale_local_head must not leave an empty workspace open"
+        );
+        assert!(
+            state_after_pass1
+                .decisions()
+                .iter()
+                .any(|decision| decision.status() == DecisionStatus::AwaitingHuman),
+            "stale_local_head must park the unaligned CI decision in awaiting_human"
+        );
+        return Ok(());
+    }
 
     SHA.clone_into(&mut dispatcher.commands.state.borrow_mut().local_head);
     SHA.clone_into(&mut dispatcher.commands.state.borrow_mut().pr_head);

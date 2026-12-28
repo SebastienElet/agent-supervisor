@@ -309,6 +309,9 @@ impl DispatchCommand for DispatchFixtureCommands {
                 "worktree /tmp/acme-corp/service\0HEAD abc\0branch refs/heads/main\0\0".to_owned(),
             ),
             ("git", ["-C", _, "rev-parse", "--verify", "HEAD^{commit}"]) => Ok(FULL_SHA.to_owned()),
+            ("git", ["-C", _, "cat-file", "-e", _] | ["-C", _, "status", "--porcelain"]) => {
+                Ok(String::new())
+            }
             ("bkt", ["api", path, ..])
                 if *path
                     == "/repositories/acme-corp/service/pipelines/%7B11111111-2222-3333-4444-555555555555%7D/steps/%7Baaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee%7D/log" =>
