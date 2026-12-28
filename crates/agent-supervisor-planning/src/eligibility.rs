@@ -111,6 +111,7 @@ pub fn pre_provider_reason<P>(
     match candidate.readiness {
         super::Readiness::WaitingForCi => return Some(Reason::WaitingForCi),
         super::Readiness::Blocked => return Some(Reason::Blocked),
+        super::Readiness::ReviewVerdictHuman => return Some(Reason::ReviewVerdictHuman),
         super::Readiness::Ready | super::Readiness::DispatchBlocked => {}
     }
     if candidate.kind == CandidateKind::Review

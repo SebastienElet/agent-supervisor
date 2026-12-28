@@ -224,15 +224,6 @@ fn complete_confirmed_execution(
     {
         completion.confirmed = true;
     }
-    state
-        .planning_mut()
-        .step_results
-        .entry(work.to_owned())
-        .or_default()
-        .insert(
-            format!("steps.{}.{}.result", execution.workflow, execution.step),
-            "completed".to_owned(),
-        );
     if let Some(pool) = execution
         .profile
         .as_ref()
@@ -242,6 +233,21 @@ fn complete_confirmed_execution(
         crate::run::provider_circuits::record_completed_execution(state, &pool, work);
     }
     let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
+    if state
+        .find_decision(&id)
+        .is_some_and(super::is_delivered_direct_review)
+    {
+        return Ok(());
+    }
+    state
+        .planning_mut()
+        .step_results
+        .entry(work.to_owned())
+        .or_default()
+        .insert(
+            format!("steps.{}.{}.result", execution.workflow, execution.step),
+            "completed".to_owned(),
+        );
     if state.active_decision(&id).is_some() {
         state
             .mark_direct_decision_completed(
@@ -330,6 +336,7 @@ pub(super) fn prune(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == execution.decision_id)
+            && !super::is_delivered_direct_review(origin)
             && origin.status() != DecisionStatus::AwaitingHuman
             && (origin.status() != DecisionStatus::Pending || execution.submitted)
         {

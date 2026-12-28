@@ -1,4 +1,4 @@
-use agent_supervisor_domain::Timestamp;
+use agent_supervisor_domain::{PullRequest, Timestamp};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     herdr::{HerdrSnapshot, HerdrSource},
@@ -104,6 +104,19 @@ pub trait WakeupDispatcher {
         &self,
         _lock: &RunLock,
         _state: &mut MachineState,
+        _now: &Timestamp,
+    ) -> Result<(), RunError> {
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns an error if review reconciliation cannot update machine state.
+    fn reconcile_direct_reviews(
+        &self,
+        _state: &mut MachineState,
+        _pull_requests: &[&PullRequest],
+        _policy: &PlanPolicy,
+        _herdr: &HerdrSnapshot,
         _now: &Timestamp,
     ) -> Result<(), RunError> {
         Ok(())

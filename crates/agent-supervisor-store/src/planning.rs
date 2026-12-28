@@ -1,5 +1,5 @@
 use agent_supervisor_domain::{
-    CommitSha, ProviderCircuit, RepositoryId, Timestamp,
+    CommitSha, EventId, ProviderCircuit, RepositoryId, Timestamp,
     profile::{ResolvedProfile, validate_definition},
 };
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,8 @@ pub struct PlanState {
     pub reviews: BTreeMap<String, Progress>,
     pub executions: BTreeMap<String, Execution>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub direct_reviews: BTreeMap<EventId, DirectReview>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub session_cleanups: BTreeMap<String, crate::cleanup::SessionCleanup>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub profiled_work: BTreeSet<String>,
@@ -75,6 +77,7 @@ impl PlanState {
             outcome_metrics: crate::outcome_metrics::OutcomeMetricsState::empty(),
             reviews: BTreeMap::new(),
             executions: BTreeMap::new(),
+            direct_reviews: BTreeMap::new(),
             session_cleanups: BTreeMap::new(),
             profiled_work: BTreeSet::new(),
             ci_attempts: BTreeMap::new(),
@@ -99,6 +102,15 @@ impl PlanState {
             .values()
             .any(|record| record.work_id == work_id && record.blocks_ticket_start())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectReview {
+    pub reviewer: String,
+    pub attempts: u8,
+    pub step_result: String,
+    pub verdict_observed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

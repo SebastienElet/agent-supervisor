@@ -325,6 +325,10 @@ impl DispatchCommand for DispatchFixtureCommands {
 impl DispatchFixtureCommands {
     fn handle_bkt_json(&self, path: &str) -> Result<Value, RunError> {
         match path {
+            "/repositories/acme-corp/service/pullrequests/42/comments?pagelen=100"
+            | "/repositories/acme-corp/service/commit/a1b2c3d4e5f60123456789abcdef0123456789ab/comments?pagelen=100" => {
+                Ok(json!({"values": []}))
+            }
             "/repositories/acme-corp/service/pullrequests/42" => Ok(json!({
                 "id": 42,
                 "title": "Fix billing pipeline",
@@ -593,6 +597,26 @@ fn bitbucket_snapshot(
     )?)
 }
 
+fn bitbucket_review_snapshot(
+    step_state: &str,
+    status_state: &str,
+    comment_count: usize,
+    now: Timestamp,
+) -> Result<AdapterResult, Box<dyn Error>> {
+    let mut snapshot = serde_json::to_value(bitbucket_snapshot(
+        step_state,
+        status_state,
+        comment_count,
+        now,
+    )?)?;
+    let pr = snapshot
+        .pointer_mut("/pull_requests/0")
+        .ok_or("PR fixture")?;
+    pr["review_viewer"] = json!("{reader}");
+    pr["requested_reviewers"] = json!(["{reader}"]);
+    Ok(serde_json::from_value(snapshot)?)
+}
+
 fn linear_snapshot(comment_count: usize, now: Timestamp) -> Result<AdapterResult, Box<dyn Error>> {
     let conn = |nodes| json!({"nodes": nodes, "pageInfo": {"hasNextPage": false}});
     let mut comments = Vec::new();
@@ -759,7 +783,7 @@ fn bitbucket_review_requested_pr_opened_transition_and_origin_guard_work() -> Te
         RunMode::Live,
         ts("2026-12-16T11:00:00Z")?,
     );
-    state.upsert_adapter(bitbucket_snapshot(
+    state.upsert_adapter(bitbucket_review_snapshot(
         "FAILED",
         "SUCCESSFUL",
         1,
@@ -1867,7 +1891,7 @@ fn pull_request_review_prompt_omits_ticket_supersession_rules() -> TestResult {
         RunMode::Live,
         ts("2026-12-16T11:00:00Z")?,
     );
-    state.upsert_adapter(bitbucket_snapshot(
+    state.upsert_adapter(bitbucket_review_snapshot(
         "SUCCESSFUL",
         "SUCCESSFUL",
         1,
