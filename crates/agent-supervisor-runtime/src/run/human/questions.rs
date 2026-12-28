@@ -189,6 +189,9 @@ pub(in crate::run) fn surface_questions(
         else {
             continue;
         };
+        if origin.kind().as_str() == super::REVIEW_REQUESTED && origin.status().is_terminal() {
+            continue;
+        }
         let Some(context) = origin
             .human_context()
             .filter(|context| context.question.is_some())

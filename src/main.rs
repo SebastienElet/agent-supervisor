@@ -4,6 +4,7 @@ mod events;
 mod forge;
 mod inspect;
 mod linear;
+mod resume_review;
 mod route;
 mod run;
 
@@ -51,6 +52,10 @@ enum SupervisorCommand {
     Review(forge::ReviewArgs),
     #[command(about = "Record local agent decision events (questions and Linear update slots)")]
     Events(events::EventsArgs),
+    #[command(
+        about = "Acknowledge a parked direct review question and authorize one bounded continuation"
+    )]
+    ResumeReview(resume_review::ResumeReviewArgs),
 }
 
 fn main() -> ExitCode {
@@ -66,5 +71,6 @@ fn main() -> ExitCode {
         SupervisorCommand::Validate(args) => config::run_validate(&args),
         SupervisorCommand::Review(args) => forge::run_cli(&args),
         SupervisorCommand::Events(args) => events::run_cli(&args),
+        SupervisorCommand::ResumeReview(args) => resume_review::run_cli(&args),
     }
 }

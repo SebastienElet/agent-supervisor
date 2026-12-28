@@ -245,7 +245,7 @@ fn interaction_blocks_every_observe_mutation_without_spawning() -> Result<(), Bo
     let snapshot = Snapshot::read_at(&h.store, h.args.state.at.as_deref())?;
     let commands = Commands::default();
     let mut ui = super::super::super::interaction::Interaction::new(View::Queue);
-    for key in ['p', 'P', 'n', 'i', 'r', 'f'] {
+    for key in ['p', 'P', 'n', 'i', 'r', 'A', 'f'] {
         ui.key(
             KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
             Some(&snapshot),

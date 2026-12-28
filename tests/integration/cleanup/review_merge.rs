@@ -114,6 +114,7 @@ fn seed_direct_review(
             attempts: 1,
             step_result: "steps.review.review.result".to_owned(),
             verdict_observed: status == DecisionStatus::Handled,
+            continuation: None,
         },
     );
     let execution = fixture

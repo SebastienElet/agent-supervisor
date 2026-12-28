@@ -201,6 +201,7 @@ pub(super) struct RenderState<'a> {
     pub inspector_mode: InspectorMode,
     pub overlay_text: Option<&'a str>,
     pub activity_filter: ActivityFilter,
+    pub answer_input: Option<&'a str>,
 }
 
 impl Default for RenderState<'_> {
@@ -215,6 +216,7 @@ impl Default for RenderState<'_> {
             inspector_mode: InspectorMode::Detail,
             overlay_text: None,
             activity_filter: ActivityFilter::All,
+            answer_input: None,
         }
     }
 }

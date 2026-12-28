@@ -118,7 +118,14 @@ fn compact_direct_reviews(
     let excess = direct_reviews.len().saturating_sub(max_entries);
     let evictable: Vec<_> = direct_reviews
         .iter()
-        .filter(|(key, review)| review.verdict_observed && !active_event_ids.contains(*key))
+        .filter(|(key, review)| {
+            review.verdict_observed
+                && !active_event_ids.contains(*key)
+                && review
+                    .continuation
+                    .as_ref()
+                    .is_none_or(|continuation| continuation.consumed)
+        })
         .map(|(key, _)| key.clone())
         .take(excess)
         .collect();

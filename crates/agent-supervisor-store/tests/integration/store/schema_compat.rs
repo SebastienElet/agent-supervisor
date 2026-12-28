@@ -579,3 +579,52 @@ fn legacy_incidents_state_is_discarded_on_load() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn direct_review_continuation_round_trips_and_rejects_invalid_fields() -> Result<(), Box<dyn Error>>
+{
+    let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    let review = raw
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(Value::as_object_mut)
+        .ok_or("fixture direct_review")?;
+    review.insert(
+        "continuation".to_owned(),
+        json!({
+            "decision_id": "review-continue-0123456789abcdef0123456789abcdef",
+            "source_decision_id": "v050-rc-1",
+            "answer": "Use label A (comment #42)",
+            "authorized_at": "2026-12-15T13:59:00Z",
+            "consumed": true
+        }),
+    );
+    let loaded: MachineState = serde_json::from_value(raw.clone())?;
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+
+    let mut future_ts = raw.clone();
+    if let Some(slot) = future_ts
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(|value| value.pointer_mut("/continuation/authorized_at"))
+    {
+        *slot = json!("2026-12-15T14:01:00Z");
+    }
+    assert!(serde_json::from_value::<MachineState>(future_ts).is_err());
+
+    let mut oversized = raw;
+    if let Some(slot) = oversized
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(|value| value.pointer_mut("/continuation/answer"))
+    {
+        *slot = json!("a".repeat(agent_supervisor_store::control::MAX_REVIEW_ANSWER_BYTES + 1));
+    }
+    assert!(serde_json::from_value::<MachineState>(oversized).is_err());
+    Ok(())
+}

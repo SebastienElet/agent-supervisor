@@ -133,7 +133,10 @@ pub(super) fn resolve(
             &values,
         )
         .map_err(|failure| error(failure.to_string()))?;
-    let prompt = rendered.to_markdown();
+    let mut prompt = rendered.to_markdown();
+    if candidate.kind == CandidateKind::Review {
+        super::direct_review::append_continuation_note(state, batch.decisions.first(), &mut prompt);
+    }
     let launch = Launch {
         profile,
         workflow: name,

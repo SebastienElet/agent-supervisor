@@ -4,7 +4,9 @@ mod command;
 pub(super) use ci_logs::collect_new_log_partial_errors;
 mod direct_review;
 mod dispatcher;
-pub(super) use direct_review::{is_delivered_direct_review, is_review_verdict_wait};
+pub(super) use direct_review::{
+    is_delivered_direct_review, is_direct_review_continuation, is_review_verdict_wait,
+};
 mod finish_alerts;
 mod herdr;
 pub(crate) use herdr::{agent_name, legacy_workspace_label, workspace_label};
