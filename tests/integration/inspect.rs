@@ -552,3 +552,114 @@ fn degraded_excluded_issues_and_active_sent_tickets_do_not_flood_top_or_trigger_
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn status_hides_sent_decision_for_closed_ticket() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{EventId, NonEmptyText, RepositoryId, Timestamp};
+    use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule};
+    use agent_supervisor_runtime::{
+        observations::Observations,
+        plan::{PlanPolicy, PlanSnapshot, plan},
+    };
+    use agent_supervisor_store::{
+        planning::PlanState,
+        store::{
+            DecisionId, DecisionKind, DecisionRecord, MachineState, RunLockAcquisition, RunMode,
+            StateStore,
+        },
+    };
+
+    let root = temporary_root("closed-sent-ticket-status")?;
+    let store = StateStore::new(&root, RunMode::Live);
+    let now = Timestamp::parse("2026-12-23T15:40:00Z")?;
+    let repo = RepositoryId::parse("acme/service")?;
+
+    let mut state = MachineState::empty(RunMode::Live, now.clone());
+    let ticket_event: EventId =
+        "github_issues:I_kwDO_42:state=open:updated=2026-12-23T15:30:00Z".parse()?;
+    let decision_id = DecisionId::parse("dec-sent-closed-42")?;
+    let decision = DecisionRecord::new_pending(
+        decision_id.clone(),
+        DecisionKind::parse("issue_start")?,
+        vec![ticket_event],
+        NonEmptyText::parse("Eligible issue acme/service#42")?,
+        Timestamp::parse("2026-12-23T15:30:00Z")?,
+    )?;
+    state.insert_pending_decision(decision)?;
+    state.mark_decision_sent(&decision_id, Timestamp::parse("2026-12-23T15:31:00Z")?)?;
+
+    let mut policy = PlanPolicy::default();
+    policy.repositories.insert(
+        repo.clone(),
+        RepositoryRule {
+            policy: RepositoryPolicy::Assigned,
+            user: Some("alice".into()),
+            active_cap: None,
+        },
+    );
+    let queued_at = Timestamp::parse("2026-12-23T15:00:00Z")?;
+    let snapshot = PlanSnapshot {
+        candidates: vec![test_issue_candidate(
+            &repo,
+            &queued_at,
+            42,
+            &["alice"],
+            false,
+            &[],
+        )],
+        workload: Vec::new(),
+        quota_used_percent: Some(15.0),
+        default_provider_pool: None,
+        profile_routes: std::collections::BTreeMap::new(),
+        unresolved_workflow_events: std::collections::BTreeMap::new(),
+        non_launching_steps: std::collections::BTreeMap::new(),
+    };
+    let planned = plan(&snapshot, &policy, &PlanState::default(), &now)?;
+
+    let mut observations: Observations = serde_json::from_str(
+        r#"{
+            "passes": [
+                {"at":"2026-12-23T15:39:00Z","outcome":"evaluated","errors":[],"failed_wakeup":false,"counters":null,"deferred_by":null}
+            ],
+            "state_updated_at": "2026-12-23T15:40:00Z",
+            "queue": [],
+            "sources": {
+                "dec-sent-closed-42": [
+                    {"reference":"github_issues:acme/service#42","repository":"acme/service","url":"https://github.com/acme/service/issues/42"}
+                ]
+            }
+        }"#,
+    )?;
+    observations.plan = Some(planned);
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("lock busy".into());
+    };
+    lock.save_state(&state)?;
+    lock.save_observations(&observations)?;
+    lock.release()?;
+
+    let status_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args([
+            "status",
+            "--state-dir",
+            root.to_str().ok_or("root path")?,
+            "--at",
+            "2026-12-23T15:40:00Z",
+        ])
+        .env_clear()
+        .output()?;
+    assert!(status_out.status.success());
+    let digest = String::from_utf8(status_out.stdout)?;
+    assert!(
+        !digest.contains("acme/service#42"),
+        "closed issue leaked as open sent decision in status:\n{digest}"
+    );
+    assert!(
+        !digest.contains("Grok Bot · sent"),
+        "legacy sent label leaked for closed issue:\n{digest}"
+    );
+
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
 
+use agent_supervisor_domain::{DegradedScopes, EventId, find_ticket};
 use agent_supervisor_planning::Reason;
 use agent_supervisor_runtime::plan::{Plan, PlannedItem};
+use agent_supervisor_store::store::MachineState;
 
 use super::{format::normalize_work_key, pipeline::PipelineRow, rail};
 
@@ -56,6 +58,62 @@ pub(super) fn apply_to_pipeline(rows: &mut Vec<PipelineRow>, plan: &Plan) {
             });
         }
     }
+}
+
+pub(super) fn is_closed_ticket_row(
+    row: &PipelineRow,
+    state: Option<&MachineState>,
+    planned: &Plan,
+) -> bool {
+    let Some(decision_id) = row.decision_id.as_deref() else {
+        return false;
+    };
+    if let Some(work_id) = row.work_id.as_deref() {
+        let normalized = normalize_work_key(work_id);
+        if planned.items.iter().any(|item| {
+            normalize_work_key(&item.candidate.work_id) == normalized
+                && (item.reason == Reason::Closed || (item.candidate.issue && !item.candidate.open))
+        }) {
+            return true;
+        }
+    }
+    let Some(state) = state else {
+        return false;
+    };
+    let Some(decision) = state
+        .decisions()
+        .iter()
+        .find(|decision| decision.id().as_str() == decision_id)
+    else {
+        return false;
+    };
+    decision.event_ids().iter().any(|event| {
+        let (EventId::Ticket {
+            tracker, ticket_id, ..
+        }
+        | EventId::TicketComment {
+            tracker, ticket_id, ..
+        }) = event
+        else {
+            return false;
+        };
+        state.adapters().values().any(|adapter| {
+            if !adapter.adapter().supports_tracker(*tracker) {
+                return false;
+            }
+            let degraded = DegradedScopes::from_adapter_result(adapter);
+            let current = find_ticket(state.adapters(), *tracker, ticket_id);
+            if degraded.covers_ticket(*tracker, ticket_id, current) {
+                return false;
+            }
+            current.is_none_or(|ticket| {
+                matches!(
+                    ticket.state().as_str(),
+                    "closed" | "done" | "canceled" | "cancelled" | "completed"
+                )
+            })
+        })
+    })
 }
 
 fn is_duplicate_degraded_issue(rows: &[PipelineRow], item: &PlannedItem) -> bool {

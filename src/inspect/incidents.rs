@@ -1,11 +1,13 @@
 use std::fmt::Write as _;
 
-use super::pipeline::PipelineRow;
-use agent_supervisor_domain::build_id_label;
+use super::{format::human_duration, pipeline::PipelineRow};
+use agent_supervisor_domain::{build_id_label, normalize_build_id};
 use agent_supervisor_store::{
-    incidents::{Incident, IncidentMetrics, Publication},
+    incidents::{BuildMetrics, Incident, Publication},
     store::MachineState,
 };
+
+const MAX_STATUS_INCIDENT_BUILDS: usize = 3;
 
 pub(super) fn rows(state: Option<&MachineState>) -> Vec<PipelineRow> {
     state
@@ -112,13 +114,74 @@ pub(super) fn render_status_build(out: &mut String, status: &serde_json::Value) 
     let _ = writeln!(out, "Build      {version} (build {build_label})");
 }
 
-pub(super) fn render_status_builds(out: &mut String, incidents: &IncidentMetrics) {
-    if incidents.occurrences == 0 || incidents.by_build.is_empty() {
+pub(super) fn active_alert(state: Option<&MachineState>) -> Option<String> {
+    let active = state?
+        .planning()
+        .incidents
+        .filter_incidents(|incident| !incident.resolved)
+        .metrics();
+    if active.distinct_incidents == 0 {
+        return None;
+    }
+    Some(
+        match (active.blocked_seconds, active.unobserved_gap_seconds) {
+            (0, 0) => format!("{} incident(s)", active.distinct_incidents),
+            (obs, 0) => format!(
+                "{} incident(s) ({} obs blocked)",
+                active.distinct_incidents,
+                human_duration(obs)
+            ),
+            (obs, gap) => format!(
+                "{} incident(s) ({} obs blocked, {} unobserved gap)",
+                active.distinct_incidents,
+                human_duration(obs),
+                human_duration(gap)
+            ),
+        },
+    )
+}
+
+pub(super) fn render_status_builds(
+    out: &mut String,
+    state: &MachineState,
+    status: &serde_json::Value,
+) {
+    let active = state
+        .planning()
+        .incidents
+        .filter_incidents(|incident| !incident.resolved)
+        .metrics();
+    let mut entries: Vec<BuildMetrics> = active
+        .by_build
+        .into_iter()
+        .filter(|entry| entry.occurrences > 0)
+        .collect();
+    if entries.is_empty() {
         return;
     }
-    let summary = incidents
-        .by_build
+    let current_version = status
+        .pointer("/build/version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(agent_supervisor_domain::PACKAGE_VERSION);
+    let current_build = status
+        .pointer("/build/build_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(normalize_build_id);
+    entries.sort_by(|left, right| {
+        let left_current =
+            left.version == current_version && left.build_id.as_deref() == current_build.as_deref();
+        let right_current = right.version == current_version
+            && right.build_id.as_deref() == current_build.as_deref();
+        right_current
+            .cmp(&left_current)
+            .then_with(|| right.occurrences.cmp(&left.occurrences))
+            .then_with(|| right.distinct_incidents.cmp(&left.distinct_incidents))
+            .then_with(|| left.version.cmp(&right.version))
+            .then_with(|| left.build_id.cmp(&right.build_id))
+    });
+    let mut parts: Vec<String> = entries
         .iter()
+        .take(MAX_STATUS_INCIDENT_BUILDS)
         .map(|entry| {
             let build = build_id_label(entry.build_id.as_deref());
             let rate = entry
@@ -129,7 +192,15 @@ pub(super) fn render_status_builds(out: &mut String, incidents: &IncidentMetrics
                 entry.version, entry.distinct_incidents, entry.occurrences, entry.tasks
             )
         })
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let _ = writeln!(out, "Incidents  {summary}");
+        .collect();
+    if let Some(overflow) = entries.get(MAX_STATUS_INCIDENT_BUILDS..)
+        && !overflow.is_empty()
+    {
+        let hidden_occ: usize = overflow.iter().map(|entry| entry.occurrences).sum();
+        parts.push(format!(
+            "+{} more build(s) ({hidden_occ} occ)",
+            overflow.len()
+        ));
+    }
+    let _ = writeln!(out, "Incidents  {}", parts.join(" · "));
 }

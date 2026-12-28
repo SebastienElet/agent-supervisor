@@ -17,7 +17,6 @@ use agent_supervisor_runtime::run::{
     AdapterSource, DisabledWakeupDispatcher, HerdrSource, RunError, RunPolicies,
     dispatch::WorkflowDispatcher, run_pass_with_planning,
 };
-use agent_supervisor_store::store::DecisionStatus;
 use dispatch_support::{Commands, Harness, TestResult, WORK, now};
 
 struct Quota;
@@ -587,33 +586,30 @@ fn undeclared_resume_excludes_review_comment_and_dispatches_next_candidate() -> 
     ]);
     let report = run_pass_with_planning(
         &h.store,
-        at.clone(),
+        at,
         &Herdr,
-        &[&Source(serde_json::from_value(updated)?)],
+        &[&Source(serde_json::from_value(updated.clone())?)],
         &Quota,
         &dispatcher,
         &policies,
     )?;
     let state = h.store.load_state()?.ok_or("state")?;
-    let comment = state
-        .decisions()
-        .iter()
-        .find(|decision| decision.kind().as_str() == "pr_comment")
-        .ok_or("review comment decision")?;
-    assert_eq!(comment.status(), DecisionStatus::Pending);
-    let plan = report.plan.ok_or("plan")?;
-    let excluded = plan
-        .items
-        .iter()
-        .find(|item| item.candidate.id == comment.id().as_str())
-        .ok_or("review comment candidate")?;
-    assert_eq!(
-        excluded.reason,
-        agent_supervisor_planning::Reason::UnresolvedWorkflowStep
+    assert!(
+        !state
+            .decisions()
+            .iter()
+            .any(|decision| decision.kind().as_str() == "pr_comment"),
+        "unresolved review comment should not remain pending in state"
     );
-    assert!(excluded.excluded());
-    assert!(excluded.explanation.contains("resume"));
-    assert_eq!(plan.items.first(), Some(excluded));
+    let plan = report.plan.ok_or("plan")?;
+    assert!(
+        !plan
+            .items
+            .iter()
+            .any(|item| item.reason == agent_supervisor_planning::Reason::UnresolvedWorkflowStep),
+        "unresolved review comment should not linger in plan: {:?}",
+        plan.items
+    );
     let selected = plan.selected().next().ok_or("next eligible candidate")?;
     assert_eq!(selected.work_id, WORK);
     assert_eq!(report.sent_decisions.len(), 1);
@@ -624,24 +620,32 @@ fn undeclared_resume_excludes_review_comment_and_dispatches_next_candidate() -> 
             .map(agent_supervisor_store::store::DecisionId::as_str),
         Some(selected.id.as_str())
     );
-    let top = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args([
-            "top",
-            "--snapshot",
-            "--view",
-            "queue",
-            "--at",
-            at.as_str(),
-            "--state-dir",
-        ])
-        .arg(h.root.join("state"))
-        .output()?;
+    let replay_at = Timestamp::parse("2026-12-15T14:04:00Z")?;
+    let replay = run_pass_with_planning(
+        &h.store,
+        replay_at,
+        &Herdr,
+        &[&Source(serde_json::from_value(updated)?)],
+        &Quota,
+        &dispatcher,
+        &policies,
+    )?;
+    let replayed_state = h.store.load_state()?.ok_or("replayed state")?;
     assert!(
-        top.status.success(),
-        "{}",
-        String::from_utf8_lossy(&top.stderr)
+        replay.created_decisions.iter().all(|id| {
+            replayed_state
+                .find_decision(id)
+                .is_none_or(|decision| decision.kind().as_str() != "pr_comment")
+        }),
+        "unresolved review comment should not be recreated on replay"
     );
-    assert!(String::from_utf8(top.stdout)?.contains(&excluded.explanation));
+    assert!(
+        !replayed_state
+            .decisions()
+            .iter()
+            .any(|decision| decision.kind().as_str() == "pr_comment"),
+        "unresolved review comment should not remain pending on replay"
+    );
     Ok(())
 }
 

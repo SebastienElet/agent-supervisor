@@ -69,6 +69,13 @@ pub(super) fn prepare_pass(
             .filter(|decision| !super::human::terminal_linear_stall(decision, inputs, policy)),
     );
 
+    let candidates = planning::filter_resolved_candidates(
+        candidates,
+        state,
+        &inputs.herdr_snapshot,
+        policy,
+        &mut event_reasons,
+    );
     let mut created_decisions = queue_new_decisions(state, candidates, paths, &mut event_reasons)?;
     created_decisions.extend(operator_questions);
 
@@ -433,7 +440,7 @@ fn obsolete_closed_pr_decisions(
         .iter()
         .filter_map(|decision| {
             inputs.degraded.iter().find_map(|(adapter, degraded)| {
-                evaluate::closed_pr_reason(decision, *adapter, degraded, state.adapters())
+                evaluate::closed_work_reason(decision, *adapter, degraded, state.adapters())
                     .map(|reason| (decision.id().clone(), reason))
             })
         })

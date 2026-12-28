@@ -416,3 +416,102 @@ fn local_diagnostics_distinguish_same_version_builds_and_unknown_without_git_che
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn status_hides_resolved_incidents_and_bounds_many_historical_builds() -> TestResult {
+    let root = std::env::temp_dir().join(format!(
+        "supervisor-incident-bounded-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root)?;
+    let store = StateStore::new(&root, RunMode::Live);
+
+    let mut resolved_only = agent_supervisor_store::incidents::IncidentState::default();
+    let mut obs = observation("resolved-1")?;
+    obs.harness_version = "0.5.0".into();
+    obs.harness_build_id = Some("aaaa111".into());
+    resolved_only.observe(std::slice::from_ref(&obs), &time(0)?)?;
+    obs.blocked = false;
+    resolved_only.observe(&[obs], &time(1)?)?;
+    for idx in 0..50u32 {
+        resolved_only.record_task_for_build(
+            &format!("acme-corp/service#{idx}"),
+            "0.5.0",
+            Some(&format!("b{idx:06x}")),
+        );
+    }
+    let mut state = MachineState::empty(RunMode::Live, time(1)?);
+    state.planning_mut().incidents = resolved_only;
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("busy".into());
+    };
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let status_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["status", "--state-dir"])
+        .arg(&root)
+        .env_clear()
+        .output()?;
+    assert!(status_out.status.success());
+    let digest = String::from_utf8(status_out.stdout)?;
+    assert!(
+        digest.contains("Alerts     none"),
+        "resolved incidents should not trigger Alerts:\n{digest}"
+    );
+    assert!(
+        !digest.contains("Incidents  "),
+        "resolved incidents should not render historical Incidents build dump:\n{digest}"
+    );
+
+    let mut many_builds = agent_supervisor_store::incidents::IncidentState::default();
+    for idx in 0..50u32 {
+        many_builds.record_task_for_build(
+            &format!("acme-corp/clean#{idx}"),
+            "0.5.0",
+            Some(&format!("c{idx:06x}")),
+        );
+    }
+    for idx in 0..5u8 {
+        let mut active = observation(&format!("active-{idx}"))?;
+        active.task = format!("acme-corp/service#{}", 100 + u32::from(idx));
+        active.harness_version = "0.5.0".into();
+        active.harness_build_id = Some(format!("a{idx:06x}"));
+        many_builds.observe(&[active], &time(2 + idx)?)?;
+    }
+    let mut state = MachineState::empty(RunMode::Live, time(10)?);
+    state.planning_mut().incidents = many_builds;
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("busy".into());
+    };
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let status_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["status", "--state-dir"])
+        .arg(&root)
+        .env_clear()
+        .output()?;
+    assert!(status_out.status.success());
+    let digest = String::from_utf8(status_out.stdout)?;
+    let incidents_line = digest
+        .lines()
+        .find(|line| line.starts_with("Incidents  "))
+        .ok_or("missing Incidents line")?;
+    assert!(
+        !incidents_line.contains("0.5.0+c000000"),
+        "zero-incident historical builds leaked into Incidents line:\n{incidents_line}"
+    );
+    assert!(
+        incidents_line.contains("+2 more build(s)"),
+        "expected bounded summary for remaining active builds:\n{incidents_line}"
+    );
+    assert!(
+        incidents_line.len() < 220,
+        "Incidents line is still too long ({} chars):\n{incidents_line}",
+        incidents_line.len()
+    );
+
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

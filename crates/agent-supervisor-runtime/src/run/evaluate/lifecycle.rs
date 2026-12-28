@@ -1,4 +1,7 @@
-use super::{DegradedScopes, find_pr};
+use super::{
+    DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_ISSUE_START, KIND_TICKET_COMMENT,
+    KIND_TICKET_UPDATE, find_pr, find_ticket, is_terminal_ticket_state,
+};
 use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, PullRequestState};
 use agent_supervisor_store::store::DecisionRecord;
 use std::collections::BTreeMap;
@@ -27,6 +30,62 @@ pub(in crate::run) fn closed_pr_reason(
             .is_none_or(|current| current.state() != PullRequestState::Open)
             .then(|| format!("pull request {pr} is no longer open"))
     })
+}
+
+pub(in crate::run) fn closed_ticket_reason(
+    decision: &DecisionRecord,
+    refreshed_adapter: AdapterId,
+    degraded: &DegradedScopes,
+    adapters: &BTreeMap<AdapterId, AdapterResult>,
+) -> Option<String> {
+    if !(matches!(
+        decision.kind().as_str(),
+        KIND_ISSUE_START | KIND_TICKET_UPDATE | KIND_TICKET_COMMENT | KIND_FINISHED_WITHOUT_PR
+    ) || decision.id().as_str().starts_with("relaunch-"))
+    {
+        return None;
+    }
+    decision.event_ids().iter().find_map(|event| {
+        let (tracker, ticket_id) = match event {
+            EventId::Ticket {
+                tracker, ticket_id, ..
+            }
+            | EventId::TicketComment {
+                tracker, ticket_id, ..
+            } => (*tracker, ticket_id),
+            EventId::PullRequestHead { .. }
+            | EventId::CiRun { .. }
+            | EventId::Review { .. }
+            | EventId::Comment { .. }
+            | EventId::Task { .. }
+            | EventId::Herdr { .. } => return None,
+        };
+        if !refreshed_adapter.supports_tracker(tracker) {
+            return None;
+        }
+        let current = find_ticket(adapters, tracker, ticket_id);
+        if degraded.covers_ticket(tracker, ticket_id, current) {
+            return None;
+        }
+        match current {
+            Some(ticket) if is_terminal_ticket_state(ticket.state()) => Some(format!(
+                "ticket `{tracker}:{ticket_id}` is now in terminal state `{}`",
+                ticket.state()
+            )),
+            Some(_) => None,
+            None => Some(format!("ticket `{tracker}:{ticket_id}` is no longer open")),
+        }
+    })
+}
+
+pub(in crate::run) fn closed_work_reason(
+    decision: &DecisionRecord,
+    refreshed_adapter: AdapterId,
+    degraded: &DegradedScopes,
+    adapters: &BTreeMap<AdapterId, AdapterResult>,
+) -> Option<String> {
+    closed_pr_reason(decision, refreshed_adapter, degraded, adapters)
+        .or_else(|| closed_ticket_reason(decision, refreshed_adapter, degraded, adapters))
 }
 
 #[cfg(test)]
