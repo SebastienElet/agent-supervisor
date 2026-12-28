@@ -32,11 +32,8 @@ pub struct PlanState {
     pub session_events: crate::session_events::SessionEventState,
     #[serde(default, skip_serializing)]
     pub loop_detection: crate::loop_detection::LoopDetectionState,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::outcome_metrics::OutcomeMetricsState::is_empty"
-    )]
-    pub outcome_metrics: crate::outcome_metrics::OutcomeMetricsState,
+    #[serde(default, skip_serializing)]
+    pub outcome_metrics: crate::outcome_metrics::OutcomeMetricsConfig,
     #[serde(alias = "pr_fixes")]
     pub reviews: BTreeMap<String, Progress>,
     pub executions: BTreeMap<String, Execution>,
@@ -71,7 +68,7 @@ impl PlanState {
             incidents: crate::incidents::IncidentState::empty(),
             session_events: crate::session_events::SessionEventState::empty(),
             loop_detection: crate::loop_detection::LoopDetectionState::empty(),
-            outcome_metrics: crate::outcome_metrics::OutcomeMetricsState::empty(),
+            outcome_metrics: crate::outcome_metrics::OutcomeMetricsConfig,
             reviews: BTreeMap::new(),
             executions: BTreeMap::new(),
             direct_reviews: BTreeMap::new(),

@@ -444,7 +444,6 @@ fn run_pass_with_adapters(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::from_secs(1)?,
             blocked_scope,

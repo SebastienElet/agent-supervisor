@@ -194,11 +194,6 @@ fn validate_runtime_sections(config: &WorkflowConfig) -> Result<(), ConfigError>
         .session_events
         .validate()
         .map_err(|error| ConfigError(error.to_string()))?;
-    if let Some(outcome_metrics) = document.outcome_metrics {
-        outcome_metrics
-            .validate()
-            .map_err(|error| ConfigError(error.to_string()))?;
-    }
     Ok(())
 }
 

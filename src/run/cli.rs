@@ -253,7 +253,6 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
         budget: budget_policy,
         blocked: blocked_config,
         blocked_scope,
-        outcome_metrics: sources.outcome_metrics,
     };
     let adapter_refs: Vec<_> = adapters.iter().map(AsRef::as_ref).collect();
     let cleanup = CleanupConfig {
@@ -286,7 +285,6 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
                 .as_ref()
                 .filter(|_| !args.delivery.observation_only),
             self_update: self_update.as_ref(),
-            outcome_metrics: policies.outcome_metrics,
             session_events: sources.session_events,
         };
         let outcome = execute_run_pass_with_self_update_runner(

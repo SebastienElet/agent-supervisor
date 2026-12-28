@@ -182,7 +182,6 @@ fn run_reconcile_only_pass(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: None,
             policy: &WakeupPolicy::default(),
             blocked_config: BlockedConfig::default(),
             blocked_scope: None,

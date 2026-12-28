@@ -334,7 +334,7 @@ pub struct ConfigDocument {
     pub worktree_overlaps: Option<WorktreeOverlapConfig>,
     #[serde(default, skip_serializing)]
     pub loop_detection: Option<LoopDetectionConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub outcome_metrics: Option<OutcomeMetricsConfig>,
 }
 

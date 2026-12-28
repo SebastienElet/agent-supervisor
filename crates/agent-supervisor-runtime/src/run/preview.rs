@@ -80,7 +80,6 @@ pub fn preview_pass_with_session_events(
             cleanup: None,
             incidents: None,
             self_update: None,
-            outcome_metrics: policies.outcome_metrics,
             policy: &policies.wakeup,
             blocked_config: policies.blocked,
             blocked_scope: Some(&policies.blocked_scope),
@@ -134,7 +133,6 @@ pub fn preview_pass_with_session_events(
     report.session_events = prepared.session_events_report;
     report.event_reasons = prepared.event_reasons;
     populate_preview_inputs(&mut report, &inputs, &state);
-    attach_preview_advisories(&mut report, &mut state, &inputs, &policy, policies);
     report.delivery_skipped = true;
     if crate::control::is_paused(store.paths()).map_err(RunError::Store)? {
         report.status = RunStatus::Paused;
@@ -160,33 +158,4 @@ fn populate_preview_inputs(
     report.partial_errors = inputs.partial_errors();
     report.rate_limit_skipped = inputs.rate_limit_skipped();
     report.route = Some(inputs.route_decision.clone());
-}
-
-fn attach_preview_advisories(
-    report: &mut RunReport,
-    state: &mut MachineState,
-    inputs: &super::PassInputs,
-    policy: &crate::plan::PlanPolicy,
-    policies: &RunPolicies,
-) {
-    report.outcome_metrics = preview_outcome_metrics(state, inputs, report, policy, policies);
-}
-
-fn preview_outcome_metrics(
-    state: &mut MachineState,
-    inputs: &super::PassInputs,
-    report: &RunReport,
-    policy: &crate::plan::PlanPolicy,
-    policies: &RunPolicies,
-) -> Option<agent_supervisor_store::outcome_metrics::AutonomousOutcomeMetrics> {
-    let planned = report.plan.as_ref()?;
-    crate::outcome_metrics::evaluate_pass(
-        state,
-        &inputs.herdr_snapshot,
-        &inputs.now,
-        planned,
-        policy,
-        !report.partial_errors.is_empty(),
-        policies.outcome_metrics,
-    )
 }
