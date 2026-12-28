@@ -77,18 +77,33 @@ pub fn plan<P: Clone>(
         }
     }
     candidates.sort_by(|a, b| queue::compare(a, b, &policy.step_scores));
+    let ticket_start_gate = if matches!(&gate, wakeup::WakeupGate::Defer(deferral)
+        if deferral.reason == wakeup::WakeupBlockReason::Debounce)
+        && candidates
+            .iter()
+            .any(|candidate| candidate.trigger == StepTrigger::IssueStart)
+    {
+        evaluate_wakeup_gate(now, state.wakeups, &policy.wakeup.without_debounce())?
+    } else {
+        gate.clone()
+    };
     let mut capacity = Capacity::read(snapshot, policy);
     let counters = inspection::counters(&capacity, policy, state, now, &gate);
     let mut selected_work = BTreeSet::new();
     let mut items = Vec::new();
     for candidate in candidates {
+        let candidate_gate = if candidate.trigger == StepTrigger::IssueStart {
+            &ticket_start_gate
+        } else {
+            &gate
+        };
         let (item, is_probe) = plan_candidate(
             candidate,
             snapshot,
             policy,
             state,
             now,
-            &gate,
+            candidate_gate,
             &capacity,
             &selected_work,
         );

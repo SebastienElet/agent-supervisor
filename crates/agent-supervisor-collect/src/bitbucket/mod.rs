@@ -231,14 +231,17 @@ fn collect_details<T: BktTransport>(
     merged: BTreeMap<agent_supervisor_domain::PullRequestKey, PullRequest>,
     errors: &mut Vec<PartialError>,
 ) -> Result<Vec<PullRequest>, BitbucketError> {
-    let mut enriched = Vec::new();
+    let mut with_discussion = Vec::new();
     for (candidate, mut core) in cores {
-        match pass.collect_steps(&core) {
-            Ok(steps) => core.input.ci_runs.extend(steps),
+        match pass.collect_discussion(&core.input, &candidate.raw) {
+            Ok((comments, tasks)) => {
+                core.input.comments = comments;
+                core.input.tasks = tasks;
+            }
             Err(error @ BitbucketError::BudgetExhausted) => errors.push(details_error(
                 candidate,
                 pass.edition,
-                agent_supervisor_domain::BITBUCKET_STEPS_PARTIAL,
+                agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL,
                 &error,
             )?),
             Err(error) => {
@@ -251,19 +254,16 @@ fn collect_details<T: BktTransport>(
                 continue;
             }
         }
-        enriched.push((candidate, core));
+        with_discussion.push((candidate, core));
     }
     let mut pull_requests = Vec::new();
-    for (candidate, mut core) in enriched {
-        match pass.collect_discussion(&core.input, &candidate.raw) {
-            Ok((comments, tasks)) => {
-                core.input.comments = comments;
-                core.input.tasks = tasks;
-            }
+    for (candidate, mut core) in with_discussion {
+        match pass.collect_steps(&core) {
+            Ok(steps) => core.input.ci_runs.extend(steps),
             Err(error @ BitbucketError::BudgetExhausted) => errors.push(details_error(
                 candidate,
                 pass.edition,
-                agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL,
+                agent_supervisor_domain::BITBUCKET_STEPS_PARTIAL,
                 &error,
             )?),
             Err(error) => {

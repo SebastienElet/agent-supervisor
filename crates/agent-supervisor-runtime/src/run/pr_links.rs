@@ -330,11 +330,17 @@ pub(super) fn work_is_published(
     }) {
         return true;
     }
+    let known_linear_merges = ticket
+        .filter(|ticket| ticket.tracker() == agent_supervisor_domain::Tracker::Linear)
+        .and_then(|_| state.adapter_memory(AdapterId::Bitbucket))
+        .into_iter()
+        .flat_map(|memory| &memory.merged_pull_requests);
     let repo = super::parse_work_repository(work);
     state
         .adapters()
         .values()
         .flat_map(AdapterResult::pull_requests)
+        .chain(known_linear_merges)
         .any(|pr| {
             if !matches!(
                 pr.state(),
@@ -351,13 +357,21 @@ pub(super) fn work_is_published(
                         && record.launch.as_ref().is_some_and(|launch| {
                             launch.forge == pr.forge()
                                 && same_repository(&launch.repository, pr.repository())
-                                && pr
+                                && (pr
                                     .source_branch()
                                     .is_some_and(|branch| branch.as_str() == launch.branch)
+                                    || pr.state() == PullRequestState::Merged
+                                        && ticket.is_some_and(|ticket| {
+                                            ticket.tracker()
+                                                == agent_supervisor_domain::Tracker::Linear
+                                        })
+                                        && pr_mentions(pr, work))
                         })
                 })
                 || policy.linear_target(work).is_some_and(|target| {
-                    same_repository(target, pr.repository()) && pr_mentions(pr, work)
+                    policy.repository_forges.get(target) == Some(&pr.forge())
+                        && same_repository(target, pr.repository())
+                        && pr_mentions(pr, work)
                 })
                 || repo.as_ref().is_some_and(|repo| {
                     pr.forge() == Forge::Github

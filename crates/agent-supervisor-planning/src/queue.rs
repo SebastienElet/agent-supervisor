@@ -15,6 +15,7 @@ pub struct ForgeRequest {
 pub enum StepTrigger {
     #[default]
     Automatic,
+    IssueStart,
     ReviewRequested {
         request: ForgeRequest,
     },
@@ -27,6 +28,8 @@ pub enum Readiness {
     Ready,
     WaitingForCi,
     Blocked,
+    DispatchBlocked,
+    ReviewVerdictHuman,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

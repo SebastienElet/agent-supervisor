@@ -167,6 +167,14 @@ impl WakeupPolicy {
         })
     }
 
+    #[must_use]
+    pub const fn without_debounce(self) -> Self {
+        Self {
+            min_interval: Duration::ZERO,
+            ..self
+        }
+    }
+
     /// Returns a copy with a validated rolling-window wake-up cap.
     ///
     /// # Errors

@@ -61,7 +61,7 @@ fn cloud_pipelines_keep_uuid_build_number_and_request_cost() -> Result<(), Box<d
     assert!(events(&result).contains(&"bitbucket:acme/service#42:ci=pipeline/%7B11111111-2222-3333-4444-555555555555%7D/2026-12-16T11%3A01%3A00Z:attempt=1:success".to_owned()));
     assert_eq!(
         *transport.calls.borrow(),
-        [PRS, STATUSES, PIPELINES, STEPS, COMMENTS, TASKS]
+        [PRS, STATUSES, PIPELINES, COMMENTS, TASKS, STEPS]
     );
     assert!(
         reconcile_snapshot(&snapshot(&result), &result)
@@ -398,11 +398,11 @@ fn polling_budget_is_configurable_and_enforced_before_extra_requests() -> Result
         .first()
         .ok_or("missing pull request")?;
     assert!(!pr.ci_runs().is_empty());
-    assert!(pr.comments().is_empty());
-    assert!(pr.tasks().is_empty());
+    assert_eq!(pr.comments().len(), 2);
+    assert_eq!(pr.tasks().len(), 1);
     assert!(result.partial_errors().iter().any(|error| {
         error.code().map(agent_supervisor_domain::ErrorCode::as_str)
-            == Some(agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL)
+            == Some(agent_supervisor_domain::BITBUCKET_STEPS_PARTIAL)
     }));
     assert!(BitbucketConfig::new(vec![], BitbucketEdition::Cloud).is_err());
     assert!(

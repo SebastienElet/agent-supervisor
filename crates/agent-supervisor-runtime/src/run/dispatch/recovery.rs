@@ -1,8 +1,10 @@
 mod steps;
 mod submissions;
 pub(super) use steps::{record_human_steps, silence_waits};
+use submissions::reconcile_legacy_reservations;
 pub(super) use submissions::{
-    has_unverified_submission, record_submission, stamp_launch_origin_context, verify_submission,
+    has_unverified_submission, record_submission, stamp_launch_origin_context,
+    verify_session_profile, verify_submission,
 };
 
 use std::{collections::BTreeSet, num::NonZeroU32};
@@ -15,7 +17,7 @@ use agent_supervisor_process::herdr::{
 };
 use agent_supervisor_store::{
     derive_decision_id,
-    planning::{CompletionConfirmation, ReservationDelivery},
+    planning::CompletionConfirmation,
     store::{
         DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState,
         RunLock,
@@ -224,15 +226,6 @@ fn complete_confirmed_execution(
     {
         completion.confirmed = true;
     }
-    state
-        .planning_mut()
-        .step_results
-        .entry(work.to_owned())
-        .or_default()
-        .insert(
-            format!("steps.{}.{}.result", execution.workflow, execution.step),
-            "completed".to_owned(),
-        );
     if let Some(pool) = execution
         .profile
         .as_ref()
@@ -242,6 +235,34 @@ fn complete_confirmed_execution(
         crate::run::provider_circuits::record_completed_execution(state, &pool, work);
     }
     let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
+    if state
+        .find_decision(&id)
+        .is_some_and(super::is_delivered_direct_review)
+    {
+        return Ok(());
+    }
+    if has_unresolved_dependency(state, work) {
+        if state.active_decision(&id).is_some() {
+            state
+                .mark_decision_obsolete(
+                    &id,
+                    now.clone(),
+                    NonEmptyText::parse("Waiting on unresolved blocking dependency")
+                        .map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
+        }
+        return Ok(());
+    }
+    state
+        .planning_mut()
+        .step_results
+        .entry(work.to_owned())
+        .or_default()
+        .insert(
+            format!("steps.{}.{}.result", execution.workflow, execution.step),
+            "completed".to_owned(),
+        );
     if state.active_decision(&id).is_some() {
         state
             .mark_direct_decision_completed(
@@ -251,14 +272,7 @@ fn complete_confirmed_execution(
             )
             .map_err(RunError::Store)?;
     }
-    if execution.expects_pr
-        && !crate::run::pr_links::work_is_published(
-            state,
-            work,
-            &crate::plan::PlanPolicy::default(),
-        )
-        && has_confirmed_missing_pr(state, work)
-    {
+    if execution.expects_pr && has_confirmed_missing_pr(state, work) {
         let decision = state
             .find_decision(&id)
             .cloned()
@@ -274,22 +288,34 @@ fn complete_confirmed_execution(
     Ok(())
 }
 
-pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
+fn has_unresolved_dependency(state: &MachineState, work: &str) -> bool {
     state.adapters().values().any(|adapter| {
-        let degraded = DegradedScopes::from_adapter_result(adapter);
         adapter.tickets().iter().any(|ticket| {
             ticket.key().as_str() == work
-                && !degraded.covers_ticket_pull_requests(ticket)
-                && ticket.state().is_open_for_work()
-                && !ticket.has_open_pull_request()
-                && !ticket.forge_pull_requests_unavailable()
-                && ticket.scheduling().unresolved_pull_requests.is_empty()
-                && ticket.scheduling().linked_pull_requests.is_empty()
-                && ticket.scheduling().dependencies.iter().all(|dep| {
-                    dep.resolution == agent_supervisor_domain::DependencyResolution::Completed
+                && ticket.scheduling().dependencies.iter().any(|dep| {
+                    dep.resolution != agent_supervisor_domain::DependencyResolution::Completed
                 })
         })
     })
+}
+
+pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
+    !crate::run::pr_links::work_is_published(state, work, &crate::plan::PlanPolicy::default())
+        && state.adapters().values().any(|adapter| {
+            let degraded = DegradedScopes::from_adapter_result(adapter);
+            adapter.tickets().iter().any(|ticket| {
+                ticket.key().as_str() == work
+                    && !degraded.covers_ticket_pull_requests(ticket)
+                    && ticket.state().is_open_for_work()
+                    && !ticket.has_open_pull_request()
+                    && !ticket.forge_pull_requests_unavailable()
+                    && ticket.scheduling().unresolved_pull_requests.is_empty()
+                    && ticket.scheduling().linked_pull_requests.is_empty()
+                    && ticket.scheduling().dependencies.iter().all(|dep| {
+                        dep.resolution == agent_supervisor_domain::DependencyResolution::Completed
+                    })
+            })
+        })
 }
 
 pub(super) fn prune_dispatch_snapshot(
@@ -339,6 +365,7 @@ pub(super) fn prune(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == execution.decision_id)
+            && !super::is_delivered_direct_review(origin)
             && origin.status() != DecisionStatus::AwaitingHuman
             && (origin.status() != DecisionStatus::Pending || execution.submitted)
         {
@@ -403,7 +430,7 @@ pub(super) fn prune(
                 _ => false,
             }
         });
-        if !live {
+        if !live && !super::finish_alerts::holds_operator_question(decision) {
             retired.push((decision.id().clone(), SESSION_INACTIVE_REASON));
         }
     }
@@ -420,79 +447,4 @@ pub(super) fn prune(
         }
     }
     Ok(retired_ids)
-}
-
-fn reconcile_legacy_reservations(
-    state: &mut MachineState,
-    now: &Timestamp,
-    dead_works: &BTreeSet<String>,
-    retired: &mut Vec<DecisionId>,
-) -> Result<(), RunError> {
-    let legacy = std::mem::take(&mut state.planning_mut().reservations);
-    for reservation in legacy.values() {
-        if state
-            .planning()
-            .executions
-            .contains_key(&reservation.work_id)
-            || dead_works.contains(&reservation.work_id)
-        {
-            continue;
-        }
-        let Ok(id) = DecisionId::parse(&reservation.candidate_id) else {
-            continue;
-        };
-        if reservation.delivery == ReservationDelivery::Starting {
-            if state.active_decision(&id).is_some_and(|decision| {
-                matches!(
-                    decision.status(),
-                    DecisionStatus::Pending | DecisionStatus::Sent
-                )
-            }) {
-                state
-                    .await_decision_human(
-                        &id,
-                        now.clone(),
-                        NonEmptyText::parse(
-                            "Unresolved starting reservation; previous delivery result is uncertain; inspect existing session or pull request before relaunch",
-                        )
-                        .map_err(RunError::Validation)?,
-                    )
-                    .map_err(RunError::Store)?;
-                state.planning_mut().retry_after.remove(id.as_str());
-            }
-            continue;
-        }
-        if reservation.active
-            && state
-                .active_decision(&id)
-                .is_some_and(|decision| decision.status() != DecisionStatus::Pending)
-            && !retired.contains(&id)
-        {
-            retired.push(id);
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn verify_session_profile(
-    state: &MachineState,
-    candidate: &agent_supervisor_planning::Candidate,
-    existing: Option<&super::Session>,
-    profile: Option<&agent_supervisor_config::ResolvedProfile>,
-) -> Result<(), RunError> {
-    let Some(session) = existing.filter(|session| session.agent.is_some()) else {
-        return Ok(());
-    };
-    let previous = state.planning().executions.get(&candidate.work_id);
-    let original = previous.filter(|execution| execution.terminal_id == session.terminal_id);
-    if (profile.is_some()
-        || previous.is_some_and(|execution| execution.profile.is_some())
-        || state.planning().profiled_work.contains(&candidate.work_id))
-        && original.is_none_or(|execution| execution.profile.as_ref() != profile)
-    {
-        return Err(super::error(
-            "existing session profile is incompatible or unverified; human review required",
-        ));
-    }
-    Ok(())
 }

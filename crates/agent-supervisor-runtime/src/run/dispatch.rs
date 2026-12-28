@@ -1,6 +1,8 @@
 mod ci;
 mod command;
+mod direct_review;
 mod dispatcher;
+pub(super) use direct_review::{is_delivered_direct_review, is_review_verdict_wait};
 mod finish_alerts;
 mod herdr;
 pub(crate) use herdr::{agent_name, workspace_label};
@@ -422,6 +424,9 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         );
         let visits = state.planning_mut().step_visits.entry(visit).or_default();
         *visits = visits.saturating_add(1);
+        if candidate.kind == agent_supervisor_planning::CandidateKind::Review {
+            direct_review::record_attempt(state, candidate)?;
+        }
         recovery::record_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
         herdr_port

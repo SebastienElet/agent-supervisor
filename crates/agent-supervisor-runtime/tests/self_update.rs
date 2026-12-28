@@ -97,9 +97,16 @@ impl TempCheckout {
     }
 
     fn run_update(&self) -> agent_supervisor_runtime::self_update::SelfUpdateReport {
+        self.run_update_from(None)
+    }
+
+    fn run_update_from(
+        &self,
+        current_exe: Option<PathBuf>,
+    ) -> agent_supervisor_runtime::self_update::SelfUpdateReport {
         let config = SelfUpdateRunConfig {
             checkout: Some(self.checkout.clone()),
-            current_exe: None,
+            current_exe,
             git_timeout: Duration::from_secs(30),
             build_timeout: Duration::from_secs(120),
         };
@@ -252,13 +259,49 @@ fn clean_main_fast_forwards_and_rebuilds_release_binary() -> Result<(), Box<dyn 
     let before_head = repo.checkout_head()?;
     let after_head = repo.push_main_commit("2.0.0", "println!(\"agent-supervisor 2.0.0\");")?;
 
-    let report = repo.run_update();
+    let binary_path = repo.binary_path().canonicalize()?;
+    let report = repo.run_update_from(Some(binary_path.clone()));
     assert_eq!(report.status, SelfUpdateStatus::Updated, "{report:?}");
     assert_eq!(report.branch.as_deref(), Some("main"));
     assert_eq!(report.from_commit.as_deref(), Some(before_head.as_str()));
     assert_eq!(report.to_commit.as_deref(), Some(after_head.as_str()));
+    assert_eq!(report.binary_path.as_deref(), binary_path.to_str());
     assert_eq!(repo.checkout_head()?, after_head);
     assert_eq!(repo.run_binary_version()?, "agent-supervisor 2.0.0");
+    Ok(())
+}
+
+#[test]
+fn failed_install_rolls_back_rebuild_and_preserves_installed_binary() -> Result<(), Box<dyn Error>>
+{
+    let repo = TempCheckout::new("failed-install")?;
+    let before_head = repo.checkout_head()?;
+    let remote_head = repo.push_main_commit("2.0.0", "println!(\"agent-supervisor 2.0.0\");")?;
+    let installed = repo.root.join("supervisor");
+    fs::copy(repo.binary_path(), &installed)?;
+    let previous = fs::read(&installed)?;
+    let backup = installed.with_added_extension("self-update-backup");
+    fs::create_dir(&backup)?;
+
+    let report = repo.run_update_from(Some(installed.clone()));
+    assert_eq!(report.status, SelfUpdateStatus::Failed, "{report:?}");
+    assert_eq!(report.reason.as_deref(), Some("binary_install_failed"));
+    assert_eq!(report.to_commit.as_deref(), Some(remote_head.as_str()));
+    assert_eq!(repo.checkout_head()?, before_head);
+    assert_eq!(repo.run_binary_version()?, "agent-supervisor 1.0.0");
+    assert_eq!(fs::read(&installed)?, previous);
+    assert!(
+        !installed
+            .with_added_extension(format!("self-update-{}", std::process::id()))
+            .exists()
+    );
+
+    fs::remove_dir(&backup)?;
+    let retry = repo.run_update_from(Some(installed.clone()));
+    assert_eq!(retry.status, SelfUpdateStatus::Updated, "{retry:?}");
+    assert_eq!(repo.checkout_head()?, remote_head);
+    assert_eq!(fs::read(&installed)?, fs::read(repo.binary_path())?);
+    assert_eq!(fs::read(backup)?, previous);
     Ok(())
 }
 

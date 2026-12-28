@@ -68,8 +68,10 @@ supervisor-launched sessions (plus open PRs for open tasks); manual Herdr agents
 are reported separately and never reduce or suspend supervisor dispatch. Resumes of existing tasks are
 allowed at six open tasks. Several events for the same work item may share one
 launch; they do not create extra compute slots. Cleanup consumes no compute.
-Any configured weekday window, coding-agent 85% quota guard, unknown-quota suspension, ten-minute debounce
-and four wake-ups per hour also apply to human and P0 requests. An uncertain start consumes a slot while the observed terminal exists. Planning
+Any configured weekday window, coding-agent 85% quota guard, unknown-quota suspension
+and rolling hourly wake-up cap also apply to human and P0 requests. The debounce applies
+to dispatches other than queued `issue_start` decisions. An uncertain start consumes a slot
+while the observed terminal exists. Planning
 uses the live workload and selects within the pass without persisting capacity.
 
 This is the planning boundary for #89. Review-request collection and forge actions

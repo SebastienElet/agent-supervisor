@@ -143,6 +143,26 @@ pub(super) fn recover_live_pass(
     super::human::auto_resolve_dependency_wait_questions(state, &inputs.now)?;
     super::human::surface_questions(state, inputs, lock.paths(), policy)?;
     recovery?;
+    let pull_requests: Vec<_> = inputs
+        .adapter_results
+        .iter()
+        .flat_map(|adapter| {
+            adapter.pull_requests().iter().filter(|pr| {
+                pr.state() == agent_supervisor_domain::PullRequestState::Open
+                    && inputs
+                        .degraded
+                        .get(&adapter.adapter())
+                        .is_some_and(|scope| !scope.covers_pr(&pr.key()))
+            })
+        })
+        .collect();
+    dispatcher.reconcile_direct_reviews(
+        state,
+        &pull_requests,
+        policy,
+        &inputs.herdr_snapshot,
+        &inputs.now,
+    )?;
     reconcile_circuits(state, &inputs.herdr_snapshot, policy, &inputs.now, &[])?;
     inputs.plan(state, policy, lock.paths())
 }

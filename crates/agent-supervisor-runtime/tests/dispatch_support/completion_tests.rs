@@ -329,7 +329,13 @@ fn stopped_agent_without_pr_records_local_incident_after_confirmation_period() -
     assert!(unconfirmed.planning().incidents.active.is_empty());
     assert!(sent_webhooks.borrow().is_empty());
 
-    pass_at(&h, &source, &dispatcher, "2026-12-15T14:14:00Z")?;
+    let report = pass_at(&h, &source, &dispatcher, "2026-12-15T14:14:00Z")?;
+    let plan = report.plan.ok_or("plan")?;
+    assert_eq!(plan.capacity.active.used, 0);
+    assert!(plan.items.iter().all(|item| {
+        item.candidate.work_id != WORK
+            || item.reason != agent_supervisor_planning::Reason::ActiveSession
+    }));
     let confirmed = h.store.load_state()?.ok_or("confirmed state")?;
     let alerts: Vec<_> = confirmed
         .decisions()
@@ -861,6 +867,66 @@ fn closing_a_session_with_an_unanswered_question_does_not_restart_the_ticket() -
 }
 
 #[test]
+fn a_question_recorded_on_the_completion_alert_survives_loss_of_the_agent() -> TestResult {
+    let h = Harness::new(false)?;
+    let source = StaticSource(RefCell::new(
+        h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
+    ));
+    let mut config = h.config()?;
+    config.completion_confirm_secs = NonZeroU32::new(120).ok_or("nonzero")?;
+    let dispatcher = WorkflowDispatcher {
+        config,
+        commands: Commands::default(),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    for at in ["2026-12-15T14:00:00Z", "2026-12-15T14:02:00Z"] {
+        pass_at(&h, &source, &dispatcher, at)?;
+    }
+    dispatcher.commands.completion.set(Some(1));
+    dispatcher.commands.seq.set(3);
+    "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
+    for at in ["2026-12-15T14:12:00Z", "2026-12-15T14:15:00Z"] {
+        pass_at(&h, &source, &dispatcher, at)?;
+    }
+    let lock = h.lock()?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    let alert = state
+        .decisions()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "finished_without_pr")
+        .ok_or("completion alert")?
+        .id()
+        .clone();
+    state.set_decision_human_context(
+        &alert,
+        agent_supervisor_store::store::HumanDecisionContext {
+            work_id: NonEmptyText::parse(WORK)?,
+            question: Some(NonEmptyText::parse("Can you validate the result?")?),
+        },
+    )?;
+    lock.save_state(&state)?;
+    lock.release()?;
+    dispatcher.commands.exists.set(false);
+
+    for at in ["2026-12-15T14:25:00Z", "2026-12-15T14:35:00Z"] {
+        let report = pass_at(&h, &source, &dispatcher, at)?;
+        assert!(
+            report.sent_decisions.is_empty(),
+            "{:?}",
+            report.sent_decisions
+        );
+        assert!(
+            h.store
+                .load_state()?
+                .ok_or("state")?
+                .active_decision(&alert)
+                .is_some()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn unfinished_ticket_resumes_after_closed_sessions_with_a_persisted_start_limit() -> TestResult {
     let h = Harness::new(false)?;
     let source = StaticSource(RefCell::new(
@@ -873,20 +939,19 @@ fn unfinished_ticket_resumes_after_closed_sessions_with_a_persisted_start_limit(
         notifications: Box::new(SpyNotifications(Rc::clone(&alerts))),
     };
     pass_at(&h, &source, &dispatcher, "2026-12-15T14:00:00Z")?;
-    for (started, stopped) in [
-        ("2026-12-15T14:02:00Z", "2026-12-15T14:03:00Z"),
-        ("2026-12-15T14:14:00Z", "2026-12-15T14:15:00Z"),
-        ("2026-12-15T14:26:00Z", "2026-12-15T14:27:00Z"),
+    for (at, expected_starts) in [
+        ("2026-12-15T14:02:00Z", 1),
+        ("2026-12-15T14:04:00Z", 1),
+        ("2026-12-15T14:06:00Z", 1),
+        ("2026-12-15T14:08:00Z", 0),
     ] {
-        "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
         assert_eq!(
-            pass_at(&h, &source, &dispatcher, started)?
-                .sent_decisions
-                .len(),
-            1
+            pass_at(&h, &source, &dispatcher, at)?.sent_decisions.len(),
+            expected_starts,
+            "{at}"
         );
         dispatcher.commands.exists.set(false);
-        pass_at(&h, &source, &dispatcher, stopped)?;
+        "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
     }
     let final_pass = pass_at(&h, &source, &dispatcher, "2026-12-15T14:45:00Z")?;
     assert!(final_pass.sent_decisions.is_empty());

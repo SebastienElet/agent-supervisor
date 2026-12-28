@@ -53,23 +53,28 @@ pub(super) fn is_inactive_pr_decision(decision: &DecisionRecord) -> bool {
         })
 }
 
-fn awaits_review(pr: &PullRequest, policy: &PlanPolicy) -> Option<bool> {
-    if pr.state() != PullRequestState::Open || pr.is_draft() {
-        return Some(false);
-    }
-    let Some(configured) = policy.requested_reviewer(pr.repository()) else {
-        return Some(false);
-    };
+pub(super) fn review_account<'a>(pr: &'a PullRequest, policy: &'a PlanPolicy) -> Option<&'a str> {
+    let configured = policy.requested_reviewer(pr.repository())?;
     let explicit = policy
         .workflow_resolutions
         .get(pr.repository())
         .and_then(|resolution| resolution.resolved.review.as_ref())
         .is_some();
-    let reviewer = if pr.forge() == agent_supervisor_domain::Forge::Bitbucket && !explicit {
-        pr.review_viewer()?.as_str()
+    if pr.forge() == agent_supervisor_domain::Forge::Bitbucket && !explicit {
+        Some(pr.review_viewer()?.as_str())
     } else {
-        configured
-    };
+        Some(configured)
+    }
+}
+
+pub(super) fn awaits_review(pr: &PullRequest, policy: &PlanPolicy) -> Option<bool> {
+    if pr.state() != PullRequestState::Open
+        || pr.is_draft()
+        || policy.requested_reviewer(pr.repository()).is_none()
+    {
+        return Some(false);
+    }
+    let reviewer = review_account(pr, policy)?;
     let same_actor = |id: &str| {
         id.trim_matches(['{', '}'])
             .eq_ignore_ascii_case(reviewer.trim_matches(['{', '}']))
@@ -125,7 +130,9 @@ pub(super) fn resume_parked_reviews(
         .decisions()
         .iter()
         .filter(|decision| {
-            decision.is_parked_review_request() && !has_handled_review(state, decision)
+            decision.is_parked_review_request()
+                && !super::dispatch::is_review_verdict_wait(decision)
+                && !has_handled_review(state, decision)
         })
         .filter(|decision| review_is_justified(state, &inputs.degraded, decision, policy))
         .filter(|decision| {
@@ -266,7 +273,10 @@ pub(super) fn review_is_justified(
     let [EventId::PullRequestHead { pr, head_sha }] = decision.event_ids() else {
         return false;
     };
-    if !decision.id().as_str().starts_with("relaunch-") && has_handled_review(state, decision) {
+    if !decision.id().as_str().starts_with("relaunch-")
+        && !decision.id().as_str().starts_with("review_recheck-")
+        && has_handled_review(state, decision)
+    {
         return false;
     }
     state.adapters().values().any(|adapter| {
@@ -313,7 +323,15 @@ fn review_obsolete_reason(
         else {
             continue;
         };
-        if current.head_sha() != head_sha || awaits_review(current, policy) == Some(false) {
+        let waiting_for_verdict = (super::dispatch::is_delivered_direct_review(decision)
+            && (decision.status() == DecisionStatus::Sent
+                || decision.has_unverified_direct_submission())
+            || super::dispatch::is_review_verdict_wait(decision))
+            && current.state() == PullRequestState::Open
+            && !current.is_draft();
+        if current.head_sha() != head_sha
+            || (!waiting_for_verdict && awaits_review(current, policy) == Some(false))
+        {
             return Some("The review request is no longer current".to_owned());
         }
     }

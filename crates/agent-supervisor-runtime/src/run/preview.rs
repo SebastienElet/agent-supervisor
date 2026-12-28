@@ -76,7 +76,7 @@ pub fn preview_pass_with_session_events(
     let gate = super::delivery_gate(
         &state,
         &inputs,
-        !justified.is_empty(),
+        &justified,
         store.paths(),
         super::RunPassOptions {
             planning: &policy,
@@ -109,6 +109,8 @@ pub fn preview_pass_with_session_events(
             &policy,
             &now,
             store.paths(),
+            &justified,
+            false,
         )?
         .plan
     } else {

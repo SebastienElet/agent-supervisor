@@ -184,6 +184,7 @@ pub struct Commands {
     pub check_keys: RefCell<VecDeque<Option<&'static str>>>,
     pub pr_targets: RefCell<VecDeque<(Option<&'static str>, Option<&'static str>)>>,
     pub pr_head: RefCell<String>,
+    pub review_lookup: RefCell<Result<Value, String>>,
     pub pr_head_responses: RefCell<VecDeque<String>>,
     pub local_head: RefCell<Result<String, String>>,
     pub checkout_path: RefCell<Option<String>>,
@@ -216,6 +217,7 @@ impl Default for Commands {
             check_head: RefCell::new(SHA.to_owned()),
             check_keys: RefCell::new(VecDeque::new()),
             pr_targets: RefCell::new(VecDeque::new()),
+            review_lookup: RefCell::new(Ok(json!([[]]))),
             pr_head: RefCell::new(SHA.to_owned()),
             pr_head_responses: RefCell::new(VecDeque::new()),
             local_head: RefCell::new(Ok(SHA.to_owned())),
@@ -273,6 +275,46 @@ impl agent_supervisor_runtime::run::HerdrSource for Commands {
         _: &agent_supervisor_process::herdr::AgentSnapshot,
     ) -> Option<String> {
         self.pane_output.get().map(str::to_owned)
+    }
+}
+
+impl Commands {
+    fn github_api_response(&self, words: &[&str]) -> Result<Value, RunError> {
+        match words {
+            [
+                "api",
+                "--hostname",
+                "github.com",
+                path,
+                "--paginate",
+                "--slurp",
+            ] if path.contains("/reviews?") => self
+                .review_lookup
+                .borrow()
+                .clone()
+                .map_err(|message| RunError::WakeupDispatch { message }),
+            [
+                "api",
+                "--hostname",
+                "github.com",
+                path,
+                "--paginate",
+                "--slurp",
+            ] if path.contains("/comments?") => Ok(json!([[]])),
+            ["api", _] => {
+                let key = self
+                    .check_keys
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(Some("test"));
+                Ok(
+                    json!({"name":key,"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","output":{"summary":*self.evidence.borrow()}}),
+                )
+            }
+            _ => Err(RunError::WakeupDispatch {
+                message: format!("unexpected GitHub API fixture command {words:?}"),
+            }),
+        }
     }
 }
 
@@ -347,16 +389,7 @@ impl DispatchCommand for Commands {
                     Ok(json!({"result":{}}))
                 }
             }
-            ("gh", ["api", _]) => {
-                let key = self
-                    .check_keys
-                    .borrow_mut()
-                    .pop_front()
-                    .unwrap_or(Some("test"));
-                Ok(
-                    json!({"name":key,"head_sha":*self.check_head.borrow(),"status":"completed","conclusion":"failure","output":{"summary":*self.evidence.borrow()}}),
-                )
-            }
+            ("gh", ["api", ..]) => self.github_api_response(&words),
             ("gh", ["pr", "list", ..]) => Ok(serde_json::json!([])),
             ("gh", ["pr", "view", ..]) => Ok(self.pull_request(&words)),
             ("gh", ["issue", "view", ..]) => Ok(

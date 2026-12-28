@@ -133,10 +133,19 @@ pub(in crate::run) fn decision_candidate(
                     AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown
                 )
         });
-    } else if decision.kind().as_str() != crate::run::evaluate::KIND_ISSUE_START
-        && decision.kind().as_str() != crate::run::KIND_TICKET_UPDATE
-    {
+    } else if decision.kind().as_str() == crate::run::evaluate::KIND_ISSUE_START {
+        candidate.trigger = StepTrigger::IssueStart;
+    } else if decision.kind().as_str() != crate::run::KIND_TICKET_UPDATE {
         candidate.kind = CandidateKind::Resume;
+    }
+    if candidate.is_ticket_start()
+        && crate::run::personal::completed_ticket_revision(
+            state,
+            &candidate.work_id,
+            decision.event_ids(),
+        )
+    {
+        candidate.readiness = Readiness::DispatchBlocked;
     }
     Some(candidate)
 }
@@ -169,6 +178,14 @@ fn pull_request_candidate(
         dependencies: Vec::new(),
         available: true,
     }
+}
+
+pub(in crate::run) fn decision_work_id(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+) -> Option<String> {
+    decision_candidate(decision, state, herdr).map(|candidate| candidate.work_id)
 }
 
 pub(in crate::run) fn pr_work_id(key: &str, state: &MachineState) -> String {

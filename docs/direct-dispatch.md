@@ -46,8 +46,9 @@ outside analyzed worktrees. Checkout paths identify existing repositories for bo
 `herdr worktree create` creates the task checkout without changing user focus.
 A repository also needs an eligible `policy` (`assigned` or `trusted`). Missing policies
 and `observe` policies never authorize an agent launch. Existing source,
-assignment, capacity, debounce and hourly guards still apply, along with any
-configured weekday window. Authentication stays inside the local CLIs (`gh`, `bkt` and
+assignment, capacity and hourly guards apply, along with any configured weekday
+window. The debounce applies to dispatches other than queued `issue_start` decisions.
+Authentication stays inside the local CLIs (`gh`, `bkt` and
 `linear`); the supervisor does not read or pass tokens. The selected
 provider's usage and guard windows must all remain below 85%; unavailable quota
 suspends launches. No new dependency or shell command interpolation is used.
@@ -190,6 +191,22 @@ delivery and leaves previously recorded decisions available for reevaluation.
 To launch a review in Herdr, enable a workflow with an agent step triggered by
 `review_requested` and leave the repository's [review engine](review.md)
 unconfigured. The step can select a Claude or Codex profile.
+
+When a direct review agent stops, its compute slot is released. The step completes
+only after the forge shows a verdict by the requested account on that PR and head.
+GitHub uses a submitted approval or changes-requested review for the exact commit,
+or a verdict summary/comment bound to that head. Bitbucket Cloud accepts a
+top-level PR comment or a comment on the evaluated commit with the exact
+`<!-- pr-verdict:<pr>:<head-sha-12> -->` marker on its first line. An older
+engine commit comment without the PR marker needs human reconciliation because
+multiple PRs can share the commit.
+
+A complete lookup with no verdict allows at most one automatic retry. Each
+submission, including the first, consumes the persisted budget for that PR and
+head. A lower step visit limit still applies. Incomplete lookups defer attempts.
+When the budget is exhausted the plan displays `REVIEW_VERDICT_HUMAN`. A verdict
+published afterward can still complete the step. The supervisor also reconciles
+previously completed direct reviews whose request remains active.
 
 ```toml
 [profiles.reviewer]

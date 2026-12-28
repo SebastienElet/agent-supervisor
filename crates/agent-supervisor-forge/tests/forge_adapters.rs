@@ -262,6 +262,23 @@ fn bitbucket_verdicts_use_commit_comments_and_sensitive_operations_wait_for_a_hu
     assert!(calls.first().is_some_and(|call| call.contains(&format!(
         "/repositories/acme-corp/service/commit/{SHA}/comments"
     ))));
+    let payload = calls
+        .first()
+        .ok_or("commit comment call")?
+        .windows(2)
+        .find_map(|args| match args {
+            [flag, payload] if flag == "--input" => Some(payload),
+            _ => None,
+        })
+        .ok_or("commit comment input")?;
+    let payload: Value = serde_json::from_str(payload)?;
+    assert_eq!(
+        payload
+            .pointer("/content/raw")
+            .and_then(Value::as_str)
+            .and_then(|body| body.lines().next()),
+        Some("<!-- pr-verdict:7:aaaaaaaaaaaa -->")
+    );
     Ok(())
 }
 
@@ -311,5 +328,138 @@ fn github_marks_incident_fixes_from_linked_issues_and_refuses_incomplete_links()
             assert!(result.is_err());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn github_verdict_requires_the_reviewer_and_the_reviewed_head() -> TestResult {
+    use agent_supervisor_domain::{Forge, PullRequestKey, PullRequestNumber, RepositoryId};
+    use agent_supervisor_forge::dispatch::{ReviewVerdict, review_verdict};
+
+    let pr = PullRequestKey::new(
+        Forge::Github,
+        RepositoryId::parse("acme-corp/service")?,
+        PullRequestNumber::new(7)?,
+    );
+    let head = CommitSha::parse(SHA)?;
+    let other_head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    for (author, commit, status, expected) in [
+        (1001, SHA, "APPROVED", ReviewVerdict::Published),
+        (1002, SHA, "APPROVED", ReviewVerdict::Missing),
+        (
+            1001,
+            other_head,
+            "CHANGES_REQUESTED",
+            ReviewVerdict::Missing,
+        ),
+        (1001, SHA, "DISMISSED", ReviewVerdict::Missing),
+        (1001, SHA, "COMMENTED", ReviewVerdict::Missing),
+    ] {
+        let commands = Commands::new(vec![
+            json!([[{
+                "user": {"id": author}, "commit_id": commit, "state": status,
+                "submitted_at": "2026-12-15T14:13:00Z", "body": "Ordinary review text."
+            }]]),
+            json!([[]]),
+        ]);
+        assert_eq!(
+            review_verdict(&commands, None, &pr, &head, "1001")?,
+            expected
+        );
+    }
+    let commands = Commands::new(vec![
+        json!([[]]),
+        json!([
+            [{"user":{"id":1001}, "body":"<!-- pr-verdict:8:aaaaaaaaaaaa -->\nDifferent PR."}],
+            [{"user":{"id":1002}, "body":"<!-- pr-verdict:7:aaaaaaaaaaaa -->\nDifferent author."},
+             {"user":{"id":1001}, "body":"<!-- pr-verdict:7:aaaaaaaaaaaa -->\nVerdict."}]
+        ]),
+    ]);
+    assert_eq!(
+        review_verdict(&commands, None, &pr, &head, "1001")?,
+        ReviewVerdict::Published
+    );
+    assert_eq!(commands.calls.borrow().len(), 2);
+    let commands = Commands::new(vec![json!([[{
+        "user":{"id":1001}, "state":"APPROVED", "commit_id":null,
+        "submitted_at":"2026-12-15T14:13:00Z"
+    }]])]);
+    assert!(review_verdict(&commands, None, &pr, &head, "1001").is_err());
+    Ok(())
+}
+
+#[test]
+fn bitbucket_verdicts_use_pr_comments_or_commit_comments_scoped_to_the_pr() -> TestResult {
+    use agent_supervisor_domain::{Forge, PullRequestKey, PullRequestNumber, RepositoryId};
+    use agent_supervisor_forge::dispatch::{ReviewVerdict, review_verdict};
+
+    let pr = PullRequestKey::new(
+        Forge::Bitbucket,
+        RepositoryId::parse("acme-corp/service")?,
+        PullRequestNumber::new(7)?,
+    );
+    let head = CommitSha::parse(SHA)?;
+    let body = "<!-- pr-verdict:7:aaaaaaaaaaaa -->\nVerdict.";
+    let marked = json!({"user":{"uuid":"{reviewer}"},"content":{"raw":body}});
+    let reply = json!({"user":{"uuid":"{reviewer}"},"content":{"raw":body},"parent":{"id":5}});
+    let deleted = json!({"user":{"uuid":"{reviewer}"},"content":{"raw":body},"deleted":true});
+    let foreign = json!({"user":{"uuid":"{someone-else}"},"content":{"raw":body}});
+    let legacy_body = format!(
+        "Evaluated commit: {SHA}\n\n## Changes\nChanges.\n\n## Tests\nPassed.\n\n## Caveats\nNone."
+    );
+    let legacy = json!({"user":{"uuid":"{reviewer}"},"content":{"raw":legacy_body}});
+    for (pr_comments, commit_comments, expected, reads) in [
+        (json!([marked]), json!([]), ReviewVerdict::Published, 1),
+        (
+            json!([reply, deleted, foreign]),
+            json!([marked]),
+            ReviewVerdict::Published,
+            2,
+        ),
+        (
+            json!([]),
+            json!([legacy]),
+            ReviewVerdict::UnscopedCommitComment,
+            2,
+        ),
+    ] {
+        let commands = Commands::new(vec![
+            json!({"values":pr_comments}),
+            json!({"values":commit_comments}),
+        ]);
+        assert_eq!(
+            review_verdict(&commands, Some("work"), &pr, &head, "reviewer")?,
+            expected
+        );
+        let calls = commands.calls.borrow();
+        assert_eq!(calls.len(), reads);
+        for call in &*calls {
+            assert!(call.windows(2).any(|args| args == ["--context", "work"]));
+            assert!(call.windows(2).any(|args| args == ["--method", "GET"]));
+        }
+        if reads == 2 {
+            assert_eq!(
+                calls
+                    .get(1)
+                    .and_then(|call| call.get(1))
+                    .ok_or("commit comment request")?,
+                &format!("/repositories/acme-corp/service/commit/{SHA}/comments?pagelen=100")
+            );
+        }
+    }
+
+    let commands = Commands::new(vec![
+        json!({"values":[],"next":"https://api.bitbucket.org/2.0/repositories/acme-corp/service/pullrequests/7/comments?page=2"}),
+        json!({"values":[marked]}),
+    ]);
+    assert_eq!(
+        review_verdict(&commands, None, &pr, &head, "reviewer")?,
+        ReviewVerdict::Published
+    );
+    let commands = Commands::new(vec![
+        json!({"values": [], "next":"https://api.bitbucket.org/2.0/repositories/acme-corp/service/pullrequests/8/comments?page=2"}),
+    ]);
+    assert!(review_verdict(&commands, None, &pr, &head, "reviewer").is_err());
+    assert_eq!(commands.calls.borrow().len(), 1);
     Ok(())
 }
