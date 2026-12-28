@@ -1,6 +1,7 @@
 mod bitbucket;
 mod github;
 mod linear;
+pub(crate) mod review_verdict;
 
 use agent_supervisor_domain::RepositoryId;
 use serde_json::Value;
@@ -10,6 +11,7 @@ use crate::Result;
 pub use bitbucket::BitbucketDispatchAdapter;
 pub use github::GithubDispatchAdapter;
 pub use linear::LinearDispatchAdapter;
+pub use review_verdict::{ReviewVerdict, review_verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchPullRequest {

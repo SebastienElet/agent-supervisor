@@ -1,8 +1,7 @@
 mod candidates;
 mod profiles;
 
-pub(super) use candidates::decision_candidate;
-pub(super) use candidates::{issue_candidate, pr_work_id};
+pub(super) use candidates::{decision_candidate, decision_work_id, issue_candidate, pr_work_id};
 pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_dispatch_target};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,9 +33,16 @@ pub(super) fn resolved_snapshot(
     let mut candidates: Vec<_> = state
         .decisions()
         .iter()
-        .filter(|decision| decision.status() == DecisionStatus::Pending)
+        .filter(|decision| {
+            decision.status() == DecisionStatus::Pending
+                || super::dispatch::is_review_verdict_wait(decision)
+        })
         .filter_map(|decision| {
             let mut candidate = decision_candidate(decision, state, herdr)?;
+            if super::dispatch::is_review_verdict_wait(decision) {
+                candidate.readiness = Readiness::ReviewVerdictHuman;
+                return Some(candidate);
+            }
             candidate.available &= !herdr.has_unresolved_workspaces()
                 && (decision.kind().as_str() == super::human::REVIEW_REQUESTED
                     && super::human::review_is_justified(state, refreshed, decision, policy)
@@ -273,14 +279,6 @@ fn live_workload(
         }
     }
     workload
-}
-
-pub(super) fn decision_work_id(
-    decision: &DecisionRecord,
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-) -> Option<String> {
-    decision_candidate(decision, state, herdr).map(|candidate| candidate.work_id)
 }
 
 pub(super) fn evaluate(

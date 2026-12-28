@@ -10,7 +10,7 @@ use crate::{
     },
     webhook::{WebhookRouteTarget, WebhookRoutingConfig},
 };
-use agent_supervisor_domain::{Forge, Timestamp};
+use agent_supervisor_domain::{Forge, PullRequest, Timestamp};
 use agent_supervisor_forge::dispatch::{
     BitbucketDispatchAdapter, DispatchForgePort, GithubDispatchAdapter,
 };
@@ -146,6 +146,17 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         recovery::silence_waits(&self.config, state, now)
     }
 
+    fn reconcile_direct_reviews(
+        &self,
+        state: &mut MachineState,
+        pull_requests: &[&PullRequest],
+        policy: &PlanPolicy,
+        herdr: &HerdrSnapshot,
+        now: &Timestamp,
+    ) -> Result<(), RunError> {
+        Self::reconcile_direct_reviews(self, state, pull_requests, policy, herdr, now)
+    }
+
     fn record_human_steps(
         &self,
         lock: &RunLock,
@@ -229,6 +240,12 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
             && execution.profile.as_ref() != planned.as_ref()
         {
             return Err(error("reserved profile changed; human review required"));
+        }
+        if candidate.kind == agent_supervisor_planning::CandidateKind::Review
+            && !self.may_launch_direct_review(state, batch, &candidate, policy)?
+        {
+            lock.save_state(state).map_err(RunError::Store)?;
+            return Ok((WakeupOutcome::Skipped, None));
         }
         self.launch(lock, state, batch, &candidate, planned.as_ref())
             .map(|outcome| (outcome, None))

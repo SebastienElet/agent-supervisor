@@ -70,6 +70,8 @@ impl ForgePort for Bitbucket<'_> {
         if permission != Permission::Publish {
             return Err("Bitbucket Cloud has no revision-conditional approval/merge contract; wait for a human".into());
         }
+        let marker = crate::dispatch::review_verdict::verdict_marker(target.number, &verdict.head);
+        let body = format!("{marker}\n{}", verdict_body(verdict));
         let response = self.api(
             &format!(
                 "/repositories/{}/commit/{}/comments",
@@ -79,7 +81,7 @@ impl ForgePort for Bitbucket<'_> {
                 "--method".into(),
                 "POST".into(),
                 "--input".into(),
-                serde_json::json!({"content":{"raw": verdict_body(verdict)}}).to_string(),
+                serde_json::json!({"content":{"raw":body}}).to_string(),
             ],
         )?;
         if response.get("id").and_then(Value::as_u64).is_none() {

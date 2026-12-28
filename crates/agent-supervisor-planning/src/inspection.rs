@@ -232,6 +232,7 @@ fn base_explanation<P>(
         Reason::ProviderOutage => provider_outage_explanation(item, state, capacity),
         Reason::Retry => retry_explanation(item, state),
         Reason::Blocked => "BLOCKED".to_owned(),
+        Reason::ReviewVerdictHuman => "HUMAN no verified verdict for the reviewed head".to_owned(),
         Reason::NeedsTriage => "NEEDS_TRIAGE".to_owned(),
         Reason::WaitingForCi => "REVIEW · WAIT CI".to_owned(),
         Reason::ReviewNotRequested => "REVIEW · WAIT review request".to_owned(),

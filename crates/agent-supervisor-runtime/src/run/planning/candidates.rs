@@ -180,6 +180,14 @@ fn pull_request_candidate(
     }
 }
 
+pub(in crate::run) fn decision_work_id(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+) -> Option<String> {
+    decision_candidate(decision, state, herdr).map(|candidate| candidate.work_id)
+}
+
 pub(in crate::run) fn pr_work_id(key: &str, state: &MachineState) -> String {
     state
         .adapters()

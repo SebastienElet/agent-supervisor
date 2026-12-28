@@ -101,7 +101,9 @@ Missing or unknown evidence never authorizes a sensitive action. Merge uses the
 REST `sha` precondition, without admin bypass or deferred auto-merge. A head
 change discards the old evaluation and triggers a new review and tests.
 
-Bitbucket Cloud verdicts use commit comments on the evaluated hash. Its approval
+Bitbucket Cloud verdicts use commit comments on the evaluated hash with a
+first-line `<!-- pr-verdict:<pr>:<head-sha-12> -->` marker to bind the comment
+to the pull request. Its approval
 and merge APIs do not offer the revision precondition required by this workflow,
 so these actions always wait for a human. No unsafe emulation of a conditional
 write is attempted.

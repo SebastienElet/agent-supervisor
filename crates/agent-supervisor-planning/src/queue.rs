@@ -29,6 +29,7 @@ pub enum Readiness {
     WaitingForCi,
     Blocked,
     DispatchBlocked,
+    ReviewVerdictHuman,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

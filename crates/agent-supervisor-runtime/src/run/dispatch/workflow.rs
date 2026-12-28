@@ -197,15 +197,17 @@ fn select(
     {
         return Err(error(format!("unmet workflow condition {condition:?}")));
     }
-    if step.max_visits.is_some_and(|maximum| {
-        state
-            .planning()
-            .step_visits
-            .get(&format!("{}:{name}:{id}", candidate.work_id))
-            .copied()
-            .unwrap_or(0)
-            >= maximum
-    }) {
+    if candidate.kind != CandidateKind::Review
+        && step.max_visits.is_some_and(|maximum| {
+            state
+                .planning()
+                .step_visits
+                .get(&format!("{}:{name}:{id}", candidate.work_id))
+                .copied()
+                .unwrap_or(0)
+                >= maximum
+        })
+    {
         return Err(error(
             "workflow step visit limit reached; human intervention required",
         ));
