@@ -19,7 +19,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use agent_supervisor_domain::{Timestamp, add_duration, sha256};
+use agent_supervisor_domain::{Timestamp, add_duration};
 use agent_supervisor_store::{
     clock::Clock,
     store::{DecisionId, DecisionRecord, DecisionStatus, RunMode, StoreError},
@@ -32,8 +32,6 @@ pub const DEFAULT_BLOCKED_THRESHOLD: Duration = Duration::from_secs(DEFAULT_BLOC
 pub const KIND_DECLARED_BLOCKED: &str = "declared_blocked";
 pub const BLOCKED_STATE_SCHEMA_VERSION: u32 = 1;
 pub const BLOCKED_STATE_FILE_NAME: &str = "blocked.json";
-
-const DIGEST_HEX_BYTES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockedConfig {

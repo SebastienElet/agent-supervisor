@@ -2,7 +2,7 @@ use super::{
     BlockedConfig, BlockedScope, BlockedTrackerState, DegradedScopes, KIND_DECLARED_BLOCKED,
     RunError, WorkKey, WorkObservation, should_reevaluate_decision,
 };
-use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, PullRequestState, Timestamp};
+use agent_supervisor_domain::{AdapterId, AdapterResult, PullRequestState, Timestamp};
 use agent_supervisor_process::herdr::{ActiveWorktree, AgentStatus, HerdrId, HerdrSnapshot};
 use agent_supervisor_store::{
     planning::Execution,
@@ -102,20 +102,7 @@ fn herdr_declared_blocked_event(decision: &DecisionRecord) -> Option<(&HerdrId, 
     let [event] = decision.event_ids() else {
         return None;
     };
-    match event {
-        EventId::Herdr {
-            terminal_id,
-            status,
-            state_change_seq,
-        } => Some((terminal_id, *status, *state_change_seq)),
-        EventId::PullRequestHead { .. }
-        | EventId::CiRun { .. }
-        | EventId::Review { .. }
-        | EventId::Comment { .. }
-        | EventId::Task { .. }
-        | EventId::Ticket { .. }
-        | EventId::TicketComment { .. } => None,
-    }
+    event.herdr()
 }
 
 fn should_obsolete_blocked_decision(decision: &DecisionRecord, mode: RunMode) -> bool {

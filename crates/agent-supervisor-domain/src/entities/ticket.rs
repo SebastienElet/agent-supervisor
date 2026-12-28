@@ -1,6 +1,6 @@
 use super::{
     Comment, CoordinatorId, EventId, ExternalId, NonEmptyText, TicketKey, TicketState, Timestamp,
-    Tracker, ValidationError,
+    Tracker, ValidationError, collect_unique_comment_ids,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -48,15 +48,7 @@ impl Ticket {
     /// # Errors
     /// Returns [`ValidationError`] if comment IDs collide.
     pub fn new(input: TicketInput) -> Result<Self, ValidationError> {
-        let mut seen_comments = BTreeSet::new();
-        for comment in &input.comments {
-            if !seen_comments.insert(comment.id()) {
-                return Err(ValidationError::DuplicateIdentifier {
-                    kind: "comment",
-                    id: comment.id().to_string(),
-                });
-            }
-        }
+        collect_unique_comment_ids(&mut BTreeSet::new(), &input.comments)?;
         Ok(Self {
             scheduling: input.scheduling,
             tracker: input.tracker,

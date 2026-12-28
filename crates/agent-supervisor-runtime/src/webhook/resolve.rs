@@ -1,4 +1,4 @@
-use std::{env, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 use agent_supervisor_config::{WebhookDestinationConfig, resolve_secret_file_path};
 use agent_supervisor_webhook::{
@@ -7,20 +7,6 @@ use agent_supervisor_webhook::{
 };
 
 use super::WebhookRoutingConfig;
-
-pub(super) fn read_env_utf8(
-    key: &str,
-    field: &'static str,
-) -> Result<Option<String>, WebhookError> {
-    env::var_os(key).map_or(Ok(None), |raw| {
-        raw.into_string()
-            .map(Some)
-            .map_err(|_| WebhookError::InvalidConfig {
-                field,
-                reason: "environment variable is not valid UTF-8",
-            })
-    })
-}
 
 pub(super) fn resolve_default_webhook<F>(
     routing: &WebhookRoutingConfig,
@@ -34,18 +20,9 @@ where
     let env_url = lookup(WEBHOOK_URL_ENV, "url")?;
     let env_secret = lookup(WEBHOOK_SECRET_ENV, "secret")?;
     let Some(spec) = &routing.default_webhook else {
-        return match (env_url, env_secret) {
-            (None, None) => Ok(None),
-            (Some(_), None) => Err(WebhookError::MissingSecret),
-            (None, Some(_)) => Err(WebhookError::MissingUrl),
-            (Some(raw_url), Some(raw_secret)) => Ok(Some(
-                WebhookConfig::new(
-                    WebhookUrl::parse(raw_url)?,
-                    WebhookSecret::parse(raw_secret)?,
-                )
-                .with_timeout(default_timeout)?,
-            )),
-        };
+        return WebhookConfig::from_optional_pair(env_url, env_secret)?
+            .map(|config| config.with_timeout(default_timeout))
+            .transpose();
     };
 
     let raw_url = match (env_url, &spec.url, &spec.url_env) {

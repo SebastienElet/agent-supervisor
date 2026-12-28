@@ -2,7 +2,7 @@ mod redact;
 
 use std::collections::BTreeMap;
 
-use agent_supervisor_domain::{AgentStatus, EventId, NonEmptyText};
+use agent_supervisor_domain::{AgentStatus, NonEmptyText};
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
     planning::Execution,
@@ -90,19 +90,10 @@ pub(in crate::run) fn linked_agent<'a>(
             AgentStatus::Idle | AgentStatus::Done | AgentStatus::Blocked
         ) && !snapshot.is_workspace_unresolved(agent.workspace_id())
     };
-    let mut anchors = decision.event_ids().iter().filter_map(|event| match event {
-        EventId::Herdr {
-            terminal_id,
-            state_change_seq,
-            ..
-        } => Some((terminal_id, *state_change_seq)),
-        EventId::PullRequestHead { .. }
-        | EventId::CiRun { .. }
-        | EventId::Review { .. }
-        | EventId::Comment { .. }
-        | EventId::Task { .. }
-        | EventId::Ticket { .. }
-        | EventId::TicketComment { .. } => None,
+    let mut anchors = decision.event_ids().iter().filter_map(|event| {
+        event
+            .herdr()
+            .map(|(terminal_id, _, seq)| (terminal_id, seq))
     });
     let agents = snapshot.agents().iter().filter(matches);
     if let Some((terminal, sequence)) = anchors.next() {

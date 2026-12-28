@@ -37,4 +37,4 @@ pub mod planning;
 pub mod retention;
 pub mod session_events;
 pub mod store;
-pub use decision_id::derive_decision_id;
+pub use decision_id::{derive_decision_id, derive_hashed_decision_id};

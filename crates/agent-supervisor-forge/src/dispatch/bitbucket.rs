@@ -43,7 +43,7 @@ impl BitbucketDispatchAdapter<'_> {
         if let Ok(sha) = CommitSha::parse(raw_hash) {
             return Ok(sha.as_str().to_owned());
         }
-        if !is_abbreviated_sha(raw_hash) {
+        if !CommitSha::is_abbreviated(raw_hash) {
             return Err(format!("invalid Bitbucket commit hash `{raw_hash}`"));
         }
         let commit = self.api_json(&format!("/repositories/{repository}/commit/{raw_hash}"))?;
@@ -282,13 +282,6 @@ fn verify_destination_repository(value: &Value, repository: &RepositoryId) -> Re
         ));
     }
     Ok(())
-}
-
-fn is_abbreviated_sha(raw: &str) -> bool {
-    (7..40).contains(&raw.len())
-        && raw
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 fn validate_path_segment(segment: &str, label: &str) -> Result<()> {

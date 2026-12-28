@@ -1,7 +1,7 @@
 use std::{process::Command, time::Duration};
 
 use agent_supervisor_domain::{ActorId, CommitSha, ExternalId, PullRequestNumber, RepositoryId};
-use agent_supervisor_process::command::{RunnerError, execute_command};
+use agent_supervisor_process::command::execute_command;
 use serde::Deserialize;
 
 use crate::Result;
@@ -83,16 +83,8 @@ pub struct GithubCleanupAdapter {
 
 impl GithubCleanupAdapter {
     fn run_gh(&self, args: &[&str]) -> Result<String> {
-        let output =
-            execute_command(Command::new("gh").args(args), self.timeout).map_err(|error| {
-                match error {
-                    RunnerError::TimedOut { .. } => "command_timeout",
-                    RunnerError::OutputTooLarge { .. } => "command_output_too_large",
-                    RunnerError::InvalidUtf8 => "command_invalid_utf8",
-                    RunnerError::SpawnFailed(_) | RunnerError::Io(_) => "command_unavailable",
-                }
-                .to_owned()
-            })?;
+        let output = execute_command(Command::new("gh").args(args), self.timeout)
+            .map_err(|error| error.as_code().to_owned())?;
         if output.exit_code != Some(0) || !output.stderr.is_empty() {
             return Err("command_failed".to_owned());
         }

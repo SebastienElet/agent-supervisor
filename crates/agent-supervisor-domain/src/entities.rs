@@ -7,7 +7,7 @@ pub use pull_request::{PullRequest, PullRequestInput};
 mod ticket;
 pub use ticket::{Ticket, TicketInput};
 
-use std::{fmt, str::FromStr};
+use std::{collections::BTreeSet, fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,21 @@ use super::{
     ActorId, CommitSha, CoordinatorId, EventId, ExternalId, Forge, NonEmptyText, PullRequestKey,
     PullRequestNumber, RepositoryId, TicketKey, TicketState, Timestamp, Tracker, ValidationError,
 };
+
+fn collect_unique_comment_ids<'a>(
+    seen: &mut BTreeSet<&'a ExternalId>,
+    comments: impl IntoIterator<Item = &'a Comment>,
+) -> Result<(), ValidationError> {
+    for comment in comments {
+        if !seen.insert(comment.id()) {
+            return Err(ValidationError::DuplicateIdentifier {
+                kind: "comment",
+                id: comment.id().to_string(),
+            });
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

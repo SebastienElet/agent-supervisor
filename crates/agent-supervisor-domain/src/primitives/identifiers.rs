@@ -146,6 +146,14 @@ impl CommitSha {
     }
 
     #[must_use]
+    pub fn is_abbreviated(raw: &str) -> bool {
+        (7..40).contains(&raw.len())
+            && raw
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    }
+
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }

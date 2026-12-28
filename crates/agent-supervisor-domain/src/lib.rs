@@ -27,13 +27,14 @@ pub use entities::{
     TicketInput,
 };
 pub use error::ValidationError;
-pub use event_id::EventId;
+pub use event_id::{EventId, EventSubject};
 pub use herdr::{AgentStatus, HerdrId};
 pub use primitives::{
     ActorId, AdapterId, Agent, CommitSha, CoordinatorId, ErrorCode, ExternalId, Forge,
     NonEmptyText, Permission, PullRequestKey, PullRequestNumber, RepositoryId, TicketKey,
-    TicketState, Timestamp, Tracker, UtcInstant, add_duration, elapsed_seconds, now_utc_timestamp,
-    now_utc_timestamp_precise, timestamp_from_unix, timestamp_from_unix_secs,
+    TicketState, Timestamp, Tracker, UtcInstant, add_duration, civil_from_days, days_from_civil,
+    elapsed_seconds, now_utc_timestamp, now_utc_timestamp_precise, timestamp_from_unix,
+    timestamp_from_unix_secs, timestamp_to_unix, validate_lowercase_token,
 };
 pub use provider_pool::{
     CircuitStatus, MAX_COOLDOWN_SECS, MEASURED_PROVIDER_POOLS, ProviderCircuit, ProviderPoolPolicy,
@@ -41,7 +42,7 @@ pub use provider_pool::{
 };
 pub use scheduling::{
     Dependency, DependencyResolution, ForgePullRequestEvidence, Priority, SchedulingMetadata,
-    mentions_ticket_key,
+    branch_matches_github_issue, mentions_ticket_key, pr_matches_github_issue,
 };
 pub use session_event::{SafeErrorClass, SessionId};
 pub use sha256::sha256;

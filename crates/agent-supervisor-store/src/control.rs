@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp, sha256};
+use agent_supervisor_domain::{EventId, EventSubject, NonEmptyText, Timestamp, sha256};
 
 use crate::{
     atomic_fs::{self, ExclusivePublish},
@@ -48,19 +48,10 @@ pub fn set_paused(paths: &StatePaths, paused: bool) -> Result<(), StoreError> {
 
 #[must_use]
 pub fn work_key(event: &EventId) -> String {
-    match event {
-        EventId::PullRequestHead { pr, .. }
-        | EventId::CiRun { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => pr.to_string(),
-        EventId::Ticket {
-            tracker, ticket_id, ..
-        }
-        | EventId::TicketComment {
-            tracker, ticket_id, ..
-        } => format!("{tracker}:{ticket_id}"),
-        EventId::Herdr { terminal_id, .. } => format!("herdr:{terminal_id}"),
+    match event.subject() {
+        EventSubject::PullRequest(pr) => pr.to_string(),
+        EventSubject::Ticket { tracker, ticket_id } => format!("{tracker}:{ticket_id}"),
+        EventSubject::Herdr { terminal_id, .. } => format!("herdr:{terminal_id}"),
     }
 }
 

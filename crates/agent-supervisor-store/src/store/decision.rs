@@ -7,12 +7,11 @@ use std::{fmt, num::NonZeroU64, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use agent_supervisor_domain::{NonEmptyText, Timestamp};
+use agent_supervisor_domain::{NonEmptyText, Timestamp, validate_lowercase_token};
 
 use super::StoreError;
 
 const MAX_DECISION_ID_BYTES: usize = 128;
-const MAX_DECISION_KIND_BYTES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -107,33 +106,10 @@ impl DecisionKind {
     /// Returns [`StoreError::InvalidField`] if the token is empty, too long, or malformed.
     pub fn parse(raw: impl Into<String>) -> Result<Self, StoreError> {
         let value = raw.into();
-        if value.is_empty() || value.len() > MAX_DECISION_KIND_BYTES {
-            return Err(StoreError::InvalidField {
-                field: "kind",
-                reason: "must be between 1 and 64 bytes",
-            });
-        }
-        let Some(&first) = value.as_bytes().first() else {
-            return Err(StoreError::InvalidField {
-                field: "kind",
-                reason: "must not be empty",
-            });
-        };
-        if !first.is_ascii_lowercase() {
-            return Err(StoreError::InvalidField {
-                field: "kind",
-                reason: "must start with a lowercase ASCII letter",
-            });
-        }
-        if !value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-        {
-            return Err(StoreError::InvalidField {
-                field: "kind",
-                reason: "may only contain lowercase ASCII letters, digits, `_`, and `-`",
-            });
-        }
+        validate_lowercase_token(&value).map_err(|reason| StoreError::InvalidField {
+            field: "kind",
+            reason,
+        })?;
         Ok(Self(value))
     }
 

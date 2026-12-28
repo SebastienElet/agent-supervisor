@@ -163,13 +163,6 @@ fn actor(value: &Value, edition: BitbucketEdition) -> Result<ActorId, BitbucketE
     }
 }
 
-pub(super) fn is_abbreviated_cloud_sha(raw: &str) -> bool {
-    (7..40).contains(&raw.len())
-        && raw
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-}
-
 pub(super) fn cloud_commit_sha(
     value: &Value,
     expected_prefix: &str,
@@ -215,7 +208,7 @@ pub(super) fn pull_request(
     let title = NonEmptyText::parse(string(value, "title")?)?;
     let head_sha = match CommitSha::parse(raw_head_sha) {
         Ok(sha) => sha,
-        Err(_) if edition == BitbucketEdition::Cloud && is_abbreviated_cloud_sha(raw_head_sha) => {
+        Err(_) if edition == BitbucketEdition::Cloud && CommitSha::is_abbreviated(raw_head_sha) => {
             resolve_cloud_sha(raw_head_sha)?
         }
         Err(error) => return Err(error.into()),

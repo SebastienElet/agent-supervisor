@@ -8,13 +8,14 @@ use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::store::{DecisionRecord, MachineState, PersistedWebhookRoute, RunMode};
 use agent_supervisor_webhook::{
     CurlWebhookTransport, WebhookDelivery, WebhookError, WebhookTransport, WebhookWakeupDispatcher,
+    read_env_utf8,
 };
 
 use super::{WebhookRouteTarget, WebhookRoutingConfig};
 use crate::{
     run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome},
     webhook::resolve::{
-        missing_destination_hint, read_env_utf8, resolve_default_webhook, resolve_named_destination,
+        missing_destination_hint, resolve_default_webhook, resolve_named_destination,
     },
 };
 

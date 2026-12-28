@@ -1,7 +1,7 @@
 use super::{
     ActorId, CiRun, Comment, CommentThread, CommitSha, EventId, Forge, NonEmptyText,
     PullRequestKey, PullRequestNumber, PullRequestState, PullRequestTask, RepositoryId, Review,
-    Timestamp, ValidationError,
+    Timestamp, ValidationError, collect_unique_comment_ids,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -95,14 +95,7 @@ impl PullRequest {
 
         let mut seen_threads = BTreeSet::new();
         let mut seen_comments = BTreeSet::new();
-        for comment in &input.comments {
-            if !seen_comments.insert(comment.id()) {
-                return Err(ValidationError::DuplicateIdentifier {
-                    kind: "comment",
-                    id: comment.id().to_string(),
-                });
-            }
-        }
+        collect_unique_comment_ids(&mut seen_comments, &input.comments)?;
         for thread in &input.threads {
             if !seen_threads.insert(thread.id()) {
                 return Err(ValidationError::DuplicateIdentifier {
@@ -110,14 +103,7 @@ impl PullRequest {
                     id: thread.id().to_string(),
                 });
             }
-            for comment in thread.comments() {
-                if !seen_comments.insert(comment.id()) {
-                    return Err(ValidationError::DuplicateIdentifier {
-                        kind: "comment",
-                        id: comment.id().to_string(),
-                    });
-                }
-            }
+            collect_unique_comment_ids(&mut seen_comments, thread.comments())?;
         }
 
         let mut seen_tasks = BTreeSet::new();

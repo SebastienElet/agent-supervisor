@@ -3,6 +3,7 @@ mod events;
 
 pub use actions::{check_start_candidate, is_writable, join_session, write_priority};
 use events::collect_events;
+pub use events::self_update_summary;
 
 use agent_supervisor_domain::{
     AdapterResult, Timestamp, current_build, elapsed_seconds, now_utc_timestamp,
@@ -18,11 +19,12 @@ use serde_json::{Value, json};
 
 use crate::{
     control,
-    observations::{Observations, SelfUpdateObservation},
+    observations::{Observations, PassObservation, SelfUpdateObservation},
     plan::{Plan, PlanPolicy, PlanSnapshot, plan},
     projection::{DecisionRow, decision_rows},
     run::{DEFAULT_POLL_INTERVAL_SECS, extract_wakeup_timestamps},
 };
+use agent_supervisor_webhook::WebhookDelivery;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RecordedDelivery {
@@ -286,20 +288,25 @@ fn metrics(plan: &Plan, observations: &Observations, now: &Timestamp) -> Value {
     })
 }
 
+#[must_use]
+pub fn delivery_decision_ids(pass: &PassObservation, delivery: &WebhookDelivery) -> Vec<String> {
+    if delivery.decisions.is_empty() {
+        pass.sent_decisions
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    } else {
+        delivery.decisions.iter().map(ToString::to_string).collect()
+    }
+}
+
 fn recorded_deliveries(observations: &Observations) -> Vec<RecordedDelivery> {
     observations
         .passes
         .iter()
         .flat_map(|pass| {
             pass.deliveries().into_iter().map(|delivery| {
-                let decisions = if delivery.decisions.is_empty() {
-                    pass.sent_decisions
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect()
-                } else {
-                    delivery.decisions.iter().map(ToString::to_string).collect()
-                };
+                let decisions = delivery_decision_ids(pass, delivery);
                 RecordedDelivery {
                     at: pass.at.clone(),
                     destination: delivery.destination.clone(),

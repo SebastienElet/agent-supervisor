@@ -4,16 +4,16 @@ use super::{
     personal, planning,
 };
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, NonEmptyText, Timestamp, Tracker, sha256,
+    AdapterId, AdapterResult, EventId, NonEmptyText, Timestamp, Tracker,
 };
 use agent_supervisor_process::herdr::HerdrSnapshot;
-use agent_supervisor_store::store::{
-    DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths,
+use agent_supervisor_store::{
+    derive_hashed_decision_id,
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths,
+    },
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::plan::PlanPolicy;
 
@@ -257,13 +257,7 @@ pub(super) fn mark_decisions_obsolete(
 }
 
 pub(super) fn hashed_decision_id(prefix: &str, payload: &[u8]) -> Result<DecisionId, RunError> {
-    let digest = sha256(payload);
-    let mut id = String::with_capacity(prefix.len() + 32);
-    id.push_str(prefix);
-    for byte in digest.iter().take(16) {
-        let _ = write!(id, "{byte:02x}");
-    }
-    DecisionId::parse(id).map_err(RunError::Store)
+    derive_hashed_decision_id(prefix, payload).map_err(RunError::Store)
 }
 
 pub(super) fn build_derived_decision(

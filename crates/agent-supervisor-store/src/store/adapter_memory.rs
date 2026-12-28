@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, CommitSha, DegradedScopes,
-    EventId, Forge, PartialError, PullRequest, PullRequestKey, PullRequestState, SCHEMA_VERSION,
-    TaskState, TicketKey, Timestamp, ValidationError,
+    EventId, EventSubject, Forge, PartialError, PullRequest, PullRequestKey, PullRequestState,
+    SCHEMA_VERSION, TaskState, TicketKey, Timestamp, ValidationError,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,19 +65,12 @@ impl AdapterMemory {
             .filter(|event| !self.events.contains_key(event))
             .collect();
         for (event, key) in &self.events {
-            let retain = match event {
-                EventId::PullRequestHead { pr, .. }
-                | EventId::CiRun { pr, .. }
-                | EventId::Review { pr, .. }
-                | EventId::Comment { pr, .. }
-                | EventId::Task { pr, .. } => scopes.covers_pr_event(event, pr),
-                EventId::Ticket {
-                    tracker, ticket_id, ..
+            let retain = match event.subject() {
+                EventSubject::PullRequest(pr) => scopes.covers_pr_event(event, pr),
+                EventSubject::Ticket { tracker, ticket_id } => {
+                    scopes.covers_ticket_key(tracker, ticket_id, key.as_ref())
                 }
-                | EventId::TicketComment {
-                    tracker, ticket_id, ..
-                } => scopes.covers_ticket_key(*tracker, ticket_id, key.as_ref()),
-                EventId::Herdr { .. } => false,
+                EventSubject::Herdr { .. } => false,
             };
             if retain {
                 next.events.insert(event.clone(), key.clone());
@@ -164,17 +157,18 @@ impl AdapterMemory {
                     && pr.forge() == Forge::Bitbucket
                     && pr.state() == PullRequestState::Open
             })
-            && self.events.iter().all(|(event, key)| match event {
-                EventId::PullRequestHead { pr, .. }
-                | EventId::CiRun { pr, .. }
-                | EventId::Review { pr, .. }
-                | EventId::Comment { pr, .. }
-                | EventId::Task { pr, .. } => adapter.supports_forge(pr.forge()) && key.is_none(),
-                EventId::Ticket { tracker, .. } | EventId::TicketComment { tracker, .. } => {
-                    adapter.supports_tracker(*tracker) && key.is_some()
-                }
-                EventId::Herdr { .. } => false,
-            });
+            && self
+                .events
+                .iter()
+                .all(|(event, key)| match event.subject() {
+                    EventSubject::PullRequest(pr) => {
+                        adapter.supports_forge(pr.forge()) && key.is_none()
+                    }
+                    EventSubject::Ticket { tracker, .. } => {
+                        adapter.supports_tracker(tracker) && key.is_some()
+                    }
+                    EventSubject::Herdr { .. } => false,
+                });
         if valid {
             Ok(())
         } else {

@@ -2,7 +2,7 @@ use super::{
     DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_ISSUE_START, KIND_TICKET_COMMENT,
     KIND_TICKET_UPDATE, find_pr, find_ticket, is_terminal_ticket_state,
 };
-use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, PullRequestState};
+use agent_supervisor_domain::{AdapterId, AdapterResult, PullRequestState};
 use agent_supervisor_store::store::DecisionRecord;
 use std::collections::BTreeMap;
 
@@ -13,16 +13,7 @@ pub(in crate::run) fn closed_pr_reason(
     adapters: &BTreeMap<AdapterId, AdapterResult>,
 ) -> Option<String> {
     decision.event_ids().iter().find_map(|event| {
-        let pr = match event {
-            EventId::PullRequestHead { pr, .. }
-            | EventId::CiRun { pr, .. }
-            | EventId::Review { pr, .. }
-            | EventId::Comment { pr, .. }
-            | EventId::Task { pr, .. } => pr,
-            EventId::Ticket { .. } | EventId::TicketComment { .. } | EventId::Herdr { .. } => {
-                return None;
-            }
-        };
+        let pr = event.pull_request()?;
         if !refreshed_adapter.supports_forge(pr.forge()) || degraded.covers_pr(pr) {
             return None;
         }
@@ -46,20 +37,7 @@ pub(in crate::run) fn closed_ticket_reason(
         return None;
     }
     decision.event_ids().iter().find_map(|event| {
-        let (tracker, ticket_id) = match event {
-            EventId::Ticket {
-                tracker, ticket_id, ..
-            }
-            | EventId::TicketComment {
-                tracker, ticket_id, ..
-            } => (*tracker, ticket_id),
-            EventId::PullRequestHead { .. }
-            | EventId::CiRun { .. }
-            | EventId::Review { .. }
-            | EventId::Comment { .. }
-            | EventId::Task { .. }
-            | EventId::Herdr { .. } => return None,
-        };
+        let (tracker, ticket_id) = event.ticket()?;
         if !refreshed_adapter.supports_tracker(tracker) {
             return None;
         }

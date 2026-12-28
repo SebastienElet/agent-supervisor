@@ -84,14 +84,10 @@ pub(super) fn decision_pull_request<'a>(
     decision: &DecisionRecord,
     state: &'a MachineState,
 ) -> Option<&'a PullRequest> {
-    let key = decision.event_ids().iter().find_map(|event| match event {
-        EventId::CiRun { pr, .. }
-        | EventId::PullRequestHead { pr, .. }
-        | EventId::Review { pr, .. }
-        | EventId::Comment { pr, .. }
-        | EventId::Task { pr, .. } => Some(pr),
-        EventId::Ticket { .. } | EventId::TicketComment { .. } | EventId::Herdr { .. } => None,
-    })?;
+    let key = decision
+        .event_ids()
+        .iter()
+        .find_map(EventId::pull_request)?;
     state
         .adapters()
         .values()

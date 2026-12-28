@@ -1,4 +1,5 @@
 use agent_supervisor_runtime::{
+    inspection::self_update_summary,
     observations::SelfUpdateObservation,
     self_update::{SelfUpdateReport, SelfUpdateStatus},
 };
@@ -6,19 +7,7 @@ use agent_supervisor_runtime::{
 use super::pipeline::PipelineRow;
 
 pub(super) fn summary(report: &SelfUpdateReport) -> String {
-    match report.status {
-        SelfUpdateStatus::UpToDate => "up_to_date".to_owned(),
-        SelfUpdateStatus::Updated => "rebuilt release binary".to_owned(),
-        SelfUpdateStatus::Skipped | SelfUpdateStatus::Failed => {
-            let reason = report.reason.as_deref().unwrap_or("unknown");
-            let detail = report.detail.as_deref().unwrap_or_default();
-            if detail.is_empty() {
-                reason.to_owned()
-            } else {
-                format!("{reason}: {detail}")
-            }
-        }
-    }
+    self_update_summary(report)
 }
 
 pub(super) fn pipeline_row(update: &SelfUpdateObservation) -> Option<PipelineRow> {
