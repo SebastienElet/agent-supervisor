@@ -160,7 +160,7 @@ fn completed_linear_ticket_looks_up_merged_pr_by_ticket_on_a_different_branch() 
         if !expected_alert {
             assert!(report.sent_decisions.is_empty());
             assert!(report.plan.ok_or("plan")?.items.iter().any(|item| {
-                item.candidate.work_id == "ACME-42" && item.reason == Reason::LinkedPr
+                item.candidate.work_id == "ACME-42" && item.reason == Reason::Handled
             }));
             commands.has_agent.set(false);
             let report = h.pass_with_source(24, Some(&forge))?;
@@ -172,7 +172,7 @@ fn completed_linear_ticket_looks_up_merged_pr_by_ticket_on_a_different_branch() 
                     .items
                     .iter()
                     .any(|item| {
-                        item.candidate.work_id == "ACME-42" && item.reason == Reason::LinkedPr
+                        item.candidate.work_id == "ACME-42" && item.reason == Reason::Handled
                     })
             );
         }
@@ -586,5 +586,210 @@ fn intermittent_forge_reads_do_not_recreate_starts_for_a_draft_pr() -> TestResul
                 .all(|decision| { decision.kind().as_str() != "issue_start" })
         );
     }
+    Ok(())
+}
+
+fn dependent_linear_tickets(now: Timestamp) -> Result<Value, Box<dyn Error>> {
+    let mut linear_json = serde_json::to_value(linear_snapshot(0, now)?)?;
+    let first = linear_json
+        .pointer("/tickets/0")
+        .ok_or("first ticket")?
+        .clone();
+    let mut second = first.clone();
+    let fields = second.as_object_mut().ok_or("second ticket")?;
+    fields.insert("id".to_owned(), json!("linear-43"));
+    fields.insert("key".to_owned(), json!("ACME-43"));
+    fields.insert("title".to_owned(), json!("Follow-up dependent work"));
+    *second
+        .pointer_mut("/scheduling/dependencies")
+        .ok_or("dependencies")? = json!([
+        {"key": "ACME-42", "resolution": "open", "forge_lookup": true}
+    ]);
+    *linear_json.get_mut("tickets").ok_or("tickets")? = json!([first, second]);
+    Ok(linear_json)
+}
+
+fn plan_reason(
+    report: &agent_supervisor_runtime::run::RunReport,
+    work: &str,
+) -> Result<Option<Reason>, Box<dyn Error>> {
+    Ok(report
+        .plan
+        .as_ref()
+        .ok_or("plan")?
+        .items
+        .iter()
+        .find(|item| item.candidate.work_id == work)
+        .map(|item| item.reason))
+}
+
+#[test]
+fn historical_partial_merge_in_adapter_memory_does_not_block_open_ticket_or_resolve_dependency()
+-> TestResult {
+    let mut h = CompletionHarness::new()?;
+    let repo = RepositoryId::parse(REPO)?;
+    h.policies
+        .planning
+        .linear_targets
+        .insert("ACME-43".to_owned(), vec![repo.clone()]);
+
+    let mut merged = serde_json::to_value(collected_pr(
+        "Partial delivery (ACME-42)",
+        "feature/acme-42-part-1",
+    )?)?;
+    *merged
+        .pointer_mut("/pull_requests/0/state")
+        .ok_or("PR state")? = json!("merged");
+    let mut persisted = MachineState::empty(RunMode::Live, ts("2026-12-16T10:30:00Z")?);
+    persisted.upsert_adapter(serde_json::from_value(merged)?);
+    let lock = acquire_lock(&h.store)?;
+    lock.save_state(&persisted)?;
+    lock.release()?;
+
+    let now = ts("2026-12-16T11:30:00Z")?;
+    let linear_json = dependent_linear_tickets(now.clone())?;
+    let linear = StaticAdapter {
+        id: AdapterId::Linear,
+        result: serde_json::from_value(linear_json.clone())?,
+    };
+    let empty_bitbucket = BitbucketAdapterSource::new(
+        BitbucketConfig::cloud_sources(vec![repo], false)?,
+        StubBktTransport(json!({
+            format!("/repositories/{REPO}/pullrequests?state=OPEN&pagelen=50"): {"values": []},
+            format!("/repositories/{REPO}/pullrequests?state=MERGED&pagelen=25&q=title%20~%20%22ACME-42%22%20OR%20source.branch.name%20~%20%22ACME-42%22"): {"values": []}
+        })),
+    );
+    let preview = preview_pass(
+        &h.store,
+        now.clone(),
+        &EmptyHerdr,
+        &[&linear, &empty_bitbucket],
+        &Quota,
+        &h.policies,
+    )?;
+    assert_eq!(plan_reason(&preview, "ACME-42")?, Some(Reason::Selected));
+    assert_eq!(
+        plan_reason(&preview, "ACME-43")?,
+        Some(Reason::WaitDependency)
+    );
+
+    let open_forge = StaticAdapter {
+        id: AdapterId::Bitbucket,
+        result: collected_pr("Remaining delivery (ACME-42)", "feature/acme-42-part-2")?,
+    };
+    let with_open = preview_pass(
+        &h.store,
+        now.clone(),
+        &EmptyHerdr,
+        &[&linear, &open_forge],
+        &Quota,
+        &h.policies,
+    )?;
+    assert_eq!(plan_reason(&with_open, "ACME-42")?, Some(Reason::LinkedPr));
+    assert_eq!(
+        plan_reason(&with_open, "ACME-43")?,
+        Some(Reason::WaitDependency)
+    );
+
+    let mut terminal_linear = linear_json;
+    *terminal_linear
+        .pointer_mut("/tickets/0/state")
+        .ok_or("state")? = json!("done");
+    let terminal_linear = StaticAdapter {
+        id: AdapterId::Linear,
+        result: serde_json::from_value(terminal_linear)?,
+    };
+    let with_terminal = preview_pass(
+        &h.store,
+        now,
+        &EmptyHerdr,
+        &[&terminal_linear, &empty_bitbucket],
+        &Quota,
+        &h.policies,
+    )?;
+    assert_eq!(
+        plan_reason(&with_terminal, "ACME-43")?,
+        Some(Reason::Selected)
+    );
+    Ok(())
+}
+
+#[test]
+fn delivered_revision_blocks_duplicate_execution_across_reload_until_follow_up_update() -> TestResult
+{
+    let mut h = CompletionHarness::new()?;
+    let repo = RepositoryId::parse(REPO)?;
+    h.policies
+        .planning
+        .linear_targets
+        .insert("ACME-43".to_owned(), vec![repo.clone()]);
+    h.pass(0, None)?;
+    assert_eq!(h.pass(2, None)?.sent_decisions.len(), 1);
+    let commands = &h.dispatcher.commands;
+    commands.completion.set(Some(1));
+    commands.seq.set(3);
+    "done".clone_into(&mut commands.status.borrow_mut());
+
+    let mut merged = serde_json::to_value(collected_pr(
+        "Deliver prerequisite (ACME-42)",
+        "feature/acme-42-delivered",
+    )?)?;
+    *merged
+        .pointer_mut("/pull_requests/0/state")
+        .ok_or("PR state")? = json!("merged");
+    let mut empty = merged.clone();
+    *empty.get_mut("pull_requests").ok_or("pull requests")? = json!([]);
+    let forge = MergeLookup {
+        repository: repo,
+        empty: serde_json::from_value(empty)?,
+        merged: serde_json::from_value(merged)?,
+    };
+    h.pass_with_source(12, Some(&forge))?;
+    h.pass_with_source(13, Some(&forge))?;
+
+    commands.has_agent.set(false);
+    let now = ts("2026-12-16T11:24:00Z")?;
+    let mut linear_json = dependent_linear_tickets(now.clone())?;
+    let linear_same_revision = StaticAdapter {
+        id: AdapterId::Linear,
+        result: serde_json::from_value(linear_json.clone())?,
+    };
+    let same_revision = preview_pass(
+        &h.store,
+        now,
+        &EmptyHerdr,
+        &[&linear_same_revision, &forge],
+        &Quota,
+        &h.policies,
+    )?;
+    assert_eq!(
+        plan_reason(&same_revision, "ACME-42")?,
+        Some(Reason::Handled)
+    );
+    assert_eq!(
+        plan_reason(&same_revision, "ACME-43")?,
+        Some(Reason::Selected)
+    );
+
+    *linear_json
+        .pointer_mut("/tickets/0/updated_at")
+        .ok_or("updated_at")? = json!("2026-12-16T11:25:00Z");
+    let linear_follow_up = StaticAdapter {
+        id: AdapterId::Linear,
+        result: serde_json::from_value(linear_json)?,
+    };
+    let follow_up = preview_pass(
+        &h.store,
+        ts("2026-12-16T11:26:00Z")?,
+        &EmptyHerdr,
+        &[&linear_follow_up, &forge],
+        &Quota,
+        &h.policies,
+    )?;
+    assert_eq!(plan_reason(&follow_up, "ACME-42")?, Some(Reason::Selected));
+    assert_eq!(
+        plan_reason(&follow_up, "ACME-43")?,
+        Some(Reason::WaitDependency)
+    );
     Ok(())
 }

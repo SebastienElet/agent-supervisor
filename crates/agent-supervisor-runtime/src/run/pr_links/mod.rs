@@ -1,3 +1,7 @@
+mod publication;
+
+pub(super) use publication::{apply_ticket_publication, ready_cleanup_merged, work_is_published};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_supervisor_domain::{
@@ -8,9 +12,11 @@ use agent_supervisor_domain::{
 use crate::plan::PlanPolicy;
 
 use super::AdapterSource;
+use publication::ready_cleanup_merged_with_results;
 
 pub(super) fn merge_targets(
     results: &[AdapterResult],
+    previous_state: Option<&agent_supervisor_store::store::MachineState>,
     policy: &PlanPolicy,
     forge: Forge,
 ) -> BTreeMap<RepositoryId, BTreeSet<String>> {
@@ -27,7 +33,10 @@ pub(super) fn merge_targets(
                 .map(move |dependency| (ticket, dependency))
         })
         .filter(|(_, dependency)| {
-            dependency.forge_lookup && dependency.resolution == DependencyResolution::Open
+            dependency.forge_lookup
+                && dependency.resolution == DependencyResolution::Open
+                && prerequisite_allows_merge_proof(&dependency.key, results, previous_state)
+                    .is_none()
         })
     {
         if let Some((repository, target_forge)) =
@@ -45,6 +54,7 @@ pub(super) fn merge_targets(
 
 pub(super) fn project(
     results: &mut [AdapterResult],
+    previous_state: Option<&agent_supervisor_store::store::MachineState>,
     policy: &PlanPolicy,
     sources: &[&dyn AdapterSource],
 ) {
@@ -77,7 +87,7 @@ pub(super) fn project(
                             verified_links.push(link.clone());
                         }
                     }
-                    let merged = merged_dependencies(ticket, results, policy);
+                    let merged = merged_dependencies(ticket, results, previous_state, policy);
                     (ticket.key().clone(), (linked_open, verified_links, merged))
                 })
                 .collect::<BTreeMap<_, _>>()
@@ -96,7 +106,7 @@ pub(super) fn project(
                         (
                             false,
                             Vec::new(),
-                            merged_dependencies(ticket, results, policy),
+                            merged_dependencies(ticket, results, previous_state, policy),
                         ),
                     )
                 })
@@ -126,6 +136,7 @@ pub(super) fn project(
 fn merged_dependencies(
     ticket: &agent_supervisor_domain::Ticket,
     results: &[AdapterResult],
+    previous_state: Option<&agent_supervisor_store::store::MachineState>,
     policy: &PlanPolicy,
 ) -> Vec<String> {
     ticket
@@ -135,7 +146,13 @@ fn merged_dependencies(
         .filter(|dependency| {
             dependency.forge_lookup
                 && dependency.resolution == DependencyResolution::Open
-                && proves_merge(ticket.key().as_str(), &dependency.key, results, policy)
+                && proves_merge(
+                    ticket.key().as_str(),
+                    &dependency.key,
+                    results,
+                    previous_state,
+                    policy,
+                )
         })
         .map(|dependency| dependency.key.clone())
         .collect()
@@ -199,7 +216,48 @@ fn dependency_repository(
     matches!(forge, Forge::Bitbucket | Forge::Github).then_some((repository.clone(), forge))
 }
 
-fn proves_merge(work_id: &str, key: &str, results: &[AdapterResult], policy: &PlanPolicy) -> bool {
+fn prerequisite_allows_merge_proof(
+    key: &str,
+    results: &[AdapterResult],
+    previous_state: Option<&agent_supervisor_store::store::MachineState>,
+) -> Option<bool> {
+    let prerequisite = results
+        .iter()
+        .flat_map(AdapterResult::tickets)
+        .find(|ticket| ticket.key().as_str() == key)?;
+    if prerequisite.has_open_pull_request() {
+        return Some(false);
+    }
+    match prerequisite.state().as_str() {
+        "done" | "completed" | "closed" => Some(true),
+        "in_review" => None,
+        _ if prerequisite.state().is_open_for_work() => {
+            let delivered = previous_state.is_some_and(|previous| {
+                let event = prerequisite.event_id();
+                super::personal::has_handled_ticket_revision(previous, std::slice::from_ref(&event))
+                    || previous.planning().session_cleanups.values().any(|record| {
+                        record.work_id == key
+                            && record.blocks_ticket_start()
+                            && (!record.requires_publication_check()
+                                || ready_cleanup_merged_with_results(previous, results, record))
+                    })
+            });
+            (!delivered).then_some(false)
+        }
+        _ => Some(false),
+    }
+}
+
+fn proves_merge(
+    work_id: &str,
+    key: &str,
+    results: &[AdapterResult],
+    previous_state: Option<&agent_supervisor_store::store::MachineState>,
+    policy: &PlanPolicy,
+) -> bool {
+    if let Some(resolved) = prerequisite_allows_merge_proof(key, results, previous_state) {
+        return resolved;
+    }
     let Some((repository, forge)) = dependency_repository(work_id, key, policy) else {
         return false;
     };
@@ -209,13 +267,26 @@ fn proves_merge(work_id: &str, key: &str, results: &[AdapterResult], policy: &Pl
     else {
         return false;
     };
+    let open_prerequisite_delivered = results
+        .iter()
+        .flat_map(AdapterResult::tickets)
+        .any(|ticket| ticket.key().as_str() == key && ticket.state().is_open_for_work());
+    let cached_merges = previous_state
+        .filter(|_| open_prerequisite_delivered && forge == Forge::Bitbucket)
+        .and_then(|state| state.adapter_memory(AdapterId::Bitbucket))
+        .into_iter()
+        .flat_map(|memory| &memory.merged_pull_requests);
     evidence_in_snapshot(key, &repository, forge, snapshot).is_none()
-        && snapshot.pull_requests().iter().any(|pr| {
-            pr.forge() == forge
-                && same_repository(pr.repository(), &repository)
-                && pr.state() == PullRequestState::Merged
-                && pr_matches_dependency(pr, key)
-        })
+        && snapshot
+            .pull_requests()
+            .iter()
+            .chain(cached_merges)
+            .any(|pr| {
+                pr.forge() == forge
+                    && same_repository(pr.repository(), &repository)
+                    && pr.state() == PullRequestState::Merged
+                    && pr_matches_dependency(pr, key)
+            })
 }
 
 fn pr_matches_dependency(pr: &agent_supervisor_domain::PullRequest, key: &str) -> bool {
@@ -301,121 +372,4 @@ fn evidence_in_snapshot(
             | PartialErrorScope::HerdrWorkspace { .. } => false,
         })
         .then_some(ForgePullRequestEvidence::Unavailable)
-}
-
-pub(super) fn work_is_published(
-    state: &agent_supervisor_store::store::MachineState,
-    work: &str,
-    policy: &PlanPolicy,
-) -> bool {
-    let ticket = state
-        .adapters()
-        .values()
-        .flat_map(AdapterResult::tickets)
-        .find(|ticket| ticket.key().as_str() == work);
-    let check_historical_publication = state
-        .planning()
-        .session_cleanups
-        .values()
-        .any(|record| record.work_id == work && record.requires_publication_check());
-    if ticket.is_some_and(|ticket| {
-        ticket.has_open_pull_request()
-            || check_historical_publication
-                && ticket.tracker() == agent_supervisor_domain::Tracker::GithubIssues
-                && !ticket.scheduling().linked_pull_requests.is_empty()
-            || matches!(
-                ticket.state().as_str(),
-                "done" | "completed" | "closed" | "in_review"
-            )
-    }) {
-        return true;
-    }
-    let known_linear_merges = ticket
-        .filter(|ticket| ticket.tracker() == agent_supervisor_domain::Tracker::Linear)
-        .and_then(|_| state.adapter_memory(AdapterId::Bitbucket))
-        .into_iter()
-        .flat_map(|memory| &memory.merged_pull_requests);
-    let repo = super::parse_work_repository(work);
-    state
-        .adapters()
-        .values()
-        .flat_map(AdapterResult::pull_requests)
-        .chain(known_linear_merges)
-        .any(|pr| {
-            if !matches!(
-                pr.state(),
-                PullRequestState::Open | PullRequestState::Merged
-            ) {
-                return false;
-            }
-            let key = pr.key().to_string();
-            work.strip_prefix("pr:").unwrap_or(work) == key
-                || ticket
-                    .is_some_and(|ticket| ticket.scheduling().linked_pull_requests.contains(&key))
-                || state.planning().session_cleanups.values().any(|record| {
-                    record.work_id == work
-                        && record.launch.as_ref().is_some_and(|launch| {
-                            launch.forge == pr.forge()
-                                && same_repository(&launch.repository, pr.repository())
-                                && (pr
-                                    .source_branch()
-                                    .is_some_and(|branch| branch.as_str() == launch.branch)
-                                    || pr.state() == PullRequestState::Merged
-                                        && ticket.is_some_and(|ticket| {
-                                            ticket.tracker()
-                                                == agent_supervisor_domain::Tracker::Linear
-                                        })
-                                        && pr_mentions(pr, work))
-                        })
-                })
-                || policy.linear_target(work).is_some_and(|target| {
-                    policy.repository_forges.get(target) == Some(&pr.forge())
-                        && same_repository(target, pr.repository())
-                        && pr_mentions(pr, work)
-                })
-                || repo.as_ref().is_some_and(|repo| {
-                    pr.forge() == Forge::Github
-                        && same_repository(repo, pr.repository())
-                        && work.rsplit_once('#').is_some_and(|(_, number)| {
-                            pr.source_branch().is_some_and(|branch| {
-                                let branch = branch.as_str();
-                                branch.starts_with(&format!("issue-{number}-"))
-                                    || branch == format!("issue/{number}")
-                                    || branch.starts_with(&format!("issue/{number}/"))
-                            })
-                        })
-                })
-        })
-}
-
-pub(super) fn apply_ticket_publication(
-    candidate: &mut agent_supervisor_planning::Candidate,
-    state: &agent_supervisor_store::store::MachineState,
-    policy: &PlanPolicy,
-    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
-) {
-    let work = &candidate.work_id;
-    candidate.linked_pr |= work_is_published(state, work, policy);
-    candidate.available &= !state.planning().session_cleanups.values().any(|record| {
-        &record.work_id == work
-            && record.requires_publication_check()
-            && record.launch.as_ref().is_some_and(|launch| {
-                refreshed
-                    .iter()
-                    .find(|(adapter, _)| adapter.supports_forge(launch.forge))
-                    .is_none_or(|(adapter, scopes)| {
-                        scopes.covers_repository(launch.forge, &launch.repository)
-                            || state.adapter(*adapter).is_some_and(|result| {
-                                result.degrading_partial_errors().any(|error| {
-                                    matches!(error.scope(),
-                                        PartialErrorScope::PullRequest { forge, repository, number }
-                                            if *forge == launch.forge
-                                                && same_repository(repository, &launch.repository)
-                                                && scopes.covers_pr(&PullRequestKey::new(*forge, repository.clone(), *number))
-                                    )
-                                })
-                            })
-                    })
-            })
-    });
 }
