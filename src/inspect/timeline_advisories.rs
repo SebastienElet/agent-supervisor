@@ -2,9 +2,8 @@ use agent_supervisor_runtime::{observations::Observations, self_update::SelfUpda
 use agent_supervisor_store::store::MachineState;
 
 use super::{
-    format::normalize_work_key,
     self_update,
-    timeline::{EntryCategory, TimelineEntry, TimelineSeverity, repo_from_work_id},
+    timeline::{EntryCategory, TimelineEntry, TimelineSeverity},
 };
 
 pub(super) fn collect_cleanups(state: &MachineState, entries: &mut Vec<TimelineEntry>) {
@@ -23,45 +22,6 @@ pub(super) fn collect_cleanups(state: &MachineState, entries: &mut Vec<TimelineE
             entry.repository = Some(record.repository.to_string());
             entries.push(entry);
         }
-    }
-}
-
-pub(super) fn collect_loop_warnings(observations: &Observations, entries: &mut Vec<TimelineEntry>) {
-    let Some(report) = observations
-        .loop_warnings
-        .as_ref()
-        .filter(|report| report.enabled)
-    else {
-        return;
-    };
-    for warning in &report.active_warnings {
-        let target = warning
-            .task
-            .as_deref()
-            .unwrap_or(warning.subject_key.as_str());
-        let detail = warning.error_class.map_or_else(
-            || format!("cycles={}/{}", warning.count, warning.threshold),
-            |class| format!("{class} ({}/{})", warning.count, warning.threshold),
-        );
-        let linked = if warning.confirmed_incident.is_some() {
-            " · Warning only · linked incident"
-        } else {
-            ""
-        };
-        let mut entry = TimelineEntry::new(
-            warning.last_seen.to_string(),
-            EntryCategory::LoopWarning,
-            TimelineSeverity::Warning,
-            "LOOP",
-            format!("{} {target}: {detail}{linked}", warning.kind.label()),
-        );
-        if let Some(task) = &warning.task {
-            entry.work_ids = vec![task.clone(), normalize_work_key(task)];
-            entry.repository = repo_from_work_id(task);
-        }
-        entry.terminal_id = warning.terminal_id.as_ref().map(ToString::to_string);
-        entry.session_id = warning.session.as_ref().map(ToString::to_string);
-        entries.push(entry);
     }
 }
 

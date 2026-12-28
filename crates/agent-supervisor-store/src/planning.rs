@@ -30,10 +30,7 @@ pub struct PlanState {
         skip_serializing_if = "crate::session_events::SessionEventState::is_empty"
     )]
     pub session_events: crate::session_events::SessionEventState,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::loop_detection::LoopDetectionState::is_empty"
-    )]
+    #[serde(default, skip_serializing)]
     pub loop_detection: crate::loop_detection::LoopDetectionState,
     #[serde(
         default,

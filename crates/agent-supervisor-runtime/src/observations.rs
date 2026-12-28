@@ -22,7 +22,6 @@ use agent_supervisor_store::{
 use agent_supervisor_webhook::WebhookDelivery;
 
 use crate::{
-    loop_detection::LoopDetectionReport,
     plan::Plan,
     projection::{QueueRow, Source, decision_rows, queue_rows, sources},
     run::{BlockedWebhookDelivery, RunCounters, RunError, RunReport, RunStatus},
@@ -85,8 +84,6 @@ pub struct Observations {
     pub scoped_terminals: BTreeSet<HerdrId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_self_update: Option<SelfUpdateObservation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub loop_warnings: Option<LoopDetectionReport>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -332,12 +329,6 @@ fn apply_report_observations(
                     report: update.clone(),
                 });
     }
-    if matches!(
-        report.status,
-        RunStatus::BaselineInitialized | RunStatus::Evaluated
-    ) {
-        observations.loop_warnings.clone_from(&report.loop_warnings);
-    }
 }
 
 #[must_use]
@@ -481,9 +472,8 @@ fn legacy_profile_route_payload_deserializes_without_fallback_fields()
 }
 
 #[test]
-fn legacy_observations_with_worktree_overlaps_deserialize_and_discard_field()
--> Result<(), Box<dyn std::error::Error>> {
-    let legacy = r#"{"passes":[],"state_updated_at":"2026-12-23T10:15:00Z","queue":[],"sources":{},"worktree_overlaps":{"enabled":true,"inspected_worktrees":2,"complete_coverage":true,"advisories":[]}}"#;
+fn legacy_observations_discard_removed_advisory_fields() -> Result<(), Box<dyn std::error::Error>> {
+    let legacy = r#"{"passes":[],"state_updated_at":"2026-12-23T10:15:00Z","queue":[],"sources":{},"worktree_overlaps":{"enabled":true,"inspected_worktrees":2,"complete_coverage":true,"advisories":[]},"loop_warnings":{"enabled":true,"active_warnings":[],"counters":{"episodes_emitted":0}}}"#;
     let observations: Observations = serde_json::from_str(legacy)?;
     assert_eq!(
         observations
@@ -492,6 +482,8 @@ fn legacy_observations_with_worktree_overlaps_deserialize_and_discard_field()
             .map(Timestamp::as_str),
         Some("2026-12-23T10:15:00Z")
     );
-    assert!(!serde_json::to_string(&observations)?.contains("worktree_overlaps"));
+    let serialized = serde_json::to_string(&observations)?;
+    assert!(!serialized.contains("worktree_overlaps"));
+    assert!(!serialized.contains("loop_warnings"));
     Ok(())
 }

@@ -5,7 +5,6 @@ pub use agent_supervisor_store::control;
 pub mod incidents;
 pub mod inspection;
 pub mod lifecycle;
-pub mod loop_detection;
 pub mod observations;
 pub mod outcome_metrics;
 pub mod plan;

@@ -9,7 +9,6 @@ mod incidents;
 mod inspector;
 mod inspector_format;
 mod interaction;
-mod loops;
 mod metrics;
 mod pipeline;
 mod pipeline_local;

@@ -27,7 +27,6 @@ mod inspect_pass_errors;
 mod inspection_plan;
 mod issue_018;
 mod linear;
-mod loop_detection;
 mod outcome_metrics;
 mod plan_run;
 mod provider_pools;

@@ -227,14 +227,13 @@ pub(super) fn initialize_baseline_pass(
         lock.paths(),
     )?;
     inputs.collect_incidents(&mut baseline, &planned)?;
-    let (loop_warnings, outcome_metrics) = evaluate_advisories(
+    let outcome_metrics = evaluate_advisories(
         &mut baseline,
         &inputs,
         &planned,
-        prepared_session_events.report.as_ref(),
         !partial_errors.is_empty(),
         options,
-    )?;
+    );
     persist_baseline(
         lock,
         &mut baseline,
@@ -270,7 +269,6 @@ pub(super) fn initialize_baseline_pass(
         scoped_terminals,
         scoped_repositories: Some(inputs.blocked_scope.repositories),
         session_events: prepared_session_events.report,
-        loop_warnings,
         outcome_metrics,
         ..locked_busy_report(inputs.mode, baseline.updated_at().clone(), String::new())
     })
@@ -311,13 +309,12 @@ pub(super) fn evaluate_diff_pass(
         }
         prepared.planned = recovered?;
     }
-    let (loop_warnings, outcome_metrics) = record_incidents(
+    let outcome_metrics = record_incidents(
         lock,
         &mut state,
         &inputs,
         options,
         &prepared.planned,
-        prepared.session_events_report.as_ref(),
         !partial_errors.is_empty(),
     )?;
     let (justified_pending, deferred_count) =
@@ -377,7 +374,6 @@ pub(super) fn evaluate_diff_pass(
         budget_deferral: dispatch.budget_deferral,
         self_update: None,
         session_events: prepared.session_events_report,
-        loop_warnings,
         outcome_metrics,
     })
 }

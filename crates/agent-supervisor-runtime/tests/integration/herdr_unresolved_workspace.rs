@@ -323,7 +323,6 @@ fn pass_options<'a>(
         cleanup: None,
         incidents: None,
         self_update: None,
-        loop_detection: None,
         outcome_metrics: None,
         policy: wakeup_policy,
         blocked_config: BlockedConfig::default(),

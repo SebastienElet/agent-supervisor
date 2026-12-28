@@ -267,7 +267,6 @@ fn run_blocked_pass(
             cleanup: None,
             incidents: None,
             self_update: None,
-            loop_detection: None,
             outcome_metrics: None,
             policy: &wakeup,
             blocked_config: BlockedConfig::from_secs(1)?,
