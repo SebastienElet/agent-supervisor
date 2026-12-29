@@ -26,7 +26,7 @@ mod scope;
 pub(super) use recovery::is_dispatch_human_wait;
 pub(in crate::run) use recovery::prune_bindings;
 pub(super) use review_yield::is_review_overlap_wait;
-pub(super) use scope::{direct_review_step, planning_allows_pr};
+pub(super) use scope::{PrScopeOutcome, direct_review_step, planning_pr_scope, target_scope};
 mod start_alerts;
 pub(crate) use start_alerts::matches_start_unverified_alert;
 mod workflow;

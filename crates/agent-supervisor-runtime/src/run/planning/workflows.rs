@@ -97,6 +97,7 @@ pub(super) fn resolve_candidate_workflows(
     policy: &PlanPolicy,
 ) {
     let mut pending_comment_work = BTreeSet::new();
+    let mut excluded_candidates = BTreeSet::new();
     for candidate in &mut snapshot.candidates {
         if candidate.kind == CandidateKind::Cleanup {
             continue;
@@ -111,12 +112,22 @@ pub(super) fn resolve_candidate_workflows(
             .decisions()
             .iter()
             .find(|decision| decision.id().as_str() == candidate.id);
-        candidate.available &= crate::run::dispatch::planning_allows_pr(
+        match crate::run::dispatch::planning_pr_scope(
             &resolution.resolved,
             candidate.kind,
+            Some(&candidate.id),
             decision,
             state,
-        );
+        ) {
+            crate::run::dispatch::PrScopeOutcome::Allowed => {}
+            crate::run::dispatch::PrScopeOutcome::ExcludedByPolicy(_) => {
+                excluded_candidates.insert(candidate.id.clone());
+                continue;
+            }
+            crate::run::dispatch::PrScopeOutcome::Unavailable => {
+                candidate.available = false;
+            }
+        }
         match crate::run::dispatch::resolved_step_for_candidate(
             resolution, candidate, decision, state,
         ) {
@@ -166,10 +177,44 @@ pub(super) fn resolve_candidate_workflows(
             }
         }
     }
+    if !excluded_candidates.is_empty() {
+        snapshot
+            .candidates
+            .retain(|candidate| !excluded_candidates.contains(&candidate.id));
+        snapshot
+            .review_yield_details
+            .retain(|id, _| !excluded_candidates.contains(id));
+    }
     for candidate in &mut snapshot.candidates {
         if candidate.is_ticket_start() && pending_comment_work.contains(&candidate.work_id) {
             candidate.readiness = Readiness::Blocked;
         }
+    }
+}
+
+fn excluded_pr_policy_reason(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    policy: &PlanPolicy,
+) -> Option<&'static str> {
+    let candidate = decision_candidate(decision, state, herdr)?;
+    if !matches!(candidate.kind, CandidateKind::Review | CandidateKind::CiFix) {
+        return None;
+    }
+    let resolution = policy
+        .candidate_repository(&candidate)
+        .and_then(|repo| policy.workflow_resolutions.get(repo))?;
+    match crate::run::dispatch::planning_pr_scope(
+        &resolution.resolved,
+        candidate.kind,
+        Some(&candidate.id),
+        Some(decision),
+        state,
+    ) {
+        crate::run::dispatch::PrScopeOutcome::ExcludedByPolicy(reason) => Some(reason),
+        crate::run::dispatch::PrScopeOutcome::Allowed
+        | crate::run::dispatch::PrScopeOutcome::Unavailable => None,
     }
 }
 
@@ -216,6 +261,12 @@ pub(in crate::run) fn filter_resolved_candidates(
             }
             continue;
         }
+        if let Some(reason) = excluded_pr_policy_reason(&candidate, state, herdr, policy) {
+            for event_id in candidate.event_ids() {
+                event_reasons.insert(event_id.clone(), reason.to_owned());
+            }
+            continue;
+        }
         if let Some(event) = unresolved_resume_workflow_event(&candidate, state, herdr, policy) {
             let reason = format!("No configured workflow step for `{event}`");
             for event_id in candidate.event_ids() {
@@ -239,6 +290,9 @@ pub(in crate::run) fn discard_ineligible_pending(
         .iter()
         .filter(|decision| decision.status() == DecisionStatus::Pending)
         .filter_map(|decision| {
+            if let Some(reason) = excluded_pr_policy_reason(decision, state, herdr, policy) {
+                return Some((decision.id().clone(), reason.to_owned()));
+            }
             if let Some(event) = unresolved_resume_workflow_event(decision, state, herdr, policy) {
                 return Some((
                     decision.id().clone(),
