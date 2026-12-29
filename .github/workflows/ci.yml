@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
+      deny: ${{ steps.diff.outputs.deny }}
       workflows: ${{ steps.diff.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,17 +41,45 @@ jobs:
           fi
           git diff --no-renames --name-only -z "$base" HEAD > "$RUNNER_TEMP/changed-paths"
           rust=false
+          deny=false
           workflows=false
           while IFS= read -r -d '' path; do
             case "$path" in
               src/*|tests/*|crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|rustfmt.toml|.rustfmt.toml|clippy.toml|.clippy.toml|.github/workflows/ci.yml) rust=true ;;
             esac
             case "$path" in
+              Cargo.toml|*/Cargo.toml|Cargo.lock|deny.toml|rust-toolchain.toml|.cargo/*|.github/workflows/ci.yml) deny=true ;;
+            esac
+            case "$path" in
               .github/*) workflows=true ;;
             esac
           done < "$RUNNER_TEMP/changed-paths"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "deny=$deny" >> "$GITHUB_OUTPUT"
           echo "workflows=$workflows" >> "$GITHUB_OUTPUT"
+
+  deny:
+    needs: changes
+    if: needs.changes.outputs.deny == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - name: cargo-deny
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --max-time 60 -o cargo-deny.tar.gz \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+          echo 'f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  cargo-deny.tar.gz' | sha256sum -c -
+          tar -xzf cargo-deny.tar.gz --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
+          cd "$GITHUB_WORKSPACE"
+          test -f deny.toml
+          "$RUNNER_TEMP/cargo-deny" --config deny.toml --workspace --all-features --locked check advisories licenses sources
 
   rust:
     needs: changes
@@ -106,7 +135,7 @@ jobs:
 
   ci:
     if: always()
-    needs: [changes, rust, source-lines, workflows]
+    needs: [changes, deny, rust, source-lines, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
