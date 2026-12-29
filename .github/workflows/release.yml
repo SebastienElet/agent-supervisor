@@ -31,16 +31,25 @@ jobs:
           test "$TAG" = "v$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "class=AgentSupervisorAT${version//./}" >> "$GITHUB_OUTPUT"
+      - name: Test macOS arm64
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          rustc --version
+          rustup show
+          cargo test --workspace --locked
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: SebastienElet/homebrew-tap
           path: tap
           token: ${{ secrets.TAP_TOKEN }}
       - name: Build macOS arm64
+        shell: bash
         run: |
-          rustup toolchain install 1.98.1 --profile minimal
-          rustup target add --toolchain 1.98.1 aarch64-apple-darwin
-          cargo +1.98.1 build --release --locked --package agent-supervisor --target aarch64-apple-darwin
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin
+          cargo build --release --locked --package agent-supervisor --target aarch64-apple-darwin
       - name: Package executable
         id: archive
         shell: bash
