@@ -1,9 +1,139 @@
 use ratatui::{
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 
-use super::format::terminal_text;
+use super::{
+    Snapshot,
+    format::terminal_text,
+    inspector::{InspectorMode, append_degraded_notice},
+};
+
+pub(super) fn inspector_title(mode: InspectorMode) -> Line<'static> {
+    let active = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    let muted = Style::default().fg(Color::DarkGray);
+    let (d, r, a) = match mode {
+        InspectorMode::Detail => (
+            Span::styled("[Detail]", active),
+            Span::styled("  ? Rules  ", muted),
+            Span::styled("a Arbitrate ", muted),
+        ),
+        InspectorMode::Rules => (
+            Span::styled("Detail  ", muted),
+            Span::styled("[? Rules]", active),
+            Span::styled("  a Arbitrate ", muted),
+        ),
+        InspectorMode::Arbitrate => (
+            Span::styled("Detail   ", muted),
+            Span::styled("? Rules  ", muted),
+            Span::styled("[a Arbitrate] ", active),
+        ),
+    };
+    Line::from(vec![
+        Span::styled(
+            " Inspector │ ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        d,
+        r,
+        a,
+    ])
+}
+
+pub(super) fn render_overlay_lines(
+    mode: InspectorMode,
+    overlay_text: Option<&str>,
+) -> Vec<Line<'static>> {
+    let hint = match mode {
+        InspectorMode::Rules => "Esc/? return to Detail · PgUp/PgDn scroll",
+        InspectorMode::Arbitrate => {
+            "Enter join · i ignore · r relaunch · A answer review · Esc return to Detail · PgUp/PgDn scroll"
+        }
+        InspectorMode::Detail => "",
+    };
+    let mut lines = vec![
+        Line::styled(hint, Style::default().fg(Color::Cyan)),
+        Line::raw(""),
+    ];
+    let body = overlay_text.unwrap_or("Select a work item to inspect rules or arbitration.");
+    for line in body.lines() {
+        let style = if line.starts_with("Arbitration:") {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else if line.contains(" <- ") {
+            Style::default().fg(Color::Green)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::styled(terminal_text(line), style));
+    }
+    lines
+}
+
+pub(super) fn empty_inspector_lines(snapshot: &Snapshot, filter: &str) -> Vec<Line<'static>> {
+    let initialized = snapshot
+        .status
+        .get("initialized")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let mut lines = Vec::new();
+    if !filter.trim().is_empty() {
+        lines.push(Line::styled(
+            format!(
+                "No items match filter \"{}\".",
+                terminal_text(filter.trim())
+            ),
+            Style::default().fg(Color::Yellow),
+        ));
+        lines.push(Line::styled(
+            "Press Esc to clear the active filter.",
+            Style::default().fg(Color::Gray),
+        ));
+    } else if !initialized {
+        lines.push(Line::styled(
+            "State is not initialized yet.",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+        lines.push(Line::raw(
+            "Run a pass (`agent-supervisor run` or press `f`) to collect sources and populate the console.",
+        ));
+    } else {
+        lines.push(Line::styled(
+            "No matching items in this view.",
+            Style::default().fg(Color::Gray),
+        ));
+        lines.push(Line::styled(
+            "Press 3 for All, 4 for Queue, or t for Global Activity.",
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    append_degraded_notice(&mut lines, snapshot);
+    lines
+}
+
+pub(super) fn pill(text: &str, color: Color) -> Span<'static> {
+    Span::styled(
+        format!(" {text} "),
+        Style::default()
+            .fg(Color::Black)
+            .bg(color)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+pub(super) fn divider_line(width: usize) -> Line<'static> {
+    Line::styled(
+        "─".repeat(width.max(12)),
+        Style::default().fg(Color::DarkGray),
+    )
+}
 
 pub(super) fn push_styled_detail_line(lines: &mut Vec<Line<'static>>, raw: &str) {
     let clean = terminal_text(raw);

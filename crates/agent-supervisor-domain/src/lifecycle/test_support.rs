@@ -1,13 +1,15 @@
-use std::error::Error;
+use std::{error::Error, num::NonZeroU64};
 
 use crate::{
-    CommitSha, CoordinatorId, ExternalId, Forge, RepositoryId, TicketState, Timestamp, Tracker,
+    AgentStatus, CommitSha, CoordinatorId, ExternalId, Forge, HerdrId, NonEmptyText,
+    PullRequestNumber, RepositoryId, TicketState, Timestamp, Tracker,
 };
 
 use super::{
-    FencingToken, Observation, ObservedCheckout, ObservedPullRequest, ObservedSession,
-    ObservedTicket, OwnershipLease, Repository, TicketIdentity, WorkItemEpoch, WorkItemId,
-    WorkItemObservations,
+    ActiveIntention, EpochPullRequest, FencingToken, IdempotencyKey, IntentionKind, Observation,
+    ObservedCheckout, ObservedPullRequest, ObservedPullRequestState, ObservedSession,
+    ObservedTicket, OwnershipLease, PublishedPullRequest, ReconcileContext, Repository,
+    TicketIdentity, WorkItemEpoch, WorkItemId, WorkItemLifecycle, WorkItemObservations,
 };
 
 pub fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
@@ -59,4 +61,115 @@ pub fn lease(
         ts(acquired)?,
         ts(expires)?,
     )?)
+}
+
+pub const fn reconcile_ctx(now: Timestamp) -> ReconcileContext {
+    ReconcileContext {
+        now,
+        has_capacity: true,
+        completion_confirm_secs: 300,
+    }
+}
+
+pub fn pending_start_intention(
+    id: &WorkItemId,
+    owner: &str,
+    attempt: u64,
+    acquired: &str,
+    expires: &str,
+    created_at: Timestamp,
+) -> Result<(FencingToken, IdempotencyKey, ActiveIntention), Box<dyn Error>> {
+    let token = FencingToken::new(attempt)?;
+    let key = IdempotencyKey::derive(
+        id,
+        IntentionKind::StartSession,
+        NonZeroU64::new(attempt).ok_or("non-zero")?,
+    );
+    let intention = ActiveIntention::new_pending(
+        key.clone(),
+        IntentionKind::StartSession,
+        lease(owner, attempt, acquired, expires)?,
+        created_at,
+    );
+    Ok((token, key, intention))
+}
+
+pub fn build_published_pr_observations(
+    id: &WorkItemId,
+    terminal_id: &HerdrId,
+    now: &Timestamp,
+    completion_seq: u64,
+    checkout: ObservedCheckout,
+) -> Result<(PublishedPullRequest, WorkItemObservations), Box<dyn Error>> {
+    let pr = PublishedPullRequest::for_work_item(
+        id,
+        PullRequestNumber::new(11)?,
+        sha('a')?,
+        Some(NonEmptyText::parse("issue-1-workflow")?),
+    );
+    let obs = WorkItemObservations {
+        ticket: Observation::fresh(
+            ObservedTicket {
+                state: TicketState::parse("open")?,
+                assigned_to_supervisor: true,
+            },
+            now.clone(),
+        ),
+        pull_request: Observation::fresh(
+            ObservedPullRequest::Present(EpochPullRequest::new(
+                pr.key().clone(),
+                id.epoch(),
+                ObservedPullRequestState::Open {
+                    is_draft: false,
+                    head_sha: sha('a')?,
+                },
+                Some(NonEmptyText::parse("issue-1-workflow")?),
+            )),
+            now.clone(),
+        ),
+        session: Observation::fresh(
+            ObservedSession::Live {
+                terminal_id: terminal_id.clone(),
+                session_id: None,
+                status: AgentStatus::Idle,
+                completion_seq: Some(completion_seq),
+            },
+            now.clone(),
+        ),
+        checkout: Observation::fresh(checkout, now.clone()),
+    };
+    Ok((pr, obs))
+}
+
+pub fn clean_branch_checkout(
+    branch: &str,
+    sha_char: char,
+) -> Result<ObservedCheckout, Box<dyn Error>> {
+    Ok(ObservedCheckout::CleanOnExpectedBranch {
+        branch: NonEmptyText::parse(branch)?,
+        head_sha: sha(sha_char)?,
+    })
+}
+
+pub fn setup_pending_completion(
+    id: &WorkItemId,
+    terminal_id: &HerdrId,
+    observed_at: Timestamp,
+    now: &Timestamp,
+    completion_seq: u64,
+) -> Result<(WorkItemLifecycle, WorkItemObservations), Box<dyn Error>> {
+    let mut item = WorkItemLifecycle::new(id.clone());
+    let checkout = clean_branch_checkout("issue-1-workflow", 'a')?;
+    let (pr, obs) =
+        build_published_pr_observations(id, terminal_id, now, completion_seq, checkout)?;
+    item.set_pull_request(super::PullRequestLifecycle::Open {
+        pr,
+        is_draft: false,
+    })?;
+    item.set_session(super::SessionLifecycle::CompletionPendingConfirmation {
+        terminal_id: terminal_id.clone(),
+        completion_seq,
+        observed_at,
+    });
+    Ok((item, obs))
 }

@@ -16,14 +16,12 @@ mod rail;
 mod rail_format;
 mod self_update;
 mod status_digest;
+#[cfg(test)]
+mod tests;
 mod timeline;
 mod timeline_advisories;
 mod timeline_collect;
 mod tui;
-#[cfg(test)]
-mod tui_loaded_tests;
-#[cfg(test)]
-mod tui_tests;
 
 pub use explain::{ExplainArgs, run_explain};
 pub use tui::{TopArgs, run_top};
