@@ -1,34 +1,35 @@
-use crate::support;
+use std::{error::Error, fmt::Write, fs, time::Duration};
 
-use agent_supervisor_domain::AdapterId;
+use agent_supervisor_collect::{
+    bitbucket::{BitbucketConfig, BktCliTransport},
+    linear::{LinearCliTransport, LinearConfig},
+};
+use agent_supervisor_domain::{AdapterId, Timestamp};
+use agent_supervisor_runtime::run::{
+    BitbucketAdapterSource, DisabledWakeupDispatcher, LinearAdapterSource, RunError, RunPolicies,
+    run_pass_with_sources,
+};
 use agent_supervisor_store::store::{RunMode, StateStore};
 use serde_json::{Value, json};
-use std::{
-    error::Error,
-    fmt::Write,
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+
+use crate::{
+    runtime_support::{
+        codexbar::StubCodexbar,
+        herdr::{HERDR_EMPTY_FIXTURE, StaticHerdr},
+        temp_root::TempRoot,
+    },
+    support,
 };
 
-struct Harness(PathBuf);
+struct Harness(TempRoot);
 
 impl Harness {
     fn new() -> Result<Self, Box<dyn Error>> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "supervisor-sources-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root)?;
+        let root = TempRoot::new("sources", "polling")?;
         let harness = Self(root);
         support::write_executable(
             &harness.0.join("herdr"),
-            &format!(
-                "#!/bin/sh\ncat <<'JSON'\n{}\nJSON\n",
-                include_str!("../../../../tests/fixtures/herdr/snapshot_no_agents.json")
-            ),
+            &format!("#!/bin/sh\ncat <<'JSON'\n{HERDR_EMPTY_FIXTURE}\nJSON\n"),
         )?;
         support::write_executable(&harness.0.join("codexbar"), "#!/bin/sh\nexit 1\n")?;
         harness.linear_response(&serde_json::from_str(include_str!(
@@ -47,24 +48,25 @@ impl Harness {
             "/user/workspaces?pagelen=100".into(),
             json!({"values":[{"workspace":{"slug":"acme-corp"}}]}),
         );
-        responses.insert("/workspaces/acme-corp/pullrequests/%7Buser-id%7D?state=OPEN&pagelen=50".into(), json!({"values":[
-            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
-            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
-            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/web"}}}
-        ]}));
+        responses.insert(
+            "/workspaces/acme-corp/pullrequests/%7Buser-id%7D?state=OPEN&pagelen=50".into(),
+            json!({"values":[
+                {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
+                {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
+                {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/web"}}}
+            ]}),
+        );
         harness.responses(&Value::Object(responses))?;
         Ok(harness)
     }
 
     fn linear_response(&self, response: &Value) -> Result<(), Box<dyn Error>> {
         fs::write(self.0.join("linear.json"), response.to_string())?;
+        let root = self.0.path().display();
         support::write_executable(
             &self.0.join("linear"),
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$4\" > '{}/linear-variables.json'\nprintf '%s\\n' \"$*\" > '{}/linear-call'\ncat '{}/linear.json'\n",
-                self.0.display(),
-                self.0.display(),
-                self.0.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$4\" > '{root}/linear-variables.json'\nprintf '%s\\n' \"$*\" > '{root}/linear-call'\ncat '{root}/linear.json'\n",
             ),
         )?;
         Ok(())
@@ -74,7 +76,7 @@ impl Harness {
         fs::write(self.0.join("responses.json"), responses.to_string())?;
         let mut script = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}/calls'\ncase \"$2\" in\n",
-            self.0.display()
+            self.0.path().display()
         );
         for (index, (path, response)) in responses
             .as_object()
@@ -92,67 +94,28 @@ impl Harness {
     }
 }
 
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn linear_keeps_polling_while_bitbucket_waits_until_its_exact_interval()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor_collect::bitbucket::{BitbucketConfig, BktCliTransport};
-    use agent_supervisor_collect::linear::{LinearCliTransport, LinearConfig};
-    use agent_supervisor_domain::Timestamp;
-    use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
-    use agent_supervisor_process::route::{
-        CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
-    };
-    use agent_supervisor_runtime::run::{
-        BitbucketAdapterSource, DisabledWakeupDispatcher, HerdrSource, LinearAdapterSource,
-        RunPolicies, run_pass_with_sources,
-    };
-    struct Herdr;
-    impl HerdrSource for Herdr {
-        fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-            parse_snapshot_str(include_str!(
-                "../../../../tests/fixtures/herdr/snapshot_no_agents.json"
-            ))
-        }
-    }
-    struct Codexbar;
-    impl CodexbarRunner for Codexbar {
-        fn run_usage(&self, _: Provider) -> Result<CommandOutput, RunnerError> {
-            Err(RunnerError::SpawnFailed("unavailable".into()))
-        }
-        fn run_guard(&self, _: Provider, _: GuardWindow) -> Result<CommandOutput, RunnerError> {
-            Err(RunnerError::SpawnFailed("unavailable".into()))
-        }
-    }
     let harness = Harness::new()?;
     let store = StateStore::new(harness.0.join("state"), RunMode::DryRun);
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::all_unavailable();
     let bitbucket = BitbucketAdapterSource::new(
         BitbucketConfig::cloud_sources(Vec::new(), true)?,
-        BktCliTransport::with_binary(
-            harness.0.join("bkt"),
-            std::time::Duration::from_secs(5),
-            None,
-        ),
+        BktCliTransport::with_binary(harness.0.join("bkt"), Duration::from_secs(5), None),
     );
     let linear = LinearAdapterSource::new(
         LinearConfig::new("ENG".into())?,
-        LinearCliTransport::with_binary(
-            harness.0.join("linear"),
-            std::time::Duration::from_secs(5),
-        ),
+        LinearCliTransport::with_binary(harness.0.join("linear"), Duration::from_secs(5)),
     );
     let collect = |at: &str| {
         run_pass_with_sources(
             &store,
-            Timestamp::parse(at).map_err(agent_supervisor_runtime::run::RunError::Validation)?,
-            &Herdr,
+            Timestamp::parse(at).map_err(RunError::Validation)?,
+            &herdr,
             &[&bitbucket, &linear],
-            &Codexbar,
+            &codexbar,
             &DisabledWakeupDispatcher,
             &RunPolicies::default(),
         )
@@ -162,7 +125,11 @@ fn linear_keeps_polling_while_bitbucket_waits_until_its_exact_interval()
     let mut response: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/linear/complete.json"
     ))?;
-    response.pointer_mut("/data/issues/nodes/0/comments/nodes").and_then(Value::as_array_mut).ok_or("comments")?.push(json!({"id":"new-comment","user":{"id":"reviewer"},"createdAt":"2026-12-15T14:01:00Z","updatedAt":"2026-12-15T14:01:00Z"}));
+    response
+        .pointer_mut("/data/issues/nodes/0/comments/nodes")
+        .and_then(Value::as_array_mut)
+        .ok_or("comments")?
+        .push(json!({"id":"new-comment","user":{"id":"reviewer"},"createdAt":"2026-12-15T14:01:00Z","updatedAt":"2026-12-15T14:01:00Z"}));
     harness.linear_response(&response)?;
     assert_eq!(collect("2026-12-15T14:01:59Z")?.counters.events_detected, 0);
     let linear_changed = collect("2026-12-15T14:02:00Z")?;

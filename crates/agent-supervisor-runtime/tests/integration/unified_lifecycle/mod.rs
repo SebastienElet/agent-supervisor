@@ -1,10 +1,16 @@
 mod crash_and_probing;
+mod degraded_observations;
 mod identity_and_observations;
 mod pilot_fixtures;
+mod pilot_harness;
 mod pilot_mode;
+mod pilot_recovery;
 mod pilot_rollback;
+mod regression_capacity;
+mod regression_isolation;
 mod regressions;
 mod shadow_mode;
+mod uncertain_probing;
 mod workload_capacity;
 
 use std::{
@@ -12,63 +18,48 @@ use std::{
     collections::{BTreeMap, VecDeque},
     error::Error,
     fs,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    path::Path,
 };
 
 use agent_supervisor_collect::github::{GithubRepo, RawGraphqlResponse, parse_graphql_response};
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, AgentStatus, CommitSha, ExternalId, Forge, HerdrId, NonEmptyText,
-    RepositoryId, TicketState, Timestamp, Tracker,
+    AdapterResult, AgentStatus, CommitSha, ExternalId, Forge, HerdrId, NonEmptyText, RepositoryId,
+    TicketState, Timestamp, Tracker,
     lifecycle::{
         Observation, ObservedCheckout, ObservedPullRequest, ObservedSession, ObservedTicket,
         ProbeOutcome, Repository, TicketIdentity, WorkItemEpoch, WorkItemId, WorkItemObservations,
     },
 };
 use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule};
-use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
 use agent_supervisor_runtime::{
     lifecycle::{
         CheckoutInspection, CheckoutInspector, CleanupEffectOutcome, CleanupEffectRequest,
         ExternalProbeResult, LaunchEffectOutcome, LaunchEffectRequest, LifecycleExecutionPort,
-        LifecyclePassConfig,
+        LifecyclePassConfig, ProbeRequest,
     },
     plan::PlanPolicy,
-    run::{AdapterSource, HerdrSource, RunError},
 };
 use agent_supervisor_store::store::{RunLock, RunLockAcquisition, RunMode, StateStore};
 use serde_json::{Value, json};
 
-pub type TestResult = Result<(), Box<dyn Error>>;
+pub use crate::runtime_support::{
+    TestResult,
+    adapter::{RecordingDispatcher, StaticAdapter},
+    codexbar::StubCodexbar,
+    herdr::StaticHerdr,
+    sha,
+    temp_root::TempRoot,
+    ts,
+};
+
 pub const REPO: &str = "acme-corp/service";
 
-static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
-
-pub struct TempDir(pub PathBuf);
-
-impl TempDir {
-    pub fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "agent-supervisor-unified-lifecycle-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        if path.exists() {
-            fs::remove_dir_all(&path)?;
-        }
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-
-    pub fn store(&self) -> StateStore {
-        StateStore::new(self.0.join("state"), RunMode::Live)
-    }
+pub fn temp_root(label: &str) -> Result<TempRoot, Box<dyn Error>> {
+    TempRoot::new("unified-lifecycle", label)
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+pub fn live_store(root: &TempRoot) -> StateStore {
+    StateStore::new(root.join("state"), RunMode::Live)
 }
 
 pub fn acquire_lock(store: &StateStore) -> Result<RunLock, Box<dyn Error>> {
@@ -76,14 +67,6 @@ pub fn acquire_lock(store: &StateStore) -> Result<RunLock, Box<dyn Error>> {
         RunLockAcquisition::Acquired(lock) => Ok(lock),
         RunLockAcquisition::Busy => Err("expected run lock".into()),
     }
-}
-
-pub fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
-    Ok(Timestamp::parse(raw)?)
-}
-
-pub fn sha(ch: char) -> Result<CommitSha, Box<dyn Error>> {
-    Ok(CommitSha::parse(ch.to_string().repeat(40))?)
 }
 
 pub fn work_item(repo: &str, number: &str, epoch: u64) -> Result<WorkItemId, Box<dyn Error>> {
@@ -135,43 +118,6 @@ pub fn pass_config(
     )?)
 }
 
-pub struct StaticHerdr {
-    pub snapshot: HerdrSnapshot,
-}
-
-impl StaticHerdr {
-    pub fn empty() -> Result<Self, Box<dyn Error>> {
-        let snapshot = parse_snapshot_str(include_str!(
-            "../../../../../tests/fixtures/herdr/snapshot_no_agents.json"
-        ))?;
-        Ok(Self { snapshot })
-    }
-}
-
-impl HerdrSource for StaticHerdr {
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-        Ok(self.snapshot.clone())
-    }
-}
-
-pub struct StaticGithub {
-    pub result: AdapterResult,
-}
-
-impl AdapterSource for StaticGithub {
-    fn adapter_id(&self) -> AdapterId {
-        AdapterId::Github
-    }
-
-    fn collect(
-        &self,
-        _previous_consumption: Option<&agent_supervisor_domain::ApiConsumption>,
-        _collected_at: Timestamp,
-    ) -> Result<AdapterResult, RunError> {
-        Ok(self.result.clone())
-    }
-}
-
 pub struct MapCheckoutInspector {
     pub inspections: BTreeMap<WorkItemId, CheckoutInspection>,
     pub default: CheckoutInspection,
@@ -200,6 +146,7 @@ impl CheckoutInspector for MapCheckoutInspector {
     }
 }
 
+#[derive(Default)]
 pub struct RecordingPort {
     pub probe_results: RefCell<VecDeque<ExternalProbeResult>>,
     pub launch_results: RefCell<VecDeque<LaunchEffectOutcome>>,
@@ -209,24 +156,8 @@ pub struct RecordingPort {
     pub cleanup_calls: RefCell<Vec<CleanupEffectRequest>>,
 }
 
-impl Default for RecordingPort {
-    fn default() -> Self {
-        Self {
-            probe_results: RefCell::new(VecDeque::new()),
-            launch_results: RefCell::new(VecDeque::new()),
-            cleanup_results: RefCell::new(VecDeque::new()),
-            probe_calls: RefCell::new(Vec::new()),
-            launch_calls: RefCell::new(Vec::new()),
-            cleanup_calls: RefCell::new(Vec::new()),
-        }
-    }
-}
-
 impl LifecycleExecutionPort for RecordingPort {
-    fn probe_external(
-        &self,
-        request: &agent_supervisor_runtime::lifecycle::ProbeRequest,
-    ) -> ExternalProbeResult {
+    fn probe_external(&self, request: &ProbeRequest) -> ExternalProbeResult {
         self.probe_calls
             .borrow_mut()
             .push(request.work_item_id.clone());
@@ -282,9 +213,25 @@ fn unreachable_text() -> NonEmptyText {
     panic!("static non-empty text failed")
 }
 
+pub struct LinkedPrFixture<'a> {
+    pub issue_number: u64,
+    pub pr_number: u64,
+    pub head_sha: &'a str,
+    pub state: &'a str,
+}
+
 pub fn github_issues_adapter(
     repo: &str,
     numbers: &[u64],
+    collected_at: Timestamp,
+) -> Result<AdapterResult, Box<dyn Error>> {
+    github_issues_adapter_with_pr(repo, numbers, None, collected_at)
+}
+
+pub fn github_issues_adapter_with_pr(
+    repo: &str,
+    numbers: &[u64],
+    pr: Option<&LinkedPrFixture<'_>>,
     collected_at: Timestamp,
 ) -> Result<AdapterResult, Box<dyn Error>> {
     let mut fixture: Value = serde_json::from_str(include_str!(
@@ -302,10 +249,45 @@ pub fn github_issues_adapter(
         .retain(|key, _| key == "r0" || key == "rateLimit");
     *fixture
         .pointer_mut("/data/r0/pullRequests")
-        .ok_or("pull requests")? = empty.clone();
+        .ok_or("pull requests")? = pr.map_or_else(
+        || empty.clone(),
+        |pr| {
+            let pr_node = json!({
+                "id": format!("pr-{}", pr.pr_number),
+                "number": pr.pr_number,
+                "title": format!("Fix #{}", pr.issue_number),
+                "state": pr.state,
+                "isDraft": false,
+                "headRefName": format!("issue-{}-workflow", pr.issue_number),
+                "baseRefName": "main",
+                "headRefOid": pr.head_sha,
+                "updatedAt": "2026-12-28T10:02:00Z",
+                "author": {"login": "work-bot"},
+                "reviews": empty,
+                "reviewRequests": empty,
+                "comments": empty,
+                "reviewThreads": empty,
+                "commits": {"nodes": [{"commit": {"oid": pr.head_sha, "statusCheckRollup": null}}]}
+            });
+            json!({"nodes": [pr_node], "pageInfo": {"hasNextPage": false}})
+        },
+    );
     let nodes: Vec<Value> = numbers
         .iter()
         .map(|number| {
+            let linked = pr.filter(|pr| *number == pr.issue_number).map_or_else(
+                || empty.clone(),
+                |pr| {
+                    json!({
+                        "nodes": [{
+                            "number": pr.pr_number,
+                            "state": pr.state,
+                            "repository": {"nameWithOwner": repo}
+                        }],
+                        "pageInfo": {"hasNextPage": false}
+                    })
+                },
+            );
             json!({
                 "id": format!("work-item-{number}"),
                 "number": number,
@@ -320,7 +302,7 @@ pub fn github_issues_adapter(
                 "projectItems": empty,
                 "issueFieldValues": empty,
                 "blockedBy": empty,
-                "closedByPullRequestsReferences": empty,
+                "closedByPullRequestsReferences": linked,
                 "comments": empty
             })
         })

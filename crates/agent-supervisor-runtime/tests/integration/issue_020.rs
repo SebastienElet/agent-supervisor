@@ -1,138 +1,57 @@
-use crate::scheduling;
-use scheduling::run_pass;
-
 use std::{
-    cell::RefCell,
-    env,
     error::Error,
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{Arc, Mutex, atomic::AtomicU16},
     time::Duration,
 };
 
-use agent_supervisor_domain::{
-    ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, Comment, CommitSha,
-    ConsumptionUnit, ExternalId, Forge, NonEmptyText, PullRequest, PullRequestInput,
-    PullRequestNumber, PullRequestState, RepositoryId, SCHEMA_VERSION, Timestamp,
+use agent_supervisor_domain::Comment;
+use agent_supervisor_runtime::run::RunReport;
+use agent_supervisor_store::{
+    clock::{Clock, ManualClock},
+    store::{DecisionId, DecisionRecord, DecisionStatus, DeliveryChannel, RunMode, StateStore},
 };
-use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
-use agent_supervisor_process::route::{
-    CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
+use agent_supervisor_webhook::{WebhookPayload, WebhookWakeupDispatcher};
+
+use crate::{
+    runtime_support::{
+        adapter::{StaticAdapter, github_adapter},
+        codexbar::StubCodexbar,
+        fixtures::{PrBuilder, comment},
+        herdr::StaticHerdr,
+        temp_root::TempRoot,
+        ts,
+        webhook_transport::{
+            RecordedWebhookCall, RecordingWebhookTransport, recording_webhook_dispatcher,
+        },
+    },
+    scheduling::{PlannedDispatcher, run_pass},
 };
-use agent_supervisor_runtime::run::{AdapterSource, HerdrSource, RunError, RunReport};
-use agent_supervisor_store::clock::{Clock, ManualClock};
-use agent_supervisor_store::store::{
-    DecisionId, DecisionRecord, DecisionStatus, DeliveryChannel, RunMode, StateStore,
-};
-use agent_supervisor_webhook::{
-    WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookRequest,
-    WebhookSecret, WebhookTransport, WebhookUrl, WebhookWakeupDispatcher,
-};
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct AcceptingTransport {
-    status_code: u16,
-    requests: RefCell<Vec<WebhookRequest>>,
-}
-
-impl WebhookTransport for AcceptingTransport {
-    fn send(&self, request: &WebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
-        self.requests.borrow_mut().push(request.clone());
-        Ok(WebhookHttpResponse {
-            status_code: self.status_code,
-        })
-    }
-}
-
-struct FixtureHerdr;
-
-impl HerdrSource for FixtureHerdr {
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-        parse_snapshot_str(include_str!(
-            "../../../../tests/fixtures/herdr/snapshot_no_agents.json"
-        ))
-    }
-}
-
-struct EligibleCodex;
-
-impl CodexbarRunner for EligibleCodex {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        if provider != Provider::Codex {
-            return Err(RunnerError::SpawnFailed("provider unavailable".to_owned()));
-        }
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../tests/fixtures/codexbar/codex_usage_ok.json")
-                .to_owned(),
-            stderr: String::new(),
-        })
-    }
-
-    fn run_guard(
-        &self,
-        provider: Provider,
-        window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError> {
-        if provider != Provider::Codex || window != GuardWindow::Weekly {
-            return Err(RunnerError::SpawnFailed("guard unavailable".to_owned()));
-        }
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../tests/fixtures/codexbar/codex_guard_ok.json")
-                .to_owned(),
-            stderr: String::new(),
-        })
-    }
-}
-
-struct CurrentGithubState(AdapterResult);
-
-impl AdapterSource for CurrentGithubState {
-    fn adapter_id(&self) -> AdapterId {
-        AdapterId::Github
-    }
-
-    fn collect(
-        &self,
-        _previous_consumption: Option<&ApiConsumption>,
-        _collected_at: Timestamp,
-    ) -> Result<AdapterResult, RunError> {
-        Ok(self.0.clone())
-    }
-}
 
 struct Scenario {
-    root: PathBuf,
+    _root: TempRoot,
     clock: ManualClock,
     store: StateStore,
-    dispatcher: scheduling::PlannedDispatcher<Box<WebhookWakeupDispatcher<AcceptingTransport>>>,
+    calls: Arc<Mutex<Vec<RecordedWebhookCall>>>,
+    dispatcher: PlannedDispatcher<Box<WebhookWakeupDispatcher<RecordingWebhookTransport>>>,
 }
 
 impl Scenario {
     fn new(status_code: u16) -> Result<Self, Box<dyn Error>> {
-        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = env::temp_dir().join(format!(
-            "agent-supervisor-issue-020-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&root)?;
+        let root = TempRoot::new("issue-020", "scenario")?;
+        let store = root.store(RunMode::Live);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let dispatcher = PlannedDispatcher(Box::new(recording_webhook_dispatcher(
+            "https://webhook.invalid/routine",
+            "issue-020-synthetic-secret",
+            Arc::new(AtomicU16::new(status_code)),
+            &calls,
+        )?));
         let scenario = Self {
-            store: StateStore::new(&root, RunMode::Live),
-            root,
-            clock: ManualClock::new(Timestamp::parse("2026-12-15T10:00:00Z")?),
-            dispatcher: scheduling::PlannedDispatcher(Box::new(WebhookWakeupDispatcher::new(
-                WebhookConfig::new(
-                    WebhookUrl::parse("https://webhook.invalid/routine")?,
-                    WebhookSecret::parse("issue-020-synthetic-secret")?,
-                ),
-                AcceptingTransport {
-                    status_code,
-                    requests: RefCell::new(Vec::new()),
-                },
-            ))),
+            _root: root,
+            clock: ManualClock::new(ts("2026-12-15T10:00:00Z")?),
+            store,
+            calls,
+            dispatcher,
         };
         scenario.pass(Vec::new())?;
         scenario.clock.advance(Duration::from_mins(2))?;
@@ -141,58 +60,31 @@ impl Scenario {
 
     fn comment(&self) -> Result<Comment, Box<dyn Error>> {
         let now = self.clock.now()?;
-        Ok(Comment::new(
-            ExternalId::parse("comment-needing-reply")?,
-            ActorId::parse("reviewer")?,
-            now.clone(),
-            now,
-        )?)
+        comment("comment-needing-reply", "reviewer", &now)
     }
 
     fn pass(&self, comments: Vec<Comment>) -> Result<RunReport, Box<dyn Error>> {
         let now = self.clock.now()?;
-        let pull_request = PullRequest::new(PullRequestInput {
-            forge: Forge::Github,
-            repository: RepositoryId::parse("acme/service")?,
-            number: PullRequestNumber::new(42)?,
-            title: NonEmptyText::parse("Review requested")?,
-            source_branch: None,
-            destination_branch: None,
-            state: PullRequestState::Open,
-            is_draft: false,
-            head_sha: CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?,
-            author: ActorId::parse("author")?,
-            updated_at: now.clone(),
-            ci_runs: Vec::new(),
-            reviews: Vec::new(),
-            requested_reviewers: None,
-            reviewer_assignments: None,
-            review_viewer: None,
-            comments,
-            threads: Vec::new(),
-            tasks: Vec::new(),
-        })?;
-        let adapter = CurrentGithubState(AdapterResult::new(AdapterResultInput {
-            schema_version: SCHEMA_VERSION,
-            adapter: AdapterId::Github,
-            collected_at: now.clone(),
-            api_consumption: ApiConsumption::new(
-                ConsumptionUnit::Points,
-                1,
-                Some(4999),
-                Some(5000),
-                None,
-            )?,
-            pull_requests: vec![pull_request],
-            tickets: Vec::new(),
-            partial_errors: Vec::new(),
-        })?);
+        let mut builder = PrBuilder::open(42, 'a', now.clone())
+            .title("Review requested")
+            .author("author");
+        for item in comments {
+            builder = builder.comment(item);
+        }
+        let adapter = StaticAdapter::ok(github_adapter(
+            &now,
+            vec![builder.build()?],
+            Vec::new(),
+            Vec::new(),
+        )?);
+        let herdr = StaticHerdr::ok()?;
+        let codexbar = StubCodexbar::codex_eligible();
         Ok(run_pass(
             &self.store,
             now,
-            &FixtureHerdr,
+            &herdr,
             &adapter,
-            &EligibleCodex,
+            &codexbar,
             &self.dispatcher,
         )?)
     }
@@ -206,20 +98,11 @@ impl Scenario {
             .ok_or_else(|| "expected active decision".into())
     }
 
-    fn deliveries(&self) -> Result<Vec<WebhookPayload>, serde_json::Error> {
-        self.dispatcher
-            .transport()
-            .requests
-            .borrow()
-            .iter()
-            .map(|request| serde_json::from_slice(&request.body))
-            .collect()
-    }
-}
-
-impl Drop for Scenario {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+    fn deliveries(&self) -> Vec<WebhookPayload> {
+        self.calls
+            .lock()
+            .map(|guard| guard.iter().map(|call| call.payload.clone()).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -228,14 +111,14 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
 -> Result<(), Box<dyn Error>> {
     for status_code in [200, 202, 204] {
         let scenario = Scenario::new(status_code)?;
-        let comment = scenario.comment()?;
-        let sent = scenario.pass(vec![comment.clone()])?;
+        let item = scenario.comment()?;
+        let sent = scenario.pass(vec![item.clone()])?;
         let id = sent
             .sent_decisions
             .first()
             .ok_or("expected sent decision")?;
         assert_eq!(sent.sent_decisions.len(), 1);
-        assert_eq!(scenario.deliveries()?.len(), 1);
+        assert_eq!(scenario.deliveries().len(), 1);
         assert_eq!(scenario.active_decision(id)?.status(), DecisionStatus::Sent);
         assert_eq!(
             scenario.active_decision(id)?.delivery_channel(),
@@ -244,7 +127,7 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
 
         for elapsed in [Duration::from_secs(1), Duration::from_secs(1798)] {
             scenario.clock.advance(elapsed)?;
-            let waiting = scenario.pass(vec![comment.clone()])?;
+            let waiting = scenario.pass(vec![item.clone()])?;
             assert!(waiting.sent_decisions.is_empty());
             assert!(waiting.pending_decisions.is_empty());
             assert_eq!(scenario.active_decision(id)?.status(), DecisionStatus::Sent);
@@ -252,13 +135,13 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
                 scenario.active_decision(id)?.delivery_channel(),
                 Some(DeliveryChannel::Webhook)
             );
-            assert_eq!(scenario.deliveries()?.len(), 1);
+            assert_eq!(scenario.deliveries().len(), 1);
         }
 
         scenario.clock.advance(Duration::from_secs(1))?;
-        let retried = scenario.pass(vec![comment.clone()])?;
+        let retried = scenario.pass(vec![item.clone()])?;
         assert_eq!(retried.sent_decisions, vec![id.clone()]);
-        let deliveries = scenario.deliveries()?;
+        let deliveries = scenario.deliveries();
         assert_eq!(deliveries.len(), 2);
         let retry = deliveries.last().ok_or("expected retry payload")?;
         assert_eq!(retry.decisions.len(), 1);
@@ -272,9 +155,9 @@ fn accepted_without_acknowledgement_stays_sent_until_30_minutes_then_retries()
         );
 
         scenario.clock.advance(Duration::from_secs(1))?;
-        let waiting_again = scenario.pass(vec![comment])?;
+        let waiting_again = scenario.pass(vec![item])?;
         assert!(waiting_again.sent_decisions.is_empty());
-        assert_eq!(scenario.deliveries()?.len(), 2);
+        assert_eq!(scenario.deliveries().len(), 2);
         assert_eq!(scenario.active_decision(id)?.status(), DecisionStatus::Sent);
         assert_eq!(
             scenario.active_decision(id)?.delivery_channel(),
@@ -304,7 +187,7 @@ fn accepted_decision_is_obsoleted_at_30_minutes_when_current_state_no_longer_jus
     assert_eq!(resolved.obsoleted_decisions, vec![id.clone()]);
     assert!(resolved.sent_decisions.is_empty());
     assert!(resolved.pending_decisions.is_empty());
-    assert_eq!(scenario.deliveries()?.len(), 1);
+    assert_eq!(scenario.deliveries().len(), 1);
     let state = scenario.store.load_state()?.ok_or("expected state")?;
     assert!(state.active_decision(id).is_none());
     assert_eq!(

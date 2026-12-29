@@ -1,4 +1,17 @@
-use super::*;
+use std::{cell::Cell, error::Error};
+
+use agent_supervisor_collect::github::{
+    DigestConfig, DigestError, GithubRepo, GraphqlRequest, GraphqlTransport, RawGraphqlResponse,
+};
+use agent_supervisor_domain::{AdapterId, RepositoryId};
+use agent_supervisor_planning::Reason;
+use agent_supervisor_runtime::{
+    control,
+    run::{GithubAdapterSource, WakeupOutcome},
+};
+use serde_json::{Value, json};
+
+use super::{Dispatcher, Harness, Source};
 
 #[test]
 fn delivery_dedup_survives_partial_forge_observations() -> Result<(), Box<dyn Error>> {
@@ -46,18 +59,7 @@ fn delivery_dedup_survives_partial_forge_observations() -> Result<(), Box<dyn Er
 #[test]
 fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
-    let source = Source::new();
-    {
-        let mut body = source.body.borrow_mut();
-        let nodes = body
-            .pointer_mut("/data/r0/issues/nodes")
-            .and_then(Value::as_array_mut)
-            .ok_or("nodes")?;
-        let mut second = nodes.first().ok_or("first")?.clone();
-        *second.get_mut("id").ok_or("id")? = json!("acme-issue-2");
-        *second.get_mut("number").ok_or("number")? = json!(2);
-        nodes.push(second);
-    }
+    let source = Source::with_second_issue()?;
     let dispatcher = Dispatcher {
         store: &h.store,
         calls: Cell::new(0),
@@ -65,10 +67,7 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
     };
     h.pass(0, &source, &dispatcher)?;
     let state = h.store.load_state()?.ok_or("state")?;
-    agent_supervisor_runtime::control::ignore(
-        &h.store,
-        state.decisions().first().ok_or("decision")?.id(),
-    )?;
+    control::ignore(&h.store, state.decisions().first().ok_or("decision")?.id())?;
     let report = h.pass(2, &source, &dispatcher)?;
     assert_eq!(report.sent_decisions.len(), 1);
     assert!(
@@ -85,11 +84,6 @@ fn an_ignored_issue_does_not_consume_the_next_eligible_start() -> Result<(), Box
 #[test]
 fn an_incomplete_repository_does_not_suspend_another_issue_or_allow_a_duplicate_launch()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor_collect::github::{
-        DigestConfig, DigestError, GraphqlRequest, GraphqlTransport,
-    };
-    use agent_supervisor_runtime::run::GithubAdapterSource;
-
     struct Repositories<'a> {
         incomplete: &'a Cell<bool>,
         snapshot: Value,

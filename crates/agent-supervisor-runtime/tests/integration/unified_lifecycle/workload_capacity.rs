@@ -1,9 +1,7 @@
+use std::collections::BTreeMap;
+
 use agent_supervisor_domain::{NonEmptyText, RepositoryId};
 use agent_supervisor_planning::{Reason, RepositoryPolicy, RepositoryRule};
-use agent_supervisor_process::{
-    command::{CommandOutput, RunnerError},
-    route::{CodexbarRunner, GuardWindow, Provider},
-};
 use agent_supervisor_runtime::{
     plan::PlanPolicy,
     run::{DisabledWakeupDispatcher, RunPolicies, run_pass_with_planning},
@@ -12,62 +10,35 @@ use agent_supervisor_store::{
     planning::{CompletionConfirmation, Execution},
     store::{DecisionId, DecisionKind, DecisionRecord, MachineState, RunMode},
 };
+use serde_json::json;
 
-use super::*;
+use super::{
+    REPO, StaticAdapter, StaticHerdr, StubCodexbar, TestResult, acquire_lock,
+    github_issues_adapter, live_store, temp_root, ts,
+};
 
-struct StaticQuota;
-
-impl CodexbarRunner for StaticQuota {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        if provider != Provider::Codex {
-            return Err(RunnerError::SpawnFailed("fixture unavailable".to_owned()));
-        }
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../../tests/fixtures/codexbar/codex_usage_ok.json")
-                .to_owned(),
-            stderr: String::new(),
-        })
-    }
-
-    fn run_guard(
-        &self,
-        _provider: Provider,
-        _window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError> {
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../../tests/fixtures/codexbar/codex_guard_ok.json")
-                .to_owned(),
-            stderr: String::new(),
-        })
-    }
-}
-
-fn herdr_with_idle_agent(completion_seq: u64) -> Result<StaticHerdr, Box<dyn Error>> {
-    Ok(StaticHerdr {
-        snapshot: serde_json::from_value(json!({
-            "schema_version": 1,
-            "herdr_version": "0.9.5",
-            "protocol": 22,
-            "counters": {"workspaces":1,"tabs":1,"panes":1,"agents":1,"idle":1,"working":0,"blocked":0,"done":0,"unknown":0},
-            "agents": [{
-                "terminal_id": "term-1",
-                "workspace_id": "w1",
-                "tab_id": "tab-1",
-                "pane_id": "pane-1",
-                "agent": "codex",
-                "status": "idle",
-                "focused": false,
-                "revision": 1,
-                "state_change_seq": 3,
-                "completion_seq": completion_seq,
-                "issue_key": "acme-corp/service#1",
-                "repository": REPO
-            }],
-            "active_issue_sessions": []
-        }))?,
-    })
+fn herdr_with_idle_agent(completion_seq: u64) -> Result<StaticHerdr, Box<dyn std::error::Error>> {
+    Ok(StaticHerdr::from_snapshot(serde_json::from_value(json!({
+        "schema_version": 1,
+        "herdr_version": "0.9.5",
+        "protocol": 22,
+        "counters": {"workspaces":1,"tabs":1,"panes":1,"agents":1,"idle":1,"working":0,"blocked":0,"done":0,"unknown":0},
+        "agents": [{
+            "terminal_id": "term-1",
+            "workspace_id": "w1",
+            "tab_id": "tab-1",
+            "pane_id": "pane-1",
+            "agent": "codex",
+            "status": "idle",
+            "focused": false,
+            "revision": 1,
+            "state_change_seq": 3,
+            "completion_seq": completion_seq,
+            "issue_key": "acme-corp/service#1",
+            "repository": REPO
+        }],
+        "active_issue_sessions": []
+    }))?))
 }
 
 #[test]
@@ -77,8 +48,8 @@ fn herdr_with_idle_agent(completion_seq: u64) -> Result<StaticHerdr, Box<dyn Err
 )]
 fn issue_327_live_workload_retains_repo_slot_until_confirmed_and_reholds_on_newer_seq() -> TestResult
 {
-    let dir = TempDir::new("issue-327-workload")?;
-    let store = dir.store();
+    let dir = temp_root("issue-327-workload")?;
+    let store = live_store(&dir);
     let t0 = ts("2026-12-28T10:00:00Z")?;
     let t1 = ts("2026-12-28T10:01:00Z")?;
     let t2 = ts("2026-12-28T10:06:00Z")?;
@@ -138,14 +109,15 @@ fn issue_327_live_workload_retains_repo_slot_until_confirmed_and_reholds_on_newe
         planning: policy,
         ..RunPolicies::default()
     };
-    let github = StaticGithub { result: adapter };
+    let github = StaticAdapter::ok(adapter);
+    let codexbar = StubCodexbar::codex_eligible();
 
     let unconfirmed = run_pass_with_planning(
         &store,
         t1,
         &herdr_with_idle_agent(2)?,
         &[&github],
-        &StaticQuota,
+        &codexbar,
         &DisabledWakeupDispatcher,
         &policies,
     )?;
@@ -179,7 +151,7 @@ fn issue_327_live_workload_retains_repo_slot_until_confirmed_and_reholds_on_newe
         t2,
         &herdr_with_idle_agent(2)?,
         &[&github],
-        &StaticQuota,
+        &codexbar,
         &DisabledWakeupDispatcher,
         &policies,
     )?;
@@ -200,7 +172,7 @@ fn issue_327_live_workload_retains_repo_slot_until_confirmed_and_reholds_on_newe
         t3,
         &herdr_with_idle_agent(3)?,
         &[&github],
-        &StaticQuota,
+        &codexbar,
         &DisabledWakeupDispatcher,
         &policies,
     )?;

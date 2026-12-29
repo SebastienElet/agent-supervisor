@@ -1,17 +1,46 @@
-use super::*;
-use agent_supervisor_runtime::run::RunStatus;
 use std::{
+    cell::Cell,
+    error::Error,
+    fs,
+    path::PathBuf,
     process::{Command, Stdio},
-    sync::{Arc, atomic::AtomicUsize, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
+
+use agent_supervisor_domain::AdapterId;
+use agent_supervisor_planning::Reason;
+use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot};
+use agent_supervisor_runtime::{
+    control,
+    run::{
+        AdapterSource, DisabledWakeupDispatcher, HerdrSource, RunError, RunStatus, WakeupBatch,
+        WakeupDispatcher, WakeupOutcome, run_pass_with_planning,
+    },
+};
+use agent_supervisor_store::store::{RunMode, StateStore};
+use serde_json::json;
+
+use crate::runtime_support::{
+    adapter::StaticAdapter,
+    codexbar::StubCodexbar,
+    herdr::{StaticHerdr, empty_herdr},
+    ts,
+};
+
+use super::{Dispatcher, Harness, Source};
 
 struct BlockingDispatch {
     ready: mpsc::SyncSender<()>,
     release: mpsc::Receiver<()>,
     launches: Arc<AtomicUsize>,
 }
+
 impl WakeupDispatcher for BlockingDispatch {
     fn dispatch(&self, _batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
         self.launches.fetch_add(1, Ordering::SeqCst);
@@ -33,11 +62,7 @@ impl WakeupDispatcher for BlockingDispatch {
 fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
 -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
-    h.pass(
-        0,
-        &Source::new(),
-        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
-    )?;
+    h.pass(0, &Source::new(), &DisabledWakeupDispatcher)?;
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let launches = Arc::new(AtomicUsize::new(0));
@@ -49,35 +74,35 @@ fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
     let store = h.store.clone();
     let policies = h.policies.clone();
     let worker = thread::spawn(move || {
+        let herdr = StaticHerdr::ok().map_err(|error| error.to_string())?;
+        let codexbar = StubCodexbar::codex_eligible();
         run_pass_with_planning(
             &store,
-            Timestamp::parse("2026-12-15T14:02:00Z").map_err(|error| error.to_string())?,
-            &EmptyHerdr,
+            ts("2026-12-15T14:02:00Z").map_err(|error| error.to_string())?,
+            &herdr,
             &[&Source::new()],
-            &Quota,
+            &codexbar,
             &dispatch,
             &policies,
         )
         .map_err(|error| error.to_string())
     });
     ready_rx.recv_timeout(Duration::from_secs(10))?;
-    let concurrent = h.pass(
-        2,
-        &Source::new(),
-        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
-    )?;
+    let concurrent = h.pass(2, &Source::new(), &DisabledWakeupDispatcher)?;
     assert_eq!(concurrent.status, RunStatus::LockedBusy);
     release_tx.send(())?;
     let sent = worker.join().map_err(|_| "worker failed")??;
     assert_eq!(sent.sent_decisions.len(), 1);
-    let restart = StateStore::new(&h.root, RunMode::Live);
+    let restart = h.root.store(RunMode::Live);
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::codex_eligible();
     let report = run_pass_with_planning(
         &restart,
-        Timestamp::parse("2026-12-15T14:45:00Z")?,
-        &EmptyHerdr,
+        ts("2026-12-15T14:45:00Z")?,
+        &herdr,
         &[&Source::new()],
-        &Quota,
-        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
+        &codexbar,
+        &DisabledWakeupDispatcher,
         &h.policies,
     )?;
     assert!(report.sent_decisions.is_empty());
@@ -86,6 +111,7 @@ fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
 }
 
 struct CutDispatch(PathBuf);
+
 impl WakeupDispatcher for CutDispatch {
     fn dispatch(&self, _batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
         fs::write(self.0.join("accepting"), b"launch")
@@ -118,12 +144,13 @@ struct SessionHerdr {
     reads: Cell<usize>,
     appears_at: usize,
 }
+
 impl HerdrSource for SessionHerdr {
     fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
         let read = self.reads.get();
         self.reads.set(read + 1);
-        let mut value =
-            serde_json::to_value(EmptyHerdr.read_snapshot()?).map_err(HerdrError::InvalidJson)?;
+        let base = empty_herdr().map_err(|_| HerdrError::EmptySnapshot)?;
+        let mut value = serde_json::to_value(base).map_err(HerdrError::InvalidJson)?;
         if read >= self.appears_at {
             *value
                 .get_mut("active_issue_sessions")
@@ -137,18 +164,14 @@ impl HerdrSource for SessionHerdr {
 fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
 -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
-    h.pass(
-        0,
-        &Source::new(),
-        &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
-    )?;
+    h.pass(0, &Source::new(), &DisabledWakeupDispatcher)?;
     let mut child = Command::new(std::env::current_exe()?)
         .args([
             "--exact",
             "plan_run::resilience::cut_after_send_child",
             "--nocapture",
         ])
-        .env("SUPERVISOR_CUT_FIXTURE", &h.root)
+        .env("SUPERVISOR_CUT_FIXTURE", h.root.path())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
@@ -163,7 +186,7 @@ fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
     child.kill()?;
     child.wait()?;
     assert!(accepted, "delivery was not accepted before the deadline");
-    let restart = StateStore::new(&h.root, RunMode::Live);
+    let restart = h.root.store(RunMode::Live);
     let state = restart.load_state()?.ok_or("state")?;
     assert_eq!(state.planning().retry_after.len(), 1);
     let dispatcher = Dispatcher {
@@ -171,33 +194,30 @@ fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
         calls: Cell::new(0),
         outcome: Some(WakeupOutcome::Sent),
     };
-    let now = Timestamp::parse("2026-12-15T14:14:00Z")?;
+    let empty = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::codex_eligible();
     let held = run_pass_with_planning(
         &restart,
-        now,
-        &EmptyHerdr,
+        ts("2026-12-15T14:14:00Z")?,
+        &empty,
         &[&Source::new()],
-        &Quota,
+        &codexbar,
         &dispatcher,
         &h.policies,
     )?;
     assert!(held.sent_decisions.is_empty());
     let id = state.decisions().first().ok_or("decision")?.id();
-    agent_supervisor_runtime::control::relaunch(
-        &restart,
-        id,
-        &Timestamp::parse("2026-12-15T14:15:00Z")?,
-    )?;
+    control::relaunch(&restart, id, &ts("2026-12-15T14:15:00Z")?)?;
     let herdr = SessionHerdr {
         reads: Cell::new(0),
         appears_at: 1,
     };
     let report = run_pass_with_planning(
         &restart,
-        Timestamp::parse("2026-12-15T14:16:00Z")?,
+        ts("2026-12-15T14:16:00Z")?,
         &herdr,
         &[&Source::new()],
-        &Quota,
+        &codexbar,
         &dispatcher,
         &h.policies,
     )?;
@@ -216,31 +236,6 @@ fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
     Ok(())
 }
 
-struct OfflineHerdr;
-impl HerdrSource for OfflineHerdr {
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-        Err(HerdrError::EmptySnapshot)
-    }
-}
-struct OfflineForge;
-impl AdapterSource for OfflineForge {
-    fn adapter_id(&self) -> AdapterId {
-        AdapterId::Github
-    }
-    fn collect(
-        &self,
-        _previous: Option<&agent_supervisor_domain::ApiConsumption>,
-        _now: Timestamp,
-    ) -> Result<AdapterResult, RunError> {
-        Err(RunError::Digest(
-            agent_supervisor_collect::github::DigestError::HttpStatus {
-                status: 503,
-                body: "temporarily unavailable".into(),
-            },
-        ))
-    }
-}
-
 #[test]
 fn transient_disconnects_preserve_state_then_recover() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
@@ -252,19 +247,24 @@ fn transient_disconnects_preserve_state_then_recover() -> Result<(), Box<dyn Err
     h.pass(0, &Source::new(), &dispatcher)?;
     h.pass(2, &Source::new(), &dispatcher)?;
     let before = h.store.load_state()?.ok_or("state before")?;
+    let offline_herdr = StaticHerdr::failing("empty snapshot");
+    let ok_herdr = StaticHerdr::ok()?;
+    let ok_source = Source::new();
+    let offline_forge = StaticAdapter::failing(AdapterId::Github, "temporarily unavailable");
+    let codexbar = StubCodexbar::codex_eligible();
     for (herdr, forge) in [
         (
-            &OfflineHerdr as &dyn HerdrSource,
-            &Source::new() as &dyn AdapterSource,
+            &offline_herdr as &dyn HerdrSource,
+            &ok_source as &dyn AdapterSource,
         ),
-        (&EmptyHerdr, &OfflineForge),
+        (&ok_herdr, &offline_forge),
     ] {
         let result = run_pass_with_planning(
             &h.store,
-            Timestamp::parse("2026-12-15T14:14:00Z")?,
+            ts("2026-12-15T14:14:00Z")?,
             herdr,
             &[forge],
-            &Quota,
+            &codexbar,
             &dispatcher,
             &h.policies,
         );

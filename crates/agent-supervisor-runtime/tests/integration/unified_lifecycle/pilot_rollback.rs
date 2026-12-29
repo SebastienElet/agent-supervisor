@@ -1,113 +1,22 @@
 use std::fs;
 
 use agent_supervisor_config::GithubLifecycleMode;
-use agent_supervisor_domain::{
-    AgentStatus, CoordinatorId, HerdrId, RepositoryId,
-    lifecycle::{IntentionKind, ObservedSession, ProbeOutcome},
-};
-use agent_supervisor_planning::wakeup::WakeupPolicy;
+use agent_supervisor_domain::{NonEmptyText, RepositoryId};
 use agent_supervisor_runtime::{
-    lifecycle::{ExternalProbeResult, GithubLifecycleRuntime},
-    run::{
-        execute_run_pass_with_lifecycle,
-        sources::{RunSources, SourceOverrides},
-    },
+    lifecycle::GithubLifecycleRuntime,
+    run::sources::{RunSources, SourceOverrides},
 };
-use agent_supervisor_store::{
-    lifecycle::IntentionTarget,
-    store::{DecisionId, DecisionKind, DecisionRecord, MachineState, RunMode},
-};
+use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
 
 use super::{
+    MapCheckoutInspector, REPO, RecordingDispatcher, RecordingPort, StaticAdapter, StaticHerdr,
+    TestResult, acquire_lock, github_issues_adapter, live_store,
     pilot_fixtures::{
-        OkCodexbar, RecordingLegacyDispatcher, default_options, github_issues_with_open_pr_adapter,
-        herdr_with_single_agent, policy_with_mode,
+        github_issues_with_open_pr_adapter, herdr_with_single_agent, policy_with_mode,
+        run_lifecycle_pass,
     },
-    *,
+    sha, temp_root, ts,
 };
-
-#[test]
-fn pilot_recovers_crashed_dispatched_intention_idempotently_without_duplicate_launch() -> TestResult
-{
-    let dir = TempDir::new("pilot-crash-restart")?;
-    let store = dir.store();
-    let t0 = ts("2026-12-28T10:00:00Z")?;
-    let t1 = ts("2026-12-28T10:01:00Z")?;
-    let id42 = work_item(REPO, "42", 1)?;
-
-    let lock = acquire_lock(&store)?;
-    let mut crashed = MachineState::empty(RunMode::Live, t0.clone());
-    crashed
-        .lifecycles_mut()
-        .entry_or_create(id42.clone(), t0.clone());
-    let intention = crashed.lifecycles_mut().register_pending_intention(
-        &id42,
-        IntentionKind::StartSession,
-        CoordinatorId::parse("supervisor-live")?,
-        IntentionTarget {
-            branch: Some("issue-42-workflow".to_owned()),
-            ..IntentionTarget::default()
-        },
-        t0.clone(),
-        300,
-    )?;
-    crashed.lifecycles_mut().mark_intention_dispatched(
-        &id42,
-        intention.fencing_token(),
-        None,
-        t0,
-    )?;
-    lock.save_state(&crashed)?;
-    lock.release()?;
-
-    let policy = policy_with_mode(REPO, GithubLifecycleMode::Pilot)?;
-    let wakeup = WakeupPolicy::default();
-    let legacy_dispatcher = RecordingLegacyDispatcher::default();
-    let port = RecordingPort::default();
-    port.probe_results
-        .borrow_mut()
-        .push_back(ExternalProbeResult {
-            outcome: ProbeOutcome::EffectObserved,
-            observed_session: Some(ObservedSession::Live {
-                terminal_id: HerdrId::parse("term-42")?,
-                session_id: None,
-                status: AgentStatus::Working,
-                completion_seq: Some(0),
-            }),
-            observed_pr: None,
-        });
-    let inspector = MapCheckoutInspector::absent();
-    let runtime = GithubLifecycleRuntime {
-        checkout_inspector: Some(&inspector),
-        execution_port: Some(&port),
-        ..GithubLifecycleRuntime::default()
-    };
-    let gh = StaticGithub {
-        result: github_issues_adapter(REPO, &[42], t1.clone())?,
-    };
-    let herdr = StaticHerdr {
-        snapshot: herdr_with_single_agent("term-42", REPO, 42, "working", Some(0))?,
-    };
-    let report = execute_run_pass_with_lifecycle(
-        &store,
-        t1,
-        &herdr,
-        &[&gh],
-        &OkCodexbar,
-        &legacy_dispatcher,
-        None,
-        Some(&runtime),
-        default_options(&policy, &wakeup),
-    )
-    .result?;
-
-    let pilot = report.github_lifecycle_pilot.as_ref().ok_or("pilot")?;
-    assert_eq!(pilot.external_effects_attempted, 0);
-    assert_eq!(port.probe_calls.borrow().len(), 1);
-    assert!(port.launch_calls.borrow().is_empty());
-    assert!(legacy_dispatcher.batches.borrow().is_empty());
-    Ok(())
-}
 
 #[test]
 #[expect(
@@ -116,25 +25,28 @@ fn pilot_recovers_crashed_dispatched_intention_idempotently_without_duplicate_la
 )]
 fn pilot_rollback_to_legacy_hands_back_unstarted_work_without_relaunching_active_pilot_ticket()
 -> TestResult {
-    let dir = TempDir::new("pilot-rollback")?;
-    let checkout_dir = dir.0.join("repo");
+    let dir = temp_root("pilot-rollback")?;
+    let checkout_dir = dir.join("repo");
     fs::create_dir_all(&checkout_dir)?;
-    let config_path = dir.0.join("config.toml");
-    fs::write(
-        &config_path,
-        format!(
-            r#"
+    let config_path = dir.join("config.toml");
+    let write_mode = |mode: &str| {
+        fs::write(
+            &config_path,
+            format!(
+                r#"
 version = 1
 [contexts.work.repositories."{REPO}"]
 forge = "github"
 policy = "trusted"
 user = "work-bot"
 checkout = "{}"
-lifecycle_mode = "pilot"
+lifecycle_mode = "{mode}"
 "#,
-            checkout_dir.display()
-        ),
-    )?;
+                checkout_dir.display()
+            ),
+        )
+    };
+    write_mode("pilot")?;
     let loaded_pilot = RunSources::load(&SourceOverrides {
         config: Some(config_path.clone()),
         ..SourceOverrides::default()
@@ -145,9 +57,8 @@ lifecycle_mode = "pilot"
             .is_github_pilot(&RepositoryId::parse(REPO)?)
     );
 
-    let store = dir.store();
-    let wakeup = WakeupPolicy::default();
-    let legacy_dispatcher = RecordingLegacyDispatcher::default();
+    let store = live_store(&dir);
+    let legacy_dispatcher = RecordingDispatcher::accepting();
     let port = RecordingPort::default();
     let inspector = MapCheckoutInspector::absent();
     let runtime = GithubLifecycleRuntime {
@@ -157,20 +68,17 @@ lifecycle_mode = "pilot"
     };
 
     let t0 = ts("2026-12-28T10:00:00Z")?;
-    let gh0 = StaticGithub {
-        result: github_issues_adapter(REPO, &[42, 43], t0.clone())?,
-    };
-    let herdr_empty = StaticHerdr::empty()?;
-    let pass1 = execute_run_pass_with_lifecycle(
+    let gh0 = StaticAdapter::ok(github_issues_adapter(REPO, &[42, 43], t0.clone())?);
+    let herdr_empty = StaticHerdr::ok()?;
+    let pass1 = run_lifecycle_pass(
         &store,
         t0,
         &herdr_empty,
-        &[&gh0],
-        &OkCodexbar,
+        &gh0,
         &legacy_dispatcher,
+        &runtime,
+        &loaded_pilot.planning,
         None,
-        Some(&runtime),
-        default_options(&loaded_pilot.planning, &wakeup),
     )
     .result?;
     assert_eq!(
@@ -181,23 +89,9 @@ lifecycle_mode = "pilot"
         Some(1)
     );
     assert_eq!(port.launch_calls.borrow().len(), 1);
-    assert!(legacy_dispatcher.batches.borrow().is_empty());
+    assert!(legacy_dispatcher.batches().is_empty());
 
-    fs::write(
-        &config_path,
-        format!(
-            r#"
-version = 1
-[contexts.work.repositories."{REPO}"]
-forge = "github"
-policy = "trusted"
-user = "work-bot"
-checkout = "{}"
-lifecycle_mode = "legacy"
-"#,
-            checkout_dir.display()
-        ),
-    )?;
+    write_mode("legacy")?;
     let loaded_legacy = RunSources::load(&SourceOverrides {
         config: Some(config_path),
         ..SourceOverrides::default()
@@ -210,33 +104,30 @@ lifecycle_mode = "legacy"
 
     let t1 = ts("2026-12-28T10:01:00Z")?;
     let head = sha('b')?;
-    let gh1 = StaticGithub {
-        result: github_issues_with_open_pr_adapter(
-            REPO,
-            &[42, 43],
-            42,
-            101,
-            head.as_str(),
-            "OPEN",
-            t1.clone(),
-        )?,
-    };
-    let pass2 = execute_run_pass_with_lifecycle(
+    let gh1 = StaticAdapter::ok(github_issues_with_open_pr_adapter(
+        REPO,
+        &[42, 43],
+        42,
+        101,
+        head.as_str(),
+        "OPEN",
+        t1.clone(),
+    )?);
+    let pass2 = run_lifecycle_pass(
         &store,
         t1,
         &herdr_empty,
-        &[&gh1],
-        &OkCodexbar,
+        &gh1,
         &legacy_dispatcher,
+        &runtime,
+        &loaded_legacy.planning,
         None,
-        Some(&runtime),
-        default_options(&loaded_legacy.planning, &wakeup),
     )
     .result?;
     assert!(pass2.github_lifecycle_pilot.is_none());
     assert_eq!(port.launch_calls.borrow().len(), 1);
-    assert_eq!(legacy_dispatcher.batches.borrow().len(), 1);
-    let batches = legacy_dispatcher.batches.borrow();
+    let batches = legacy_dispatcher.batches();
+    assert_eq!(batches.len(), 1);
     let first_batch = batches.first().ok_or("first legacy batch")?;
     assert_eq!(first_batch.decisions.len(), 1);
     let first_decision = first_batch.decisions.first().ok_or("first decision")?;
@@ -257,13 +148,12 @@ lifecycle_mode = "legacy"
 
 #[test]
 fn pilot_rollback_blocks_residual_pending_ticket_decision_from_diff_pass() -> TestResult {
-    let dir = TempDir::new("pilot-rollback-pending-decision")?;
-    let store = dir.store();
+    let dir = temp_root("pilot-rollback-pending-decision")?;
+    let store = live_store(&dir);
     let pilot_policy = policy_with_mode(REPO, GithubLifecycleMode::Pilot)?;
     let mut legacy_policy = policy_with_mode(REPO, GithubLifecycleMode::Legacy)?;
     legacy_policy.caps.active_per_repo = 2;
-    let wakeup = WakeupPolicy::default();
-    let legacy_dispatcher = RecordingLegacyDispatcher::default();
+    let legacy_dispatcher = RecordingDispatcher::accepting();
     let port = RecordingPort::default();
     let inspector = MapCheckoutInspector::absent();
     let runtime = GithubLifecycleRuntime {
@@ -273,27 +163,25 @@ fn pilot_rollback_blocks_residual_pending_ticket_decision_from_diff_pass() -> Te
     };
 
     let t0 = ts("2026-12-28T10:00:00Z")?;
-    let gh0 = StaticGithub {
-        result: github_issues_adapter(REPO, &[42], t0.clone())?,
-    };
-    let herdr_empty = StaticHerdr::empty()?;
-    execute_run_pass_with_lifecycle(
+    let gh0_result = github_issues_adapter(REPO, &[42], t0.clone())?;
+    let ticket_event = gh0_result.tickets().first().ok_or("ticket 42")?.event_id();
+    let gh0 = StaticAdapter::ok(gh0_result);
+    let herdr_empty = StaticHerdr::ok()?;
+    run_lifecycle_pass(
         &store,
         t0,
         &herdr_empty,
-        &[&gh0],
-        &OkCodexbar,
+        &gh0,
         &legacy_dispatcher,
+        &runtime,
+        &pilot_policy,
         None,
-        Some(&runtime),
-        default_options(&pilot_policy, &wakeup),
     )
     .result?;
     assert_eq!(port.launch_calls.borrow().len(), 1);
-    assert!(legacy_dispatcher.batches.borrow().is_empty());
+    assert!(legacy_dispatcher.batches().is_empty());
 
     let t1 = ts("2026-12-28T10:01:00Z")?;
-    let ticket_event = gh0.result.tickets().first().ok_or("ticket 42")?.event_id();
     let lock = acquire_lock(&store)?;
     let mut persisted = lock.load_state()?.ok_or("persisted state")?;
     persisted.insert_pending_decision(DecisionRecord::new_pending(
@@ -306,34 +194,35 @@ fn pilot_rollback_blocks_residual_pending_ticket_decision_from_diff_pass() -> Te
     lock.save_state(&persisted)?;
     lock.release()?;
 
-    let gh1 = StaticGithub {
-        result: github_issues_adapter(REPO, &[42, 43], t1.clone())?,
-    };
-    let ticket_43_event = gh1
-        .result
+    let gh1_result = github_issues_adapter(REPO, &[42, 43], t1.clone())?;
+    let ticket_43_event = gh1_result
         .tickets()
         .iter()
         .find(|t| t.key().as_str() == format!("{REPO}#43"))
         .ok_or("ticket 43")?
         .event_id();
-    let herdr_active = StaticHerdr {
-        snapshot: herdr_with_single_agent("term-42", REPO, 42, "working", Some(0))?,
-    };
-    let pass_after_rollback = execute_run_pass_with_lifecycle(
+    let gh1 = StaticAdapter::ok(gh1_result);
+    let herdr_active = StaticHerdr::from_snapshot(herdr_with_single_agent(
+        "term-42",
+        REPO,
+        42,
+        "working",
+        Some(0),
+    )?);
+    let pass_after_rollback = run_lifecycle_pass(
         &store,
         t1,
         &herdr_active,
-        &[&gh1],
-        &OkCodexbar,
+        &gh1,
         &legacy_dispatcher,
+        &runtime,
+        &legacy_policy,
         None,
-        Some(&runtime),
-        default_options(&legacy_policy, &wakeup),
     )
     .result?;
     assert!(pass_after_rollback.github_lifecycle_pilot.is_none());
     assert_eq!(port.launch_calls.borrow().len(), 1);
-    let batches = legacy_dispatcher.batches.borrow();
+    let batches = legacy_dispatcher.batches();
     let batch = batches.first().ok_or("expected legacy batch for #43")?;
     assert!(
         batch

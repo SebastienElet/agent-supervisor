@@ -5,8 +5,8 @@ use std::num::NonZeroU32;
 #[test]
 fn lowered_limits_are_reconciled_to_awaiting_human_without_redelivery() -> Result<(), Box<dyn Error>>
 {
-    let tmp = TempDir::new("pending-recovery")?;
-    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let tmp = temp_dir("pending-recovery")?;
+    let store = tmp.store(RunMode::Live);
     let at = ts("2026-12-15T14:00:00Z")?;
     let mut state = agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
     let id = DecisionId::parse("pending-retry")?;

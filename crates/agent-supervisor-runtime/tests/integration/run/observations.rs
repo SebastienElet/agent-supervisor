@@ -1,17 +1,26 @@
-use super::*;
+use std::error::Error;
+
+use agent_supervisor_domain::CiConclusion;
+use agent_supervisor_store::store::RunMode;
+
+use crate::runtime_support::{
+    adapter::RecordingDispatcher, codexbar::StubCodexbar, temp_root::TempRoot,
+};
+
+use super::{adapter_result, ci_done, ci_running, pr_open, run_with_result};
 
 #[test]
 fn cancelled_ci_observation_records_why_no_decision_was_created() -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new("cancelled-ci-observation")?;
-    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let tmp = TempRoot::new("run", "cancelled-ci-observation")?;
+    let store = tmp.store(RunMode::Live);
     let codexbar = StubCodexbar::codex_eligible();
     let dispatcher = RecordingDispatcher::accepting();
     let before = "2026-12-15T14:00:00Z";
     let after = "2026-12-15T14:02:00Z";
-    let running = PrBuilder::open(42, 'a', before)
+    let running = pr_open(42, 'a', before)?
         .ci(ci_running("check", "CI", 1, before)?)
         .build()?;
-    let cancelled = PrBuilder::open(42, 'a', after)
+    let cancelled = pr_open(42, 'a', after)?
         .ci(ci_done("check", "CI", 1, CiConclusion::Cancelled, after)?)
         .build()?;
     run_with_result(

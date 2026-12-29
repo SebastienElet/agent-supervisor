@@ -1,249 +1,57 @@
-use crate::scheduling;
-
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
-    env,
     error::Error,
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{Arc, Mutex, atomic::AtomicU16},
 };
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, AdapterResultInput, AgentStatus, ApiConsumption, ConsumptionUnit,
-    ExternalId, HerdrId, NonEmptyText, RepositoryId, SCHEMA_VERSION, Ticket, TicketInput,
-    TicketKey, TicketState, Timestamp, Tracker,
+    AgentStatus, ExternalId, HerdrId, NonEmptyText, RepositoryId, SCHEMA_VERSION, Ticket,
+    TicketInput, TicketKey, TicketState, Tracker,
 };
 use agent_supervisor_planning::{
-    CapacityCaps, Reason, RepositoryPolicy, RepositoryRule, SchedulingMetadata,
+    CapacityCaps, RepositoryPolicy, RepositoryRule, SchedulingMetadata,
 };
-use agent_supervisor_process::{
-    herdr::{
-        ActiveWorktree, AgentSnapshot, AgentSnapshotInput, HerdrError, HerdrSnapshot,
-        HerdrSnapshotInput, SnapshotCounters, parse_snapshot_str,
-    },
-    route::{CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError},
+use agent_supervisor_process::herdr::{
+    AgentSnapshot, AgentSnapshotInput, HerdrSnapshot, HerdrSnapshotInput, SnapshotCounters,
 };
 use agent_supervisor_runtime::{
-    observations::Observations,
     plan::PlanPolicy,
-    projection::{decision_rows, queue_rows},
-    run::{
-        AdapterSource, HerdrSource, RunError, RunPolicies, RunReport, WakeupBatch,
-        WakeupDispatcher, WakeupOutcome, run_pass_with_sources,
-    },
+    run::{HerdrSource, RunPolicies, RunReport, WakeupDispatcher, run_pass_with_sources},
 };
-use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, RunMode, StateStore};
-use agent_supervisor_webhook::{
-    WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookRequest,
-    WebhookSecret, WebhookTransport, WebhookUrl, WebhookWakeupDispatcher,
-};
+use agent_supervisor_store::store::{RunMode, StateStore};
+use agent_supervisor_webhook::{WebhookPayload, WebhookWakeupDispatcher};
 use serde_json::json;
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+use crate::{
+    runtime_support::{
+        adapter::{StaticAdapter, github_adapter},
+        codexbar::StubCodexbar,
+        herdr::{StaticHerdr, empty_herdr},
+        temp_root::TempRoot,
+        ts,
+        webhook_transport::{
+            RecordedWebhookCall, RecordingWebhookTransport, recording_webhook_dispatcher,
+        },
+    },
+    scheduling::PlannedDispatcher,
+};
 
-struct RecordingWebhookTransport {
-    requests: RefCell<Vec<WebhookRequest>>,
-}
+mod rechecks;
+mod retry;
+mod uncertain_delivery;
 
-impl RecordingWebhookTransport {
-    const fn new() -> Self {
-        Self {
-            requests: RefCell::new(Vec::new()),
-        }
-    }
-}
-
-impl WebhookTransport for RecordingWebhookTransport {
-    fn send(&self, request: &WebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
-        self.requests.borrow_mut().push(request.clone());
-        Ok(WebhookHttpResponse { status_code: 202 })
-    }
-}
-
-struct FailingUncertainDispatcher {
-    calls: RefCell<usize>,
-}
-
-impl WakeupDispatcher for FailingUncertainDispatcher {
-    fn dispatch(&self, _batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
-        *self.calls.borrow_mut() += 1;
-        Err(RunError::WakeupDispatch {
-            message: "connection reset after request write".to_owned(),
-        })
-    }
-}
-
-struct StubHerdr {
-    snapshot: HerdrSnapshot,
-    worktrees: Vec<ActiveWorktree>,
-}
-
-impl StubHerdr {
-    fn empty() -> Result<Self, Box<dyn Error>> {
-        Ok(Self {
-            snapshot: parse_snapshot_str(include_str!(
-                "../../../../tests/fixtures/herdr/snapshot_no_agents.json"
-            ))?,
-            worktrees: Vec::new(),
-        })
-    }
-
-    fn with_active_issue(key: &str) -> Result<Self, Box<dyn Error>> {
-        let mut raw = serde_json::to_value(Self::empty()?.snapshot)?;
-        raw.as_object_mut()
-            .ok_or("herdr object")?
-            .insert("active_issue_sessions".into(), json!([key]));
-        Ok(Self {
-            snapshot: serde_json::from_value(raw)?,
-            worktrees: Vec::new(),
-        })
-    }
-
-    fn with_agent(
-        workspace_id: &str,
-        status: AgentStatus,
-        issue_key: Option<&str>,
-    ) -> Result<Self, Box<dyn Error>> {
-        let issue = issue_key.map(TicketKey::parse).transpose()?;
-        let agent = AgentSnapshot::new(AgentSnapshotInput {
-            terminal_id: HerdrId::parse("term-issue-11")?,
-            workspace_id: HerdrId::parse(workspace_id)?,
-            tab_id: HerdrId::parse("tab-1")?,
-            pane_id: HerdrId::parse("pane-1")?,
-            agent: Some(NonEmptyText::parse("codex")?),
-            status,
-            focused: false,
-            revision: 1,
-            state_change_seq: 2,
-            completion_seq: (status == AgentStatus::Done).then_some(1),
-            issue_key: issue.clone(),
-            repository: Some(RepositoryId::parse("acme-corp/service")?),
-        });
-        let snapshot = HerdrSnapshot::new(HerdrSnapshotInput {
-            schema_version: SCHEMA_VERSION,
-            herdr_version: NonEmptyText::parse("0.5.0")?,
-            protocol: std::num::NonZeroU32::new(1).ok_or("protocol")?,
-            counters: SnapshotCounters {
-                workspaces: 1,
-                tabs: 1,
-                panes: 1,
-                agents: 1,
-                idle: u64::from(status == AgentStatus::Idle),
-                working: u64::from(status == AgentStatus::Working),
-                blocked: u64::from(status == AgentStatus::Blocked),
-                done: u64::from(status == AgentStatus::Done),
-                unknown: u64::from(status == AgentStatus::Unknown),
-            },
-            agents: vec![agent],
-            active_issue_sessions: if status == AgentStatus::Done {
-                Vec::new()
-            } else {
-                issue.into_iter().collect()
-            },
-        })?;
-        Ok(Self {
-            snapshot,
-            worktrees: Vec::new(),
-        })
-    }
-}
-
-impl HerdrSource for StubHerdr {
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-        Ok(self.snapshot.clone())
-    }
-
-    fn read_snapshot_with_worktrees(
-        &self,
-    ) -> Result<(HerdrSnapshot, Vec<ActiveWorktree>), HerdrError> {
-        Ok((self.snapshot.clone(), self.worktrees.clone()))
-    }
-}
-
-struct EligibleCodex;
-
-impl CodexbarRunner for EligibleCodex {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        if provider != Provider::Codex {
-            return Err(RunnerError::SpawnFailed("provider unavailable".to_owned()));
-        }
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../tests/fixtures/codexbar/codex_usage_ok.json")
-                .to_owned(),
-            stderr: String::new(),
-        })
-    }
-
-    fn run_guard(
-        &self,
-        provider: Provider,
-        window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError> {
-        if provider != Provider::Codex || window != GuardWindow::Weekly {
-            return Err(RunnerError::SpawnFailed("guard unavailable".to_owned()));
-        }
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../tests/fixtures/codexbar/codex_guard_ok.json")
-                .to_owned(),
-            stderr: String::new(),
-        })
-    }
-}
-
-struct GithubTickets {
-    tickets: Vec<Ticket>,
-}
-
-impl AdapterSource for GithubTickets {
-    fn adapter_id(&self) -> AdapterId {
-        AdapterId::Github
-    }
-
-    fn collect(
-        &self,
-        _previous_consumption: Option<&ApiConsumption>,
-        collected_at: Timestamp,
-    ) -> Result<AdapterResult, RunError> {
-        AdapterResult::new(AdapterResultInput {
-            schema_version: SCHEMA_VERSION,
-            adapter: AdapterId::Github,
-            collected_at,
-            api_consumption: ApiConsumption::new(
-                ConsumptionUnit::Points,
-                1,
-                Some(4999),
-                Some(5000),
-                None,
-            )
-            .map_err(RunError::Validation)?,
-            pull_requests: Vec::new(),
-            tickets: self.tickets.clone(),
-            partial_errors: Vec::new(),
-        })
-        .map_err(RunError::Validation)
-    }
-}
-
-struct Harness {
-    root: PathBuf,
-    store: StateStore,
-    policies: RunPolicies,
-    dispatcher:
-        scheduling::PlannedDispatcher<Box<WebhookWakeupDispatcher<RecordingWebhookTransport>>>,
+pub struct Harness {
+    _root: TempRoot,
+    pub store: StateStore,
+    pub policies: RunPolicies,
+    calls: Arc<Mutex<Vec<RecordedWebhookCall>>>,
+    dispatcher: PlannedDispatcher<Box<WebhookWakeupDispatcher<RecordingWebhookTransport>>>,
 }
 
 impl Harness {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = env::temp_dir().join(format!(
-            "agent-supervisor-issue-113-{}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir(&root)?;
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        let root = TempRoot::new("issue-113", "harness")?;
+        let store = root.store(RunMode::Live);
         let planning = PlanPolicy {
             repositories: BTreeMap::from([(
                 RepositoryId::parse("acme-corp/service")?,
@@ -256,62 +64,131 @@ impl Harness {
             caps: CapacityCaps::default(),
             ..PlanPolicy::default()
         };
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let dispatcher = PlannedDispatcher(Box::new(recording_webhook_dispatcher(
+            "https://webhook.invalid/issue-113",
+            "issue-113-synthetic-secret",
+            Arc::new(AtomicU16::new(202)),
+            &calls,
+        )?));
         Ok(Self {
-            store: StateStore::new(&root, RunMode::Live),
-            root,
+            _root: root,
+            store,
             policies: RunPolicies {
                 planning,
                 ..RunPolicies::default()
             },
-            dispatcher: scheduling::PlannedDispatcher(Box::new(WebhookWakeupDispatcher::new(
-                WebhookConfig::new(
-                    WebhookUrl::parse("https://webhook.invalid/issue-113")?,
-                    WebhookSecret::parse("issue-113-synthetic-secret")?,
-                ),
-                RecordingWebhookTransport::new(),
-            ))),
+            calls,
+            dispatcher,
         })
     }
 
-    fn pass(
+    pub fn pass(
         &self,
         at: &str,
         herdr: &dyn HerdrSource,
         tickets: Vec<Ticket>,
-    ) -> Result<RunReport, RunError> {
-        let adapter = GithubTickets { tickets };
-        run_pass_with_sources(
+    ) -> Result<RunReport, Box<dyn Error>> {
+        self.pass_with_dispatcher(at, herdr, tickets, &self.dispatcher)
+    }
+
+    pub fn pass_with_dispatcher(
+        &self,
+        at: &str,
+        herdr: &dyn HerdrSource,
+        tickets: Vec<Ticket>,
+        dispatcher: &dyn WakeupDispatcher,
+    ) -> Result<RunReport, Box<dyn Error>> {
+        let timestamp = ts(at)?;
+        let adapter =
+            StaticAdapter::ok(github_adapter(&timestamp, Vec::new(), tickets, Vec::new())?);
+        let codexbar = StubCodexbar::codex_eligible();
+        Ok(run_pass_with_sources(
             &self.store,
-            Timestamp::parse(at).map_err(RunError::Validation)?,
+            timestamp,
             herdr,
             &[&adapter],
-            &EligibleCodex,
-            &self.dispatcher,
+            &codexbar,
+            dispatcher,
             &self.policies,
-        )
+        )?)
     }
 
-    fn deliveries(&self) -> Result<Vec<WebhookPayload>, serde_json::Error> {
-        self.dispatcher
-            .transport()
-            .requests
-            .borrow()
-            .iter()
-            .map(|req| serde_json::from_slice(&req.body))
-            .collect()
+    pub fn deliveries(&self) -> Vec<WebhookPayload> {
+        self.calls
+            .lock()
+            .map(|guard| guard.iter().map(|call| call.payload.clone()).collect())
+            .unwrap_or_default()
     }
 }
 
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
+pub fn herdr_with_active_issue(key: &str) -> Result<StaticHerdr, Box<dyn Error>> {
+    let mut raw = serde_json::to_value(empty_herdr()?)?;
+    raw.as_object_mut()
+        .ok_or("herdr object")?
+        .insert("active_issue_sessions".into(), json!([key]));
+    Ok(StaticHerdr::from_snapshot(serde_json::from_value(raw)?))
 }
 
-fn eligible_issue(at: &str, state: &str, linked_pr: bool) -> Result<Ticket, Box<dyn Error>> {
+pub fn herdr_with_agent(
+    workspace_id: &str,
+    status: AgentStatus,
+    issue_key: Option<&str>,
+) -> Result<StaticHerdr, Box<dyn Error>> {
+    let issue = issue_key.map(TicketKey::parse).transpose()?;
+    let agent = AgentSnapshot::new(AgentSnapshotInput {
+        terminal_id: HerdrId::parse("term-issue-11")?,
+        workspace_id: HerdrId::parse(workspace_id)?,
+        tab_id: HerdrId::parse("tab-1")?,
+        pane_id: HerdrId::parse("pane-1")?,
+        agent: Some(NonEmptyText::parse("codex")?),
+        status,
+        focused: false,
+        revision: 1,
+        state_change_seq: 2,
+        completion_seq: (status == AgentStatus::Done).then_some(1),
+        issue_key: issue.clone(),
+        repository: Some(RepositoryId::parse("acme-corp/service")?),
+    });
+    let snapshot = HerdrSnapshot::new(HerdrSnapshotInput {
+        schema_version: SCHEMA_VERSION,
+        herdr_version: NonEmptyText::parse("0.5.0")?,
+        protocol: std::num::NonZeroU32::new(1).ok_or("protocol")?,
+        counters: SnapshotCounters {
+            workspaces: 1,
+            tabs: 1,
+            panes: 1,
+            agents: 1,
+            idle: u64::from(status == AgentStatus::Idle),
+            working: u64::from(status == AgentStatus::Working),
+            blocked: u64::from(status == AgentStatus::Blocked),
+            done: u64::from(status == AgentStatus::Done),
+            unknown: u64::from(status == AgentStatus::Unknown),
+        },
+        agents: vec![agent],
+        active_issue_sessions: if status == AgentStatus::Done {
+            Vec::new()
+        } else {
+            issue.into_iter().collect()
+        },
+    })?;
+    Ok(StaticHerdr::from_snapshot(snapshot))
+}
+
+pub fn eligible_issue(at: &str, state: &str, linked_pr: bool) -> Result<Ticket, Box<dyn Error>> {
+    issue_with_labels(at, state, linked_pr, Vec::new())
+}
+
+pub fn issue_with_labels(
+    at: &str,
+    state: &str,
+    linked_pr: bool,
+    labels: Vec<String>,
+) -> Result<Ticket, Box<dyn Error>> {
     Ok(Ticket::new(TicketInput {
         scheduling: SchedulingMetadata {
             author: Some("acme-user".to_owned()),
+            labels,
             complete: true,
             ..Default::default()
         },
@@ -320,257 +197,9 @@ fn eligible_issue(at: &str, state: &str, linked_pr: bool) -> Result<Ticket, Box<
         key: TicketKey::parse("acme-corp/service#11")?,
         title: NonEmptyText::parse("Structured open issue")?,
         state: TicketState::parse(state)?,
-        updated_at: Timestamp::parse(at)?,
+        updated_at: ts(at)?,
         coordinator: None,
         has_open_pull_request: linked_pr,
         comments: Vec::new(),
     })?)
-}
-
-#[test]
-fn unclaimed_issue_start_retries_at_30_minutes_under_original_id_without_second_slot()
--> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let herdr = StubHerdr::empty()?;
-    let ticket = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-
-    let baseline = h.pass("2026-12-15T14:00:00Z", &herdr, vec![ticket.clone()])?;
-    assert_eq!(baseline.pending_decisions.len(), 1);
-    let decision_id = baseline
-        .pending_decisions
-        .first()
-        .ok_or("baseline decision")?
-        .clone();
-
-    let first = h.pass("2026-12-15T14:02:00Z", &herdr, vec![ticket.clone()])?;
-    assert_eq!(first.sent_decisions, vec![decision_id.clone()]);
-    assert_eq!(first.plan.as_ref().ok_or("plan")?.capacity.active.used, 0);
-    assert_eq!(h.deliveries()?.len(), 1);
-    assert_eq!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .active_decision(&decision_id)
-            .map(DecisionRecord::status),
-        Some(DecisionStatus::Sent)
-    );
-
-    let before_timeout = h.pass("2026-12-15T14:31:00Z", &herdr, vec![ticket.clone()])?;
-    assert!(before_timeout.sent_decisions.is_empty());
-    assert_eq!(h.deliveries()?.len(), 1);
-    assert_eq!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .active_decision(&decision_id)
-            .map(DecisionRecord::status),
-        Some(DecisionStatus::Sent)
-    );
-
-    let retry = h.pass("2026-12-15T14:32:00Z", &herdr, vec![ticket.clone()])?;
-    assert_eq!(retry.sent_decisions, vec![decision_id.clone()]);
-    assert_eq!(retry.plan.as_ref().ok_or("plan")?.capacity.active.used, 0);
-    let deliveries = h.deliveries()?;
-    assert_eq!(deliveries.len(), 2);
-    let second = deliveries.get(1).ok_or("second delivery")?;
-    let meta = second.decisions.first().ok_or("retry meta")?;
-    assert_eq!(meta.id, decision_id.as_str());
-    assert_eq!(meta.attempt, 2);
-
-    let after_retry = h.pass("2026-12-15T14:52:00Z", &herdr, vec![ticket])?;
-    assert!(after_retry.sent_decisions.is_empty());
-    assert_eq!(h.deliveries()?.len(), 2);
-    assert_eq!(
-        h.store
-            .load_state()?
-            .ok_or("state")?
-            .active_decision(&decision_id)
-            .map(DecisionRecord::status),
-        Some(DecisionStatus::Sent)
-    );
-    Ok(())
-}
-
-#[test]
-fn timeout_rechecks_pr_session_and_eligibility() -> Result<(), Box<dyn Error>> {
-    {
-        let h = Harness::new()?;
-        let herdr = StubHerdr::empty()?;
-        let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-        h.pass("2026-12-15T14:00:00Z", &herdr, vec![open.clone()])?;
-        let sent = h.pass("2026-12-15T14:02:00Z", &herdr, vec![open])?;
-        let id = sent.sent_decisions.first().ok_or("id")?.clone();
-        let with_pr = eligible_issue("2026-12-15T14:00:00Z", "open", true)?;
-        let after = h.pass("2026-12-15T14:32:00Z", &herdr, vec![with_pr])?;
-        assert!(after.sent_decisions.is_empty());
-        assert!(after.obsoleted_decisions.contains(&id));
-        assert_eq!(h.deliveries()?.len(), 1);
-    }
-
-    {
-        let h = Harness::new()?;
-        let empty = StubHerdr::empty()?;
-        let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-        h.pass("2026-12-15T14:00:00Z", &empty, vec![open.clone()])?;
-        h.pass("2026-12-15T14:02:00Z", &empty, vec![open.clone()])?;
-        let active = StubHerdr::with_active_issue("acme-corp/service#11")?;
-        let after = h.pass("2026-12-15T14:32:00Z", &active, vec![open])?;
-        assert!(after.sent_decisions.is_empty());
-        assert_eq!(h.deliveries()?.len(), 1);
-        assert!(
-            after
-                .plan
-                .ok_or("plan")?
-                .items
-                .iter()
-                .any(|item| item.reason == Reason::ActiveSession)
-        );
-    }
-
-    {
-        let h = Harness::new()?;
-        let herdr = StubHerdr::empty()?;
-        let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-        h.pass("2026-12-15T14:00:00Z", &herdr, vec![open.clone()])?;
-        let sent = h.pass("2026-12-15T14:02:00Z", &herdr, vec![open])?;
-        let id = sent.sent_decisions.first().ok_or("id")?.clone();
-        let no_agent = Ticket::new(TicketInput {
-            scheduling: SchedulingMetadata {
-                author: Some("acme-user".to_owned()),
-                labels: vec!["no-agent".to_owned()],
-                complete: true,
-                ..Default::default()
-            },
-            tracker: Tracker::GithubIssues,
-            id: ExternalId::parse("11")?,
-            key: TicketKey::parse("acme-corp/service#11")?,
-            title: NonEmptyText::parse("Structured open issue")?,
-            state: TicketState::parse("open")?,
-            updated_at: Timestamp::parse("2026-12-15T14:00:00Z")?,
-            coordinator: None,
-            has_open_pull_request: false,
-            comments: Vec::new(),
-        })?;
-        let after = h.pass("2026-12-15T14:32:00Z", &herdr, vec![no_agent])?;
-        assert!(after.sent_decisions.is_empty());
-        assert!(after.obsoleted_decisions.contains(&id));
-        assert_eq!(h.deliveries()?.len(), 1);
-    }
-    Ok(())
-}
-
-#[test]
-fn timeout_rechecks_unmarked_traces() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let empty = StubHerdr::empty()?;
-    let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-    h.pass("2026-12-15T14:00:00Z", &empty, vec![open.clone()])?;
-    let sent = h.pass("2026-12-15T14:02:00Z", &empty, vec![open.clone()])?;
-    let id = sent.sent_decisions.first().ok_or("id")?.clone();
-    let done_herdr = StubHerdr::with_agent(
-        "ws-issue-11",
-        AgentStatus::Done,
-        Some("acme-corp/service#11"),
-    )?;
-    let after = h.pass("2026-12-15T14:32:00Z", &done_herdr, vec![open])?;
-    assert!(after.sent_decisions.is_empty());
-    assert_eq!(h.deliveries()?.len(), 1);
-    let persisted = h.store.load_state()?.ok_or("state")?;
-    let decision = persisted.active_decision(&id).ok_or("awaiting human")?;
-    assert_eq!(decision.status(), DecisionStatus::AwaitingHuman);
-    let reason = decision
-        .transitions()
-        .last()
-        .and_then(|t| t.reason())
-        .map(|r| r.as_str().to_ascii_lowercase())
-        .unwrap_or_default();
-    assert!(reason.contains("trace") || reason.contains("uncertain"));
-    assert!(reason.contains("relaunch"));
-    Ok(())
-}
-
-#[test]
-fn uncertain_delivery_and_pending_lease_expose_reason_and_prevent_duplicate_dispatch()
--> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let herdr = StubHerdr::empty()?;
-    let open = eligible_issue("2026-12-15T14:00:00Z", "open", false)?;
-    let baseline = h.pass("2026-12-15T14:00:00Z", &herdr, vec![open.clone()])?;
-    let id = baseline.pending_decisions.first().ok_or("id")?.clone();
-
-    let adapter = GithubTickets {
-        tickets: vec![open.clone()],
-    };
-    let failing = FailingUncertainDispatcher {
-        calls: RefCell::new(0),
-    };
-    assert!(
-        run_pass_with_sources(
-            &h.store,
-            Timestamp::parse("2026-12-15T14:02:00Z")?,
-            &herdr,
-            &[&adapter],
-            &EligibleCodex,
-            &failing,
-            &h.policies,
-        )
-        .is_err()
-    );
-
-    let waiting = h.pass("2026-12-15T14:14:00Z", &herdr, vec![open])?;
-    assert!(waiting.sent_decisions.is_empty());
-    assert_eq!(h.deliveries()?.len(), 0);
-    let plan = waiting.plan.as_ref().ok_or("plan")?;
-    let item = plan
-        .items
-        .iter()
-        .find(|item| item.candidate.id == id.as_str())
-        .ok_or("planned item")?;
-    assert_eq!(item.reason, Reason::Retry);
-    assert_eq!(
-        item.next_retry_at,
-        Some(Timestamp::parse("2026-12-15T14:32:00Z")?)
-    );
-    let explanation = item.explanation.to_ascii_lowercase();
-    assert!(
-        explanation.contains("uncertain"),
-        "expected uncertain reason in `{}`",
-        item.explanation
-    );
-    assert!(
-        explanation.contains("relaunch"),
-        "expected recovery action in `{}`",
-        item.explanation
-    );
-
-    let persisted = h.store.load_state()?.ok_or("state")?;
-    let observations = Observations::load(h.store.paths())?;
-    let rows = decision_rows(
-        &persisted,
-        &h.store,
-        &Timestamp::parse("2026-12-15T14:14:00Z")?,
-        &observations,
-    )?;
-    let row = rows
-        .iter()
-        .find(|row| row.id == id.as_str())
-        .ok_or("decision row")?;
-    assert!(
-        row.pending_blocker
-            .is_some_and(|b| b.to_ascii_lowercase().contains("uncertain"))
-    );
-    assert_eq!(
-        row.next_retry_at,
-        Some(Timestamp::parse("2026-12-15T14:32:00Z")?)
-    );
-    let mut live_state = persisted;
-    live_state.set_live_adapters(&observations.adapters);
-    let queue = queue_rows(&live_state, &rows);
-    let qrow = queue.first().ok_or("queue row")?;
-    assert!(
-        qrow.waiting_for.to_ascii_lowercase().contains("relaunch"),
-        "expected recovery action in `{}`",
-        qrow.waiting_for
-    );
-    Ok(())
 }

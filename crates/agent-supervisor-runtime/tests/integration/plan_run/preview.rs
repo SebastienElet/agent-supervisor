@@ -1,4 +1,12 @@
-use super::*;
+use std::{cell::Cell, collections::BTreeMap, error::Error, fs};
+
+use agent_supervisor_planning::Priority;
+use agent_supervisor_runtime::run::{WakeupOutcome, preview_pass};
+use serde_json::json;
+
+use crate::runtime_support::{codexbar::StubCodexbar, herdr::StaticHerdr, ts};
+
+use super::{Dispatcher, Harness, Source};
 
 #[test]
 fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
@@ -15,7 +23,7 @@ fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
         "labels",
         json!({"nodes":[{"name":"P0"}],"pageInfo":{"hasNextPage":false}}),
     )?;
-    let before: BTreeMap<_, _> = fs::read_dir(&h.root)?
+    let before: BTreeMap<_, _> = fs::read_dir(h.root.path())?
         .map(|entry| {
             let entry = entry?;
             Ok((
@@ -28,31 +36,26 @@ fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
             ))
         })
         .collect::<Result<_, std::io::Error>>()?;
-    let now = Timestamp::parse("2026-12-15T14:02:00Z")?;
-    let first = agent_supervisor_runtime::run::preview_pass(
+    let now = ts("2026-12-15T14:02:00Z")?;
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::codex_eligible();
+    let first = preview_pass(
         &h.store,
         now.clone(),
-        &EmptyHerdr,
+        &herdr,
         &[&source],
-        &Quota,
+        &codexbar,
         &h.policies,
     )?;
-    let second = agent_supervisor_runtime::run::preview_pass(
-        &h.store,
-        now,
-        &EmptyHerdr,
-        &[&source],
-        &Quota,
-        &h.policies,
-    )?;
+    let second = preview_pass(&h.store, now, &herdr, &[&source], &codexbar, &h.policies)?;
     assert_eq!(first, second);
     let planned = first.plan.ok_or("plan")?;
     assert_eq!(planned.selected().count(), 1);
     assert_eq!(
         planned.items.first().ok_or("item")?.candidate.priority,
-        agent_supervisor_planning::Priority::P0
+        Priority::P0
     );
-    for entry in fs::read_dir(&h.root)? {
+    for entry in fs::read_dir(h.root.path())? {
         let entry = entry?;
         let previous = before
             .get(&entry.file_name())
@@ -70,16 +73,18 @@ fn preview_simulates_reconciliation_and_leaves_every_live_file_unchanged()
 #[test]
 fn preview_of_a_new_installation_creates_no_state_or_lock() -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
-    fs::remove_dir(&h.root)?;
-    let report = agent_supervisor_runtime::run::preview_pass(
+    fs::remove_dir(h.root.path())?;
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::codex_eligible();
+    let report = preview_pass(
         &h.store,
-        Timestamp::parse("2026-12-15T14:00:00Z")?,
-        &EmptyHerdr,
+        ts("2026-12-15T14:00:00Z")?,
+        &herdr,
         &[&Source::new()],
-        &Quota,
+        &codexbar,
         &h.policies,
     )?;
     assert_eq!(report.plan.ok_or("plan")?.selected().count(), 1);
-    assert!(!h.root.exists());
+    assert!(!h.root.path().exists());
     Ok(())
 }
