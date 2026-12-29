@@ -520,6 +520,21 @@ fn digest_paginates_beyond_20_active_issues_and_aggregates_budgets() -> Result<(
     Ok(())
 }
 
+fn assert_partial_empty_with_code(
+    result: &agent_supervisor_domain::AdapterResult,
+    expected_code: &str,
+) {
+    assert!(result.is_partial());
+    assert!(result.tickets().is_empty());
+    assert_eq!(
+        result
+            .partial_errors()
+            .first()
+            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
+        Some(expected_code)
+    );
+}
+
 #[test]
 fn pagination_stops_on_missing_repeated_or_duplicate_cursors() -> Result<(), Box<dyn Error>> {
     let config = LinearConfig::new("ENG".to_owned())?;
@@ -534,15 +549,7 @@ fn pagination_stops_on_missing_repeated_or_duplicate_cursors() -> Result<(), Box
             850,
         ))]);
         let pass = digest_linear(&config, None, now.clone(), &missing_cursor)?;
-        assert!(pass.result.is_partial());
-        assert!(pass.result.tickets().is_empty());
-        assert_eq!(
-            pass.result
-                .partial_errors()
-                .first()
-                .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
-            Some("graphql_truncated")
-        );
+        assert_partial_empty_with_code(&pass.result, "graphql_truncated");
         assert_eq!(missing_cursor.calls.borrow().len(), 1);
     }
 
@@ -563,16 +570,8 @@ fn pagination_stops_on_missing_repeated_or_duplicate_cursors() -> Result<(), Box
         )),
     ]);
     let pass = digest_linear(&config, None, now.clone(), &repeated_cursor)?;
-    assert!(pass.result.is_partial());
-    assert!(pass.result.tickets().is_empty());
+    assert_partial_empty_with_code(&pass.result, "graphql_truncated");
     assert_eq!(pass.result.api_consumption().consumed(), 2);
-    assert_eq!(
-        pass.result
-            .partial_errors()
-            .first()
-            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
-        Some("graphql_truncated")
-    );
 
     let duplicate_across_pages = SequenceTransport::new([
         Ok(page_response(
@@ -591,15 +590,7 @@ fn pagination_stops_on_missing_repeated_or_duplicate_cursors() -> Result<(), Box
         )),
     ]);
     let pass = digest_linear(&config, None, now.clone(), &duplicate_across_pages)?;
-    assert!(pass.result.is_partial());
-    assert!(pass.result.tickets().is_empty());
-    assert_eq!(
-        pass.result
-            .partial_errors()
-            .first()
-            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
-        Some("graphql_truncated")
-    );
+    assert_partial_empty_with_code(&pass.result, "graphql_truncated");
 
     let duplicate_within_page = SequenceTransport::new([Ok(page_response(
         &[
@@ -680,16 +671,8 @@ fn pagination_stops_on_rate_limits_graphql_errors_and_transport_errors()
         }),
     ]);
     let pass = digest_linear(&config, None, now.clone(), &page2_gql_error)?;
-    assert!(pass.result.is_partial());
-    assert!(pass.result.tickets().is_empty());
+    assert_partial_empty_with_code(&pass.result, "graphql_partial");
     assert_eq!(pass.result.api_consumption().consumed(), 2);
-    assert_eq!(
-        pass.result
-            .partial_errors()
-            .first()
-            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
-        Some("graphql_partial")
-    );
 
     let page2_transport_err = SequenceTransport::new([
         Ok(page_response(
@@ -765,17 +748,9 @@ fn pagination_stops_at_documented_page_cap() -> Result<(), Box<dyn Error>> {
         Timestamp::parse("2026-12-01T10:01:00Z")?,
         &transport,
     )?;
-    assert!(pass.result.is_partial());
-    assert!(pass.result.tickets().is_empty());
+    assert_partial_empty_with_code(&pass.result, "graphql_truncated");
     assert_eq!(transport.calls.borrow().len(), cap);
     assert_eq!(pass.result.api_consumption().consumed(), cap as u64);
-    assert_eq!(
-        pass.result
-            .partial_errors()
-            .first()
-            .and_then(|err| err.code().map(agent_supervisor_domain::ErrorCode::as_str)),
-        Some("graphql_truncated")
-    );
     Ok(())
 }
 

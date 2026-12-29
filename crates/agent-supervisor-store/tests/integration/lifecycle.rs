@@ -1,12 +1,11 @@
-use std::{error::Error, fs, path::PathBuf, sync::atomic::AtomicU64};
+use std::error::Error;
 
 use agent_supervisor_domain::{
-    CommitSha, CoordinatorId, ExternalId, Forge, HerdrId, NonEmptyText, PullRequestNumber,
-    RepositoryId, TicketState, Timestamp, Tracker,
+    CommitSha, CoordinatorId, HerdrId, NonEmptyText, PullRequestNumber, TicketState, Timestamp,
     lifecycle::{
         EscalationQuestion, EscalationReason, FencingToken, IntentionKind, IntentionState,
         ObservedTicket, ProbeOutcome, ProbeResolution, PublishedPullRequest, PullRequestLifecycle,
-        Repository, SessionLifecycle, TicketIdentity, WorkItemEpoch, WorkItemId,
+        SessionLifecycle, WorkItemId,
     },
 };
 use agent_supervisor_store::{
@@ -16,48 +15,13 @@ use agent_supervisor_store::{
     store::{MachineState, RunLockAcquisition, RunMode, StateStore, StoreError},
 };
 
-static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "agent-supervisor-lifecycle-store-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        if path.exists() {
-            fs::remove_dir_all(&path)?;
-        }
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
-    Ok(Timestamp::parse(raw)?)
-}
-
-fn github_item(repo: &str, number: &str, epoch: u64) -> Result<WorkItemId, Box<dyn Error>> {
-    Ok(WorkItemId::new(
-        Repository::new(Forge::Github, RepositoryId::parse(repo)?),
-        TicketIdentity::new(Tracker::GithubIssues, ExternalId::parse(number)?),
-        WorkItemEpoch::new(epoch)?,
-    ))
-}
+use crate::store_support::{TempTestDir as TempDir, github_item, ts};
 
 #[test]
 fn lifecycle_aggregates_and_outbox_round_trip_atomically_in_state_json()
 -> Result<(), Box<dyn Error>> {
     let dir = TempDir::new("atomic-round-trip")?;
-    let store = StateStore::new(&dir.0, RunMode::Live);
+    let store = StateStore::new(dir.path(), RunMode::Live);
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("expected run lock".into());
     };

@@ -1,57 +1,9 @@
-use std::{cell::RefCell, collections::VecDeque, error::Error};
+use agent_supervisor_forge::{Bitbucket, Github};
+use serde_json::json;
 
-use agent_supervisor_config::{Permission, WorkflowForge};
-use agent_supervisor_domain::CommitSha;
-use agent_supervisor_forge::{Bitbucket, Evaluation, ForgePort, Github, Target};
-use agent_supervisor_process::command::JsonCommandRunner;
-use serde_json::{Value, json};
-
-type TestResult = Result<(), Box<dyn Error>>;
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-struct StubCommands {
-    responses: RefCell<VecDeque<Value>>,
-    calls: RefCell<Vec<Vec<String>>>,
-}
-
-impl StubCommands {
-    fn new(responses: Vec<Value>) -> Self {
-        Self {
-            responses: RefCell::new(responses.into()),
-            calls: RefCell::new(Vec::new()),
-        }
-    }
-}
-
-impl JsonCommandRunner for StubCommands {
-    fn run(&self, _program: &str, args: &[String]) -> Result<Value, String> {
-        self.calls.borrow_mut().push(args.to_vec());
-        self.responses
-            .borrow_mut()
-            .pop_front()
-            .ok_or_else(|| "unexpected command".to_owned())
-    }
-}
-
-fn target() -> Target {
-    Target {
-        context: "work".into(),
-        forge: WorkflowForge::Github,
-        repository: "acme-corp/service".into(),
-        number: 7,
-        bot: "1001".into(),
-    }
-}
-
-fn verdict() -> Result<Evaluation, Box<dyn Error>> {
-    Ok(Evaluation {
-        head: CommitSha::parse(SHA)?,
-        needs_fix: false,
-        changes: "Service fix".into(),
-        tests: "Passed".into(),
-        caveats: "None".into(),
-    })
-}
+use crate::support::{
+    SHA, StubCommands, TestResult, assert_publish_succeeds_and_privileged_writes_fail, verdict,
+};
 
 #[test]
 fn github_adapter_enforces_revision_binding_and_rejects_mismatched_confirmation() -> TestResult {
@@ -64,18 +16,7 @@ fn github_adapter_enforces_revision_binding_and_rejects_mismatched_confirmation(
         commands: &commands,
     };
     let evaluation = verdict()?;
-    forge.write(&target(), Permission::Publish, &evaluation)?;
-    assert!(
-        forge
-            .write(&target(), Permission::Approve, &evaluation)
-            .is_err()
-    );
-    assert!(
-        forge
-            .write(&target(), Permission::Merge, &evaluation)
-            .is_err()
-    );
-    Ok(())
+    assert_publish_succeeds_and_privileged_writes_fail(&forge, &evaluation)
 }
 
 #[test]
@@ -86,16 +27,5 @@ fn bitbucket_adapter_allows_commit_comment_and_refuses_approve_or_merge() -> Tes
         context: "work",
     };
     let evaluation = verdict()?;
-    forge.write(&target(), Permission::Publish, &evaluation)?;
-    assert!(
-        forge
-            .write(&target(), Permission::Approve, &evaluation)
-            .is_err()
-    );
-    assert!(
-        forge
-            .write(&target(), Permission::Merge, &evaluation)
-            .is_err()
-    );
-    Ok(())
+    assert_publish_succeeds_and_privileged_writes_fail(&forge, &evaluation)
 }

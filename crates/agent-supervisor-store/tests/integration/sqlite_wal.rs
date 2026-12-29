@@ -1,75 +1,30 @@
 mod crash_atomicity;
+mod import_errors;
 mod import_rollback;
 mod retention;
+mod staged_pass;
 
-use std::{
-    env,
-    error::Error,
-    fs,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{error::Error, fs};
 
-use agent_supervisor_domain::{
-    CoordinatorId, EventId, ExternalId, Forge, NonEmptyText, RepositoryId, Timestamp, Tracker,
-    lifecycle::{IntentionKind, Repository, TicketIdentity, WorkItemEpoch, WorkItemId},
-};
+use agent_supervisor_domain::{CoordinatorId, EventId, NonEmptyText, lifecycle::IntentionKind};
 use agent_supervisor_store::{
     journal::PassJournalEntry,
     lifecycle::IntentionTarget,
     retention::StoreCompactionStats,
     store::{
-        DecisionId, DecisionKind, DecisionRecord, MachineState, PassCommit, RunLockAcquisition,
-        RunMode, StateStore,
+        DecisionId, DecisionKind, DecisionRecord, MachineState, PassCommit, RunMode, StateStore,
     },
 };
 
-static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+pub use crate::store_support::{
+    TempTestDir as TempDir, acquire_lock, assert_store_entities, github_item, ts,
+};
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!(
-            "agent-supervisor-sqlite-wal-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        if path.exists() {
-            fs::remove_dir_all(&path)?;
-        }
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
-    Ok(Timestamp::parse(raw)?)
-}
-
-fn github_item(repo: &str, number: &str, epoch: u64) -> Result<WorkItemId, Box<dyn Error>> {
-    Ok(WorkItemId::new(
-        Repository::new(Forge::Github, RepositoryId::parse(repo)?),
-        TicketIdentity::new(Tracker::GithubIssues, ExternalId::parse(number)?),
-        WorkItemEpoch::new(epoch)?,
-    ))
-}
-
-fn sample_event(suffix: &str) -> Result<EventId, Box<dyn Error>> {
+pub fn sample_event(suffix: &str) -> Result<EventId, Box<dyn Error>> {
     Ok(format!("github:acme-corp/service#42:comment={suffix}").parse()?)
 }
 
-fn pending_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
+pub fn pending_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
     Ok(DecisionRecord::new_pending(
         DecisionId::parse(id)?,
         DecisionKind::parse("handle_pr")?,
@@ -79,7 +34,7 @@ fn pending_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>
     )?)
 }
 
-fn handled_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
+pub fn handled_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
     let mut record = pending_decision(id, at)?;
     let timestamp = ts(at)?;
     record.mark_sent(timestamp.clone())?;
@@ -87,7 +42,7 @@ fn handled_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>
     Ok(record)
 }
 
-fn build_state_with_intention(
+pub fn build_state_with_intention(
     mode: RunMode,
     at: &str,
     ticket: &str,
@@ -116,7 +71,7 @@ fn build_state_with_intention(
     Ok(state)
 }
 
-fn sample_journal_entry(
+pub fn sample_journal_entry(
     pass_id: &str,
     mode: RunMode,
     at: &str,
@@ -146,9 +101,7 @@ fn sqlite_wal_pragmas_and_readonly_isolation_are_enforced() -> Result<(), Box<dy
     let store = StateStore::new(dir.path(), RunMode::Live);
     assert_eq!(store.inspect_sqlite_pragmas()?, None);
 
-    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
-        return Err("expected lock".into());
-    };
+    let lock = acquire_lock(&store)?;
     let state = build_state_with_intention(RunMode::Live, "2026-12-28T10:00:00Z", "351", "dec-1")?;
     let journal = sample_journal_entry(
         "pass-1",

@@ -1,9 +1,7 @@
 use std::{
     cell::RefCell,
     error::Error,
-    fs,
-    path::PathBuf,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use agent_supervisor_collect::bitbucket::{
@@ -297,52 +295,28 @@ fn inconsistent_pipeline_states_and_execution_times_are_partial() -> Result<(), 
     Ok(())
 }
 
-use crate::support;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "agent-supervisor-bitbucket-{}-{nonce}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-
-    fn script(&self, body: &str) -> Result<PathBuf, Box<dyn Error>> {
-        let path = self.0.join("bkt");
-        support::write_executable(&path, &format!("#!/bin/sh\n{body}\n"))?;
-        Ok(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::collect_support::TempDir;
 
 #[test]
 fn bkt_transport_preserves_raw_ids_and_rejects_failed_or_invalid_output()
 -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new()?;
-    let binary = tmp.script("printf '%s' '{\"id\":9223372036854775807}'")?;
+    let tmp = TempDir::new("bitbucket")?;
+    let binary = tmp.script("bkt", "printf '%s' '{\"id\":9223372036854775807}'")?;
     let transport = BktCliTransport::with_binary(binary, Duration::from_secs(2), None);
     assert_eq!(transport.get("/test")?, "{\"id\":9223372036854775807}");
-    tmp.script("printf '%s' '{\"values\":[]}'\nprintf '%s' 'synthetic-secret' >&2\nexit 1")?;
+    tmp.script(
+        "bkt",
+        "printf '%s' '{\"values\":[]}'\nprintf '%s' 'synthetic-secret' >&2\nexit 1",
+    )?;
     let error = transport
         .get("/test")
         .err()
         .ok_or("expected command failure")?;
     assert!(!error.to_string().contains("synthetic-secret"));
     assert!(matches!(error, BitbucketError::Transport(_)));
-    tmp.script("printf '\\377'")?;
+    tmp.script("bkt", "printf '\\377'")?;
     assert!(transport.get("/test").is_err());
-    tmp.script("printf '{broken'")?;
+    tmp.script("bkt", "printf '{broken'")?;
     let result = digest_bitbucket(
         &config()?,
         None,
@@ -351,15 +325,16 @@ fn bkt_transport_preserves_raw_ids_and_rejects_failed_or_invalid_output()
     )?;
     assert!(result.is_partial());
     assert!(result.event_ids().is_empty());
-    let missing = BktCliTransport::with_binary(tmp.0.join("missing"), Duration::from_secs(1), None);
+    let missing =
+        BktCliTransport::with_binary(tmp.path().join("missing"), Duration::from_secs(1), None);
     assert!(missing.get("/test").is_err());
     Ok(())
 }
 
 #[test]
 fn bkt_timeout_kills_and_reaps_direct_child() -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new()?;
-    let binary = tmp.script("exec sleep 10")?;
+    let tmp = TempDir::new("bitbucket-timeout")?;
+    let binary = tmp.script("bkt", "exec sleep 10")?;
     let transport = BktCliTransport::with_binary(binary, Duration::from_millis(100), None);
     let started = Instant::now();
     assert!(transport.get("/test").is_err());

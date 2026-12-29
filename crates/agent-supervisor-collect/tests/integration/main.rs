@@ -5,6 +5,7 @@ mod support;
 
 mod bitbucket;
 mod collect;
+mod collect_support;
 mod digest;
 mod issue_019;
 mod linear;
