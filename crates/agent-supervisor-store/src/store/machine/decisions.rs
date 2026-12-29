@@ -53,6 +53,7 @@ impl MachineState {
         mutate(decision, at.clone())?;
         let archived = self.decisions.remove(index);
         self.history.push(archived);
+        self.planning.worktree_collisions.remove(id);
         self.advance_updated_at(at);
         Ok(())
     }
@@ -274,6 +275,23 @@ impl MachineState {
         reason: NonEmptyText,
     ) -> Result<(), StoreError> {
         self.mutate_active_decision(id, at, |decision, at| decision.requeue_pending(at, reason))
+    }
+
+    /// Reopens an `awaiting_human` decision whose blocking condition has cleared.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is absent, not `awaiting_human`, or `at` regresses.
+    pub fn resume_resolved_human_wait(
+        &mut self,
+        id: &DecisionId,
+        at: Timestamp,
+        reason: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        self.mutate_active_decision(id, at, |decision, at| {
+            decision.resume_resolved_human_wait(at, reason)
+        })?;
+        self.planning.worktree_collisions.remove(id);
+        Ok(())
     }
 
     /// Reopens a parked review notification for direct dispatch.

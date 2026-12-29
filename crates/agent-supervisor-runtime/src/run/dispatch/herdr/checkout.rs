@@ -37,7 +37,7 @@ fn valid_branch_ref(branch: &str) -> bool {
             .any(|ch| ch.is_control() || ch.is_whitespace())
 }
 
-pub(super) fn verify_colliding_checkout(
+pub(in crate::run::dispatch) fn verify_colliding_checkout(
     git_port: &dyn GitDispatchPort,
     path: &Path,
     forge: Forge,

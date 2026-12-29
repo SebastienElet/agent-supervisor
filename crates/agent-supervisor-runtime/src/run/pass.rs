@@ -328,21 +328,8 @@ pub(super) fn evaluate_diff_pass(
     state
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
-    let mut prepared = prepare_pass(&mut state, &inputs, lock.paths(), options.planning)?;
-    if inputs.mode == RunMode::Live {
-        let recovered = super::provider_circuits::recover_live_pass(
-            lock,
-            &mut state,
-            &inputs,
-            dispatcher,
-            sources.herdr,
-            options.planning,
-        );
-        if recovered.is_err() {
-            cleanup_finished_workspaces(lock, &mut state, &inputs, sources, options, None)?;
-        }
-        prepared.planned = recovered?;
-    }
+    let mut prepared =
+        prepare_live_or_dry_pass(lock, &mut state, &inputs, sources, dispatcher, options)?;
     let (justified_pending, deferred_count) =
         classify_and_stamp_pending(&mut state, lock, &inputs, dispatcher, options)?;
     persist_diff_pass(lock, &mut state, &inputs, &prepared, options)?;
@@ -415,6 +402,35 @@ pub(super) fn evaluate_diff_pass(
         github_lifecycle_shadow,
         github_lifecycle_pilot,
     })
+}
+
+fn prepare_live_or_dry_pass(
+    lock: &RunLock,
+    state: &mut MachineState,
+    inputs: &PassInputs,
+    sources: DispatchSources<'_>,
+    dispatcher: &dyn WakeupDispatcher,
+    options: RunPassOptions<'_>,
+) -> Result<super::PreparedPass, RunError> {
+    if inputs.mode == RunMode::Live {
+        dispatcher.reconcile_worktree_collisions(lock, state, options.planning, &inputs.now)?;
+    }
+    let mut prepared = prepare_pass(state, inputs, lock.paths(), options.planning)?;
+    if inputs.mode == RunMode::Live {
+        let recovered = super::provider_circuits::recover_live_pass(
+            lock,
+            state,
+            inputs,
+            dispatcher,
+            sources.herdr,
+            options.planning,
+        );
+        if recovered.is_err() {
+            cleanup_finished_workspaces(lock, state, inputs, sources, options, None)?;
+        }
+        prepared.planned = recovered?;
+    }
+    Ok(prepared)
 }
 
 const fn diff_counters(

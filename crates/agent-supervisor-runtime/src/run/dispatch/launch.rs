@@ -13,8 +13,8 @@ use super::{
     CommandRunnerBridge, DispatchCommand, DispatchPorts, DispatchRepository, WorkflowDispatcher,
     ci, error, herdr,
     recovery::{
-        self, park_decision_for_human, park_incompatible_session_profile,
-        session_profile_compatible,
+        self, park_decision_for_human, park_decision_for_human_with_collision,
+        park_incompatible_session_profile, session_profile_compatible,
     },
     workflow,
 };
@@ -172,8 +172,15 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             herdr::WorkspacePreparation::IncompatibleProfile => {
                 return park_incompatible_session_profile(lock, state, batch, candidate);
             }
-            herdr::WorkspacePreparation::ParkForHuman(reason) => {
-                return park_decision_for_human(lock, state, batch, candidate, &reason);
+            herdr::WorkspacePreparation::ParkForHuman { reason, collision } => {
+                return park_decision_for_human_with_collision(
+                    lock,
+                    state,
+                    batch,
+                    candidate,
+                    &reason,
+                    collision.as_ref(),
+                );
             }
             herdr::WorkspacePreparation::DeferRemoteHeadMoved => {
                 return Ok(WakeupOutcome::Skipped);

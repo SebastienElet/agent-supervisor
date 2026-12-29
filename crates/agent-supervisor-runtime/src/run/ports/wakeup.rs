@@ -92,6 +92,21 @@ pub trait WakeupDispatcher {
         usize::MAX
     }
 
+    /// Re-evaluates active worktree-collision human waits and reopens decisions whose colliding
+    /// checkout no longer exists or now matches the expected repository and branch.
+    ///
+    /// # Errors
+    /// Returns observation or persistence failures.
+    fn reconcile_worktree_collisions(
+        &self,
+        _lock: &RunLock,
+        _state: &mut MachineState,
+        _policy: &PlanPolicy,
+        _now: &Timestamp,
+    ) -> Result<(), RunError> {
+        Ok(())
+    }
+
     /// Recovers durable launch intents without resubmitting uncertain prompts.
     ///
     /// # Errors

@@ -1,6 +1,7 @@
 use agent_supervisor_domain::NonEmptyText;
-use agent_supervisor_store::store::{
-    DecisionId, DecisionRecord, DecisionStatus, MachineState, RunLock,
+use agent_supervisor_store::{
+    planning::WorktreeCollision,
+    store::{DecisionId, DecisionRecord, DecisionStatus, MachineState, RunLock},
 };
 
 use crate::run::{RunError, WakeupBatch, WakeupOutcome};
@@ -136,6 +137,17 @@ pub(in crate::run::dispatch) fn park_decision_for_human(
     candidate: &agent_supervisor_planning::Candidate,
     reason: &str,
 ) -> Result<WakeupOutcome, RunError> {
+    park_decision_for_human_with_collision(lock, state, batch, candidate, reason, None)
+}
+
+pub(in crate::run::dispatch) fn park_decision_for_human_with_collision(
+    lock: &RunLock,
+    state: &mut MachineState,
+    batch: &WakeupBatch,
+    candidate: &agent_supervisor_planning::Candidate,
+    reason: &str,
+    collision: Option<&WorktreeCollision>,
+) -> Result<WakeupOutcome, RunError> {
     let reason = NonEmptyText::parse(reason).map_err(RunError::Validation)?;
     let mut targets: Vec<DecisionId> = batch
         .decisions
@@ -158,6 +170,14 @@ pub(in crate::run::dispatch) fn park_decision_for_human(
                 .await_decision_human(&id, batch.evaluated_at.clone(), reason.clone())
                 .map_err(RunError::Store)?;
             state.planning_mut().retry_after.remove(id.as_str());
+            if let Some(collision) = collision {
+                state
+                    .planning_mut()
+                    .worktree_collisions
+                    .insert(id, collision.clone());
+            } else {
+                state.planning_mut().worktree_collisions.remove(&id);
+            }
         }
     }
     lock.save_state(state).map_err(RunError::Store)?;

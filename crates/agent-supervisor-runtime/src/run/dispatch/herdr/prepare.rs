@@ -1,12 +1,14 @@
 use std::path::Path;
 
-use agent_supervisor_domain::{CommitSha, Forge, HerdrId};
+use agent_supervisor_domain::{CommitSha, Forge, HerdrId, NonEmptyText, RepositoryId};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
     herdr::{HerdrControlPort, PreparedWorktree, WorktreeCreateOutcome, WorktreeTarget},
 };
-use agent_supervisor_store::{cleanup::WorkspaceLaunch, store::MachineState};
+use agent_supervisor_store::{
+    cleanup::WorkspaceLaunch, planning::WorktreeCollision, store::MachineState,
+};
 
 use super::{
     PreparedSessionLookup,
@@ -47,14 +49,37 @@ impl PreparedSession {
 pub(in crate::run::dispatch) enum WorkspacePreparation {
     Ready(Box<PreparedSession>),
     IncompatibleProfile,
-    ParkForHuman(String),
+    ParkForHuman {
+        reason: String,
+        collision: Option<WorktreeCollision>,
+    },
     DeferRemoteHeadMoved,
 }
 
 enum WorktreeOpenResult {
     Prepared(PreparedWorktree),
-    ParkForHuman(String),
+    ParkForHuman {
+        reason: String,
+        collision: Option<WorktreeCollision>,
+    },
     DeferRemoteHeadMoved,
+}
+
+fn worktree_collision(
+    path: &Path,
+    forge: Forge,
+    repository: &str,
+    expected_branch: &str,
+) -> Option<WorktreeCollision> {
+    if !path.is_absolute() {
+        return None;
+    }
+    Some(WorktreeCollision {
+        checkout_path: path.to_path_buf(),
+        forge,
+        repository: RepositoryId::parse(repository).ok()?,
+        expected_branch: NonEmptyText::parse(expected_branch).ok()?,
+    })
 }
 
 #[expect(
@@ -87,7 +112,10 @@ fn open_aligned_worktree(
                 return Ok(WorktreeOpenResult::DeferRemoteHeadMoved);
             }
             CheckoutAlignment::Unalignable(reason) => {
-                return Ok(WorktreeOpenResult::ParkForHuman(reason));
+                return Ok(WorktreeOpenResult::ParkForHuman {
+                    reason,
+                    collision: None,
+                });
             }
         }
     }
@@ -142,7 +170,10 @@ fn acquire_worktree(
         ) {
             BaseCommitCheck::Available => {}
             BaseCommitCheck::Unavailable(reason) => {
-                return Ok(WorktreeOpenResult::ParkForHuman(reason));
+                return Ok(WorktreeOpenResult::ParkForHuman {
+                    reason,
+                    collision: None,
+                });
             }
         }
     }
@@ -158,7 +189,10 @@ fn acquire_worktree(
             if let Err(reason) =
                 verify_colliding_checkout(git_port, &path, forge, repository, branch)
             {
-                return Ok(WorktreeOpenResult::ParkForHuman(reason));
+                return Ok(WorktreeOpenResult::ParkForHuman {
+                    reason,
+                    collision: worktree_collision(&path, forge, repository, branch),
+                });
             }
             open_aligned_worktree(
                 herdr_port,
@@ -231,14 +265,21 @@ fn handle_missing_prepared_session(
             error("prepared worktree has no observable session"),
         ));
     }
-    let reason = checkout
-        .and_then(|path| verify_colliding_checkout(git_port, path, forge, repository, branch).err())
+    let (reason, collision) = checkout
+        .and_then(|path| {
+            verify_colliding_checkout(git_port, path, forge, repository, branch)
+                .err()
+                .map(|reason| (reason, worktree_collision(path, forge, repository, branch)))
+        })
         .unwrap_or_else(|| {
-            format!(
-                "{}prepared worktree '{}' has no observable session for expected branch '{}'; resolve or remove it before relaunch",
-                recovery::WORKTREE_DISPATCH_CONFLICT_PREFIX,
-                prepared.workspace_id,
-                sanitize_reason_value(branch)
+            (
+                format!(
+                    "{}prepared worktree '{}' has no observable session for expected branch '{}'; resolve or remove it before relaunch",
+                    recovery::WORKTREE_DISPATCH_CONFLICT_PREFIX,
+                    prepared.workspace_id,
+                    sanitize_reason_value(branch)
+                ),
+                None,
             )
         });
     if !prepared.already_open
@@ -249,7 +290,7 @@ fn handle_missing_prepared_session(
             prepared.workspace_id
         )));
     }
-    Ok(WorkspacePreparation::ParkForHuman(reason))
+    Ok(WorkspacePreparation::ParkForHuman { reason, collision })
 }
 
 #[expect(
@@ -296,8 +337,8 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         expected_local_head,
     )? {
         WorktreeOpenResult::Prepared(prepared) => prepared,
-        WorktreeOpenResult::ParkForHuman(reason) => {
-            return Ok(WorkspacePreparation::ParkForHuman(reason));
+        WorktreeOpenResult::ParkForHuman { reason, collision } => {
+            return Ok(WorkspacePreparation::ParkForHuman { reason, collision });
         }
         WorktreeOpenResult::DeferRemoteHeadMoved => {
             return Ok(WorkspacePreparation::DeferRemoteHeadMoved);

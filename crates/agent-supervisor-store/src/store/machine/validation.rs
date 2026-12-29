@@ -151,6 +151,13 @@ fn validate_planning(
             }
         }
     }
+    for validation in planning.worktree_collisions.values() {
+        if !validation.valid_binding() {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted worktree collision state",
+            });
+        }
+    }
     for (work, validation) in &planning.post_merge_validations {
         if !validation.valid_binding(work) {
             return Err(StoreError::InvalidCombination {

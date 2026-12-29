@@ -1,10 +1,13 @@
 use agent_supervisor_domain::{
-    CommitSha, EventId, HerdrId, NonEmptyText, ProviderCircuit, PullRequestKey, RepositoryId,
-    Timestamp,
+    CommitSha, EventId, Forge, HerdrId, NonEmptyText, ProviderCircuit, PullRequestKey,
+    RepositoryId, Timestamp,
     profile::{ResolvedProfile, validate_definition},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use crate::store::DecisionId;
 
@@ -41,6 +44,8 @@ pub struct PlanState {
     pub post_merge_validations: BTreeMap<String, PostMergeValidation>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub session_cleanups: BTreeMap<String, crate::cleanup::SessionCleanup>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worktree_collisions: BTreeMap<DecisionId, WorktreeCollision>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub profiled_work: BTreeSet<String>,
     pub ci_attempts: BTreeMap<String, u8>,
@@ -76,6 +81,7 @@ impl PlanState {
             direct_reviews: BTreeMap::new(),
             post_merge_validations: BTreeMap::new(),
             session_cleanups: BTreeMap::new(),
+            worktree_collisions: BTreeMap::new(),
             profiled_work: BTreeSet::new(),
             ci_attempts: BTreeMap::new(),
             ci_failures: BTreeSet::new(),
@@ -99,6 +105,22 @@ impl PlanState {
         self.session_cleanups
             .values()
             .any(|record| record.work_id == work_id && record.blocks_ticket_start())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeCollision {
+    pub checkout_path: PathBuf,
+    pub forge: Forge,
+    pub repository: RepositoryId,
+    pub expected_branch: NonEmptyText,
+}
+
+impl WorktreeCollision {
+    #[must_use]
+    pub fn valid_binding(&self) -> bool {
+        self.checkout_path.is_absolute()
     }
 }
 

@@ -15,7 +15,10 @@ use agent_supervisor_forge::dispatch::{
     BitbucketDispatchAdapter, DispatchForgePort, GithubDispatchAdapter,
 };
 use agent_supervisor_planning::{Candidate, RepositoryPolicy};
-use agent_supervisor_process::herdr::{HerdrCliAdapter, HerdrControlPort, HerdrSnapshot};
+use agent_supervisor_process::{
+    git::JsonGitAdapter,
+    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrSnapshot},
+};
 use agent_supervisor_store::store::{DecisionRecord, MachineState, RunLock};
 use agent_supervisor_webhook::WebhookDelivery;
 
@@ -105,6 +108,18 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         Ok(finish_alerts::recheck_from_dispatch_snapshot(
             decision, state, &snapshot,
         ))
+    }
+
+    fn reconcile_worktree_collisions(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        policy: &PlanPolicy,
+        now: &Timestamp,
+    ) -> Result<(), RunError> {
+        let bridge = CommandRunnerBridge(&self.commands);
+        let git_port = JsonGitAdapter { commands: &bridge };
+        recovery::reconcile_worktree_collisions(&self.config, &git_port, lock, state, policy, now)
     }
 
     fn recover(
