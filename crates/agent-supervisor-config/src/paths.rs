@@ -227,7 +227,7 @@ impl TrustedDirectory {
             .map_err(|error| ConfigError(format!("cannot read {name:?}: {error}")))
     }
 
-    pub fn read_markdown_file(&self, name: &str) -> Result<String, ConfigError> {
+    pub(crate) fn read_markdown_file(&self, name: &str) -> Result<String, ConfigError> {
         let candidate = Path::new(name);
         if candidate.as_os_str().is_empty() {
             return fail(format!("invalid trusted prompt file path {name:?}"));
