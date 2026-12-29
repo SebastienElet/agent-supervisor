@@ -1,32 +1,12 @@
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 
 use agent_supervisor_config::{ReviewConfig, WorkflowForge};
 use agent_supervisor_domain::CommitSha;
-use agent_supervisor_process::command::execute_command;
 
+use super::{command, run_command};
 use crate::{Result, Snapshot, Target};
 
-pub(super) fn command(settings: &ReviewConfig, program: &str) -> Command {
-    let mut command = Command::new(program);
-    command
-        .env_clear()
-        .env("HOME", &settings.agent_home)
-        .env("CODEX_HOME", settings.agent_home.join(".codex"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .current_dir(&settings.checkout);
-    command.envs(std::env::var_os("PATH").map(|path| ("PATH", path)));
-    command
-}
-
-pub(super) fn run_command(mut command: Command, timeout: Duration) -> Result<String> {
-    let output = execute_command(&mut command, timeout).map_err(|e| e.to_string())?;
-    if output.exit_code != Some(0) {
-        return Err(format!("Coding/test command failed: {}", output.stderr));
-    }
-    Ok(output.stdout)
-}
-
-pub(super) fn git(settings: &ReviewConfig, timeout: Duration, args: &[&str]) -> Result<String> {
+fn git(settings: &ReviewConfig, timeout: Duration, args: &[&str]) -> Result<String> {
     let mut process = command(settings, "git");
     process.args(args);
     run_command(process, timeout).map(|s| s.trim().to_owned())
@@ -48,13 +28,10 @@ pub(super) fn validate_checkout(
     let engine_home = std::env::var_os("HOME")
         .and_then(|p| std::path::PathBuf::from(p).canonicalize().ok())
         .ok_or("Missing engine home")?;
-    if [
-        checkout.starts_with(&agent_home),
-        agent_home.starts_with(&checkout),
-        agent_home == engine_home,
-    ]
-    .into_iter()
-    .any(std::convert::identity)
+    if [(&checkout, &agent_home), (&agent_home, &checkout)]
+        .iter()
+        .any(|(path, parent)| path.starts_with(parent))
+        || agent_home == engine_home
     {
         return Err("Coding home must be separate from engine home and checkout".into());
     }

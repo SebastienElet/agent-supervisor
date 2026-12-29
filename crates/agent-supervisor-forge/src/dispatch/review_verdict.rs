@@ -142,14 +142,10 @@ fn bitbucket(
                 .and_then(Value::as_array)
                 .ok_or("Missing Bitbucket comments")?
             {
-                let ignored = [
-                    row.get("deleted").and_then(Value::as_bool) == Some(true),
-                    row.get("parent").is_some_and(|v| !v.is_null()),
-                    row.get("inline").is_some_and(|v| !v.is_null()),
-                ]
-                .into_iter()
-                .any(std::convert::identity);
-                if ignored {
+                if row.get("deleted").and_then(Value::as_bool) == Some(true)
+                    || row.get("parent").is_some_and(|v| !v.is_null())
+                    || row.get("inline").is_some_and(|v| !v.is_null())
+                {
                     continue;
                 }
                 let body = crate::github::text(row, "/content/raw")?;

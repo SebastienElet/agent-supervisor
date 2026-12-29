@@ -211,13 +211,9 @@ fn review_to_reconcile<'a>(
     let active_direct = is_delivered_direct_review(decision)
         && (decision.status() == DecisionStatus::Sent
             || decision.has_unverified_direct_submission());
-    [
-        active_direct,
-        is_review_verdict_wait(decision),
-        is_authorized_continuation(state, event, decision),
-        review_yield::is_review_overlap_wait(decision),
-    ]
-    .into_iter()
-    .any(std::convert::identity)
+    (active_direct
+        || is_review_verdict_wait(decision)
+        || is_authorized_continuation(state, event, decision)
+        || review_yield::is_review_overlap_wait(decision))
     .then_some(decision)
 }

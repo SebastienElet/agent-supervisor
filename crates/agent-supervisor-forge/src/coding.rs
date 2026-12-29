@@ -1,12 +1,35 @@
 mod checkout;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, process::Command, time::Duration};
 
 use agent_supervisor_config::{Action, PromptRequest, ReviewConfig, WorkflowConfig};
+use agent_supervisor_process::command::execute_command;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{CodingAgent, Evaluation, Result, Snapshot, Target};
+
+fn command(settings: &ReviewConfig, program: &str) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env("HOME", &settings.agent_home)
+        .env("CODEX_HOME", settings.agent_home.join(".codex"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(&settings.checkout);
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command
+}
+
+fn run_command(mut command: Command, timeout: Duration) -> Result<String> {
+    let output = execute_command(&mut command, timeout).map_err(|e| e.to_string())?;
+    if output.exit_code != Some(0) {
+        return Err(format!("Coding/test command failed: {}", output.stderr));
+    }
+    Ok(output.stdout)
+}
 
 pub struct CodexAgent {
     pub timeout: Duration,
@@ -22,7 +45,7 @@ struct Report {
 
 impl CodexAgent {
     fn review(&self, settings: &ReviewConfig, prompt: &str, fix: bool) -> Result<Report> {
-        let mut process = checkout::command(settings, "codex");
+        let mut process = command(settings, "codex");
         process.args([
             "exec",
             "--ignore-user-config",
@@ -40,7 +63,7 @@ impl CodexAgent {
                 "Review only; do not modify files."
             }
         ));
-        let output = checkout::run_command(process, self.timeout)?;
+        let output = run_command(process, self.timeout)?;
         let events = output
             .lines()
             .map(serde_json::from_str::<Value>)
