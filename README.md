@@ -57,6 +57,28 @@ secret_file = "webhook-secret" # regular file in ~/.config/agent-supervisor/, ch
 forge = "github"
 ```
 
+Workflow prompts are operator-owned Markdown files under
+`~/.config/agent-supervisor/` (the binary renders templates verbatim without
+hardcoded instructions; applying changes to local prompts is an operator
+decision). Example `prompts/ticket-start.md` using the existing `repo` and
+`ticket.*` variables:
+
+```markdown
+Implement {{ticket.id}} in {{repo}}.
+
+Title: {{ticket.title}}
+Link: {{ticket.links}}
+
+Description:
+{{ticket.description}}
+
+Acceptance criteria:
+{{ticket.acceptance}}
+
+- Before writing code, check whether an open pull request already addresses this ticket, and reuse it or report the overlap.
+- In the pull request, name the check that verifies the changed contract and distinguish mocked tests from checks against the real tool.
+```
+
 ```sh
 agent-supervisor validate               # read-only: checks TOML, paths and secret permissions
 agent-supervisor tick --dry-run --json  # read-only preview against live state; no lock or writes
