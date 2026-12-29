@@ -166,6 +166,21 @@ pub(in crate::run) fn requested_reviews(
                     .degraded
                     .get(&adapter.adapter())
                     .is_none_or(|scope| scope.covers_pr(&pr.key()))
+                || policy
+                    .workflow_resolutions
+                    .get(pr.repository())
+                    .is_some_and(|resolution| {
+                        matches!(
+                            crate::run::dispatch::target_scope(
+                                &resolution.resolved,
+                                agent_supervisor_planning::CandidateKind::Review,
+                                pr.destination_branch()
+                                    .map(agent_supervisor_domain::NonEmptyText::as_str),
+                                Some(pr.author().as_str()),
+                            ),
+                            crate::run::dispatch::PrScopeOutcome::ExcludedByPolicy(_)
+                        )
+                    })
             {
                 continue;
             }
@@ -215,7 +230,16 @@ pub(in crate::run) fn resume_parked_reviews(
                     .workflow_resolutions
                     .get(repository)
                     .is_some_and(|resolution| {
-                        crate::run::dispatch::direct_review_step(
+                        !matches!(
+                            crate::run::dispatch::planning_pr_scope(
+                                &resolution.resolved,
+                                candidate.kind,
+                                Some(&candidate.id),
+                                Some(decision),
+                                state,
+                            ),
+                            crate::run::dispatch::PrScopeOutcome::ExcludedByPolicy(_)
+                        ) && crate::run::dispatch::direct_review_step(
                             &resolution.resolved,
                             &candidate,
                             decision,

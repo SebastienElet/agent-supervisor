@@ -1,11 +1,30 @@
 use agent_supervisor_config::{Action, ResolvedWorkflowConfig};
-use agent_supervisor_domain::{EventId, Forge, NonEmptyText};
+use agent_supervisor_domain::{AdapterResult, EventId, Forge, NonEmptyText};
 use agent_supervisor_forge::dispatch::DispatchForgePort;
 use agent_supervisor_planning::{Candidate, CandidateKind};
 use agent_supervisor_store::store::{DecisionRecord, MachineState};
 
 use super::{ci, error};
 use crate::run::{RunError, WakeupBatch};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::run) enum PrScopeOutcome {
+    Allowed,
+    ExcludedByPolicy(&'static str),
+    Unavailable,
+}
+
+impl PrScopeOutcome {
+    const fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::ExcludedByPolicy(reason), _) | (_, Self::ExcludedByPolicy(reason)) => {
+                Self::ExcludedByPolicy(reason)
+            }
+            (Self::Unavailable, _) | (_, Self::Unavailable) => Self::Unavailable,
+            (Self::Allowed, Self::Allowed) => Self::Allowed,
+        }
+    }
+}
 
 pub(in crate::run) fn direct_review_step(
     resolved: &ResolvedWorkflowConfig,
@@ -26,60 +45,124 @@ pub(in crate::run) fn direct_review_step(
         )
 }
 
+pub(in crate::run) fn target_scope(
+    config: &ResolvedWorkflowConfig,
+    kind: CandidateKind,
+    destination: Option<&str>,
+    author: Option<&str>,
+) -> PrScopeOutcome {
+    if !matches!(kind, CandidateKind::Review | CandidateKind::CiFix) {
+        return PrScopeOutcome::Allowed;
+    }
+    value_scope(
+        &config.exclude_destination_branches,
+        destination,
+        "Excluded by policy: destination branch is excluded",
+    )
+    .combine(owner_scope(config, kind, author))
+}
+
+fn owner_scope(
+    config: &ResolvedWorkflowConfig,
+    kind: CandidateKind,
+    author: Option<&str>,
+) -> PrScopeOutcome {
+    if kind != CandidateKind::CiFix || !config.ci_fix_only_own_pull_requests {
+        return PrScopeOutcome::Allowed;
+    }
+    let Some(account) = config
+        .forge_account
+        .as_deref()
+        .map(|account| account.trim_matches(['{', '}']))
+        .filter(|account| !account.trim().is_empty())
+    else {
+        return PrScopeOutcome::Unavailable;
+    };
+    let Some(author) = author
+        .map(|author| author.trim_matches(['{', '}']))
+        .filter(|author| !author.trim().is_empty())
+    else {
+        return PrScopeOutcome::Unavailable;
+    };
+    if account.eq_ignore_ascii_case(author) {
+        PrScopeOutcome::Allowed
+    } else {
+        PrScopeOutcome::ExcludedByPolicy(
+            "Excluded by policy: pull request is not authored by configured account",
+        )
+    }
+}
+
 pub(super) fn allows_target(
     config: &ResolvedWorkflowConfig,
     kind: CandidateKind,
     destination: Option<&str>,
     author: Option<&str>,
 ) -> bool {
-    if !matches!(kind, CandidateKind::Review | CandidateKind::CiFix) {
-        return true;
-    }
-    allows_value(&config.exclude_destination_branches, destination)
-        && (kind != CandidateKind::CiFix
-            || !config.ci_fix_only_own_pull_requests
-            || config
-                .forge_account
-                .as_deref()
-                .zip(author)
-                .is_some_and(|(account, author)| {
-                    let account = account.trim_matches(['{', '}']);
-                    !account.trim().is_empty()
-                        && account.eq_ignore_ascii_case(author.trim_matches(['{', '}']))
-                }))
+    target_scope(config, kind, destination, author) == PrScopeOutcome::Allowed
+}
+
+fn check_scope(config: &ResolvedWorkflowConfig, key: Option<&str>) -> PrScopeOutcome {
+    value_scope(
+        &config.exclude_ci_check_keys,
+        key,
+        "Excluded by policy: CI check key is excluded",
+    )
 }
 
 pub(super) fn allows_check(config: &ResolvedWorkflowConfig, key: Option<&str>) -> bool {
-    allows_value(&config.exclude_ci_check_keys, key)
+    check_scope(config, key) == PrScopeOutcome::Allowed
 }
 
-fn allows_value(excluded: &[NonEmptyText], value: Option<&str>) -> bool {
-    excluded.is_empty()
-        || value.is_some_and(|value| {
-            !value.is_empty()
-                && value.trim() == value
-                && !value.chars().any(char::is_control)
-                && !excluded.iter().any(|entry| entry.as_str() == value)
-        })
+fn value_scope(
+    excluded: &[NonEmptyText],
+    value: Option<&str>,
+    excluded_reason: &'static str,
+) -> PrScopeOutcome {
+    if excluded.is_empty() {
+        return PrScopeOutcome::Allowed;
+    }
+    let Some(value) = value else {
+        return PrScopeOutcome::Unavailable;
+    };
+    if value.is_empty() || value.trim() != value || value.chars().any(char::is_control) {
+        return PrScopeOutcome::Unavailable;
+    }
+    if excluded.iter().any(|entry| entry.as_str() == value) {
+        PrScopeOutcome::ExcludedByPolicy(excluded_reason)
+    } else {
+        PrScopeOutcome::Allowed
+    }
 }
 
-pub(in crate::run) fn planning_allows_pr(
+pub(in crate::run) fn planning_pr_scope(
     config: &ResolvedWorkflowConfig,
     kind: CandidateKind,
+    candidate_id: Option<&str>,
     decision: Option<&DecisionRecord>,
     state: &MachineState,
-) -> bool {
+) -> PrScopeOutcome {
     if !matches!(kind, CandidateKind::Review | CandidateKind::CiFix) {
-        return true;
+        return PrScopeOutcome::Allowed;
     }
-    let pr = decision.and_then(|decision| ci::decision_pull_request(decision, state));
+    let pr = decision
+        .and_then(|decision| ci::decision_pull_request(decision, state))
+        .or_else(|| {
+            candidate_id
+                .and_then(|id| id.strip_prefix("review-incomplete:"))
+                .and_then(|pr_key| {
+                    state
+                        .adapters()
+                        .values()
+                        .flat_map(AdapterResult::pull_requests)
+                        .find(|pr| pr.key().to_string() == pr_key)
+                })
+        });
     let destination = pr.and_then(|pr| pr.destination_branch().map(NonEmptyText::as_str));
     let author = pr.map(|pr| pr.author().as_str());
-    if !allows_target(config, kind, destination, author) {
-        return false;
-    }
+    let target = target_scope(config, kind, destination, author);
     if kind != CandidateKind::CiFix || config.exclude_ci_check_keys.is_empty() {
-        return true;
+        return target;
     }
     let check = decision
         .into_iter()
@@ -102,7 +185,7 @@ pub(in crate::run) fn planning_allows_pr(
             Some(run.name().as_str())
         }
     });
-    allows_check(config, key)
+    target.combine(check_scope(config, key))
 }
 
 pub(super) fn verify_before_submit(

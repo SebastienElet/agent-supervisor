@@ -126,6 +126,21 @@ fn add_incomplete_review_candidates(
                 || degraded.covers_pr(&pr.key())
                 || policy.review_yield(pr.repository()).is_disabled()
                 || policy.requested_reviewer(pr.repository()).is_none()
+                || policy
+                    .workflow_resolutions
+                    .get(pr.repository())
+                    .is_some_and(|resolution| {
+                        matches!(
+                            crate::run::dispatch::target_scope(
+                                &resolution.resolved,
+                                CandidateKind::Review,
+                                pr.destination_branch()
+                                    .map(agent_supervisor_domain::NonEmptyText::as_str),
+                                Some(pr.author().as_str()),
+                            ),
+                            crate::run::dispatch::PrScopeOutcome::ExcludedByPolicy(_)
+                        )
+                    })
             {
                 continue;
             }
