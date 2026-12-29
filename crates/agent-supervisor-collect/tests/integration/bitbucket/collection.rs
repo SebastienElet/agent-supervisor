@@ -464,3 +464,93 @@ fn finished_branch_lookup_returns_merged_pr_outside_open_listing() -> Result<(),
         if pr.state() == PullRequestState::Merged && pr.source_branch().is_some_and(|branch| branch.as_str() == "feature/example")));
     Ok(())
 }
+
+#[test]
+fn finished_branch_lookup_resolves_abbreviated_merge_commit_and_preserves_ambiguous_matches()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_collect::bitbucket::{BitbucketPassHints, digest_bitbucket_with_hints};
+    use agent_supervisor_domain::{CommitSha, NonEmptyText, PullRequestState};
+
+    let merge_sha = "1234567890abcdef1234567890abcdef12345678";
+    let short_merge = &merge_sha[..12];
+    let second_merge_sha = "fedcba0987654321fedcba0987654321fedcba09";
+    let mut transport = FixtureTransport::cloud()?;
+    let mut first = transport.first_mut(PRS)?.clone();
+    *first.get_mut("state").ok_or("state")? = serde_json::json!("MERGED");
+    first
+        .pointer_mut("/source")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("source")?
+        .insert(
+            "branch".to_owned(),
+            serde_json::json!({"name": "feature/example"}),
+        );
+    let first_obj = first.as_object_mut().ok_or("first obj")?;
+    first_obj.insert(
+        "destination".to_owned(),
+        serde_json::json!({"branch": {"name": "develop"}}),
+    );
+    first_obj.insert(
+        "merge_commit".to_owned(),
+        serde_json::json!({"hash": short_merge}),
+    );
+
+    let mut second = first.clone();
+    *second.get_mut("id").ok_or("id")? = serde_json::json!(43);
+    second.as_object_mut().ok_or("second obj")?.insert(
+        "merge_commit".to_owned(),
+        serde_json::json!({"hash": second_merge_sha}),
+    );
+
+    *transport.response_mut(PRS)? = serde_json::json!({"values": []});
+    let endpoint = "/repositories/acme/service/pullrequests?state=MERGED&pagelen=25&q=source.branch.name%20%3D%20%22feature%2Fexample%22";
+    let responses = transport.responses.as_object_mut().ok_or("responses")?;
+    responses.insert(
+        format!("/repositories/acme/service/commit/{short_merge}"),
+        serde_json::json!({"hash": merge_sha}),
+    );
+    responses.insert(
+        endpoint.to_owned(),
+        serde_json::json!({"values": [first.clone()]}),
+    );
+
+    let hints = BitbucketPassHints {
+        merge_targets: std::collections::BTreeMap::from([(
+            RepositoryId::parse("acme/service")?,
+            std::collections::BTreeSet::from(["branch:feature/example".to_owned()]),
+        )]),
+        ..BitbucketPassHints::default()
+    };
+    let at = Timestamp::parse("2026-12-16T12:00:00Z")?;
+    let single = digest_bitbucket_with_hints(&config()?, None, &hints, at.clone(), &transport)?;
+    assert!(matches!(single.pull_requests(), [pr]
+        if pr.state() == PullRequestState::Merged
+            && pr.destination_branch().map(NonEmptyText::as_str) == Some("develop")
+            && pr.merge_commit_sha().map(CommitSha::as_str) == Some(merge_sha)));
+
+    transport
+        .responses
+        .as_object_mut()
+        .ok_or("responses")?
+        .insert(
+            endpoint.to_owned(),
+            serde_json::json!({"values": [first.clone(), second]}),
+        );
+    let ambiguous = digest_bitbucket_with_hints(&config()?, None, &hints, at.clone(), &transport)?;
+    assert_eq!(ambiguous.pull_requests().len(), 2);
+
+    transport
+        .responses
+        .as_object_mut()
+        .ok_or("responses")?
+        .insert(
+            endpoint.to_owned(),
+            serde_json::json!({
+                "values": [first],
+                "next": "https://api.bitbucket.org/2.0/repositories/acme/service/pullrequests?page=2"
+            }),
+        );
+    let truncated = digest_bitbucket_with_hints(&config()?, None, &hints, at, &transport)?;
+    assert!(truncated.pull_requests().is_empty());
+    Ok(())
+}

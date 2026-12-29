@@ -104,6 +104,7 @@ impl PrBuilder {
             state: self.state,
             is_draft: self.is_draft,
             head_sha: sha(self.head)?,
+            merge_commit_sha: None,
             author: ActorId::parse(self.author)?,
             updated_at: self.updated_at,
             ci_runs: self.ci_runs,

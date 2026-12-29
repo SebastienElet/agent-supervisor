@@ -53,6 +53,7 @@ pub(crate) fn pr_snapshot(
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse(std::iter::repeat_n('a', 40).collect::<String>())?,
+        merge_commit_sha: None,
         author: ActorId::parse("seb")?,
         updated_at: at.clone(),
         ci_runs,

@@ -6,6 +6,7 @@ use agent_supervisor_process::herdr::{
     SnapshotCounters,
 };
 
+mod bitbucket_squash;
 mod completion_confirm;
 mod completion_confirm_basic;
 mod completion_confirm_transitions;

@@ -17,6 +17,7 @@ const CLOUD_API_PREFIX: &str = "https://api.bitbucket.org/2.0";
 pub(super) struct EditionFields {
     pub(super) head_sha_path: &'static [&'static str],
     pub(super) head_sha_field: &'static str,
+    pub(super) merge_commit_ptr: &'static str,
     pub(super) author_path: &'static [&'static str],
     pub(super) updated_at: &'static str,
     pub(super) created_at: &'static str,
@@ -29,6 +30,7 @@ pub(super) struct EditionFields {
 const CLOUD_FIELDS: EditionFields = EditionFields {
     head_sha_path: &["source", "commit"],
     head_sha_field: "hash",
+    merge_commit_ptr: "/merge_commit/hash",
     author_path: &["author"],
     updated_at: "updated_on",
     created_at: "created_on",
@@ -41,6 +43,7 @@ const CLOUD_FIELDS: EditionFields = EditionFields {
 const DATA_CENTER_FIELDS: EditionFields = EditionFields {
     head_sha_path: &["fromRef"],
     head_sha_field: "latestCommit",
+    merge_commit_ptr: "/properties/mergeCommit/id",
     author_path: &["author", "user"],
     updated_at: "updatedDate",
     created_at: "createdDate",

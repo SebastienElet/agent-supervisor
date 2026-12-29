@@ -60,6 +60,7 @@ impl AdapterSource for PrCommentsSource {
                 state: PullRequestState::Open,
                 is_draft: false,
                 head_sha: CommitSha::parse(SHA)?,
+                merge_commit_sha: None,
                 author: ActorId::parse("work-bot")?,
                 updated_at: collected_at.clone(),
                 ci_runs: Vec::new(),

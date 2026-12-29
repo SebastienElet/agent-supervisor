@@ -35,6 +35,7 @@ fn pr_for_forge(
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: sha('a')?,
+        merge_commit_sha: None,
         author: ActorId::parse("acme-user")?,
         updated_at: ts(at)?,
         ci_runs,

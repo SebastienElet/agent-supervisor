@@ -12,6 +12,7 @@ fn make_bitbucket_adapter(at: &Timestamp) -> Result<AdapterResult, Box<dyn Error
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse("cccccccccccccccccccccccccccccccccccccccc")?,
+        merge_commit_sha: None,
         updated_at: at.clone(),
         ci_runs: vec![CiRun::new(
             ExternalId::parse("bb-check-34")?,

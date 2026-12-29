@@ -13,7 +13,7 @@ use agent_supervisor_forge::cleanup::{
     CleanupAuthor, CleanupForgePort, CleanupIssue, CleanupPullRequestSummary,
 };
 use agent_supervisor_process::{
-    git::{GitRepositoryPort, GitWorktree},
+    git::{GitRepositoryPort, GitWorktree, SquashVerification},
     herdr::{AgentStatus, HerdrWorkspacePort, WorkspaceSummary, WorkspaceWorktree},
 };
 use agent_supervisor_runtime::run::{AdapterSource, RunError};
@@ -74,6 +74,16 @@ impl GitRepositoryPort for Git {
 
     fn is_worktree_clean(&self, _: &Path) -> Result<bool, String> {
         Ok(self.clean)
+    }
+
+    fn verify_squash_merge(
+        &self,
+        _: &Path,
+        _: &CommitSha,
+        _: &CommitSha,
+        _: &str,
+    ) -> Result<SquashVerification, String> {
+        Ok(SquashVerification::DifferingLocalPath)
     }
 }
 
@@ -248,6 +258,7 @@ pub(super) fn make_pull_request(spec: PrFixtureSpec<'_>) -> TestResult<PullReque
         state: spec.state,
         is_draft: spec.is_draft,
         head_sha: spec.head_sha,
+        merge_commit_sha: None,
         author: ActorId::parse(spec.author)?,
         updated_at: spec.updated_at,
         ci_runs: Vec::new(),

@@ -186,6 +186,7 @@ fn build_pr_input(
         state,
         is_draft,
         head_sha,
+        merge_commit_sha: None,
         author,
         updated_at,
         ci_runs: Vec::new(),

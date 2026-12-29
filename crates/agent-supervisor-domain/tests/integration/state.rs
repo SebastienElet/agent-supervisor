@@ -152,6 +152,7 @@ pub(crate) fn base_pr_input() -> Result<PullRequestInput, Box<dyn Error>> {
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse(SHA1)?,
+        merge_commit_sha: None,
         author: ActorId::parse("alice")?,
         updated_at: Timestamp::parse("2026-12-15T14:00:00Z")?,
         ci_runs: vec![],

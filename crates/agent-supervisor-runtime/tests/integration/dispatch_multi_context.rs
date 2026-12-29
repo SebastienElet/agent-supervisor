@@ -262,6 +262,7 @@ fn make_ci_passed_decision(
         state: PullRequestState::Open,
         is_draft: false,
         head_sha: CommitSha::parse(SHA)?,
+        merge_commit_sha: None,
         updated_at: at.clone(),
         ci_runs: vec![CiRun::new(
             ExternalId::parse(format!("ci-{number}"))?,

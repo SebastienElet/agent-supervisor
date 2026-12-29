@@ -25,7 +25,10 @@ pub(super) fn lookup_merges<T: BktTransport>(
             if hints
                 .merge_targets
                 .get(pr.repository())
-                .is_some_and(|keys| keys.iter().any(|key| pr_mentions(pr, key)))
+                .is_some_and(|keys| {
+                    keys.iter()
+                        .any(|key| !key.starts_with("branch:") && pr_mentions(pr, key))
+                })
             {
                 merged.insert(pr.key(), pr.clone());
             }
@@ -39,14 +42,17 @@ pub(super) fn lookup_merges<T: BktTransport>(
         if pass.consumed >= pass.budget {
             break;
         }
-        if merged
-            .values()
-            .any(|pr| pr.repository() == repository && pr_mentions(pr, key))
+        if !key.starts_with("branch:")
+            && merged
+                .values()
+                .any(|pr| pr.repository() == repository && pr_mentions(pr, key))
         {
             continue;
         }
-        if let Ok(Some(pr)) = pass.lookup_merge(repository, key) {
-            merged.insert(pr.key(), pr);
+        if let Ok(prs) = pass.lookup_merge(repository, key) {
+            for pr in prs {
+                merged.insert(pr.key(), pr);
+            }
         }
     }
     merged

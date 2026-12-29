@@ -151,9 +151,9 @@ impl<T: super::BktTransport> Pass<'_, T> {
         &mut self,
         repository: &RepositoryId,
         key: &str,
-    ) -> Result<Option<PullRequest>, BitbucketError> {
+    ) -> Result<Vec<PullRequest>, BitbucketError> {
         if self.edition != BitbucketEdition::Cloud {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let branch = key.strip_prefix("branch:");
         let filter = if let Some(branch) = branch {
@@ -165,7 +165,7 @@ impl<T: super::BktTransport> Pass<'_, T> {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
             {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             let lower = key.to_ascii_lowercase();
             format!(
@@ -177,6 +177,11 @@ impl<T: super::BktTransport> Pass<'_, T> {
             "{root}/pullrequests?state=MERGED&pagelen=25&q={}",
             parser::encode(&filter)
         ))?;
+        if page.get("next").is_some_and(|next| !next.is_null()) {
+            return Err(BitbucketError::InvalidResponse(
+                "truncated merged pull request page".to_owned(),
+            ));
+        }
         let Some(rows) = page
             .get("values")
             .and_then(Value::as_array)
@@ -186,6 +191,7 @@ impl<T: super::BktTransport> Pass<'_, T> {
                 "invalid merged pull request page".to_owned(),
             ));
         };
+        let mut results = Vec::new();
         for row in rows {
             if parser::string(row, "state")? != "MERGED" {
                 continue;
@@ -209,8 +215,8 @@ impl<T: super::BktTransport> Pass<'_, T> {
             let input = parser::pull_request(repository, row, self.edition, |short_hash| {
                 self.resolve_cloud_commit_sha(repository, number, &root, short_hash)
             })?;
-            return Ok(Some(PullRequest::new(input)?));
+            results.push(PullRequest::new(input)?);
         }
-        Ok(None)
+        Ok(results)
     }
 }

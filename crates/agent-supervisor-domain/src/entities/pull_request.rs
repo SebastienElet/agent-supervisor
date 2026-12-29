@@ -28,6 +28,8 @@ pub struct PullRequestInput {
     pub state: PullRequestState,
     pub is_draft: bool,
     pub head_sha: CommitSha,
+    #[serde(default)]
+    pub merge_commit_sha: Option<CommitSha>,
     pub author: ActorId,
     pub updated_at: Timestamp,
     pub ci_runs: Vec<CiRun>,
@@ -57,6 +59,8 @@ pub struct PullRequest {
     state: PullRequestState,
     is_draft: bool,
     head_sha: CommitSha,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_commit_sha: Option<CommitSha>,
     author: ActorId,
     updated_at: Timestamp,
     ci_runs: Vec<CiRun>,
@@ -81,6 +85,11 @@ impl PullRequest {
         if input.state == PullRequestState::Merged && input.is_draft {
             return Err(ValidationError::InvalidCombination {
                 reason: "merged pull request cannot be draft",
+            });
+        }
+        if input.state != PullRequestState::Merged && input.merge_commit_sha.is_some() {
+            return Err(ValidationError::InvalidCombination {
+                reason: "only merged pull requests can carry a merge commit",
             });
         }
 
@@ -147,6 +156,7 @@ impl PullRequest {
             state: input.state,
             is_draft: input.is_draft,
             head_sha: input.head_sha,
+            merge_commit_sha: input.merge_commit_sha,
             author: input.author,
             updated_at: input.updated_at,
             ci_runs: input.ci_runs,
@@ -208,6 +218,11 @@ impl PullRequest {
     #[must_use]
     pub const fn head_sha(&self) -> &CommitSha {
         &self.head_sha
+    }
+
+    #[must_use]
+    pub const fn merge_commit_sha(&self) -> Option<&CommitSha> {
+        self.merge_commit_sha.as_ref()
     }
 
     #[must_use]

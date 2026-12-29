@@ -16,9 +16,17 @@ pub(super) fn pull_request(
     repository: &RepositoryId,
     value: &Value,
     edition: BitbucketEdition,
-    resolve_cloud_sha: impl FnOnce(&str) -> Result<CommitSha, BitbucketError>,
+    mut resolve_cloud_sha: impl FnMut(&str) -> Result<CommitSha, BitbucketError>,
 ) -> Result<PullRequestInput, BitbucketError> {
     let fields = edition_fields(edition);
+    if edition == BitbucketEdition::Cloud
+        && let Some(dest_repo) = value
+            .pointer("/destination/repository/full_name")
+            .and_then(Value::as_str)
+        && !dest_repo.eq_ignore_ascii_case(repository.as_str())
+    {
+        return Err(invalid("destination repository"));
+    }
     let raw_head_sha = string(
         nested_path(value, fields.head_sha_path)?,
         fields.head_sha_field,
@@ -38,12 +46,16 @@ pub(super) fn pull_request(
         .unwrap_or(false);
     let number = PullRequestNumber::new(integer(value, "id")?)?;
     let title = NonEmptyText::parse(string(value, "title")?)?;
-    let head_sha = match CommitSha::parse(raw_head_sha) {
-        Ok(sha) => sha,
-        Err(_) if edition == BitbucketEdition::Cloud && CommitSha::is_abbreviated(raw_head_sha) => {
-            resolve_cloud_sha(raw_head_sha)?
-        }
-        Err(error) => return Err(error.into()),
+    let head_sha = parse_commit_sha(raw_head_sha, edition, &mut resolve_cloud_sha)?;
+    let merge_commit_sha = if state == PullRequestState::Merged {
+        value
+            .pointer(fields.merge_commit_ptr)
+            .and_then(Value::as_str)
+            .filter(|hash| !hash.is_empty())
+            .map(|raw_merge_sha| parse_commit_sha(raw_merge_sha, edition, &mut resolve_cloud_sha))
+            .transpose()?
+    } else {
+        None
     };
     Ok(PullRequestInput {
         forge: Forge::Bitbucket,
@@ -58,6 +70,7 @@ pub(super) fn pull_request(
         state,
         is_draft,
         head_sha,
+        merge_commit_sha,
         author,
         updated_at,
         ci_runs: Vec::new(),
@@ -69,6 +82,20 @@ pub(super) fn pull_request(
         threads: Vec::new(),
         tasks: Vec::new(),
     })
+}
+
+fn parse_commit_sha(
+    raw: &str,
+    edition: BitbucketEdition,
+    resolve_cloud_sha: &mut impl FnMut(&str) -> Result<CommitSha, BitbucketError>,
+) -> Result<CommitSha, BitbucketError> {
+    match CommitSha::parse(raw) {
+        Ok(sha) => Ok(sha),
+        Err(_) if edition == BitbucketEdition::Cloud && CommitSha::is_abbreviated(raw) => {
+            resolve_cloud_sha(raw)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(super) fn pull_request_branch(

@@ -155,3 +155,25 @@ fn pull_request_and_ticket_reject_duplicate_threads_and_comments() -> Result<(),
 
     Ok(())
 }
+
+#[test]
+fn pull_request_merge_commit_sha_requires_merged_state_and_round_trips()
+-> Result<(), Box<dyn Error>> {
+    let merge_sha = CommitSha::parse("b".repeat(40))?;
+    let mut open_with_merge = base_pr_input()?;
+    open_with_merge.merge_commit_sha = Some(merge_sha.clone());
+    assert!(matches!(
+        PullRequest::new(open_with_merge),
+        Err(ValidationError::InvalidCombination { .. })
+    ));
+
+    let mut merged = base_pr_input()?;
+    merged.state = PullRequestState::Merged;
+    merged.merge_commit_sha = Some(merge_sha.clone());
+    let built = PullRequest::new(merged)?;
+    assert_eq!(built.merge_commit_sha(), Some(&merge_sha));
+    let serialized = serde_json::to_string(&built)?;
+    let round_tripped: PullRequest = serde_json::from_str(&serialized)?;
+    assert_eq!(round_tripped, built);
+    Ok(())
+}

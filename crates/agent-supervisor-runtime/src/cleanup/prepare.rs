@@ -74,8 +74,21 @@ pub(super) fn prepare(
         legacy_name,
     )?;
     let head = ports.git.head(&checkout)?;
-    let (request, stale_decisions) =
-        publication::completion(state, inputs, ports.github, record, agent, ignored, &head)?;
+    if !ports.git.is_worktree_clean(&checkout)? {
+        return Err("dirty_worktree".to_owned());
+    }
+    let remote_contains = ports.git.remote_contains(&checkout, &head)?;
+    let (request, stale_decisions) = publication::completion(
+        state,
+        inputs,
+        ports,
+        &checkout,
+        record,
+        agent,
+        ignored,
+        &head,
+        remote_contains,
+    )?;
     if ports.git.head(&checkout)? != head {
         return Err("checkout_head_changed".to_owned());
     }

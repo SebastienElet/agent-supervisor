@@ -1,5 +1,6 @@
 mod dispatch;
 mod remote;
+mod squash;
 
 use std::{
     path::{Path, PathBuf},
@@ -27,6 +28,14 @@ pub struct GitWorktree {
     pub locked: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SquashVerification {
+    Verified,
+    MergeCommitNotOnDestination,
+    MergeHistoryAmbiguous,
+    DifferingLocalPath,
+}
+
 pub trait GitRepositoryPort {
     /// # Errors
     /// Returns a machine-readable reason if Git inspection fails.
@@ -47,6 +56,16 @@ pub trait GitRepositoryPort {
     /// # Errors
     /// Returns a machine-readable reason if checking worktree cleanliness fails.
     fn is_worktree_clean(&self, path: &Path) -> Result<bool, String>;
+
+    /// # Errors
+    /// Returns a machine-readable reason if Git inspection fails.
+    fn verify_squash_merge(
+        &self,
+        path: &Path,
+        head: &CommitSha,
+        merge_commit: &CommitSha,
+        destination_branch: &str,
+    ) -> Result<SquashVerification, String>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -159,6 +178,16 @@ impl GitRepositoryPort for SystemGitAdapter {
             ],
         )?;
         Ok(status.is_empty())
+    }
+
+    fn verify_squash_merge(
+        &self,
+        path: &Path,
+        head: &CommitSha,
+        merge_commit: &CommitSha,
+        destination_branch: &str,
+    ) -> Result<SquashVerification, String> {
+        self.verify_squash_merge_impl(path, head, merge_commit, destination_branch)
     }
 }
 
