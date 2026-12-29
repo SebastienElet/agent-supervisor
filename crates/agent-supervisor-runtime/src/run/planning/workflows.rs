@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_supervisor_config::Action;
-use agent_supervisor_domain::{AdapterResult, DependencyResolution, EventId, Timestamp};
+use agent_supervisor_domain::{AdapterId, AdapterResult, DependencyResolution, EventId, Timestamp};
 use agent_supervisor_planning::{
     CandidateKind, NonLaunchingAction, NonLaunchingStep, Readiness, Reason,
 };
@@ -11,14 +11,83 @@ use agent_supervisor_store::store::{
 };
 
 use crate::{
-    plan::{PlanPolicy, PlanSnapshot},
+    plan::{Plan, PlanPolicy, PlanSnapshot, plan},
     run::{
-        KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, RunError, evaluate::KIND_ISSUE_START,
-        mark_decisions_obsolete,
+        DegradedScopes, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, RunError,
+        evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
     },
 };
 
-use super::{decision_candidate, resolve_profile_route};
+use super::{decision_candidate, resolve_profile_route, resolved_snapshot};
+
+pub(in crate::run) fn evaluate(
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    route: &RouteDecision,
+    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
+    policy: &PlanPolicy,
+    now: &Timestamp,
+    paths: &StatePaths,
+) -> Result<Plan, RunError> {
+    let snapshot = resolved_snapshot(state, herdr, route, refreshed, policy);
+    evaluate_snapshot(state, herdr, policy, now, paths, &snapshot)
+}
+
+pub(in crate::run) fn evaluate_snapshot(
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    policy: &PlanPolicy,
+    now: &Timestamp,
+    _paths: &StatePaths,
+    snapshot: &PlanSnapshot,
+) -> Result<Plan, RunError> {
+    let mut planning = state.planning().clone();
+    planning.session_cleanups.retain(|_, record| {
+        !record.requires_publication_check()
+            || crate::run::pr_links::ready_cleanup_merged(state, record)
+    });
+    for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
+        let event = ticket.event_id();
+        if crate::run::personal::delivered_ticket_revision(
+            state,
+            ticket.key().as_str(),
+            std::slice::from_ref(&event),
+            policy,
+        ) {
+            planning
+                .handled_events
+                .insert(format!("issue:{}", ticket.key()));
+        }
+    }
+    planning.wakeups = crate::run::extract_wakeup_timestamps(state)?;
+    for decision in state.decisions() {
+        let Some(candidate) = decision_candidate(decision, state, herdr) else {
+            continue;
+        };
+        if matches!(
+            decision.status(),
+            DecisionStatus::Sent | DecisionStatus::Claimed | DecisionStatus::AwaitingHuman
+        ) {
+            planning
+                .handled_events
+                .insert(format!("issue:{}", candidate.work_id));
+        } else if decision.status() == DecisionStatus::Pending
+            && matches!(
+                decision.kind().as_str(),
+                KIND_ISSUE_START | KIND_TICKET_UPDATE
+            )
+            && crate::run::personal::delivered_ticket_revision(
+                state,
+                &candidate.work_id,
+                decision.event_ids(),
+                policy,
+            )
+        {
+            planning.handled_events.insert(decision.id().to_string());
+        }
+    }
+    plan(snapshot, policy, &planning, now)
+}
 
 pub(super) fn resolve_candidate_workflows(
     snapshot: &mut PlanSnapshot,

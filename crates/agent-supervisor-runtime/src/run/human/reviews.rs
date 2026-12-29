@@ -94,15 +94,11 @@ pub(in crate::run) fn resume_parked_reviews(
         .decisions()
         .iter()
         .filter(|decision| {
-            [
-                decision.is_parked_review_request(),
-                !crate::run::dispatch::is_review_verdict_wait(decision),
-                !crate::run::dispatch::is_review_overlap_wait(decision),
-                !crate::run::dispatch::is_dispatch_human_wait(decision),
-                !has_handled_review(state, decision),
-            ]
-            .into_iter()
-            .all(std::convert::identity)
+            decision.is_parked_review_request()
+                && !crate::run::dispatch::is_review_verdict_wait(decision)
+                && !crate::run::dispatch::is_review_overlap_wait(decision)
+                && !crate::run::dispatch::is_dispatch_human_wait(decision)
+                && !has_handled_review(state, decision)
         })
         .filter(|decision| review_is_justified(state, &inputs.degraded, decision, policy))
         .filter(|decision| {
@@ -175,51 +171,4 @@ fn has_handled_review(state: &MachineState, decision: &DecisionRecord) -> bool {
             && previous.kind().as_str() == REVIEW_REQUESTED
             && previous.event_ids() == decision.event_ids()
     })
-}
-
-pub(super) fn review_obsolete_reason(
-    state: &MachineState,
-    decision: &DecisionRecord,
-    inputs: &PassInputs,
-    policy: &PlanPolicy,
-) -> Option<String> {
-    let [EventId::PullRequestHead { pr, head_sha }] = decision.event_ids() else {
-        return Some("Review request lacks a pull request identity".to_owned());
-    };
-    for adapter in &inputs.adapter_results {
-        if !adapter.adapter().supports_forge(pr.forge())
-            || inputs
-                .degraded
-                .get(&adapter.adapter())
-                .is_none_or(|scope| scope.covers_pr(pr))
-        {
-            continue;
-        }
-        let Some(current) = adapter
-            .pull_requests()
-            .iter()
-            .find(|current| &current.key() == pr)
-        else {
-            continue;
-        };
-        let review_pending_verdict = [
-            crate::run::dispatch::is_delivered_direct_review(decision)
-                && (decision.status() == DecisionStatus::Sent
-                    || decision.has_unverified_direct_submission()),
-            crate::run::dispatch::is_review_verdict_wait(decision),
-            crate::run::dispatch::is_review_overlap_wait(decision),
-            crate::run::dispatch::is_direct_review_continuation(state, decision),
-        ]
-        .into_iter()
-        .any(std::convert::identity);
-        let waiting_for_verdict = review_pending_verdict
-            && current.state() == PullRequestState::Open
-            && !current.is_draft();
-        if current.head_sha() != head_sha
-            || (!waiting_for_verdict && awaits_review(current, policy) == Some(false))
-        {
-            return Some("The review request is no longer current".to_owned());
-        }
-    }
-    None
 }

@@ -1,4 +1,4 @@
-use agent_supervisor_domain::EventId;
+use agent_supervisor_domain::{EventId, PullRequestState};
 use agent_supervisor_store::store::{DecisionId, DecisionRecord, DecisionStatus, MachineState};
 
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-use super::{REVIEW_REQUESTED, context_for, questions, reviews::review_obsolete_reason, text};
+use super::{REVIEW_REQUESTED, awaits_review, context_for, questions, text};
 
 pub(in crate::run) fn is_inactive_pr_decision(decision: &DecisionRecord) -> bool {
     matches!(
@@ -123,4 +123,46 @@ fn decision_obsolete_reason(
             ReevaluationOutcome::Justified | ReevaluationOutcome::DeferredDegraded => None,
         }
     })
+}
+
+fn review_obsolete_reason(
+    state: &MachineState,
+    decision: &DecisionRecord,
+    inputs: &PassInputs,
+    policy: &PlanPolicy,
+) -> Option<String> {
+    let [EventId::PullRequestHead { pr, head_sha }] = decision.event_ids() else {
+        return Some("Review request lacks a pull request identity".to_owned());
+    };
+    for adapter in &inputs.adapter_results {
+        if !adapter.adapter().supports_forge(pr.forge())
+            || inputs
+                .degraded
+                .get(&adapter.adapter())
+                .is_none_or(|scope| scope.covers_pr(pr))
+        {
+            continue;
+        }
+        let Some(current) = adapter
+            .pull_requests()
+            .iter()
+            .find(|current| &current.key() == pr)
+        else {
+            continue;
+        };
+        let waiting_for_verdict = current.state() == PullRequestState::Open
+            && !current.is_draft()
+            && (crate::run::dispatch::is_delivered_direct_review(decision)
+                && (decision.status() == DecisionStatus::Sent
+                    || decision.has_unverified_direct_submission())
+                || crate::run::dispatch::is_review_verdict_wait(decision)
+                || crate::run::dispatch::is_review_overlap_wait(decision)
+                || crate::run::dispatch::is_direct_review_continuation(state, decision));
+        if current.head_sha() != head_sha
+            || (!waiting_for_verdict && awaits_review(current, policy) == Some(false))
+        {
+            return Some("The review request is no longer current".to_owned());
+        }
+    }
+    None
 }

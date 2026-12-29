@@ -1,14 +1,15 @@
 mod policy;
 
-pub(super) use policy::may_dispatch as may_dispatch_for_policy;
-pub(super) use policy::preserve_uncertain_ticket_submissions;
+pub(super) use policy::{
+    completed_ticket_revision, delivered_ticket_revision, has_handled_ticket_revision,
+    may_dispatch as may_dispatch_for_policy, preserve_uncertain_ticket_submissions,
+};
 pub use policy::{has_active_session, is_personal, may_dispatch};
 
 use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, DependencyResolution, EventId, NonEmptyText, Ticket, Timestamp,
-    Tracker,
+    AdapterId, AdapterResult, DependencyResolution, NonEmptyText, Ticket, Timestamp, Tracker,
 };
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
@@ -74,31 +75,27 @@ pub(super) fn enqueue_open_issues(
         let work = ticket.key().as_str();
         let execution = state.planning().executions.get(work);
         let event = ticket.event_id();
-        let blocked = [
-            crate::plan::eligibility(&candidate, policy).is_some(),
-            crate::lifecycle::legacy_ticket_excluded_by_lifecycle(state, &ticket, policy),
-            state.planning().session_cleanups.values().any(|record| {
+        if crate::plan::eligibility(&candidate, policy).is_some()
+            || crate::lifecycle::legacy_ticket_excluded_by_lifecycle(state, &ticket, policy)
+            || state.planning().session_cleanups.values().any(|record| {
                 record.work_id == work
                     && record.blocks_ticket_start()
                     && (!record.requires_publication_check()
                         || super::pr_links::ready_cleanup_merged(state, record))
-            }),
-            sessions.contains(ticket.key()),
-            execution.is_some_and(|exec| !exec.verified || !exec.is_completion_confirmed()),
-            completed_ticket_revision(state, work, std::slice::from_ref(&event)),
-            delivered_ticket_revision(state, work, std::slice::from_ref(&event), policy),
-            candidate
+            })
+            || sessions.contains(ticket.key())
+            || execution.is_some_and(|exec| !exec.verified || !exec.is_completion_confirmed())
+            || completed_ticket_revision(state, work, std::slice::from_ref(&event))
+            || delivered_ticket_revision(state, work, std::slice::from_ref(&event), policy)
+            || candidate
                 .dependencies
                 .iter()
-                .any(|dep| dep.resolution != DependencyResolution::Completed),
-            ignored.contains(&crate::control::work_key(&event)),
-            degraded.get(&adapter_id).is_none_or(|scopes| {
+                .any(|dep| dep.resolution != DependencyResolution::Completed)
+            || ignored.contains(&crate::control::work_key(&event))
+            || degraded.get(&adapter_id).is_none_or(|scopes| {
                 scopes.covers_ticket(ticket.tracker(), ticket.id(), Some(&ticket))
-            }),
-        ]
-        .into_iter()
-        .any(std::convert::identity);
-        if blocked {
+            })
+        {
             continue;
         }
         let Some(attempt) = next_ticket_start(state, &ticket, execution, |decision| {
@@ -124,48 +121,6 @@ pub(super) fn enqueue_open_issues(
         created.push(id);
     }
     Ok(created)
-}
-
-pub(super) fn has_handled_ticket_revision(state: &MachineState, events: &[EventId]) -> bool {
-    state.history().iter().any(|origin| {
-        origin.status() == DecisionStatus::Handled
-            && !super::dispatch::is_notification(origin)
-            && events.iter().any(|event| {
-                matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
-            })
-    })
-}
-
-pub(super) fn delivered_ticket_revision(
-    state: &MachineState,
-    work: &str,
-    events: &[EventId],
-    policy: &PlanPolicy,
-) -> bool {
-    has_handled_ticket_revision(state, events)
-        && super::pr_links::work_is_published(state, work, policy)
-}
-
-pub(super) fn completed_ticket_revision(
-    state: &MachineState,
-    work: &str,
-    events: &[EventId],
-) -> bool {
-    state
-        .planning()
-        .executions
-        .get(work)
-        .filter(|execution| {
-            execution.submitted && execution.verified && execution.is_completion_confirmed()
-        })
-        .and_then(|execution| DecisionId::parse(&execution.decision_id).ok())
-        .and_then(|id| state.find_decision(&id))
-        .is_some_and(|origin| {
-            origin.status() == DecisionStatus::Handled
-                && events.iter().any(|event| {
-                    matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
-                })
-        })
 }
 
 fn is_unresolved_pending_comment(
@@ -214,44 +169,37 @@ fn next_ticket_start(
         })
         .collect();
     let terminal = execution.map(|execution| execution.terminal_id.as_str());
-    let blocked = [
-        related.iter().any(|decision| {
-            decision.status().is_active()
-                && !super::dispatch::is_notification(decision)
-                && blocks_start(decision)
-        }),
-        state.decisions().iter().any(|decision| {
-            super::human::blocks_ticket_restart(state, decision, work, &event, terminal)
-        }),
-        related.iter().any(|decision| {
+    let blocked = related.iter().any(|decision| {
+        decision.status().is_active()
+            && !super::dispatch::is_notification(decision)
+            && blocks_start(decision)
+    }) || state.decisions().iter().any(|decision| {
+        super::human::blocks_ticket_restart(state, decision, work, &event, terminal)
+    }) || related.iter().any(|decision| {
+        decision.kind().as_str() == KIND_ISSUE_START
+            && decision
+                .human_context()
+                .is_some_and(|context| context.question.is_some())
+    }) || related
+        .iter()
+        .filter(|decision| {
             decision.kind().as_str() == KIND_ISSUE_START
-                && decision
-                    .human_context()
-                    .is_some_and(|context| context.question.is_some())
-        }),
-        related
-            .iter()
-            .filter(|decision| {
-                decision.kind().as_str() == KIND_ISSUE_START
-                    && decision.transitions().iter().any(|transition| {
-                        matches!(
-                            transition.to(),
-                            DecisionStatus::Sent | DecisionStatus::Handled
-                        )
-                    })
-            })
-            .count()
-            >= MAX_TICKET_STARTS,
-        related.iter().any(|decision| {
+                && decision.transitions().iter().any(|transition| {
+                    matches!(
+                        transition.to(),
+                        DecisionStatus::Sent | DecisionStatus::Handled
+                    )
+                })
+        })
+        .count()
+        >= MAX_TICKET_STARTS
+        || related.iter().any(|decision| {
             decision.kind().as_str() == KIND_ISSUE_START
                 && decision.delivery_channel() != Some(DeliveryChannel::Direct)
                 && decision.event_ids().contains(&event)
                 && decision.last_claim_number().is_some()
                 && decision.status() == DecisionStatus::Handled
-        }),
-    ]
-    .into_iter()
-    .any(std::convert::identity);
+        });
     (!blocked).then_some(related.len())
 }
 

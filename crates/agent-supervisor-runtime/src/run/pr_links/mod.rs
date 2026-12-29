@@ -14,7 +14,7 @@ use agent_supervisor_domain::{
 use crate::plan::PlanPolicy;
 
 use super::AdapterSource;
-use evidence::{dependency_repository, pr_mentions, prerequisite_allows_merge_proof, proves_merge};
+use evidence::{pr_mentions, prerequisite_allows_merge_proof, proves_merge};
 
 pub(super) fn merge_targets(
     results: &[AdapterResult],
@@ -187,4 +187,33 @@ fn observe_link(
                 .any(|repo| same_repository(repo, link.repository()))
     });
     (covered && !DegradedScopes::from_adapter_result(snapshot).covers_pr(link)).then_some(false)
+}
+
+fn dependency_repository(
+    work_id: &str,
+    prerequisite: &str,
+    policy: &PlanPolicy,
+) -> Option<(RepositoryId, Forge)> {
+    if let Some((repo_raw, number)) = prerequisite.rsplit_once('#')
+        && !number.is_empty()
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(repo) = RepositoryId::parse(repo_raw)
+    {
+        let forge = policy
+            .repository_forges
+            .get(&repo)
+            .copied()
+            .unwrap_or(Forge::Github);
+        return matches!(forge, Forge::Github | Forge::Bitbucket).then_some((repo, forge));
+    }
+    let repository = policy.linear_target(prerequisite).or_else(|| {
+        let (team, _) = work_id.rsplit_once('-')?;
+        let (prerequisite_team, _) = prerequisite.rsplit_once('-')?;
+        if team == prerequisite_team && !policy.linear_targets.contains_key(prerequisite) {
+            return policy.linear_target(work_id);
+        }
+        None
+    })?;
+    let forge = *policy.repository_forges.get(repository)?;
+    matches!(forge, Forge::Bitbucket | Forge::Github).then_some((repository.clone(), forge))
 }

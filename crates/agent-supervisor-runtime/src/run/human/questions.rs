@@ -222,19 +222,15 @@ pub(in crate::run) fn surface_questions(
                     .human_context()
                     .is_some_and(|existing| existing.question == context.question)
         });
-        let skip = [
-            origin
-                .event_ids()
-                .iter()
-                .any(|event| ignored.contains(&crate::control::work_key(event))),
-            linear_work_has_ended(work, origin, inputs, policy),
-            !agent_available,
-            already_surfaced,
-            should_auto_resolve_wait_question(state, work, question.as_str()),
-        ]
-        .into_iter()
-        .any(std::convert::identity);
-        if skip {
+        if origin
+            .event_ids()
+            .iter()
+            .any(|event| ignored.contains(&crate::control::work_key(event)))
+            || linear_work_has_ended(work, origin, inputs, policy)
+            || !agent_available
+            || already_surfaced
+            || should_auto_resolve_wait_question(state, work, question.as_str())
+        {
             continue;
         }
         let id = hashed_decision_id(

@@ -82,30 +82,22 @@ fn validate_runtime_sections(config: &WorkflowConfig) -> Result<(), ConfigError>
     {
         return fail("bitbucket.bkt_context must not be empty");
     }
-    let has_budget_setting = [
-        bitbucket.poll_interval_secs.is_some(),
-        bitbucket.requests_per_hour.is_some(),
-        bitbucket.max_requests_per_pass.is_some(),
-    ]
-    .into_iter()
-    .any(std::convert::identity);
-    if !has_budget_setting {
+    if bitbucket.poll_interval_secs.is_none()
+        && bitbucket.requests_per_hour.is_none()
+        && bitbucket.max_requests_per_pass.is_none()
+    {
         return Ok(());
     }
     let interval = bitbucket.poll_interval_secs.unwrap_or(600);
     let requests_per_hour = bitbucket.requests_per_hour.unwrap_or(1000);
     let max_requests_per_pass = bitbucket.max_requests_per_pass.unwrap_or(166);
-    let invalid_quota = [
-        interval == 0,
-        requests_per_hour == 0,
-        max_requests_per_pass == 0,
-        requests_per_hour > 1000,
-        u128::from(max_requests_per_pass) * 3600
-            > u128::from(interval) * u128::from(requests_per_hour),
-    ]
-    .into_iter()
-    .any(std::convert::identity);
-    if invalid_quota {
+    if interval == 0
+        || requests_per_hour == 0
+        || max_requests_per_pass == 0
+        || requests_per_hour > 1000
+        || u128::from(max_requests_per_pass) * 3600
+            > u128::from(interval) * u128::from(requests_per_hour)
+    {
         return fail("polling interval and request budget must fit the hourly quota");
     }
     Ok(())

@@ -6,24 +6,23 @@ mod workload;
 pub(super) use candidates::{decision_candidate, decision_work_id, issue_candidate, pr_work_id};
 pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_dispatch_target};
 pub(super) use workflows::{
-    discard_ineligible_pending, filter_resolved_candidates, refresh_ignored,
+    discard_ineligible_pending, evaluate, evaluate_snapshot, filter_resolved_candidates,
+    refresh_ignored,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_supervisor_domain::{AdapterId, AdapterResult, Timestamp};
+use agent_supervisor_domain::AdapterId;
 use agent_supervisor_planning::{CandidateKind, Readiness};
 use agent_supervisor_process::{
     herdr::{AgentStatus, HerdrSnapshot},
     route::RouteDecision,
 };
-use agent_supervisor_store::store::{
-    DecisionRecord, DecisionStatus, MachineState, RunMode, StatePaths,
-};
+use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, MachineState, RunMode};
 
-use crate::plan::{Plan, PlanPolicy, PlanSnapshot, plan};
+use crate::plan::{PlanPolicy, PlanSnapshot};
 
-use super::{DegradedScopes, RunError};
+use super::DegradedScopes;
 use workflows::resolve_candidate_workflows;
 use workload::live_workload;
 
@@ -152,36 +151,24 @@ pub(super) fn guard_dispatch(
         .collect();
     let mut can_resume = BTreeMap::new();
     for candidate in &mut snapshot.candidates {
-        let already_blocked = [
-            candidate.readiness != Readiness::Ready,
-            !candidate.available,
-            candidate.active_session,
-            snapshot
+        if candidate.readiness != Readiness::Ready
+            || !candidate.available
+            || candidate.active_session
+            || snapshot
                 .unresolved_workflow_events
-                .contains_key(&candidate.id),
-            snapshot.non_launching_steps.contains_key(&candidate.id),
-        ]
-        .into_iter()
-        .any(std::convert::identity);
-        if already_blocked {
+                .contains_key(&candidate.id)
+            || snapshot.non_launching_steps.contains_key(&candidate.id)
+        {
             continue;
         }
-        let live_review_blocked = [
-            state.mode() == RunMode::Live,
-            uses_webhook,
-            candidate.kind == CandidateKind::Review,
-        ]
-        .into_iter()
-        .all(std::convert::identity);
-        let check_resume = [
-            state.mode() == RunMode::Live,
-            candidate.issue,
-            candidate.open,
-            !candidate.linked_pr,
-            !candidate.resume_authorized,
-        ]
-        .into_iter()
-        .all(std::convert::identity);
+        let live_review_blocked = state.mode() == RunMode::Live
+            && uses_webhook
+            && candidate.kind == CandidateKind::Review;
+        let check_resume = state.mode() == RunMode::Live
+            && candidate.issue
+            && candidate.open
+            && !candidate.linked_pr
+            && !candidate.resume_authorized;
         let blocked_by_stopped_agent = check_resume
             && !*can_resume
                 .entry(candidate.work_id.clone())
@@ -236,72 +223,4 @@ fn add_unrepresented_tickets(
             candidates.push(candidate);
         }
     }
-}
-
-pub(super) fn evaluate(
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-    route: &RouteDecision,
-    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
-    policy: &PlanPolicy,
-    now: &Timestamp,
-    paths: &StatePaths,
-) -> Result<Plan, RunError> {
-    let snapshot = resolved_snapshot(state, herdr, route, refreshed, policy);
-    evaluate_snapshot(state, herdr, policy, now, paths, &snapshot)
-}
-
-pub(super) fn evaluate_snapshot(
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-    policy: &PlanPolicy,
-    now: &Timestamp,
-    _paths: &StatePaths,
-    snapshot: &PlanSnapshot,
-) -> Result<Plan, RunError> {
-    let mut planning = state.planning().clone();
-    planning.session_cleanups.retain(|_, record| {
-        !record.requires_publication_check() || super::pr_links::ready_cleanup_merged(state, record)
-    });
-    for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
-        let event = ticket.event_id();
-        if super::personal::delivered_ticket_revision(
-            state,
-            ticket.key().as_str(),
-            std::slice::from_ref(&event),
-            policy,
-        ) {
-            planning
-                .handled_events
-                .insert(format!("issue:{}", ticket.key()));
-        }
-    }
-    planning.wakeups = super::extract_wakeup_timestamps(state)?;
-    for decision in state.decisions() {
-        let Some(candidate) = decision_candidate(decision, state, herdr) else {
-            continue;
-        };
-        if matches!(
-            decision.status(),
-            DecisionStatus::Sent | DecisionStatus::Claimed | DecisionStatus::AwaitingHuman
-        ) {
-            planning
-                .handled_events
-                .insert(format!("issue:{}", candidate.work_id));
-        } else if decision.status() == DecisionStatus::Pending
-            && matches!(
-                decision.kind().as_str(),
-                super::evaluate::KIND_ISSUE_START | super::KIND_TICKET_UPDATE
-            )
-            && super::personal::delivered_ticket_revision(
-                state,
-                &candidate.work_id,
-                decision.event_ids(),
-                policy,
-            )
-        {
-            planning.handled_events.insert(decision.id().to_string());
-        }
-    }
-    plan(snapshot, policy, &planning, now)
 }

@@ -6,36 +6,9 @@ use agent_supervisor_store::store::MachineState;
 
 use crate::plan::PlanPolicy;
 
-use super::{publication::ready_cleanup_merged_with_results, same_repository};
-
-pub(super) fn dependency_repository(
-    work_id: &str,
-    prerequisite: &str,
-    policy: &PlanPolicy,
-) -> Option<(RepositoryId, Forge)> {
-    if let Some((repo_raw, number)) = prerequisite.rsplit_once('#')
-        && !number.is_empty()
-        && number.bytes().all(|byte| byte.is_ascii_digit())
-        && let Ok(repo) = RepositoryId::parse(repo_raw)
-    {
-        let forge = policy
-            .repository_forges
-            .get(&repo)
-            .copied()
-            .unwrap_or(Forge::Github);
-        return matches!(forge, Forge::Github | Forge::Bitbucket).then_some((repo, forge));
-    }
-    let repository = policy.linear_target(prerequisite).or_else(|| {
-        let (team, _) = work_id.rsplit_once('-')?;
-        let (prerequisite_team, _) = prerequisite.rsplit_once('-')?;
-        if team == prerequisite_team && !policy.linear_targets.contains_key(prerequisite) {
-            return policy.linear_target(work_id);
-        }
-        None
-    })?;
-    let forge = *policy.repository_forges.get(repository)?;
-    matches!(forge, Forge::Bitbucket | Forge::Github).then_some((repository.clone(), forge))
-}
+use super::{
+    dependency_repository, publication::ready_cleanup_merged_with_results, same_repository,
+};
 
 pub(super) fn prerequisite_allows_merge_proof(
     key: &str,
@@ -105,14 +78,10 @@ pub(super) fn proves_merge(
             .iter()
             .chain(cached_merges)
             .any(|pr| {
-                [
-                    pr.forge() == forge,
-                    same_repository(pr.repository(), &repository),
-                    pr.state() == PullRequestState::Merged,
-                    pr_matches_dependency(pr, key),
-                ]
-                .into_iter()
-                .all(std::convert::identity)
+                pr.forge() == forge
+                    && same_repository(pr.repository(), &repository)
+                    && pr.state() == PullRequestState::Merged
+                    && pr_matches_dependency(pr, key)
             })
 }
 
@@ -149,14 +118,10 @@ fn evidence_in_snapshot(
     snapshot: &AdapterResult,
 ) -> Option<ForgePullRequestEvidence> {
     if snapshot.pull_requests().iter().any(|pr| {
-        [
-            pr.forge() == forge,
-            same_repository(pr.repository(), target),
-            pr.state() == PullRequestState::Open,
-            pr_matches_dependency(pr, work_id),
-        ]
-        .into_iter()
-        .all(std::convert::identity)
+        pr.forge() == forge
+            && same_repository(pr.repository(), target)
+            && pr.state() == PullRequestState::Open
+            && pr_matches_dependency(pr, work_id)
     }) {
         return Some(ForgePullRequestEvidence::Open);
     }
@@ -167,14 +132,12 @@ fn evidence_in_snapshot(
                 forge: affected,
                 repository,
                 ..
-            } => [
-                *affected == forge,
-                same_repository(repository, target),
-                !agent_supervisor_domain::is_bitbucket_pr_detail_error(error.code()),
-                error.references_ticket(work_id),
-            ]
-            .into_iter()
-            .all(std::convert::identity),
+            } => {
+                *affected == forge
+                    && same_repository(repository, target)
+                    && !agent_supervisor_domain::is_bitbucket_pr_detail_error(error.code())
+                    && error.references_ticket(work_id)
+            }
             PartialErrorScope::Repository {
                 forge: affected,
                 repository,

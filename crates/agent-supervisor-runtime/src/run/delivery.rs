@@ -15,6 +15,7 @@ mod tests;
 mod verify;
 mod webhooks;
 
+use verify::select_dispatch_batch;
 pub(super) use verify::{
     VerifiedDispatch, delivery_gate, verify_dispatch, webhook_budget_deferral,
 };
@@ -107,12 +108,8 @@ pub(super) fn dispatch_deliveries(
     } else {
         super::dispatch::NotificationDispatch::default()
     };
-    let skip_planned = [
-        inputs.mode == RunMode::Live && !dispatcher.accepts_planned_dispatch(),
-        budget_deferral.is_some() && dispatcher.uses_webhook_for_planned_dispatch(),
-    ]
-    .into_iter()
-    .any(std::convert::identity);
+    let skip_planned = (inputs.mode == RunMode::Live && !dispatcher.accepts_planned_dispatch())
+        || (budget_deferral.is_some() && dispatcher.uses_webhook_for_planned_dispatch());
     let mut result = if skip_planned {
         DispatchResult::default()
     } else {
@@ -233,43 +230,6 @@ fn dispatch_wakeups_if_allowed(
         }
     }
     Ok(result)
-}
-
-fn select_dispatch_batch(
-    planned: &Plan,
-    justified_pending: &[DecisionRecord],
-    limit: usize,
-) -> (
-    Vec<crate::plan::PlannedItem>,
-    Vec<Candidate>,
-    Vec<DecisionRecord>,
-) {
-    let selected_items: Vec<_> = planned
-        .items
-        .iter()
-        .filter(|item| {
-            item.reason == agent_supervisor_planning::Reason::Selected
-                && justified_pending
-                    .iter()
-                    .any(|decision| decision.id().as_str() == item.candidate.id)
-        })
-        .take(limit)
-        .cloned()
-        .collect();
-    let selected: Vec<_> = selected_items
-        .iter()
-        .map(|item| item.candidate.clone())
-        .collect();
-    let decisions: Vec<_> = selected
-        .iter()
-        .filter_map(|candidate| {
-            justified_pending
-                .iter()
-                .find(|decision| decision.id().as_str() == candidate.id)
-                .cloned()
-        })
-        .collect();
-    (selected_items, selected, decisions)
 }
 
 fn unsubmitted(state: &MachineState, candidate: &Candidate) -> bool {

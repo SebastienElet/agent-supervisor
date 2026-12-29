@@ -1,6 +1,57 @@
-use agent_supervisor_domain::NonEmptyText;
+use agent_supervisor_domain::{AgentStatus, DependencyResolution, NonEmptyText};
+use agent_supervisor_process::herdr::HerdrSnapshot;
+use agent_supervisor_store::store::MachineState;
+
+use crate::run::HerdrSource;
 
 use super::redact;
+
+pub(in crate::run) fn can_resume_stopped_agent(
+    state: &MachineState,
+    snapshot: &HerdrSnapshot,
+    source: &dyn HerdrSource,
+    candidate: &agent_supervisor_planning::Candidate,
+) -> bool {
+    if !candidate.issue || candidate.resume_authorized {
+        return true;
+    }
+    let execution = state.planning().executions.get(&candidate.work_id);
+    let Some(agent) = snapshot.agents().iter().find(|agent| {
+        execution.is_some_and(|execution| agent.terminal_id().as_str() == execution.terminal_id)
+            || agent
+                .issue_key()
+                .is_some_and(|key| key.as_str() == candidate.work_id)
+                && (agent.completion_seq().is_some() || agent.status() == AgentStatus::Blocked)
+    }) else {
+        return true;
+    };
+    let all_deps_completed = !candidate.dependencies.is_empty()
+        && candidate
+            .dependencies
+            .iter()
+            .all(|dep| dep.resolution == DependencyResolution::Completed);
+    let resolved_blockers: Vec<String> = if all_deps_completed {
+        candidate
+            .dependencies
+            .iter()
+            .map(|dep| dep.key.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
+        && agent
+            .agent()
+            .and_then(|kind| AgentKind::from_name(kind.as_str()))
+            .and_then(|kind| extract_message(kind, &source.read_recent_agent_output(agent)?))
+            .is_some_and(|message| {
+                !asks_for_input(message.as_str())
+                    || super::super::is_prerequisite_wait_question(
+                        message.as_str(),
+                        &resolved_blockers,
+                    )
+            })
+}
 
 pub(super) fn asks_for_input(message: &str) -> bool {
     message.trim_end().ends_with(['?', '¿', '？'])

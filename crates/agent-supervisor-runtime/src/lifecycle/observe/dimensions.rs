@@ -1,25 +1,25 @@
+mod local;
+
+pub(super) use local::{project_checkout, project_session};
+
 use agent_supervisor_collect::{github::is_rate_limit_skipped, polling::POLL_INTERVAL_CODE};
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, DependencyResolution, ErrorCode, Forge, NonEmptyText,
-    PartialErrorScope, PullRequest, PullRequestState, RepositoryId, Ticket, Timestamp, Tracker,
-    elapsed_seconds,
+    AdapterId, AdapterResult, DependencyResolution, ErrorCode, Forge, PartialErrorScope,
+    PullRequest, PullRequestState, RepositoryId, Ticket, Tracker,
     lifecycle::{
-        EpochPullRequest, Observation, ObservationCoverage, ObservedCheckout, ObservedPullRequest,
-        ObservedPullRequestState, ObservedSession, ObservedTicket, PullRequestLifecycle,
-        UnknownReason, WorkItemId,
+        EpochPullRequest, Observation, ObservationCoverage, ObservedPullRequest,
+        ObservedPullRequestState, ObservedTicket, PullRequestLifecycle, UnknownReason, WorkItemId,
     },
 };
 use agent_supervisor_planning::RepositoryPolicy;
-use agent_supervisor_process::herdr::{AgentSnapshot, HerdrSnapshot};
 use agent_supervisor_store::lifecycle::{
     LifecycleEntry, RetainedDimension, RetainedWorkItemObservations,
 };
 
 use crate::plan::PlanPolicy;
 
-use super::{
-    CheckoutInspection, GithubObservationContext, find_linked_pull_request, github_ticket_work_key,
-};
+use super::{GithubObservationContext, find_linked_pull_request, github_ticket_work_key};
+use local::{retain_or_unknown, retain_with_coverage, text_or_fallback};
 
 fn github_adapter_or_retain<'a, T: Clone>(
     retained: Option<&RetainedDimension<T>>,
@@ -184,112 +184,13 @@ pub(super) fn project_pull_request(
     Observation::fresh(ObservedPullRequest::None, adapter.collected_at().clone())
 }
 
-pub(super) fn project_session(
-    entry: &LifecycleEntry,
-    ctx: &GithubObservationContext<'_>,
-) -> Observation<ObservedSession> {
-    if ctx.herdr.has_unresolved_workspaces() || !ctx.herdr.partial_errors().is_empty() {
-        return retain_or_unknown(
-            entry.retained.session.as_ref(),
-            ctx.now,
-            ctx.stale_budget_secs,
-            Some("herdr:partial_snapshot"),
-            UnknownReason::SourceUnavailable {
-                detail: text_or_fallback("herdr snapshot has unresolved workspaces or errors"),
-            },
-        );
-    }
-    let Some(agent) = find_matching_agent(entry, ctx.herdr) else {
-        return Observation::fresh(ObservedSession::Absent, ctx.now.clone());
-    };
-    Observation::fresh(
-        ObservedSession::Live {
-            terminal_id: agent.terminal_id().clone(),
-            session_id: None,
-            status: agent.status(),
-            completion_seq: agent.completion_seq(),
-        },
-        ctx.now.clone(),
-    )
-}
-
-pub(super) fn project_checkout(
-    retained: &RetainedWorkItemObservations,
-    ctx: &GithubObservationContext<'_>,
-    inspection: CheckoutInspection,
-) -> Observation<ObservedCheckout> {
-    match inspection {
-        CheckoutInspection::Complete(value) => Observation::fresh(value, ctx.now.clone()),
-        CheckoutInspection::Partial { scope } => retain_or_unknown(
-            retained.checkout.as_ref(),
-            ctx.now,
-            ctx.stale_budget_secs,
-            Some(&scope),
-            UnknownReason::PartialRead {
-                scope: text_or_fallback(&scope),
-            },
-        ),
-        CheckoutInspection::Unavailable { detail } => retain_or_unknown(
-            retained.checkout.as_ref(),
-            ctx.now,
-            ctx.stale_budget_secs,
-            None,
-            UnknownReason::SourceUnavailable {
-                detail: text_or_fallback(&detail),
-            },
-        ),
-    }
-}
-
-fn retain_or_unknown<T: Clone>(
-    retained: Option<&RetainedDimension<T>>,
-    now: &Timestamp,
-    stale_budget_secs: u64,
-    partial_scope: Option<&str>,
-    fallback: UnknownReason,
-) -> Observation<T> {
-    let coverage = partial_scope.map(|scope| ObservationCoverage::Partial {
-        scope: text_or_fallback(scope),
-    });
-    retain_with_coverage(retained, now, stale_budget_secs, coverage, fallback)
-}
-
-fn retain_with_coverage<T: Clone>(
-    retained: Option<&RetainedDimension<T>>,
-    now: &Timestamp,
-    stale_budget_secs: u64,
-    coverage: Option<ObservationCoverage>,
-    fallback: UnknownReason,
-) -> Observation<T> {
-    let Some(prev) = retained else {
-        return Observation::unknown(fallback);
-    };
-    if !within_stale_budget(&prev.observed_at, now, stale_budget_secs) {
-        return Observation::unknown(UnknownReason::StaleBeyondBudget {
-            observed_at: prev.observed_at.clone(),
-        });
-    }
-    let Some(coverage) = coverage else {
-        return Observation::unknown(fallback);
-    };
-    Observation::retained(prev.value.clone(), prev.observed_at.clone(), coverage)
-}
-
-fn within_stale_budget(observed_at: &Timestamp, now: &Timestamp, stale_budget_secs: u64) -> bool {
-    elapsed_seconds(observed_at, now).is_some_and(|age| age <= stale_budget_secs)
-}
-
 fn is_poll_interval_only(adapter: &AdapterResult) -> bool {
-    [
-        adapter.adapter() == AdapterId::Github,
-        !adapter.partial_errors().is_empty(),
-        adapter.partial_errors().iter().all(|err| {
+    adapter.adapter() == AdapterId::Github
+        && !adapter.partial_errors().is_empty()
+        && adapter.partial_errors().iter().all(|err| {
             err.scope() == &PartialErrorScope::Adapter
                 && err.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
-        }),
-    ]
-    .into_iter()
-    .all(std::convert::identity)
+        })
 }
 
 fn find_github_ticket<'a>(adapter: &'a AdapterResult, id: &WorkItemId) -> Option<&'a Ticket> {
@@ -313,33 +214,6 @@ fn find_matching_pr<'a>(
         return Some(pr);
     }
     ticket.and_then(|ticket| find_linked_pull_request(adapter, ticket))
-}
-
-fn find_matching_agent<'a>(
-    entry: &LifecycleEntry,
-    herdr: &'a HerdrSnapshot,
-) -> Option<&'a AgentSnapshot> {
-    if let Some(bound_terminal) = entry.lifecycle.session().terminal_id()
-        && let Some(agent) = herdr
-            .agents()
-            .iter()
-            .find(|agent| agent.terminal_id() == bound_terminal && agent.agent().is_some())
-    {
-        return Some(agent);
-    }
-    let work_key = github_ticket_work_key(entry.lifecycle.id());
-    let expected_repo = entry.lifecycle.id().repository().id();
-    herdr.agents().iter().find(|agent| {
-        [
-            agent.agent().is_some(),
-            agent
-                .issue_key()
-                .is_some_and(|key| key.as_str() == work_key),
-            agent.repository().is_none_or(|repo| repo == expected_repo),
-        ]
-        .into_iter()
-        .all(std::convert::identity)
-    })
 }
 
 fn to_observed_pr_state(pr: &PullRequest) -> ObservedPullRequestState {
@@ -367,23 +241,37 @@ fn is_ticket_eligible_for_supervisor(
     let Some(rule) = policy.repositories.get(repo) else {
         return false;
     };
-    let Some(user) = rule.user.as_ref().filter(|u| !u.trim().is_empty()) else {
+    if rule.policy == RepositoryPolicy::Observe {
         return false;
-    };
+    }
     let meta = ticket.scheduling();
-    let blocked_by_label = meta.labels.iter().any(|label| {
+    if !meta.complete {
+        return false;
+    }
+    if meta.labels.iter().any(|label| {
         ["no-agent", "needs-design"]
             .iter()
             .any(|tag| label.eq_ignore_ascii_case(tag))
-    });
-    let has_open_dep = meta
+    }) {
+        return false;
+    }
+    if meta
         .dependencies
         .iter()
-        .any(|dep| dep.resolution != DependencyResolution::Completed);
-    let assigned_elsewhere = meta
+        .any(|dep| dep.resolution != DependencyResolution::Completed)
+    {
+        return false;
+    }
+    let Some(user) = rule.user.as_ref().filter(|u| !u.trim().is_empty()) else {
+        return false;
+    };
+    if meta
         .assignees
         .iter()
-        .any(|assignee| !assignee.eq_ignore_ascii_case(user));
+        .any(|assignee| !assignee.eq_ignore_ascii_case(user))
+    {
+        return false;
+    }
     let assigned = meta
         .assignees
         .iter()
@@ -392,28 +280,5 @@ fn is_ticket_eligible_for_supervisor(
         .author
         .as_ref()
         .is_some_and(|author| author.eq_ignore_ascii_case(user));
-    [
-        rule.policy != RepositoryPolicy::Observe,
-        meta.complete,
-        !blocked_by_label,
-        !has_open_dep,
-        !assigned_elsewhere,
-        assigned || (rule.policy == RepositoryPolicy::Trusted && authored),
-    ]
-    .into_iter()
-    .all(std::convert::identity)
-}
-
-fn text_or_fallback(raw: &str) -> NonEmptyText {
-    NonEmptyText::parse(raw)
-        .or_else(|_| NonEmptyText::parse("unknown"))
-        .unwrap_or_else(|_| unreachable_fallback())
-}
-
-#[expect(
-    clippy::panic,
-    reason = "compile-time constant non-empty ASCII fallback cannot fail validation"
-)]
-fn unreachable_fallback() -> NonEmptyText {
-    panic!("static non-empty text fallback failed")
+    assigned || (rule.policy == RepositoryPolicy::Trusted && authored)
 }

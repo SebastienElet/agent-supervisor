@@ -5,7 +5,7 @@ use agent_supervisor_domain::{
     AdapterResult, ErrorCode, PartialError, PartialErrorScope, Timestamp,
 };
 use agent_supervisor_planning::{
-    StepTrigger,
+    Candidate, Reason, StepTrigger,
     budget::{BudgetDeferral, BudgetGate, BudgetPolicy},
     wakeup::WakeupGate,
 };
@@ -160,4 +160,41 @@ fn skipped_only_for_poll_interval(collected: &AdapterResult, previous: &AdapterR
             .iter()
             .filter(|error| !is_poll_interval_error(error))
             .all(|error| previous.partial_errors().contains(error))
+}
+
+pub(super) fn select_dispatch_batch(
+    planned: &Plan,
+    justified_pending: &[DecisionRecord],
+    limit: usize,
+) -> (
+    Vec<crate::plan::PlannedItem>,
+    Vec<Candidate>,
+    Vec<DecisionRecord>,
+) {
+    let selected_items: Vec<_> = planned
+        .items
+        .iter()
+        .filter(|item| {
+            item.reason == Reason::Selected
+                && justified_pending
+                    .iter()
+                    .any(|decision| decision.id().as_str() == item.candidate.id)
+        })
+        .take(limit)
+        .cloned()
+        .collect();
+    let selected: Vec<_> = selected_items
+        .iter()
+        .map(|item| item.candidate.clone())
+        .collect();
+    let decisions: Vec<_> = selected
+        .iter()
+        .filter_map(|candidate| {
+            justified_pending
+                .iter()
+                .find(|decision| decision.id().as_str() == candidate.id)
+                .cloned()
+        })
+        .collect();
+    (selected_items, selected, decisions)
 }

@@ -12,6 +12,51 @@ use crate::{
     },
 };
 
+pub(in crate::run) fn has_handled_ticket_revision(
+    state: &MachineState,
+    events: &[EventId],
+) -> bool {
+    state.history().iter().any(|origin| {
+        origin.status() == DecisionStatus::Handled
+            && !crate::run::dispatch::is_notification(origin)
+            && events.iter().any(|event| {
+                matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
+            })
+    })
+}
+
+pub(in crate::run) fn delivered_ticket_revision(
+    state: &MachineState,
+    work: &str,
+    events: &[EventId],
+    policy: &PlanPolicy,
+) -> bool {
+    has_handled_ticket_revision(state, events)
+        && crate::run::pr_links::work_is_published(state, work, policy)
+}
+
+pub(in crate::run) fn completed_ticket_revision(
+    state: &MachineState,
+    work: &str,
+    events: &[EventId],
+) -> bool {
+    state
+        .planning()
+        .executions
+        .get(work)
+        .filter(|execution| {
+            execution.submitted && execution.verified && execution.is_completion_confirmed()
+        })
+        .and_then(|execution| DecisionId::parse(&execution.decision_id).ok())
+        .and_then(|id| state.find_decision(&id))
+        .is_some_and(|origin| {
+            origin.status() == DecisionStatus::Handled
+                && events.iter().any(|event| {
+                    matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
+                })
+        })
+}
+
 pub fn is_personal(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {
     !decision.event_ids().is_empty()
         && decision

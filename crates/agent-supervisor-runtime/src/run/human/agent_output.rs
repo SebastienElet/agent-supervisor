@@ -3,6 +3,7 @@ mod redact;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::run) use extract::can_resume_stopped_agent;
 pub use extract::redact_question;
 
 use std::collections::BTreeMap;
@@ -25,17 +26,13 @@ pub(in crate::run) fn backfill_questions(
     let mut messages = BTreeMap::new();
     let mut updates = Vec::new();
     for decision in state.decisions() {
-        let skip = [
-            !decision.is_operator_notification(),
-            decision.kind().as_str() == super::REVIEW_REQUESTED,
-            !matches!(
+        if !decision.is_operator_notification()
+            || decision.kind().as_str() == super::REVIEW_REQUESTED
+            || !matches!(
                 decision.status(),
                 DecisionStatus::Pending | DecisionStatus::Sent | DecisionStatus::AwaitingHuman
-            ),
-        ]
-        .into_iter()
-        .any(std::convert::identity);
-        if skip {
+            )
+        {
             continue;
         }
         let Some(context) = decision
@@ -137,25 +134,21 @@ fn matches_execution(
     execution: &Execution,
     decision: &DecisionRecord,
 ) -> bool {
+    if !execution.submitted || !execution.verified {
+        return false;
+    }
     let confirmed_if_needed = decision.kind().as_str() != KIND_FINISHED_WITHOUT_PR
         || execution.completion.as_ref().is_some_and(|completion| {
             completion.confirmed && &completion.observed_at <= decision.created_at()
         });
-    let origin_matches = DecisionId::parse(&execution.decision_id)
-        .ok()
-        .and_then(|id| state.find_decision(&id))
-        .is_some_and(|origin| {
-            origin.created_at() <= decision.created_at()
-                && origin.event_ids() == decision.event_ids()
-        });
-    [
-        execution.submitted,
-        execution.verified,
-        confirmed_if_needed,
-        origin_matches,
-    ]
-    .into_iter()
-    .all(std::convert::identity)
+    confirmed_if_needed
+        && DecisionId::parse(&execution.decision_id)
+            .ok()
+            .and_then(|id| state.find_decision(&id))
+            .is_some_and(|origin| {
+                origin.created_at() <= decision.created_at()
+                    && origin.event_ids() == decision.event_ids()
+            })
 }
 
 pub(in crate::run) fn observe_questions(
@@ -176,27 +169,18 @@ pub(in crate::run) fn observe_questions(
                     .is_none_or(|context| context.question.is_none())
             })?;
             let agent = inputs.herdr_snapshot.agents().iter().find(|agent| {
-                let status_ready = agent.status() == AgentStatus::Blocked
-                    || (matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
-                        && agent.completion_seq() > execution.before_completion);
-                [
-                    agent.terminal_id().as_str() == execution.terminal_id,
-                    !inputs
+                agent.terminal_id().as_str() == execution.terminal_id
+                    && !inputs
                         .herdr_snapshot
-                        .is_workspace_unresolved(agent.workspace_id()),
-                    status_ready,
-                ]
-                .into_iter()
-                .all(std::convert::identity)
+                        .is_workspace_unresolved(agent.workspace_id())
+                    && (agent.status() == AgentStatus::Blocked
+                        || (matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
+                            && agent.completion_seq() > execution.before_completion))
             })?;
             let kind = AgentKind::from_name(agent.agent()?.as_str())?;
             let question = extract_message(kind, &herdr.read_recent_agent_output(agent)?)?;
-            [
-                asks_for_input(question.as_str()),
-                !super::is_known_prerequisite_wait_question(state, work, question.as_str()),
-            ]
-            .into_iter()
-            .all(std::convert::identity)
+            (asks_for_input(question.as_str())
+                && !super::is_known_prerequisite_wait_question(state, work, question.as_str()))
             .then_some((id, question))
         })
         .collect();
@@ -206,48 +190,4 @@ pub(in crate::run) fn observe_questions(
             .map_err(RunError::Store)?;
     }
     Ok(())
-}
-
-pub(in crate::run) fn can_resume_stopped_agent(
-    state: &MachineState,
-    snapshot: &HerdrSnapshot,
-    source: &dyn HerdrSource,
-    candidate: &agent_supervisor_planning::Candidate,
-) -> bool {
-    if !candidate.issue || candidate.resume_authorized {
-        return true;
-    }
-    let execution = state.planning().executions.get(&candidate.work_id);
-    let Some(agent) = snapshot.agents().iter().find(|agent| {
-        execution.is_some_and(|execution| agent.terminal_id().as_str() == execution.terminal_id)
-            || agent
-                .issue_key()
-                .is_some_and(|key| key.as_str() == candidate.work_id)
-                && (agent.completion_seq().is_some() || agent.status() == AgentStatus::Blocked)
-    }) else {
-        return true;
-    };
-    let all_deps_completed = !candidate.dependencies.is_empty()
-        && candidate
-            .dependencies
-            .iter()
-            .all(|dep| dep.resolution == agent_supervisor_domain::DependencyResolution::Completed);
-    let resolved_blockers: Vec<String> = if all_deps_completed {
-        candidate
-            .dependencies
-            .iter()
-            .map(|dep| dep.key.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    matches!(agent.status(), AgentStatus::Idle | AgentStatus::Done)
-        && agent
-            .agent()
-            .and_then(|kind| AgentKind::from_name(kind.as_str()))
-            .and_then(|kind| extract_message(kind, &source.read_recent_agent_output(agent)?))
-            .is_some_and(|message| {
-                !asks_for_input(message.as_str())
-                    || super::is_prerequisite_wait_question(message.as_str(), &resolved_blockers)
-            })
 }
