@@ -1,90 +1,67 @@
-use std::fs;
-
-use agent_supervisor_domain::{NonEmptyText, Timestamp};
-use agent_supervisor_runtime::run::{
-    DisabledWakeupDispatcher, RunPolicies, dispatch::WorkflowDispatcher, run_pass_with_planning,
-};
+use agent_supervisor_domain::NonEmptyText;
 use agent_supervisor_store::store::DecisionStatus;
 use serde_json::{Value, json};
 
 use super::{
+    dispatch_support::{
+        REPO,
+        builders::review_pr_json,
+        harness::{dispatcher_with, run_pass_at},
+        minute_ts,
+    },
     worktree_prep_support::{
         RealGitHerdr, commit_file, dispatch_config_with_checkout,
         github_adapter_with_issues_and_prs, init_bare_remote_and_clone, issue_json, run_git,
+        write_worktree_workflow_config,
     },
     *,
 };
-use crate::dispatch::dispatch_support::{Harness, REPO, TestResult};
 
-fn write_pr_resume_and_ticket_config(h: &mut Harness, new_starts_per_pass: usize) -> TestResult {
-    fs::write(
-        h.root.join("prompts/review.md"),
-        "Review {{repo}} at {{pr.head}}",
-    )?;
-    fs::write(
-        h.root.join("config.toml"),
-        format!(
-            r#"version = 1
-skills = ["implement", "tdd"]
-[caps]
-active_agents = 3
-open_tasks = 6
-active_per_repo = 3
-new_starts_per_pass = {new_starts_per_pass}
-[defaults]
-workflows = ["ticket"]
-[workflows.ticket.steps.review]
-on = ["review_requested"]
-priority = 100
-action = "agent"
-prompt = "prompts/review.md"
-skills = ["implement", "tdd"]
-variables = ["repo", "pr.head"]
-[workflows.ticket.steps.start]
-on = ["ticket_ready", "resume"]
-priority = 60
-action = "agent"
-prompt = "prompts/start.md"
-skills = ["implement", "tdd"]
-variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
-[contexts.work]
-bots = ["work-bot"]
-[contexts.work.repositories."{REPO}"]
-forge = "github"
-"#
-        ),
-    )?;
-    h.policy.caps.active_agents = 3;
-    h.policy.caps.open_tasks = 6;
-    h.policy.caps.active_per_repo = 3;
-    h.policy.caps.new_starts_per_pass = new_starts_per_pass;
-    h.config()?.configure_policy(&mut h.policy)?;
-    Ok(())
+fn review_dispatcher(
+    h: &Harness,
+    local_repo: std::path::PathBuf,
+    head_sha: &str,
+) -> Result<WorkflowDispatcher<RealGitHerdr>, Box<dyn std::error::Error>> {
+    let commands = RealGitHerdr::new(h.root.join("worktrees"), "demo-1-workflow", head_sha);
+    "teammate".clone_into(&mut commands.state.borrow_mut().pr_author);
+    Ok(dispatcher_with(
+        dispatch_config_with_checkout(h, local_repo)?,
+        commands,
+    ))
 }
 
-fn review_pr(head_sha: &str) -> Value {
-    json!({
-        "forge": "github",
-        "repository": REPO,
-        "number": 7,
-        "title": "DEMO-1 PR",
-        "state": "open",
-        "is_draft": false,
-        "head_sha": head_sha,
-        "author": "teammate",
-        "requested_reviewers": ["work-bot"],
-        "updated_at": "2026-12-15T14:00:00Z",
-        "ci_runs": [],
-        "reviews": [],
-        "comments": [],
-        "threads": [],
-        "tasks": []
-    })
+fn run_pr_base_passes(
+    h: &Harness,
+    dispatcher: &WorkflowDispatcher<RealGitHerdr>,
+    issues: Value,
+    head_sha: &str,
+) -> Result<(agent_supervisor_runtime::run::RunReport, Source), Box<dyn std::error::Error>> {
+    let baseline = Source(github_adapter_with_issues_and_prs(h, json!([]), json!([]))?);
+    run_pass_at(
+        h,
+        minute_ts(14, 0)?,
+        &dispatcher.commands,
+        &[&baseline],
+        dispatcher,
+    )?;
+    let active = Source(github_adapter_with_issues_and_prs(
+        h,
+        issues,
+        json!([review_pr_json(head_sha, "DEMO-1 PR")]),
+    )?);
+    let report = run_pass_at(
+        h,
+        minute_ts(14, 2)?,
+        &dispatcher.commands,
+        &[&active],
+        dispatcher,
+    )?;
+    Ok((report, active))
 }
 
 fn assert_pr_base_case(already_local: bool) -> TestResult {
     let mut h = Harness::new(false)?;
-    write_pr_resume_and_ticket_config(&mut h, 2)?;
+    write_worktree_workflow_config(&mut h, 2, true, false)?;
     let repo = init_bare_remote_and_clone(&h.root, &format!("git@github.com:{REPO}.git"))?;
 
     run_git(&repo.pusher, &["checkout", "-b", "demo-1-workflow"])?;
@@ -113,55 +90,14 @@ fn assert_pr_base_case(already_local: bool) -> TestResult {
         );
     }
 
-    let worktrees_dir = h.root.join("worktrees");
-    let commands = RealGitHerdr::new(worktrees_dir.clone(), "demo-1-workflow", &base_sha);
-    "teammate".clone_into(&mut commands.state.borrow_mut().pr_author);
-    let dispatcher = WorkflowDispatcher {
-        config: dispatch_config_with_checkout(&h, repo.local)?,
-        commands,
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
-
-    let baseline = Source(github_adapter_with_issues_and_prs(
-        &h,
-        json!([]),
-        json!([]),
-    )?);
-    run_pass_with_planning(
-        &h.store,
-        Timestamp::parse("2026-12-15T14:00:00Z")?,
-        &dispatcher.commands,
-        &[&baseline],
-        &Quota,
-        &dispatcher,
-        &policies,
-    )?;
-
-    let active = Source(github_adapter_with_issues_and_prs(
-        &h,
-        json!([]),
-        json!([review_pr(&base_sha)]),
-    )?);
-    let report = run_pass_with_planning(
-        &h.store,
-        Timestamp::parse("2026-12-15T14:02:00Z")?,
-        &dispatcher.commands,
-        &[&active],
-        &Quota,
-        &dispatcher,
-        &policies,
-    )?;
-
+    let dispatcher = review_dispatcher(&h, repo.local, &base_sha)?;
+    let (report, _) = run_pr_base_passes(&h, &dispatcher, json!([]), &base_sha)?;
     assert_eq!(
         report.sent_decisions.len(),
         1,
         "already_local={already_local}"
     );
-    let created_wt = worktrees_dir.join("demo-1-workflow");
+    let created_wt = h.root.join("worktrees/demo-1-workflow");
     assert_eq!(run_git(&created_wt, &["rev-parse", "HEAD"])?, base_sha);
     let create_idx = dispatcher
         .commands
@@ -228,7 +164,7 @@ fn assert_missing_base_parked(h: &Harness, missing_sha: &str) -> TestResult {
 fn unavailable_pr_base_after_fetch_parks_without_create_dispatches_later_candidate_and_does_not_loop()
 -> TestResult {
     let mut h = Harness::new(false)?;
-    write_pr_resume_and_ticket_config(&mut h, 2)?;
+    write_worktree_workflow_config(&mut h, 2, true, false)?;
     let repo = init_bare_remote_and_clone(&h.root, &format!("git@github.com:{REPO}.git"))?;
 
     run_git(&repo.pusher, &["checkout", "-b", "demo-1-workflow"])?;
@@ -248,47 +184,9 @@ fn unavailable_pr_base_after_fetch_parks_without_create_dispatches_later_candida
         .is_err()
     );
 
-    let commands = RealGitHerdr::new(h.root.join("worktrees"), "demo-1-workflow", &missing_sha);
-    "teammate".clone_into(&mut commands.state.borrow_mut().pr_author);
-    let dispatcher = WorkflowDispatcher {
-        config: dispatch_config_with_checkout(&h, repo.local)?,
-        commands,
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
-
-    let baseline = Source(github_adapter_with_issues_and_prs(
-        &h,
-        json!([]),
-        json!([]),
-    )?);
-    run_pass_with_planning(
-        &h.store,
-        Timestamp::parse("2026-12-15T14:00:00Z")?,
-        &dispatcher.commands,
-        &[&baseline],
-        &Quota,
-        &dispatcher,
-        &policies,
-    )?;
-
-    let active = Source(github_adapter_with_issues_and_prs(
-        &h,
-        json!([issue_json(&h, 2)?]),
-        json!([review_pr(&missing_sha)]),
-    )?);
-    let pass1 = run_pass_with_planning(
-        &h.store,
-        Timestamp::parse("2026-12-15T14:02:00Z")?,
-        &dispatcher.commands,
-        &[&active],
-        &Quota,
-        &dispatcher,
-        &policies,
-    )?;
+    let dispatcher = review_dispatcher(&h, repo.local, &missing_sha)?;
+    let (pass1, active) =
+        run_pr_base_passes(&h, &dispatcher, json!([issue_json(&h, 2)?]), &missing_sha)?;
     assert_eq!(pass1.sent_decisions.len(), 1);
     assert!(
         dispatcher
@@ -306,14 +204,12 @@ fn unavailable_pr_base_after_fetch_parks_without_create_dispatches_later_candida
     assert!(fetches_after_pass1 >= 1);
     assert_missing_base_parked(&h, &missing_sha)?;
 
-    let pass2 = run_pass_with_planning(
-        &h.store,
-        Timestamp::parse("2026-12-15T14:04:00Z")?,
+    let pass2 = run_pass_at(
+        &h,
+        minute_ts(14, 4)?,
         &dispatcher.commands,
         &[&active],
-        &Quota,
         &dispatcher,
-        &policies,
     )?;
     assert!(pass2.sent_decisions.is_empty());
     assert_eq!(count_git_fetches(&dispatcher.commands), fetches_after_pass1);

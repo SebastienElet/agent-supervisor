@@ -1,31 +1,52 @@
-use super::dispatch_support::{REPO, SHA};
-use super::*;
+use std::collections::BTreeSet;
+
+use agent_supervisor_runtime::run::dispatch::Execution;
+use serde_json::json;
+
+use super::{
+    dispatch_support::{REPO, SHA, harness::dispatcher_with},
+    *,
+};
 
 fn create_session(id: &str, work: &str) -> Result<Commands, Box<dyn std::error::Error>> {
     let mut h = Harness::new(work != WORK)?;
     id.clone_into(&mut h.candidate.id);
     work.clone_into(&mut h.candidate.work_id);
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
+    let dispatcher = h.dispatcher()?;
     dispatcher.commands.exists.set(false);
     dispatcher.commands.has_agent.set(false);
     let lock = h.lock()?;
-    dispatcher.dispatch_planned(
-        &lock,
-        &mut h.state,
-        &h.batch,
-        &[h.candidate.clone()],
-        &h.policy,
-    )?;
+    h.dispatch_once(&lock, &dispatcher)?;
     Ok(dispatcher.commands)
+}
+
+fn failed_launch(commands: Commands) -> Result<(Commands, String), Box<dyn std::error::Error>> {
+    let mut h = Harness::new(false)?;
+    commands.has_agent.set(false);
+    let dispatcher = dispatcher_with(h.config()?, commands);
+    let lock = h.lock()?;
+    let error = h
+        .dispatch_once(&lock, &dispatcher)
+        .err()
+        .ok_or("expected launch failure")?;
+    assert_eq!(dispatcher.commands.prompt_count(), 0);
+    Ok((dispatcher.commands, error.to_string()))
+}
+
+fn opened_worktree_commands() -> Commands {
+    let commands = Commands {
+        worktrees: "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
+            .to_owned(),
+        creation: json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
+        ..Commands::default()
+    };
+    commands.exists.set(false);
+    commands
 }
 
 #[test]
 fn agent_names_are_valid_and_stable_for_the_entire_decision_id() -> TestResult {
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = BTreeSet::new();
     for id in [
         "ticket_update-0123456789abcdef0123456789abcdef",
         "ticket_update-0123456789abcdef0123456789abcde0",
@@ -81,36 +102,6 @@ fn workspace_labels_omit_the_redundant_repository_prefix() -> TestResult {
         assert_eq!(label, expected);
     }
     Ok(())
-}
-
-fn failed_launch(commands: Commands) -> Result<(Commands, String), Box<dyn std::error::Error>> {
-    let mut h = Harness::new(false)?;
-    commands.has_agent.set(false);
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands,
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    let lock = h.lock()?;
-    let error = dispatcher
-        .dispatch_planned(
-            &lock,
-            &mut h.state,
-            &h.batch,
-            &[h.candidate.clone()],
-            &h.policy,
-        )
-        .err()
-        .ok_or("expected launch failure")?;
-    assert!(
-        !dispatcher
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
-    );
-    Ok((dispatcher.commands, error.to_string()))
 }
 
 #[test]
@@ -172,35 +163,29 @@ fn failed_cleanup_reports_both_errors_without_forcing_removal() -> TestResult {
 #[test]
 fn mismatched_pane_prevents_start_and_unconfirmed_cleanup_is_reported() -> TestResult {
     let mut commands = Commands {
-        removal: Ok(serde_json::json!({"result":{"type":"worktree_removed","workspace_id":"w2"}})),
+        removal: Ok(json!({"result":{"type":"worktree_removed","workspace_id":"w2"}})),
         ..Commands::default()
     };
     commands.exists.set(false);
     *commands
         .creation
         .pointer_mut("/result/root_pane/pane_id")
-        .ok_or("pane")? = serde_json::json!("another-pane");
+        .ok_or("pane")? = json!("another-pane");
     let (commands, error) = failed_launch(commands)?;
     assert!(
         error.contains("no observable session") && error.contains("removal was not confirmed"),
         "{error}"
     );
-    assert!(
-        !commands
-            .calls
-            .borrow()
-            .iter()
-            .any(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
-    );
+    assert_eq!(commands.start_count(), 0);
     Ok(())
 }
 
 #[test]
 fn unconfirmed_creation_never_targets_a_workspace_for_removal() -> TestResult {
     for response in [
-        serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"}}}),
-        serde_json::json!({"result":{"type":"worktree_created"}}),
-        serde_json::json!({"result":{"type":"worktree_created","workspace":{"workspace_id":"--force"}}}),
+        json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"}}}),
+        json!({"result":{"type":"worktree_created"}}),
+        json!({"result":{"type":"worktree_created","workspace":{"workspace_id":"--force"}}}),
     ] {
         let commands = Commands {
             creation: response,
@@ -220,14 +205,10 @@ fn unconfirmed_creation_never_targets_a_workspace_for_removal() -> TestResult {
 #[test]
 fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestResult {
     let mut h = Harness::new(false)?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
+    let dispatcher = h.dispatcher()?;
     h.state.planning_mut().executions.insert(
         WORK.to_owned(),
-        agent_supervisor_runtime::run::dispatch::Execution {
+        Execution {
             profile: None,
             decision_id: h.candidate.id.clone(),
             workflow: "ticket".to_owned(),
@@ -253,32 +234,11 @@ fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestRes
 #[test]
 fn closed_worktree_is_opened_and_prompt_targets_its_pane() -> TestResult {
     let mut h = Harness::new(false)?;
-    let commands = Commands {
-        worktrees: "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
-            .to_owned(),
-        creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
-        ..Commands::default()
-    };
-    commands.exists.set(false);
+    let commands = opened_worktree_commands();
     commands.has_agent.set(false);
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands,
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
+    let dispatcher = dispatcher_with(h.config()?, commands);
     let lock = h.lock()?;
-    assert_eq!(
-        dispatcher
-            .dispatch_planned(
-                &lock,
-                &mut h.state,
-                &h.batch,
-                &[h.candidate.clone()],
-                &h.policy
-            )?
-            .0,
-        WakeupOutcome::Sent
-    );
+    assert_eq!(h.dispatch_once(&lock, &dispatcher)?, WakeupOutcome::Sent);
     let calls = dispatcher.commands.calls.borrow();
     assert!(calls.iter().any(|(_, args)| args
         == &[
@@ -306,13 +266,7 @@ fn closed_worktree_is_opened_and_prompt_targets_its_pane() -> TestResult {
 
 #[test]
 fn opened_worktree_is_preserved_if_start_fails() -> TestResult {
-    let commands = Commands {
-        worktrees: "worktree /tmp/task checkout\0HEAD abc\0branch refs/heads/issue-1-workflow\0\0"
-            .to_owned(),
-        creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
-        ..Commands::default()
-    };
-    commands.exists.set(false);
+    let commands = opened_worktree_commands();
     commands.reject_start.set(true);
     let (commands, error) = failed_launch(commands)?;
     assert!(error.contains("start rejected"));
@@ -337,7 +291,7 @@ fn existing_checkout_collision_opens_the_path_and_preserves_it_on_start_failure(
             "worktree_create_failed: fatal: '{}' already exists",
             checkout.display()
         )),
-        creation: serde_json::json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
+        creation: json!({"result":{"type":"worktree_opened","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
         ..Commands::default()
     };
     commands.exists.set(false);
@@ -348,7 +302,9 @@ fn existing_checkout_collision_opens_the_path_and_preserves_it_on_start_failure(
     let calls = commands.calls.borrow();
     assert!(calls.iter().any(|(_, args)| {
         args.starts_with(&["worktree".to_owned(), "open".to_owned()])
-            && args.windows(2).any(|pair| matches!(pair, [flag, path] if flag == "--path" && path == &checkout.to_string_lossy()))
+            && args.windows(2).any(|pair| {
+                matches!(pair, [flag, path] if flag == "--path" && path == &checkout.to_string_lossy())
+            })
     }));
     assert!(
         !calls
@@ -361,32 +317,14 @@ fn existing_checkout_collision_opens_the_path_and_preserves_it_on_start_failure(
 #[test]
 fn launched_prompts_equal_substituted_markdown_template_exactly() -> TestResult {
     let issue_commands = create_session("issue-exact-prompt-1", WORK)?;
-    let issue_prompt = issue_commands
-        .calls
-        .borrow()
-        .iter()
-        .find_map(|(program, args)| {
-            (program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt"))
-                .then(|| args.get(3).cloned())
-                .flatten()
-        })
-        .ok_or("GitHub issue prompt")?;
+    let issue_prompt = issue_commands.last_prompt().ok_or("GitHub issue prompt")?;
     let expected_issue_prompt = format!(
         "Implement \n```text\n{WORK}\n```\n in \n```text\n{REPO}\n```\n. \n```text\nNeutral task body\n```\n \n```text\n\n```\n"
     );
     assert_eq!(issue_prompt, expected_issue_prompt);
 
     let ci_commands = create_session("ci-fix-exact-prompt-1", "pr:github:acme-corp/service#7")?;
-    let ci_prompt = ci_commands
-        .calls
-        .borrow()
-        .iter()
-        .find_map(|(program, args)| {
-            (program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt"))
-                .then(|| args.get(3).cloned())
-                .flatten()
-        })
-        .ok_or("GitHub CI fix prompt")?;
+    let ci_prompt = ci_commands.last_prompt().ok_or("GitHub CI fix prompt")?;
     let expected_ci_prompt = format!(
         "Implement \n```text\n\n```\n in \n```text\n{REPO}\n```\n. \n```text\n\n```\n \n```text\n{SHA}\n```\n"
     );
