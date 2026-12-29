@@ -56,6 +56,24 @@ impl DecisionRecord {
         Ok(())
     }
 
+    /// Reopens an `awaiting_human` decision back to `pending` once its blocking condition clears.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] if the decision is not `awaiting_human` or the timestamp regresses.
+    pub fn resume_resolved_human_wait(
+        &mut self,
+        at: Timestamp,
+        reason: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        if self.status != DecisionStatus::AwaitingHuman {
+            return Err(StoreError::InvalidTransition {
+                from: self.status.as_str(),
+                to: DecisionStatus::Pending.as_str(),
+            });
+        }
+        self.apply_transition(DecisionStatus::Pending, at, None, Some(reason))
+    }
+
     #[must_use]
     pub const fn human_context(&self) -> Option<&HumanDecisionContext> {
         self.human_context.as_ref()

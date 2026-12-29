@@ -48,12 +48,20 @@ fn parked_review_request_from_worktree_collision_is_not_auto_resumed() -> TestRe
             minute_ts(14, 0)?,
         )?)?;
     }
+    let colliding = h.root.join("wt");
+    fs::create_dir_all(&colliding)?;
+    dispatcher
+        .commands
+        .branch_responses
+        .borrow_mut()
+        .push_back("other".to_owned());
     state.await_decision_human(
         &review_id,
         minute_ts(14, 1)?,
-        NonEmptyText::parse(
-            "colliding worktree checkout '/tmp/wt' is on branch 'other' instead of expected branch 'issue-1-workflow'; resolve or remove it before relaunch",
-        )?,
+        NonEmptyText::parse(format!(
+            "colliding worktree checkout '{}' is on branch 'other' instead of expected branch 'issue-1-workflow'; resolve or remove it before relaunch",
+            colliding.display()
+        ))?,
     )?;
     lock.save_state(&state)?;
     lock.release()?;

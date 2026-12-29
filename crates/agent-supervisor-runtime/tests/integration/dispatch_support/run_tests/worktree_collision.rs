@@ -1,5 +1,7 @@
 #[path = "worktree_collision/collision_cases.rs"]
 mod collision_cases;
+#[path = "worktree_collision/reevaluation.rs"]
+mod reevaluation;
 #[path = "worktree_collision/review_and_updater.rs"]
 mod review_and_updater;
 

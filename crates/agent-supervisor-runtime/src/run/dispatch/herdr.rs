@@ -2,7 +2,7 @@ mod checkout;
 mod lookup;
 mod prepare;
 mod start;
-pub(super) use checkout::sanitize_reason_value;
+pub(super) use checkout::{sanitize_reason_value, verify_colliding_checkout};
 use lookup::{PreparedSessionLookup, prepared_session};
 pub(super) use lookup::{TerminalCheckoutLookup, find, terminal_checkout};
 pub(super) use prepare::{WorkspacePreparation, prepare_workspace};

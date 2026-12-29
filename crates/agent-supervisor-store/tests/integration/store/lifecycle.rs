@@ -103,3 +103,96 @@ fn decision_lifecycle_supports_pending_sent_claimed_requeue_handled_and_obsolete
 
     Ok(())
 }
+
+#[test]
+fn worktree_collision_metadata_and_resolved_human_wait_enforce_invariants()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{Forge, RepositoryId};
+    use agent_supervisor_store::planning::WorktreeCollision;
+    use std::path::PathBuf;
+
+    let mut state = MachineState::empty(RunMode::Live, ts("2026-12-15T14:00:00Z")?);
+    let d1 = DecisionId::parse("dec-collision-1")?;
+    let d2 = DecisionId::parse("dec-collision-2")?;
+    state.insert_pending_decision(sample_decision("dec-collision-1", "2026-12-15T14:00:00Z")?)?;
+    state.insert_pending_decision(sample_decision("dec-collision-2", "2026-12-15T14:00:00Z")?)?;
+
+    assert!(matches!(
+        state.resume_resolved_human_wait(
+            &d1,
+            ts("2026-12-15T14:01:00Z")?,
+            text("Colliding worktree checkout resolved")?,
+        ),
+        Err(StoreError::InvalidTransition {
+            from: "pending",
+            to: "pending",
+        })
+    ));
+
+    state.await_decision_human(
+        &d1,
+        ts("2026-12-15T14:01:00Z")?,
+        text("colliding worktree checkout '/tmp/wt' is on branch 'other' instead of expected branch 'issue-1-workflow'; resolve or remove it before relaunch")?,
+    )?;
+    let collision = WorktreeCollision {
+        checkout_path: PathBuf::from("/tmp/wt"),
+        forge: Forge::Github,
+        repository: RepositoryId::parse("acme-corp/service")?,
+        expected_branch: text("issue-1-workflow")?,
+    };
+    state
+        .planning_mut()
+        .worktree_collisions
+        .insert(d1.clone(), collision.clone());
+    state
+        .planning_mut()
+        .worktree_collisions
+        .insert(d2.clone(), collision);
+
+    let serialized = serde_json::to_string(&state)?;
+    let parsed: MachineState = serde_json::from_str(&serialized)?;
+    assert_eq!(parsed, state);
+
+    assert!(matches!(
+        state.resume_resolved_human_wait(
+            &d1,
+            ts("2026-12-15T14:00:30Z")?,
+            text("Colliding worktree checkout resolved")?,
+        ),
+        Err(StoreError::InvalidCombination { .. })
+    ));
+
+    state.resume_resolved_human_wait(
+        &d1,
+        ts("2026-12-15T14:02:00Z")?,
+        text("Colliding worktree checkout resolved")?,
+    )?;
+    assert_eq!(
+        state.active_decision(&d1).map(DecisionRecord::status),
+        Some(DecisionStatus::Pending)
+    );
+    assert!(!state.planning().worktree_collisions.contains_key(&d1));
+
+    state.mark_decision_obsolete(&d2, ts("2026-12-15T14:03:00Z")?, text("Obsolete")?)?;
+    assert!(!state.planning().worktree_collisions.contains_key(&d2));
+
+    let mut bad_json: serde_json::Value = serde_json::to_value(&state)?;
+    let planning = bad_json
+        .get_mut("planning")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("planning object")?;
+    planning.insert(
+        "worktree_collisions".to_owned(),
+        serde_json::json!({
+            "dec-collision-1": {
+                "checkout_path": "relative/wt",
+                "forge": "github",
+                "repository": "acme-corp/service",
+                "expected_branch": "issue-1-workflow"
+            }
+        }),
+    );
+    assert!(serde_json::from_value::<MachineState>(bad_json).is_err());
+
+    Ok(())
+}

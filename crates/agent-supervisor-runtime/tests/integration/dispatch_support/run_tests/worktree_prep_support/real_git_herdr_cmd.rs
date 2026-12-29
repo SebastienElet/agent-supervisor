@@ -34,6 +34,11 @@ impl RealGitHerdr {
             let _ = fs::create_dir_all(parent);
         }
         let wt_str = wt_path.to_string_lossy().into_owned();
+        if fs::symlink_metadata(&wt_path).is_ok() {
+            return Err(RunError::WakeupDispatch {
+                message: format!("worktree_create_failed: fatal: '{wt_str}' already exists"),
+            });
+        }
         let mut git_args = vec!["worktree", "add", "-b", branch, &wt_str];
         if let Some(base_ref) = base {
             git_args.push(base_ref);
