@@ -160,3 +160,63 @@ fn direct_review_without_published_verdict_is_not_completed() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn direct_review_entry_skill_dispatches_harness_specific_invocation_and_execution_context()
+-> TestResult {
+    for (profile, expected_prefix) in [
+        (
+            "claude",
+            "/pr-fix 7 — fix, approve natively, then merge (or enqueue) once qualified\n\nReview head ",
+        ),
+        (
+            "codex",
+            "$pr-fix 7 — fix, approve natively, then merge (or enqueue) once qualified\n\nReview head ",
+        ),
+    ] {
+        let mut h = Harness::new(false)?;
+        configure(&mut h, "", Some(profile))?;
+        let path = h.root.join("config.toml");
+        let config = fs::read_to_string(&path)?
+            .replace(
+                "skills = [\"implement\", \"tdd\"]",
+                "skills = [\"implement\", \"tdd\", \"pr-fix\"]",
+            )
+            .replace(
+                "variables = [\"pr.head\"]\nrequired_variables = [\"pr.head\"]",
+                "skills = [\"pr-fix\"]\nentry_skill = \"pr-fix\"\nentry_skill_args = \"{{pr.id}} — fix, approve natively, then merge (or enqueue) once qualified\"\nvariables = [\"pr.id\", \"pr.head\"]\nrequired_variables = [\"pr.id\", \"pr.head\"]",
+            );
+        fs::write(&path, config)?;
+        h.config()?.configure_policy(&mut h.policy)?;
+
+        let requested_source = source(&h, Some("develop"), "contributor", None, true)?;
+        let id = park_review(&mut h, &requested_source, None)?;
+        h.save_state()?;
+        let dispatcher = h.dispatcher()?;
+        dispatcher.commands.has_agent.set(false);
+        let report = run_review_pass(&h, &requested_source, &dispatcher, 12)?;
+        assert_eq!(report.sent_decisions, std::slice::from_ref(&id));
+
+        let prompts = super::super::review_support::prompts_sent(&dispatcher);
+        let [prompt] = prompts.as_slice() else {
+            return Err(format!("expected one review prompt, got {}", prompts.len()).into());
+        };
+        assert!(
+            prompt.starts_with(expected_prefix),
+            "{profile} prompt did not start with {expected_prefix:?}:\n{prompt}"
+        );
+        let state_dir = h.store.paths().root().to_str().ok_or("utf8 state dir")?;
+        assert!(
+            prompt.contains(&format!(
+                "agent-supervisor events question --decision '{}' --state-dir '{state_dir}'",
+                id.as_str()
+            )),
+            "{profile} prompt missing events question context:\n{prompt}"
+        );
+        assert!(
+            !prompt.contains("reserve-linear-update"),
+            "{profile} review prompt must not advertise reserve-linear-update:\n{prompt}"
+        );
+    }
+    Ok(())
+}

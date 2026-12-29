@@ -8,16 +8,24 @@ use super::{
     *,
 };
 
-fn create_session(id: &str, work: &str) -> Result<Commands, Box<dyn std::error::Error>> {
+fn create_session_with_state(
+    id: &str,
+    work: &str,
+) -> Result<(Commands, std::path::PathBuf), Box<dyn std::error::Error>> {
     let mut h = Harness::new(work != WORK)?;
     id.clone_into(&mut h.candidate.id);
     work.clone_into(&mut h.candidate.work_id);
+    let state_dir = h.store.paths().root().to_path_buf();
     let dispatcher = h.dispatcher()?;
     dispatcher.commands.exists.set(false);
     dispatcher.commands.has_agent.set(false);
     let lock = h.lock()?;
     h.dispatch_once(&lock, &dispatcher)?;
-    Ok(dispatcher.commands)
+    Ok((dispatcher.commands, state_dir))
+}
+
+fn create_session(id: &str, work: &str) -> Result<Commands, Box<dyn std::error::Error>> {
+    Ok(create_session_with_state(id, work)?.0)
 }
 
 fn failed_launch(commands: Commands) -> Result<(Commands, String), Box<dyn std::error::Error>> {
@@ -50,9 +58,8 @@ fn agent_names_are_valid_and_stable_for_the_entire_decision_id() -> TestResult {
     for id in [
         "ticket_update-0123456789abcdef0123456789abcdef",
         "ticket_update-0123456789abcdef0123456789abcde0",
-        "CI:123/Å",
+        "CI_123.a",
         "1",
-        "",
     ] {
         let start_name = || -> Result<String, Box<dyn std::error::Error>> {
             let commands = create_session(id, WORK)?;
@@ -73,6 +80,9 @@ fn agent_names_are_valid_and_stable_for_the_entire_decision_id() -> TestResult {
         );
         assert_eq!(name, start_name()?);
         assert!(names.insert(name));
+    }
+    for invalid in ["CI:123/Å", ""] {
+        assert!(create_session(invalid, WORK).is_err(), "{invalid:?}");
     }
     Ok(())
 }
@@ -315,18 +325,44 @@ fn existing_checkout_collision_opens_the_path_and_preserves_it_on_start_failure(
 }
 
 #[test]
-fn launched_prompts_equal_substituted_markdown_template_exactly() -> TestResult {
-    let issue_commands = create_session("issue-exact-prompt-1", WORK)?;
+fn launched_prompts_equal_substituted_markdown_template_plus_execution_context() -> TestResult {
+    let (issue_commands, issue_state_dir) =
+        create_session_with_state("issue-exact-prompt-1", WORK)?;
     let issue_prompt = issue_commands.last_prompt().ok_or("GitHub issue prompt")?;
+    let issue_state = issue_state_dir.to_str().ok_or("utf8 state dir")?;
     let expected_issue_prompt = format!(
-        "Implement \n```text\n{WORK}\n```\n in \n```text\n{REPO}\n```\n. \n```text\nNeutral task body\n```\n \n```text\n\n```\n"
+        concat!(
+            "Implement \n```text\n{work}\n```\n in \n```text\n{repo}\n```\n. \n```text\nNeutral task body\n```\n \n```text\n\n```\n",
+            "\nSupervisor execution context:\n",
+            "- Decision ID:\n```text\nissue-exact-prompt-1\n```\n",
+            "- State directory:\n```text\n{state}\n```\n",
+            "- Record operator question (stdin):\n```sh\n",
+            "agent-supervisor events question --decision 'issue-exact-prompt-1' --state-dir '{state}'\n",
+            "```\n",
+        ),
+        work = WORK,
+        repo = REPO,
+        state = issue_state,
     );
     assert_eq!(issue_prompt, expected_issue_prompt);
 
-    let ci_commands = create_session("ci-fix-exact-prompt-1", "pr:github:acme-corp/service#7")?;
+    let (ci_commands, ci_state_dir) =
+        create_session_with_state("ci-fix-exact-prompt-1", "pr:github:acme-corp/service#7")?;
     let ci_prompt = ci_commands.last_prompt().ok_or("GitHub CI fix prompt")?;
+    let ci_state = ci_state_dir.to_str().ok_or("utf8 state dir")?;
     let expected_ci_prompt = format!(
-        "Implement \n```text\n\n```\n in \n```text\n{REPO}\n```\n. \n```text\n\n```\n \n```text\n{SHA}\n```\n"
+        concat!(
+            "Implement \n```text\n\n```\n in \n```text\n{repo}\n```\n. \n```text\n\n```\n \n```text\n{sha}\n```\n",
+            "\nSupervisor execution context:\n",
+            "- Decision ID:\n```text\nci-fix-exact-prompt-1\n```\n",
+            "- State directory:\n```text\n{state}\n```\n",
+            "- Record operator question (stdin):\n```sh\n",
+            "agent-supervisor events question --decision 'ci-fix-exact-prompt-1' --state-dir '{state}'\n",
+            "```\n",
+        ),
+        repo = REPO,
+        sha = SHA,
+        state = ci_state,
     );
     assert_eq!(ci_prompt, expected_ci_prompt);
     Ok(())

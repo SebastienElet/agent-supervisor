@@ -77,12 +77,17 @@ fn assert_two_context_pass_result(
             .all(|p| p.starts_with("WORK_BOT_PROMPT ") && p.contains(WORK_REPO))
     );
     assert_eq!(personal_prompts.len(), 1);
-    let expected_personal_prompt = format!(
-        "PERSONAL_BOT_PROMPT \n```text\n{PERSONAL_REPO}#10\n```\n in \n```text\n{PERSONAL_REPO}\n```\n."
+    let expected_personal_prefix = format!(
+        "PERSONAL_BOT_PROMPT \n```text\n{PERSONAL_REPO}#10\n```\n in \n```text\n{PERSONAL_REPO}\n```\n.\n\nSupervisor execution context:\n"
     );
-    assert_eq!(
-        personal_prompts.first().copied(),
-        Some(expected_personal_prompt.as_str())
+    let personal_prompt = personal_prompts.first().copied().ok_or("personal prompt")?;
+    assert!(
+        personal_prompt.starts_with(&expected_personal_prefix),
+        "{personal_prompt}"
+    );
+    assert!(
+        personal_prompt.contains("agent-supervisor events question --decision "),
+        "{personal_prompt}"
     );
 
     assert_eq!(

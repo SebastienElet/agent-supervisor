@@ -2,7 +2,7 @@ mod checkout;
 
 use std::{collections::BTreeMap, process::Command, time::Duration};
 
-use agent_supervisor_config::{Action, PromptRequest, ReviewConfig, WorkflowConfig};
+use agent_supervisor_config::{Action, Harness, PromptRequest, ReviewConfig, WorkflowConfig};
 use agent_supervisor_process::command::execute_command;
 use serde::Deserialize;
 use serde_json::Value;
@@ -207,6 +207,6 @@ fn render(
             },
             &values,
         )
-        .map(|p| p.to_markdown())
+        .map(|p| p.to_markdown_for_harness(Harness::Codex))
         .map_err(|e| e.to_string())
 }

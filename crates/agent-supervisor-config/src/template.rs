@@ -55,6 +55,20 @@ pub(crate) fn known_variable(config: &WorkflowConfig, variable: &str) -> bool {
         if config.document.workflows.get(*workflow).is_some_and(|value| value.steps.contains_key(*step)))
 }
 
+pub(crate) fn is_invocation_safe_variable(variable: &str) -> bool {
+    [
+        "repo",
+        "ticket.id",
+        "ticket.links",
+        "pr.id",
+        "pr.url",
+        "pr.head",
+        "pr.base",
+        "pr.author",
+    ]
+    .contains(&variable)
+}
+
 pub(crate) fn validate_variable(
     config: &WorkflowConfig,
     step: &Step,

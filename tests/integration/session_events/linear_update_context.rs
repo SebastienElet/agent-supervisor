@@ -281,6 +281,14 @@ fn linear_snapshot(
     Ok(parse_linear_response(&payload.to_string(), now)?)
 }
 
+fn assert_prompt_binds_question_command(prompt: &str, decision_id: &DecisionId) {
+    let expected = format!(
+        "agent-supervisor events question --decision '{}'",
+        decision_id.as_str()
+    );
+    assert!(prompt.contains(&expected), "{prompt}");
+}
+
 fn extract_reserve_command(prompt: &str) -> Result<String, Box<dyn Error>> {
     prompt
         .lines()
@@ -479,10 +487,7 @@ fn linear_agent_can_reserve_update_from_dispatched_prompt_with_isolated_shell_ho
         .ok_or("start decision id")?
         .clone();
     let start_prompt = dispatcher.commands.last_prompt().ok_or("start prompt")?;
-    assert!(
-        start_prompt.contains(start_decision_id.as_str()),
-        "{start_prompt}"
-    );
+    assert_prompt_binds_question_command(&start_prompt, &start_decision_id);
 
     dispatcher.commands.completion.set(Some(1));
     dispatcher.commands.seq.set(3);

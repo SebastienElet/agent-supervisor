@@ -17,6 +17,7 @@ use crate::{cli_support::bin_command, temp::TempDir};
 
 mod linear_update_context;
 mod pr_launches;
+mod review_entry_skill_context;
 
 pub(crate) fn run_events_cli(args: &[&str], stdin_bytes: &[u8]) -> Result<Output, Box<dyn Error>> {
     let mut child = bin_command()

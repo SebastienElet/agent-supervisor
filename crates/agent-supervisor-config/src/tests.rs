@@ -17,6 +17,8 @@ fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()
         prompt = "prompts/start.md"
         prompt_files = ["prompts/criteria.md"]
         skills = ["implement"]
+        entry_skill = "implement"
+        entry_skill_args = "{{repo}}"
         variables = ["repo"]
         required_variables = ["repo"]
         next = { done = "wait_ci", blocked = "human" }
@@ -28,6 +30,8 @@ fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()
         priority = 100
         prompt_files = []
         skills = ["review"]
+        entry_skill = "review"
+        entry_skill_args = "{{repo}} — review"
         variables = []
         required_variables = []
         next = { done = "human" }
@@ -38,6 +42,8 @@ fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()
     assert_eq!(step.when, Some(vec![]));
     assert_eq!(step.prompt_files, Some(vec![]));
     assert_eq!(step.skills, Some(vec!["review".to_owned()]));
+    assert_eq!(step.entry_skill.as_deref(), Some("review"));
+    assert_eq!(step.entry_skill_args.as_deref(), Some("{{repo}} — review"));
     assert_eq!(step.variables, Some(vec![]));
     assert_eq!(step.required_variables, Some(vec![]));
     assert_eq!(step.priority, Some(100));

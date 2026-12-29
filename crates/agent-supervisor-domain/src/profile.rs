@@ -20,6 +20,14 @@ impl Harness {
             Self::Cursor => "cursor",
         }
     }
+
+    #[must_use]
+    pub const fn skill_invocation_prefix(self) -> &'static str {
+        match self {
+            Self::Claude | Self::Agy | Self::Cursor => "/",
+            Self::Codex => "$",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

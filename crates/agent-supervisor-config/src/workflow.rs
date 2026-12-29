@@ -62,6 +62,7 @@ pub(crate) fn validate(
             }
         }
         validate_variables(config, &label, step)?;
+        validate_entry_skill(config, &label, step)?;
     }
     validate_cycles(name, workflow)
 }
@@ -169,6 +170,67 @@ fn validate_variables(
     for condition in step.when.iter().flatten() {
         template::validate(config, step, condition)
             .map_err(|error| ConfigError(format!("{label}: {error}")))?;
+    }
+    Ok(())
+}
+
+fn valid_skill_name(skill: &str) -> bool {
+    skill.split(':').all(identifier)
+}
+
+fn validate_entry_skill(
+    config: &WorkflowConfig,
+    label: &str,
+    step: &Step,
+) -> Result<(), ConfigError> {
+    if let Some(skill) = &step.entry_skill {
+        if step.action != Some(Action::Agent) {
+            return fail(format!("{label}: entry_skill requires an agent action"));
+        }
+        if skill.starts_with('/') || skill.starts_with('$') {
+            return fail(format!(
+                "{label}: entry_skill {skill:?} must be a bare skill name without a leading '/' or '$'"
+            ));
+        }
+        if !valid_skill_name(skill) {
+            return fail(format!("{label}: invalid entry_skill {skill:?}"));
+        }
+        if !config.document.skills.contains(skill) {
+            return fail(format!("{label}: unknown entry_skill reference {skill:?}"));
+        }
+        if step
+            .skills
+            .as_ref()
+            .is_none_or(|skills| !skills.contains(skill))
+        {
+            return fail(format!(
+                "{label}: entry_skill {skill:?} is not declared in skills"
+            ));
+        }
+    }
+    if let Some(args) = &step.entry_skill_args {
+        if step.entry_skill.is_none() {
+            return fail(format!("{label}: entry_skill_args requires entry_skill"));
+        }
+        if args.trim().is_empty() {
+            return fail(format!("{label}: entry_skill_args must not be empty"));
+        }
+        if args.chars().any(char::is_control) {
+            return fail(format!(
+                "{label}: entry_skill_args must be a single line without control characters"
+            ));
+        }
+        let parts = template::validate(config, step, args)
+            .map_err(|error| ConfigError(format!("{label}: {error}")))?;
+        for part in parts {
+            if let template::Part::Variable(variable) = part
+                && !template::is_invocation_safe_variable(variable)
+            {
+                return fail(format!(
+                    "{label}: entry_skill_args variable {variable:?} is not allowed in a direct skill invocation"
+                ));
+            }
+        }
     }
     Ok(())
 }
