@@ -63,10 +63,11 @@ pub(super) fn prepare(
     let (mut request, mut stale_decisions) = publication::completion(
         state,
         inputs,
-        ports.github,
+        ports,
         record,
         agent,
         ignored,
+        &checkout,
         &head,
         basis.is_explicit_review_stop(),
     )?;

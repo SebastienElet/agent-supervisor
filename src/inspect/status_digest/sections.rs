@@ -198,6 +198,11 @@ fn append_delivery_and_advisory_sections(
                 *by_outcome.entry(event.outcome.clone()).or_default() += 1;
             }
         }
+        for record in state.planning().session_cleanups.values() {
+            if let Some(event) = record.events.last() {
+                *by_outcome.entry(event.outcome.clone()).or_default() += 1;
+            }
+        }
         if !by_outcome.is_empty() {
             let detail = by_outcome
                 .into_iter()

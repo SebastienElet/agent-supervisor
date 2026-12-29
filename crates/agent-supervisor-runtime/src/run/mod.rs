@@ -77,9 +77,9 @@ pub(crate) fn planning_work_id_for_decision(
     planning::decision_work_id(decision, state, herdr)
 }
 pub use ports::{
-    AdapterSource, BitbucketAdapterSource, CiInterventionAction, DisabledWakeupDispatcher,
-    FinishedWithoutPrAction, GithubAdapterSource, HerdrSource, LinearAdapterSource, WakeupBatch,
-    WakeupDispatcher, WakeupOutcome,
+    AdapterSource, BitbucketAdapterSource, CiInterventionAction, CleanupMergedPullRequest,
+    DisabledWakeupDispatcher, FinishedWithoutPrAction, GithubAdapterSource, HerdrSource,
+    LinearAdapterSource, WakeupBatch, WakeupDispatcher, WakeupOutcome,
 };
 
 #[derive(Clone, Copy)]

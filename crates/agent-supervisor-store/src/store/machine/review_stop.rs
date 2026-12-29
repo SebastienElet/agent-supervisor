@@ -50,6 +50,11 @@ impl MachineState {
                 reason: "direct review verdict is already observed",
             });
         }
+        if review.disposition.is_some() {
+            return Err(StoreError::InvalidCombination {
+                reason: "direct review already has an explicit follow-up disposition",
+            });
+        }
         let existing_stop = review.stopped.clone();
         let Some((work_id, bound_terminal)) =
             self.resolve_stop_binding(id, terminal, existing_stop.as_ref())?

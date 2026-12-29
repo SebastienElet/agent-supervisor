@@ -1,4 +1,5 @@
 mod dispatch;
+mod followup;
 mod remote;
 
 use std::{
@@ -16,6 +17,7 @@ use crate::command::TextCommandRunner;
 use crate::command::{CommandOutput, execute_command};
 
 pub use dispatch::{GitDispatchPort, JsonGitAdapter};
+pub use followup::FollowupPublicationCheck;
 pub(crate) use remote::parse_forge_remote;
 use remote::parse_porcelain_worktree_entries;
 pub use remote::{bitbucket_repository, github_repository};
@@ -63,6 +65,20 @@ pub trait GitRepositoryPort {
     }
 
     /// # Errors
+    /// Returns a machine-readable reason if follow-up publication cannot be verified.
+    fn verify_followup_publication(
+        &self,
+        _path: &Path,
+        _reviewed_head: &CommitSha,
+        _head: &CommitSha,
+        _destination: &str,
+        _merge_hash: &str,
+        _pr_head_hash: Option<&str>,
+    ) -> Result<FollowupPublicationCheck, String> {
+        Err("followup_proof_unavailable".to_owned())
+    }
+
+    /// # Errors
     /// Returns a machine-readable reason if checking worktree cleanliness fails.
     fn is_worktree_clean(&self, path: &Path) -> Result<bool, String>;
 }
@@ -101,12 +117,12 @@ impl SystemGitAdapter {
         execute_command(command, self.timeout).map_err(|error| error.as_code().to_owned())
     }
 
-    fn git(&self, root: &Path, args: &[&str]) -> Result<CommandOutput, String> {
+    pub(super) fn git(&self, root: &Path, args: &[&str]) -> Result<CommandOutput, String> {
         let mut command = git_command_in(root, args);
         self.execute(&mut command)
     }
 
-    fn read(&self, root: &Path, args: &[&str]) -> Result<String, String> {
+    pub(super) fn read(&self, root: &Path, args: &[&str]) -> Result<String, String> {
         let result = self.git(root, args)?;
         if result.exit_code != Some(0) || !result.stderr.is_empty() {
             return Err("git_inspection_failed".to_owned());
@@ -323,6 +339,26 @@ impl GitRepositoryPort for SystemGitAdapter {
             return Ok(());
         }
         self.verify_squash_paths(path, head, parent, &merge)
+    }
+
+    fn verify_followup_publication(
+        &self,
+        path: &Path,
+        reviewed_head: &CommitSha,
+        head: &CommitSha,
+        destination: &str,
+        merge_hash: &str,
+        pr_head_hash: Option<&str>,
+    ) -> Result<FollowupPublicationCheck, String> {
+        followup::verify_followup_publication(
+            self,
+            path,
+            reviewed_head,
+            head,
+            destination,
+            merge_hash,
+            pr_head_hash,
+        )
     }
 
     fn is_worktree_clean(&self, path: &Path) -> Result<bool, String> {

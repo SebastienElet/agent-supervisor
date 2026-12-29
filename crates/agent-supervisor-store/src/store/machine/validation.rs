@@ -99,7 +99,7 @@ fn validate_planning(
             reason: "planning wake-up cannot exceed machine state timestamp",
         });
     }
-    for review in planning.direct_reviews.values() {
+    for (event, review) in &planning.direct_reviews {
         if let Some(continuation) = &review.continuation {
             if &continuation.authorized_at > updated_at {
                 return Err(StoreError::InvalidCombination {
@@ -118,6 +118,36 @@ fn validate_planning(
                 return Err(StoreError::InvalidCombination {
                     reason: "direct review stop timestamp cannot exceed machine state timestamp",
                 });
+            }
+        }
+        if let Some(disposition) = &review.disposition {
+            if review.stopped.is_some() {
+                return Err(StoreError::InvalidCombination {
+                    reason: "direct review cannot have both an explicit stop and a follow-up disposition",
+                });
+            }
+            if &disposition.disposed_at > updated_at {
+                return Err(StoreError::InvalidCombination {
+                    reason: "direct review disposition timestamp cannot exceed machine state timestamp",
+                });
+            }
+            if let Some(delivered_pr) = &disposition.delivered_pr {
+                let agent_supervisor_domain::EventId::PullRequestHead { pr, .. } = event else {
+                    return Err(StoreError::InvalidCombination {
+                        reason: "direct review disposition requires a pull request head event",
+                    });
+                };
+                if delivered_pr.forge() != pr.forge()
+                    || !delivered_pr
+                        .repository()
+                        .as_str()
+                        .eq_ignore_ascii_case(pr.repository().as_str())
+                    || delivered_pr == pr
+                {
+                    return Err(StoreError::InvalidCombination {
+                        reason: "direct review disposition delivered_pr must name another pull request in the same repository",
+                    });
+                }
             }
         }
     }

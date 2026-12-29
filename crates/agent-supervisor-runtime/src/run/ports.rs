@@ -9,7 +9,8 @@ use agent_supervisor_collect::{
     linear::{LinearConfig, LinearTransport, collect_linear, collect_linear_with_previous},
 };
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, ApiConsumption, CommitSha, PullRequest, RepositoryId, Timestamp,
+    AdapterId, AdapterResult, ApiConsumption, CommitSha, Forge, PullRequest, PullRequestKey,
+    PullRequestNumber, RepositoryId, Timestamp,
 };
 use agent_supervisor_store::store::AdapterMemory;
 
@@ -22,6 +23,14 @@ pub use wakeup::{
     CiInterventionAction, DisabledWakeupDispatcher, FinishedWithoutPrAction, WakeupBatch,
     WakeupDispatcher, WakeupOutcome,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupMergedPullRequest {
+    pub key: PullRequestKey,
+    pub destination_branch: String,
+    pub source_head_hash: Option<String>,
+    pub merge_commit: String,
+}
 
 pub trait AdapterSource {
     fn github_scope(&self) -> Option<(&[GithubRepo], bool)> {
@@ -42,6 +51,17 @@ pub trait AdapterSource {
 
     fn cleanup_squash_commit(&self, _pull_request: &PullRequest) -> Option<String> {
         None
+    }
+
+    /// Reads recent merged pull requests for cleanup follow-up verification.
+    ///
+    /// # Errors
+    /// Returns an error if the forge read fails or returns malformed data.
+    fn cleanup_merged_pull_requests(
+        &self,
+        _repository: &RepositoryId,
+    ) -> Result<Vec<CleanupMergedPullRequest>, RunError> {
+        Ok(Vec::new())
     }
 
     /// Reads an individual ticket outside an active-only collection window.
@@ -221,6 +241,40 @@ impl<T: BktTransport> AdapterSource for BitbucketAdapterSource<T> {
         (CommitSha::is_abbreviated(hash) || CommitSha::parse(hash).is_ok()).then(|| hash.to_owned())
     }
 
+    fn cleanup_merged_pull_requests(
+        &self,
+        repository: &RepositoryId,
+    ) -> Result<Vec<CleanupMergedPullRequest>, RunError> {
+        if self.config.edition() != agent_supervisor_collect::bitbucket::BitbucketEdition::Cloud {
+            return Ok(Vec::new());
+        }
+        let invalid = || {
+            agent_supervisor_collect::bitbucket::BitbucketError::InvalidResponse(
+                "invalid Bitbucket merged pull requests response".to_owned(),
+            )
+        };
+        let response = self
+            .transport
+            .get(&format!(
+                "/repositories/{repository}/pullrequests?state=MERGED&pagelen=25&sort=-updated_on"
+            ))
+            .map_err(RunError::Bitbucket)?;
+        let value: serde_json::Value =
+            serde_json::from_str(&response).map_err(|_| RunError::Bitbucket(invalid()))?;
+        let rows = value
+            .get("values")
+            .and_then(serde_json::Value::as_array)
+            .filter(|rows| rows.len() <= 25)
+            .ok_or_else(|| RunError::Bitbucket(invalid()))?;
+        let mut merged = Vec::new();
+        for row in rows {
+            if let Some(entry) = parse_bitbucket_merged_pr(repository, row) {
+                merged.push(entry);
+            }
+        }
+        Ok(merged)
+    }
+
     fn cleanup_actor(&self) -> Result<Option<agent_supervisor_domain::ActorId>, RunError> {
         let invalid = || {
             agent_supervisor_collect::bitbucket::BitbucketError::InvalidResponse(
@@ -358,4 +412,37 @@ impl<T: LinearTransport> AdapterSource for LinearAdapterSource<T> {
         )
         .map_err(RunError::Linear)
     }
+}
+
+fn parse_bitbucket_merged_pr(
+    repository: &RepositoryId,
+    row: &serde_json::Value,
+) -> Option<CleanupMergedPullRequest> {
+    let text = |pointer| row.pointer(pointer).and_then(serde_json::Value::as_str);
+    let same_repository =
+        |pointer| text(pointer).is_some_and(|name| name.eq_ignore_ascii_case(repository.as_str()));
+    let number = PullRequestNumber::new(row.get("id")?.as_u64()?).ok()?;
+    if text("/state") != Some("MERGED")
+        || !same_repository("/source/repository/full_name")
+        || !same_repository("/destination/repository/full_name")
+    {
+        return None;
+    }
+    let destination_branch = text("/destination/branch/name")?.trim();
+    if destination_branch.is_empty() {
+        return None;
+    }
+    let merge_commit = text("/merge_commit/hash")?;
+    if !CommitSha::is_abbreviated(merge_commit) && CommitSha::parse(merge_commit).is_err() {
+        return None;
+    }
+    let source_head_hash = text("/source/commit/hash")
+        .filter(|hash| CommitSha::is_abbreviated(hash) || CommitSha::parse(*hash).is_ok())
+        .map(str::to_owned);
+    Some(CleanupMergedPullRequest {
+        key: PullRequestKey::new(Forge::Bitbucket, repository.clone(), number),
+        destination_branch: destination_branch.to_owned(),
+        source_head_hash,
+        merge_commit: merge_commit.to_owned(),
+    })
 }

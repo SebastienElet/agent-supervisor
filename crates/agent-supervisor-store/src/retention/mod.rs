@@ -148,6 +148,15 @@ fn collect_protected_decision_ids(machine: &MachineState) -> BTreeSet<String> {
         {
             protected.insert(stopped.decision_id.to_string());
         }
+        if let Some(disposition) = &review.disposition
+            && machine
+                .planning()
+                .session_cleanups
+                .get(disposition.terminal_id.as_str())
+                .is_some_and(|cleanup| !cleanup.closed || cleanup.retained.is_some())
+        {
+            protected.insert(disposition.decision_id.to_string());
+        }
     }
     for validation in machine.planning().post_merge_validations.values() {
         if validation.active

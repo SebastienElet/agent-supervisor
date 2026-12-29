@@ -47,6 +47,7 @@ fn direct_review_continuation_control_enforces_eligibility_and_idempotence()
             verdict_observed: false,
             continuation: None,
             stopped: None,
+            disposition: None,
         },
     );
     save_state_with_lock(&store, &state)?;
@@ -126,6 +127,7 @@ fn explicitly_stopped_direct_review_rejects_continuation() -> Result<(), Box<dyn
             verdict_observed: false,
             continuation: None,
             stopped: None,
+            disposition: None,
         },
     );
     state.planning_mut().executions.insert(

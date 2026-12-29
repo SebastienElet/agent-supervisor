@@ -42,12 +42,18 @@ impl CleanupRecord {
     }
 
     pub fn event(&mut self, now: &Timestamp, outcome: &str) {
-        if !self.events.iter().any(|event| event.outcome == outcome) {
-            self.events.push(CleanupEvent {
-                at: now.clone(),
-                outcome: outcome.to_owned(),
-            });
+        if self
+            .events
+            .last()
+            .is_some_and(|event| event.outcome == outcome)
+        {
+            return;
         }
+        self.events.retain(|event| event.outcome != outcome);
+        self.events.push(CleanupEvent {
+            at: now.clone(),
+            outcome: outcome.to_owned(),
+        });
     }
 }
 
@@ -149,11 +155,17 @@ impl SessionCleanup {
     }
 
     pub fn event(&mut self, now: &Timestamp, outcome: String) {
-        if !self.events.iter().any(|event| event.outcome == outcome) {
-            self.events.push(CleanupEvent {
-                at: now.clone(),
-                outcome,
-            });
+        if self
+            .events
+            .last()
+            .is_some_and(|event| event.outcome == outcome)
+        {
+            return;
         }
+        self.events.retain(|event| event.outcome != outcome);
+        self.events.push(CleanupEvent {
+            at: now.clone(),
+            outcome,
+        });
     }
 }

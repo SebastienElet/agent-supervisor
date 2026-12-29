@@ -103,6 +103,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 verdict_observed: false,
                 continuation: None,
                 stopped: None,
+                disposition: None,
             });
         if verdict == ReviewVerdict::Published {
             return finish_review(state, &decision, &event, &candidate.work_id, now);

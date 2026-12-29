@@ -4,8 +4,13 @@ use std::{
     process::ExitCode,
 };
 
-use agent_supervisor_domain::{HerdrId, NonEmptyText, now_utc_timestamp};
-use agent_supervisor_store::store::{DecisionId, RunLockAcquisition, RunMode, StateStore};
+use agent_supervisor_domain::{
+    CommitSha, Forge, HerdrId, NonEmptyText, PullRequestKey, PullRequestNumber, RepositoryId,
+    now_utc_timestamp,
+};
+use agent_supervisor_store::store::{
+    DecisionId, DirectReviewDispositionInput, RunLockAcquisition, RunMode, StateStore,
+};
 use clap::{Args, Subcommand};
 
 #[derive(Debug, Clone, Args)]
@@ -22,6 +27,10 @@ pub(crate) enum EventsCommand {
     ReserveLinearUpdate(DecisionEventArgs),
     #[command(about = "Record an explicit stop for a bound direct review session")]
     StopReview(StopReviewArgs),
+    #[command(
+        about = "Record an explicit operator disposition for local follow-up commit(s) on a finished review checkout"
+    )]
+    DisposeReviewFollowup(DisposeReviewFollowupArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -48,6 +57,39 @@ pub(crate) struct StopReviewArgs {
     pub state_dir: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Args)]
+pub(crate) struct DisposeReviewFollowupArgs {
+    #[arg(long)]
+    pub decision: String,
+
+    #[arg(
+        long,
+        help = "Exact 40-character commit SHA currently checked out in the finished review worktree"
+    )]
+    pub head: String,
+
+    #[arg(
+        long,
+        help = "Verify the bound Herdr terminal identifier for the review session"
+    )]
+    pub terminal: Option<String>,
+
+    #[arg(
+        long,
+        help = "Optional separate pull request key (forge:owner/repo#number) that delivered the follow-up"
+    )]
+    pub delivered_pr: Option<String>,
+
+    #[arg(
+        long,
+        help = "Optional operator note explaining why the local follow-up commit(s) may be closed over"
+    )]
+    pub reason: Option<String>,
+
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
+}
+
 #[must_use]
 pub(crate) fn run_cli(args: &EventsArgs) -> ExitCode {
     let result = match &args.command {
@@ -61,6 +103,7 @@ pub(crate) fn run_cli(args: &EventsArgs) -> ExitCode {
             })
         }
         EventsCommand::StopReview(stop) => record_review_stop(stop),
+        EventsCommand::DisposeReviewFollowup(dispose) => record_review_disposition(dispose),
     };
     match result {
         Ok(output) => {
@@ -98,6 +141,66 @@ fn record_review_stop(args: &StopReviewArgs) -> Result<String, String> {
                 .map_err(|err| err.to_string())
         },
     )
+}
+
+fn record_review_disposition(args: &DisposeReviewFollowupArgs) -> Result<String, String> {
+    let terminal_id = args
+        .terminal
+        .as_deref()
+        .map(HerdrId::parse)
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    let checkout_head = CommitSha::parse(args.head.trim()).map_err(|err| err.to_string())?;
+    let delivered_pr = args
+        .delivered_pr
+        .as_deref()
+        .map(parse_pull_request_key)
+        .transpose()?;
+    let reason = args
+        .reason
+        .as_deref()
+        .map(|raw| NonEmptyText::parse(raw.trim()))
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    let decision_args = DecisionEventArgs {
+        decision: args.decision.clone(),
+        state_dir: args.state_dir.clone(),
+    };
+    update_state(
+        &decision_args,
+        "Direct review follow-up disposition recorded",
+        |state, id| {
+            let disposed_at = now_utc_timestamp().map_err(|err| err.to_string())?;
+            state
+                .record_direct_review_disposition(DirectReviewDispositionInput {
+                    decision_id: id.clone(),
+                    terminal_id,
+                    checkout_head,
+                    delivered_pr,
+                    reason,
+                    disposed_at,
+                })
+                .map_err(|err| err.to_string())
+        },
+    )
+}
+
+fn parse_pull_request_key(raw: &str) -> Result<PullRequestKey, String> {
+    let trimmed = raw.trim();
+    let (forge_raw, rest) = trimmed.split_once(':').ok_or_else(|| {
+        "delivered_pr must have the form <forge>:<owner/repo>#<number>".to_owned()
+    })?;
+    let (repo_raw, num_raw) = rest.rsplit_once('#').ok_or_else(|| {
+        "delivered_pr must have the form <forge>:<owner/repo>#<number>".to_owned()
+    })?;
+    let forge = forge_raw.parse::<Forge>().map_err(|err| err.to_string())?;
+    let repository = RepositoryId::parse(repo_raw).map_err(|err| err.to_string())?;
+    let number = num_raw
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| PullRequestNumber::new(n).ok())
+        .ok_or_else(|| "delivered_pr number must be a positive integer".to_owned())?;
+    Ok(PullRequestKey::new(forge, repository, number))
 }
 
 fn record_question(args: &DecisionEventArgs) -> Result<String, String> {

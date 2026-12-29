@@ -80,6 +80,7 @@ pub(super) fn seed_direct_review(
             verdict_observed: status == DecisionStatus::Handled,
             continuation: None,
             stopped: None,
+            disposition: None,
         },
     );
     let execution = fixture
