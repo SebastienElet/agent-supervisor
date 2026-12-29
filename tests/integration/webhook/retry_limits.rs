@@ -1,5 +1,22 @@
-use super::*;
-use agent_supervisor_runtime::run::{RunPolicies, run_pass_with_planning};
+use std::{error::Error, time::Duration};
+
+use agent_supervisor_domain::{CiConclusion, CiStatus, Timestamp};
+use agent_supervisor_runtime::run::{
+    BlockedConfig, RunPolicies, RunReport, run_pass_with_planning,
+};
+use agent_supervisor_store::store::{
+    DecisionId, DecisionRecord, DecisionStatus, RunLockAcquisition, RunMode, StateStore,
+};
+
+use crate::{
+    cli_support::bin_command,
+    fakes::{StaticHerdr, StubAdapter, StubCodexbar, ephemeral_test_key, ts},
+    scheduling,
+    temp::TempDir,
+    webhook_server::{LocalWebhookServer, PlannedHttpResponse},
+};
+
+use super::{ci_run, dispatcher_for_server, pr_snapshot};
 
 #[test]
 fn configured_retry_deadline_and_limit_survive_passes_and_are_visible() -> Result<(), Box<dyn Error>>
@@ -20,7 +37,7 @@ fn configured_retry_deadline_and_limit_survive_passes_and_are_visible() -> Resul
         serde_json::from_value(serde_json::json!({"ack_timeout_secs":720,"max_attempts":2}))?;
     let policies = RunPolicies {
         planning,
-        blocked: agent_supervisor_runtime::run::BlockedConfig::from_secs(7 * 86400)?,
+        blocked: BlockedConfig::from_secs(7 * 86400)?,
         ..RunPolicies::default()
     };
     let pass = |time: &str, failed: bool| -> Result<RunReport, Box<dyn Error>> {
@@ -56,7 +73,7 @@ fn configured_retry_deadline_and_limit_survive_passes_and_are_visible() -> Resul
     let id = sent.sent_decisions.first().ok_or("sent")?;
     assert_eq!(sent.counters.wakeups, 1);
     assert_eq!(pass("2026-12-15T14:13:59Z", true)?.counters.wakeups, 0);
-    let inspection = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let inspection = bin_command()
         .args([
             "status",
             "--json",
@@ -83,7 +100,7 @@ fn configured_retry_deadline_and_limit_survive_passes_and_are_visible() -> Resul
         ("status", "--json", "awaiting_human"),
         ("top", "--snapshot", "AWAITING_HUMAN"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        let output = bin_command()
             .args([view, flag, "--state-dir"])
             .arg(tmp.path())
             .env_clear()
@@ -103,11 +120,7 @@ fn configured_retry_deadline_and_limit_survive_passes_and_are_visible() -> Resul
     Ok(())
 }
 
-fn mark_handled(
-    store: &StateStore,
-    id: &agent_supervisor_store::store::DecisionId,
-    at: Timestamp,
-) -> Result<(), Box<dyn Error>> {
+fn mark_handled(store: &StateStore, id: &DecisionId, at: Timestamp) -> Result<(), Box<dyn Error>> {
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("lock busy".into());
     };

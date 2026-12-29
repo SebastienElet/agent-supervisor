@@ -38,20 +38,22 @@ impl AdapterSource for ReviewSource {
 fn review_then_merge_counts_once_across_restart_and_ignores_unknown_history()
 -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
+    let herdr = StaticHerdr::ok()?;
+    let quota = StubCodexbar::codex_eligible();
     for (minute, merged, expected) in [(0, false, 0), (2, true, 1), (4, true, 1)] {
-        let restart = StateStore::new(&h.root, RunMode::Live);
+        let restart = StateStore::new(h.root.path(), RunMode::Live);
         run_pass_with_planning(
             &restart,
             Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))?,
-            &EmptyHerdr,
+            &herdr,
             &[&ReviewSource { merged }],
-            &Quota,
+            &quota,
             &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
             &h.policies,
         )?;
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        let output = crate::cli_support::bin_command()
             .args(["status", "--json", "--state-dir"])
-            .arg(&h.root)
+            .arg(h.root.path())
             .env_clear()
             .output()?;
         assert!(output.status.success());
@@ -65,9 +67,9 @@ fn review_then_merge_counts_once_across_restart_and_ignores_unknown_history()
     run_pass_with_planning(
         &unknown.store,
         Timestamp::parse("2026-12-15T14:00:00Z")?,
-        &EmptyHerdr,
+        &herdr,
         &[&ReviewSource { merged: true }],
-        &Quota,
+        &quota,
         &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
         &unknown.policies,
     )?;

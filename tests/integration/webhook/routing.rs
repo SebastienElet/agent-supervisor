@@ -1,6 +1,24 @@
-use super::*;
+use std::{
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    process::Output,
+};
 
-struct RoutingCliEnv {
+use agent_supervisor_webhook::WebhookPayload;
+
+use crate::{
+    cli_support::bin_command,
+    fakes::GITHUB_COMPLETE_FIXTURE,
+    support::write_executable,
+    temp::TempDir,
+    tools::{prepended_path, strip_github_issues},
+    webhook_server::LocalWebhookServer,
+};
+
+use super::{assert_no_secret_leaks, dispatch_stubs::write_dispatch_stubs};
+
+pub struct RoutingCliEnv {
     tmp: TempDir,
     config_dir: PathBuf,
     state_root: PathBuf,
@@ -69,8 +87,8 @@ user = "work-bot"
         Ok(())
     }
 
-    fn new(label: &str, webhooks_toml: &str) -> Result<Self, Box<dyn Error>> {
-        let tmp = TempDir::new(label)?;
+    pub fn new(label: &str, webhooks_toml: &str) -> Result<Self, Box<dyn Error>> {
+        let tmp = TempDir::new(&format!("webhook-{label}"))?;
         let root = tmp.path();
         let bin_dir = root.join("bin");
         let state_root = root.join("state");
@@ -84,18 +102,10 @@ user = "work-bot"
         let docs = root.join("checkouts/docs");
         fs::create_dir_all(&service)?;
         fs::create_dir_all(&docs)?;
-        super::dispatch_routing::write_dispatch_stubs(root, &bin_dir, &service, &docs)?;
-        let mut response: serde_json::Value = serde_json::from_str(GITHUB_COMPLETE_FIXTURE)?;
-        for repository in response
-            .get_mut("data")
-            .and_then(serde_json::Value::as_object_mut)
-            .ok_or("data")?
-            .values_mut()
-        {
-            if let Some(repository) = repository.as_object_mut() {
-                repository.remove("issues");
-            }
-        }
+        write_dispatch_stubs(root, &bin_dir, &service, &docs)?;
+
+        let response: serde_json::Value =
+            serde_json::from_str(&strip_github_issues(GITHUB_COMPLETE_FIXTURE)?)?;
         let rate_limit = response
             .pointer("/data/rateLimit")
             .cloned()
@@ -122,22 +132,17 @@ user = "work-bot"
                 gh_service_file.display()
             ),
         )?;
-        let path_env = format!(
-            "{}:{}",
-            bin_dir.display(),
-            env::var("PATH").unwrap_or_default()
-        );
         Ok(Self {
             tmp,
             config_dir,
             state_root,
             gh_service_file,
             gh_docs_file,
-            path_env,
+            path_env: prepended_path(&bin_dir),
         })
     }
 
-    fn append_comment(&self, repo_alias: &str, comment_id: &str) -> Result<(), Box<dyn Error>> {
+    pub fn append_comment(&self, repo_alias: &str, comment_id: &str) -> Result<(), Box<dyn Error>> {
         let file = if repo_alias == "r1" {
             &self.gh_docs_file
         } else {
@@ -158,12 +163,12 @@ user = "work-bot"
         Ok(())
     }
 
-    fn run_cli(
+    pub fn run_cli(
         &self,
         extra_args: &[&str],
         envs: &[(&str, &str)],
-    ) -> Result<std::process::Output, Box<dyn Error>> {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"));
+    ) -> Result<Output, Box<dyn Error>> {
+        let mut cmd = bin_command();
         cmd.arg("run")
             .args(extra_args)
             .args(["--no-issues", "--config"])
@@ -179,8 +184,8 @@ user = "work-bot"
         Ok(cmd.output()?)
     }
 
-    fn inspect_cli(&self, args: &[&str]) -> Result<std::process::Output, Box<dyn Error>> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    pub fn inspect_cli(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+        Ok(bin_command()
             .args(args)
             .arg("--state-dir")
             .arg(&self.state_root)
@@ -190,36 +195,16 @@ user = "work-bot"
             .output()?)
     }
 
-    fn assert_no_leaks(
+    pub fn assert_no_leaks(
         &self,
         extra_outputs: &[&str],
         forbidden: &[&str],
     ) -> Result<(), Box<dyn Error>> {
-        let store = StateStore::new(&self.state_root, RunMode::Live);
-        let state_disk = serde_json::to_string(&store.load_state()?.ok_or("state")?)?;
-        let obs_disk = serde_json::to_string(
-            &store
-                .load_observations::<serde_json::Value>()?
-                .ok_or("observations")?,
-        )?;
-        let journal_disk = serde_json::to_string(&store.load_pass_journal(None)?)?;
-        let raw_db =
-            String::from_utf8_lossy(&fs::read(store.paths().database_file())?).into_owned();
-        for surface in extra_outputs.iter().copied().chain([
-            state_disk.as_str(),
-            obs_disk.as_str(),
-            journal_disk.as_str(),
-            raw_db.as_str(),
-        ]) {
-            for secret in forbidden {
-                assert!(!surface.contains(secret), "leaked sensitive value");
-            }
-        }
-        Ok(())
+        assert_no_secret_leaks(&self.state_root, extra_outputs, forbidden)
     }
 }
 
-fn assert_two_context_requests(
+pub fn assert_two_context_requests(
     work_server: &LocalWebhookServer,
     personal_server: &LocalWebhookServer,
     work_secret: &str,
@@ -263,208 +248,5 @@ fn assert_two_context_requests(
         work_payload.decisions.first().map(|d| &d.id),
         personal_payload.decisions.first().map(|d| &d.id)
     );
-    Ok(())
-}
-
-const TWO_CONTEXT_WEBHOOKS_TOML: &str = r#"
-[webhooks.work_bot]
-url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
-secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
-
-[webhooks.personal_bot]
-url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_PERSONAL"
-secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_PERSONAL"
-"#;
-
-#[test]
-fn cli_routes_two_contexts_to_two_destinations_and_surfaces_them_without_leaking_secrets()
--> Result<(), Box<dyn Error>> {
-    let env = RoutingCliEnv::new("two-contexts-cli", TWO_CONTEXT_WEBHOOKS_TOML)?;
-    let work_secret = ephemeral_test_key("work-ctx");
-    let personal_secret = ephemeral_test_key("personal-ctx");
-    let work_server =
-        LocalWebhookServer::start(vec![PlannedHttpResponse::status(200, "OK", "{}")])?;
-    let personal_server =
-        LocalWebhookServer::start(vec![PlannedHttpResponse::status(202, "Accepted", "{}")])?;
-    let work_url = work_server.url("/work/hook");
-    let personal_url = personal_server.url("/personal/hook");
-    let envs = [
-        ("AGENT_SUPERVISOR_WEBHOOK_URL_WORK", work_url.as_str()),
-        ("AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK", work_secret.as_str()),
-        (
-            "AGENT_SUPERVISOR_WEBHOOK_URL_PERSONAL",
-            personal_url.as_str(),
-        ),
-        (
-            "AGENT_SUPERVISOR_WEBHOOK_SECRET_PERSONAL",
-            personal_secret.as_str(),
-        ),
-    ];
-
-    let baseline = env.run_cli(&["--json"], &envs)?;
-    assert!(
-        baseline.status.success(),
-        "{}",
-        String::from_utf8_lossy(&baseline.stderr)
-    );
-    env.append_comment("r0", "IC_WORK_CTX_1")?;
-    env.append_comment("r1", "IC_PERSONAL_CTX_1")?;
-
-    let pass = env.run_cli(&["--json"], &envs)?;
-    assert!(
-        pass.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pass.stderr)
-    );
-    let pass_stdout = String::from_utf8(pass.stdout)?;
-    let pass_stderr = String::from_utf8(pass.stderr)?;
-    let report: RunReport = serde_json::from_str(&pass_stdout)?;
-    assert_eq!(report.counters.wakeups, 2);
-    assert_eq!(report.sent_decisions.len(), 2);
-    assert_eq!(report.webhook_deliveries.len(), 2);
-    assert_two_context_requests(
-        &work_server,
-        &personal_server,
-        &work_secret,
-        &personal_secret,
-    )?;
-
-    assert_two_context_inspect_surfaces(
-        &env,
-        &[&pass_stdout, &pass_stderr],
-        &[&work_secret, &personal_secret, &work_url, &personal_url],
-    )
-}
-
-fn assert_two_context_inspect_surfaces(
-    env: &RoutingCliEnv,
-    extra_outputs: &[&str],
-    forbidden: &[&str],
-) -> Result<(), Box<dyn Error>> {
-    let explain_json_text = String::from_utf8(env.inspect_cli(&["explain", "--json"])?.stdout)?;
-    let explain_val: serde_json::Value = serde_json::from_str(&explain_json_text)?;
-    assert_eq!(
-        explain_val
-            .get("deliveries")
-            .and_then(serde_json::Value::as_array)
-            .map(Vec::len),
-        Some(2)
-    );
-    let explain_human = String::from_utf8(env.inspect_cli(&["explain"])?.stdout)?;
-    assert!(
-        explain_human.contains("destination=work_bot"),
-        "{explain_human}"
-    );
-    assert!(
-        explain_human.contains("destination=personal_bot"),
-        "{explain_human}"
-    );
-    let top_webhooks = String::from_utf8(
-        env.inspect_cli(&["top", "--snapshot", "--view", "webhooks"])?
-            .stdout,
-    )?;
-    assert!(
-        top_webhooks.contains("work_bot · HTTP 200"),
-        "{top_webhooks}"
-    );
-    assert!(
-        top_webhooks.contains("personal_bot · HTTP 202"),
-        "{top_webhooks}"
-    );
-    let top_attention = String::from_utf8(
-        env.inspect_cli(&["top", "--snapshot", "--view", "attention"])?
-            .stdout,
-    )?;
-    let status_text = String::from_utf8(env.inspect_cli(&["status", "--json"])?.stdout)?;
-    let status_val: serde_json::Value = serde_json::from_str(&status_text)?;
-    assert_eq!(
-        status_val
-            .get("deliveries")
-            .and_then(serde_json::Value::as_array)
-            .map(Vec::len),
-        Some(2),
-        "{status_text}"
-    );
-    let status_human = String::from_utf8(env.inspect_cli(&["status"])?.stdout)?;
-    assert!(
-        status_human.contains("work_bot"),
-        "expected work_bot in status:\n{status_human}"
-    );
-    assert!(
-        status_human.contains("personal_bot"),
-        "expected personal_bot in status:\n{status_human}"
-    );
-
-    let mut surfaces: Vec<&str> = extra_outputs.to_vec();
-    surfaces.extend([
-        explain_json_text.as_str(),
-        explain_human.as_str(),
-        top_webhooks.as_str(),
-        top_attention.as_str(),
-        status_text.as_str(),
-        status_human.as_str(),
-    ]);
-    env.assert_no_leaks(&surfaces, forbidden)
-}
-
-#[test]
-fn cli_preserves_single_webhook_when_no_per_context_destination_is_configured()
--> Result<(), Box<dyn Error>> {
-    let env = RoutingCliEnv::new("legacy-single-cli", "")?;
-    let legacy_secret = ephemeral_test_key("legacy-only");
-    let server = LocalWebhookServer::start(vec![PlannedHttpResponse::status(200, "OK", "{}")])?;
-    let legacy_url = server.url("/legacy/hook");
-    let envs = [
-        (WEBHOOK_URL_ENV, legacy_url.as_str()),
-        (WEBHOOK_SECRET_ENV, legacy_secret.as_str()),
-    ];
-
-    let baseline = env.run_cli(&["--json"], &envs)?;
-    assert!(
-        baseline.status.success(),
-        "{}",
-        String::from_utf8_lossy(&baseline.stderr)
-    );
-    env.append_comment("r0", "IC_LEGACY_1")?;
-    env.append_comment("r1", "IC_LEGACY_2")?;
-
-    let pass = env.run_cli(&[], &envs)?;
-    assert!(
-        pass.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pass.stderr)
-    );
-    let pass_human = String::from_utf8(pass.stdout)?;
-    assert!(
-        pass_human.contains("destination=default (AGENT_SUPERVISOR_WEBHOOK_URL)"),
-        "{pass_human}"
-    );
-    assert!(!pass_human.contains(&legacy_secret));
-    assert!(!pass_human.contains(&legacy_url));
-
-    let reqs = server.requests();
-    assert_eq!(reqs.len(), 1);
-    let req = reqs.first().ok_or("legacy request")?;
-    let payload: WebhookPayload = serde_json::from_slice(&req.body)?;
-    assert_eq!(payload.decision_count, 2);
-    assert_eq!(
-        req.headers.get("authorization"),
-        Some(&format!("Bearer {legacy_secret}"))
-    );
-
-    let explain_out = env.inspect_cli(&["explain"])?;
-    assert!(explain_out.status.success());
-    let explain_human = String::from_utf8(explain_out.stdout)?;
-    assert!(
-        explain_human.contains("destination=default (AGENT_SUPERVISOR_WEBHOOK_URL)"),
-        "{explain_human}"
-    );
-
-    let top_out = env.inspect_cli(&["top", "--snapshot", "--view", "webhooks"])?;
-    assert!(top_out.status.success());
-    let top_text = String::from_utf8(top_out.stdout)?;
-    assert!(top_text.contains("Grok Bot · HTTP 200"), "{top_text}");
-    assert!(!top_text.contains(&legacy_secret));
-    assert!(!top_text.contains(&legacy_url));
     Ok(())
 }

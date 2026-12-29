@@ -1,5 +1,8 @@
-use crate::github;
-use crate::support;
+use crate::{
+    github,
+    temp::TempDir,
+    tools::{prepended_path as path_with_bin, write_executable_in},
+};
 
 use std::{
     error::Error,
@@ -15,44 +18,8 @@ use agent_supervisor_domain::AdapterResult;
 const COMPLETE_FIXTURE: &str = include_str!("../fixtures/github_graphql_complete.json");
 const PARTIAL_ERRORS_FIXTURE: &str = include_str!("../fixtures/github_graphql_partial_errors.json");
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "agent-supervisor-{prefix}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
 fn write_fake_gh(dir: &Path, script_body: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let gh_path = dir.join("gh");
-    support::write_executable(&gh_path, &format!("#!/bin/sh\n{script_body}\n"))?;
-    Ok(gh_path)
-}
-
-fn path_with_bin(bin_dir: &Path) -> String {
-    format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    )
+    write_executable_in(dir, "gh", &format!("#!/bin/sh\n{script_body}\n"))
 }
 
 #[test]
