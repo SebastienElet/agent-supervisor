@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, error::Error, fs};
 
 use agent_supervisor_config::{
-    Permission, PromptPart, PromptRequest, WorkflowForge, render_prompt,
+    Harness as AgentHarness, Permission, PromptPart, PromptRequest, SkillInvocation, WorkflowForge,
+    render_prompt,
 };
 
 use crate::workflow_support::{BASE, Harness};
@@ -328,6 +329,132 @@ prompt_files = ["prompts/criteria.md", "{}"]
     assert_eq!(
         web_prompt.to_markdown(),
         "Review \n```text\nacme-corp/web\n```\n."
+    );
+    Ok(())
+}
+
+#[test]
+fn entry_skill_renders_harness_specific_direct_invocation_before_workflow_context()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    fs::write(
+        harness.0.join("prompts/review.md"),
+        "Review PR {{pr.id}} in {{repo}}.\nCheck tests.",
+    )?;
+    let config = format!(
+        r#"{}
+[workflows.review.steps.inspect]
+on = ["review_requested"]
+priority = 100
+action = "agent"
+prompt = "prompts/review.md"
+skills = ["pr-fix"]
+entry_skill = "pr-fix"
+entry_skill_args = "{{{{pr.id}}}} — fix, approve natively, then merge (or enqueue) once qualified"
+variables = ["repo", "pr.id"]
+required_variables = ["repo", "pr.id"]
+
+[contexts.work.repositories."acme-corp/web".steps.review.inspect]
+entry_skill_args = "{{{{pr.id}}}} — fix and report"
+"#,
+        BASE.replace(
+            "skills = [\"implement\", \"review\"]",
+            "skills = [\"implement\", \"review\", \"pr-fix\"]",
+        )
+        .replace(
+            "workflows = [\"ticket\"]",
+            "workflows = [\"ticket\", \"review\"]",
+        )
+    );
+    harness.write(&config)?;
+
+    let loaded = harness.load()?;
+    let api_resolution =
+        loaded.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/api", None)?;
+    assert_eq!(
+        api_resolution
+            .fields
+            .get("steps.review.inspect.entry_skill")
+            .map(|field| field.winner.as_str()),
+        Some("global.workflow")
+    );
+    let web_resolution =
+        loaded.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/web", None)?;
+    assert_eq!(
+        web_resolution
+            .fields
+            .get("steps.review.inspect.entry_skill_args")
+            .map(|field| field.winner.as_str()),
+        Some("contexts.work.repositories.acme-corp/web")
+    );
+
+    let values = BTreeMap::from([("pr.id".to_owned(), "42".to_owned())]);
+    let api_prompt = render_prompt(
+        &harness.0,
+        request("acme-corp/api", "review", "inspect"),
+        &values,
+    )?;
+    assert_eq!(
+        api_prompt.entry_skill(),
+        Some(&SkillInvocation {
+            skill: "pr-fix".to_owned(),
+            args: Some(
+                "42 — fix, approve natively, then merge (or enqueue) once qualified".to_owned()
+            ),
+        })
+    );
+    let expected_body =
+        "Review PR \n```text\n42\n```\n in \n```text\nacme-corp/api\n```\n.\nCheck tests.";
+    assert_eq!(api_prompt.to_markdown(), expected_body);
+    for (agent_harness, prefix) in [
+        (AgentHarness::Claude, "/"),
+        (AgentHarness::Codex, "$"),
+        (AgentHarness::Agy, "/"),
+        (AgentHarness::Cursor, "/"),
+    ] {
+        assert_eq!(
+            api_prompt.to_markdown_for_harness(agent_harness),
+            format!(
+                "{prefix}pr-fix 42 — fix, approve natively, then merge (or enqueue) once qualified\n\n{expected_body}"
+            )
+        );
+    }
+
+    let web_prompt = render_prompt(
+        &harness.0,
+        request("acme-corp/web", "review", "inspect"),
+        &values,
+    )?;
+    assert!(
+        web_prompt
+            .to_markdown_for_harness(AgentHarness::Claude)
+            .starts_with("/pr-fix 42 — fix and report\n\nReview PR ")
+    );
+    Ok(())
+}
+
+#[test]
+fn entry_skill_without_args_renders_bare_harness_command() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    fs::write(harness.0.join("prompts/start.md"), "Work on {{repo}}.")?;
+    let config = BASE.replace(
+        "skills = [\"implement\"]",
+        "skills = [\"implement\"]\nentry_skill = \"implement\"",
+    );
+    harness.write(&config)?;
+
+    let prompt = render_prompt(
+        &harness.0,
+        request("acme-corp/api", "ticket", "start"),
+        &BTreeMap::new(),
+    )?;
+    assert_eq!(
+        prompt.to_markdown_for_harness(AgentHarness::Claude),
+        "/implement\n\nWork on \n```text\nacme-corp/api\n```\n."
+    );
+    assert_eq!(
+        prompt.to_markdown_for_harness(AgentHarness::Codex),
+        "$implement\n\nWork on \n```text\nacme-corp/api\n```\n."
     );
     Ok(())
 }

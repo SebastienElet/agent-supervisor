@@ -9,25 +9,32 @@ use agent_supervisor_store::store::DecisionId;
 use super::error;
 use crate::run::RunError;
 
-pub(super) fn append_linear_execution_context(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExecutionContextScope {
+    Standard,
+    LinearTicket,
+}
+
+pub(super) fn append_execution_context(
     prompt: &mut String,
     decision_id: &str,
     state_root: &Path,
+    scope: ExecutionContextScope,
 ) -> Result<(), RunError> {
     let decision = DecisionId::parse(decision_id).map_err(RunError::Store)?;
     let state_dir = resolve_state_dir(state_root)?;
-    let command = format!(
-        "agent-supervisor events reserve-linear-update --decision {} --state-dir {}",
-        shell_quote(decision.as_str()),
-        shell_quote(&state_dir),
+    let quoted_decision = shell_quote(decision.as_str());
+    let quoted_state_dir = shell_quote(&state_dir);
+    let question_command = format!(
+        "agent-supervisor events question --decision {quoted_decision} --state-dir {quoted_state_dir}",
     );
     let separator = blank_line_separator(prompt);
     let decision_fence = markdown_fence(decision.as_str());
     let state_fence = markdown_fence(&state_dir);
-    let command_fence = markdown_fence(&command);
+    let question_fence = markdown_fence(&question_command);
     let _ = write!(
         prompt,
-        "{separator}Supervisor Linear execution context:\n\
+        "{separator}Supervisor execution context:\n\
          - Decision ID:\n\
          {decision_fence}text\n\
          {decision}\n\
@@ -36,11 +43,24 @@ pub(super) fn append_linear_execution_context(
          {state_fence}text\n\
          {state_dir}\n\
          {state_fence}\n\
-         - Reserve Linear status update:\n\
-         {command_fence}sh\n\
-         {command}\n\
-         {command_fence}\n"
+         - Record operator question (stdin):\n\
+         {question_fence}sh\n\
+         {question_command}\n\
+         {question_fence}\n"
     );
+    if scope == ExecutionContextScope::LinearTicket {
+        let reserve_command = format!(
+            "agent-supervisor events reserve-linear-update --decision {quoted_decision} --state-dir {quoted_state_dir}",
+        );
+        let reserve_fence = markdown_fence(&reserve_command);
+        let _ = write!(
+            prompt,
+            "- Reserve Linear status update:\n\
+             {reserve_fence}sh\n\
+             {reserve_command}\n\
+             {reserve_fence}\n"
+        );
+    }
     Ok(())
 }
 
@@ -106,7 +126,7 @@ fn blank_line_separator(prompt: &str) -> &'static str {
 mod tests {
     use std::{error::Error, path::Path};
 
-    use super::{append_linear_execution_context, shell_quote};
+    use super::{ExecutionContextScope, append_execution_context, shell_quote};
 
     #[test]
     fn shell_quote_keeps_metacharacters_and_single_quotes_literal() {
@@ -119,18 +139,53 @@ mod tests {
 
     #[test]
     fn appends_fenced_context_and_resolves_relative_state_dir() -> Result<(), Box<dyn Error>> {
-        let mut prompt = "Implement ACME-42.\n".to_owned();
-        append_linear_execution_context(&mut prompt, "issue_start-abc123", Path::new("rel/state"))?;
+        let mut linear_prompt = "Implement ACME-42.\n".to_owned();
+        append_execution_context(
+            &mut linear_prompt,
+            "issue_start-abc123",
+            Path::new("rel/state"),
+            ExecutionContextScope::LinearTicket,
+        )?;
         let expected_abs = std::path::absolute(Path::new("rel/state"))?;
         let expected_str = expected_abs.to_str().ok_or("utf8")?;
-        assert!(prompt.starts_with("Implement ACME-42.\n\nSupervisor Linear execution context:\n"));
-        assert!(prompt.contains("issue_start-abc123"), "{prompt}");
-        assert!(prompt.contains(expected_str), "{prompt}");
         assert!(
-            prompt.contains(&format!(
+            linear_prompt.starts_with("Implement ACME-42.\n\nSupervisor execution context:\n"),
+            "{linear_prompt}"
+        );
+        assert!(
+            linear_prompt.contains("issue_start-abc123"),
+            "{linear_prompt}"
+        );
+        assert!(linear_prompt.contains(expected_str), "{linear_prompt}");
+        assert!(
+            linear_prompt.contains(&format!(
+                "agent-supervisor events question --decision 'issue_start-abc123' --state-dir '{expected_str}'"
+            )),
+            "{linear_prompt}"
+        );
+        assert!(
+            linear_prompt.contains(&format!(
                 "agent-supervisor events reserve-linear-update --decision 'issue_start-abc123' --state-dir '{expected_str}'"
             )),
-            "{prompt}"
+            "{linear_prompt}"
+        );
+
+        let mut standard_prompt = "Review PR 7.\n".to_owned();
+        append_execution_context(
+            &mut standard_prompt,
+            "review_requested-xyz",
+            Path::new("rel/state"),
+            ExecutionContextScope::Standard,
+        )?;
+        assert!(
+            standard_prompt.contains(&format!(
+                "agent-supervisor events question --decision 'review_requested-xyz' --state-dir '{expected_str}'"
+            )),
+            "{standard_prompt}"
+        );
+        assert!(
+            !standard_prompt.contains("reserve-linear-update"),
+            "{standard_prompt}"
         );
         Ok(())
     }
@@ -140,9 +195,20 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let mut prompt = "Task".to_owned();
         let hostile = Path::new("/tmp/a```b'c/state");
-        append_linear_execution_context(&mut prompt, "issue-1", hostile)?;
+        append_execution_context(
+            &mut prompt,
+            "issue-1",
+            hostile,
+            ExecutionContextScope::LinearTicket,
+        )?;
         assert!(
             prompt.contains("````text\n/tmp/a```b'c/state\n````"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "````sh\nagent-supervisor events question --decision 'issue-1' --state-dir '/tmp/a```b'\\''c/state'\n````"
+            ),
             "{prompt}"
         );
         assert!(
@@ -158,20 +224,46 @@ mod tests {
     fn rejects_invalid_decision_id_and_empty_or_non_utf8_state_dir() {
         let mut prompt = String::new();
         assert!(
-            append_linear_execution_context(&mut prompt, "../bad", Path::new("/tmp/state"))
-                .is_err()
+            append_execution_context(
+                &mut prompt,
+                "../bad",
+                Path::new("/tmp/state"),
+                ExecutionContextScope::Standard,
+            )
+            .is_err()
         );
-        assert!(append_linear_execution_context(&mut prompt, "issue-1", Path::new("")).is_err());
         assert!(
-            append_linear_execution_context(&mut prompt, "issue-1", Path::new("/tmp/a\0b"))
-                .is_err()
+            append_execution_context(
+                &mut prompt,
+                "issue-1",
+                Path::new(""),
+                ExecutionContextScope::Standard,
+            )
+            .is_err()
+        );
+        assert!(
+            append_execution_context(
+                &mut prompt,
+                "issue-1",
+                Path::new("/tmp/a\0b"),
+                ExecutionContextScope::Standard,
+            )
+            .is_err()
         );
 
         #[cfg(unix)]
         {
             use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
             let invalid = Path::new(OsStr::from_bytes(b"/tmp/invalid-\xff-state"));
-            assert!(append_linear_execution_context(&mut prompt, "issue-1", invalid).is_err());
+            assert!(
+                append_execution_context(
+                    &mut prompt,
+                    "issue-1",
+                    invalid,
+                    ExecutionContextScope::Standard,
+                )
+                .is_err()
+            );
         }
     }
 }

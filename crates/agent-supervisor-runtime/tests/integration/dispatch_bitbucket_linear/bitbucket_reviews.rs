@@ -172,8 +172,22 @@ fn pull_request_review_prompt_equals_substituted_template_without_hardcoded_rule
         .commands
         .last_prompt()
         .ok_or("PR review prompt")?;
+    let state_str = root.join("state");
+    let state_str = state_str.to_str().ok_or("utf8 state dir")?;
     let expected = format!(
-        "Work on PR \n```text\n42\n```\n in \n```text\n{REPO}\n```\n: \n```text\nFix billing pipeline\n```\n (\n```text\n{FULL_SHA}\n```\n) \n```text\nhttps://bitbucket.org/acme-corp/service/pull-requests/42\n```\n"
+        concat!(
+            "Work on PR \n```text\n42\n```\n in \n```text\n{repo}\n```\n: \n```text\nFix billing pipeline\n```\n (\n```text\n{sha}\n```\n) \n```text\nhttps://bitbucket.org/acme-corp/service/pull-requests/42\n```\n",
+            "\nSupervisor execution context:\n",
+            "- Decision ID:\n```text\n{decision}\n```\n",
+            "- State directory:\n```text\n{state}\n```\n",
+            "- Record operator question (stdin):\n```sh\n",
+            "agent-supervisor events question --decision '{decision}' --state-dir '{state}'\n",
+            "```\n",
+        ),
+        repo = REPO,
+        sha = FULL_SHA,
+        decision = review_candidate.id,
+        state = state_str,
     );
     assert_eq!(prompt, expected);
     let _ = fs::remove_dir_all(&root);

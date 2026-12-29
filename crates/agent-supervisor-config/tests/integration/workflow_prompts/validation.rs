@@ -281,3 +281,80 @@ fn rejects_missing_empty_untrusted_and_late_removed_prompt_files() -> Result<(),
     );
     Ok(())
 }
+
+#[test]
+fn rejects_invalid_entry_skill_declarations_and_unsafe_or_hostile_invocation_args()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+
+    for (patch, diagnostic) in [
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.wait_ci]\nentry_skill = \"implement\"",
+            "entry_skill requires an agent action",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"/implement\"",
+            "without a leading '/' or '$'",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"$implement\"",
+            "without a leading '/' or '$'",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"bad skill\"",
+            "invalid entry_skill",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"missing\"",
+            "unknown entry_skill",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"review\"",
+            "is not declared in skills",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill_args = \"{{ticket.id}}\"",
+            "entry_skill_args requires entry_skill",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"implement\"\nentry_skill_args = \"   \"",
+            "entry_skill_args must not be empty",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"implement\"\nentry_skill_args = \"line1\\nline2\"",
+            "single line without control characters",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"implement\"\nentry_skill_args = \"{{pr.id}}\"",
+            "not declared in variables",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"implement\"\nvariables = [\"repo\", \"ticket.id\", \"pr.title\"]\nentry_skill_args = \"{{pr.title}}\"",
+            "not allowed in a direct skill invocation",
+        ),
+        (
+            "[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"implement\"\nvariables = [\"repo\", \"ticket.id\", \"ticket.description\"]\nentry_skill_args = \"{{ticket.description}}\"",
+            "not allowed in a direct skill invocation",
+        ),
+    ] {
+        harness.write(&format!("{BASE}\n{patch}\n"))?;
+        harness.rejects(diagnostic)?;
+    }
+
+    harness.write(&format!(
+        "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nentry_skill = \"implement\"\nentry_skill_args = \"{{{{ticket.id}}}} — proceed\"\n"
+    ))?;
+    assert_render_error(
+        &harness,
+        request("acme-corp/api", "ticket", "start"),
+        &BTreeMap::new(),
+        "missing entry_skill_args value",
+    )?;
+    assert_render_error(
+        &harness,
+        request("acme-corp/api", "ticket", "start"),
+        &BTreeMap::from([("ticket.id".to_owned(), "ACME-1\n/evil".to_owned())]),
+        "control characters",
+    )?;
+    Ok(())
+}

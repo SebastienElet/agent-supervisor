@@ -30,7 +30,7 @@ pub use model::{
 };
 pub use paths::{CONFIG_FILE_NAME, resolve_secret_file_path};
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
-pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
+pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, SkillInvocation, render_prompt};
 pub use provenance::{FieldResolution, WorkflowResolution};
 pub use runtime_settings::{
     DEFAULT_MAX_DELIVERY_ATTEMPTS, DEFAULT_SENT_ACK_TIMEOUT_SECS, DecisionRetryPolicy,

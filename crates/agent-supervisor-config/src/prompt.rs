@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
-use super::{ConfigError, WorkflowConfig, WorkflowForge, fail, template};
+use super::{ConfigError, Harness, WorkflowConfig, WorkflowForge, fail, template};
 
 #[derive(Debug, Clone, Copy)]
 pub struct PromptRequest<'a> {
@@ -19,11 +19,34 @@ pub enum PromptPart {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillInvocation {
+    pub skill: String,
+    pub args: Option<String>,
+}
+
+impl SkillInvocation {
+    #[must_use]
+    pub fn format_for_harness(&self, harness: Harness) -> String {
+        let prefix = harness.skill_invocation_prefix();
+        self.args.as_deref().map_or_else(
+            || format!("{prefix}{}", self.skill),
+            |args| format!("{prefix}{} {args}", self.skill),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedPrompt {
+    entry_skill: Option<SkillInvocation>,
     parts: Vec<PromptPart>,
 }
 
 impl RenderedPrompt {
+    #[must_use]
+    pub const fn entry_skill(&self) -> Option<&SkillInvocation> {
+        self.entry_skill.as_ref()
+    }
+
     #[must_use]
     pub fn parts(&self) -> &[PromptPart] {
         &self.parts
@@ -49,6 +72,20 @@ impl RenderedPrompt {
             }
         }
         output
+    }
+
+    #[must_use]
+    pub fn to_markdown_for_harness(&self, harness: Harness) -> String {
+        let body = self.to_markdown();
+        let Some(invocation) = &self.entry_skill else {
+            return body;
+        };
+        let header = invocation.format_for_harness(harness);
+        if body.starts_with('\n') {
+            format!("{header}\n{body}")
+        } else {
+            format!("{header}\n\n{body}")
+        }
     }
 }
 
@@ -130,7 +167,64 @@ pub(crate) fn render(
         let separator = blank_line_separator(parts.last());
         parts.push(PromptPart::Markdown(format!("{separator}{content}")));
     }
-    Ok(RenderedPrompt { parts })
+    let entry_skill = render_entry_skill(config, step, request, values)?;
+    Ok(RenderedPrompt { entry_skill, parts })
+}
+
+fn render_entry_skill(
+    config: &WorkflowConfig,
+    step: &super::Step,
+    request: PromptRequest<'_>,
+    values: &BTreeMap<String, String>,
+) -> Result<Option<SkillInvocation>, ConfigError> {
+    let Some(skill) = step.entry_skill.as_ref() else {
+        return Ok(None);
+    };
+    let args = match step.entry_skill_args.as_deref() {
+        Some(template_args) => {
+            if template_args.trim().is_empty() {
+                return fail("entry_skill_args must not be empty");
+            }
+            if template_args.chars().any(char::is_control) {
+                return fail("entry_skill_args must be a single line without control characters");
+            }
+            let mut rendered = String::new();
+            for part in template::validate(config, step, template_args)? {
+                match part {
+                    template::Part::Markdown(text) => rendered.push_str(text),
+                    template::Part::Variable(variable) => {
+                        if !template::is_invocation_safe_variable(variable) {
+                            return fail(format!(
+                                "entry_skill_args variable {variable:?} is not allowed in a direct skill invocation"
+                            ));
+                        }
+                        let substituted = value(request, values, variable);
+                        if substituted.trim().is_empty() {
+                            return fail(format!(
+                                "missing entry_skill_args value for variable {variable:?}"
+                            ));
+                        }
+                        if substituted.chars().any(char::is_control) {
+                            return fail(format!(
+                                "entry_skill_args variable {variable:?} contains control characters"
+                            ));
+                        }
+                        rendered.push_str(substituted);
+                    }
+                }
+            }
+            let trimmed = rendered.trim();
+            if trimmed.is_empty() {
+                return fail("entry_skill_args must not render empty");
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    Ok(Some(SkillInvocation {
+        skill: skill.clone(),
+        args,
+    }))
 }
 
 fn blank_line_separator(previous: Option<&PromptPart>) -> &'static str {
@@ -162,6 +256,7 @@ mod tests {
     #[test]
     fn markdown_display_keeps_hostile_fences_and_expressions_literal() {
         let prompt = RenderedPrompt {
+            entry_skill: None,
             parts: vec![
                 PromptPart::Markdown("# Task\n".to_owned()),
                 PromptPart::Data {
@@ -180,6 +275,7 @@ mod tests {
     #[test]
     fn markdown_without_variables_is_preserved_exactly() {
         let prompt = RenderedPrompt {
+            entry_skill: None,
             parts: vec![PromptPart::Markdown(
                 "# Review\n\n- Check the tests.\n".to_owned(),
             )],

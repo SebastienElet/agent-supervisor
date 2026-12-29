@@ -40,8 +40,21 @@ fn reuses_existing_session_and_sends_rendered_markdown_prompt() -> TestResult {
             .any(|(_, args)| args.starts_with(&["agent".to_owned(), "start".to_owned()]))
     );
     let prompt = dispatcher.commands.last_prompt().ok_or("prompt")?;
+    let state_dir = h.store.paths().root().to_str().ok_or("utf8 state dir")?;
     let expected = format!(
-        "Implement \n```text\n{WORK}\n```\n in \n```text\n{REPO}\n```\n. \n```text\nNeutral task body\n```\n"
+        concat!(
+            "Implement \n```text\n{work}\n```\n in \n```text\n{repo}\n```\n. \n```text\nNeutral task body\n```\n",
+            "\nSupervisor execution context:\n",
+            "- Decision ID:\n```text\n{decision}\n```\n",
+            "- State directory:\n```text\n{state}\n```\n",
+            "- Record operator question (stdin):\n```sh\n",
+            "agent-supervisor events question --decision '{decision}' --state-dir '{state}'\n",
+            "```\n",
+        ),
+        work = WORK,
+        repo = REPO,
+        decision = h.candidate.id,
+        state = state_dir,
     );
     assert_eq!(prompt, expected);
     assert!(!prompt.contains("{{"));

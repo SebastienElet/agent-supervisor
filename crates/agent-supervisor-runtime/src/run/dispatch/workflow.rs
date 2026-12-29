@@ -11,11 +11,12 @@ pub(super) use selection::{
 };
 
 use agent_supervisor_config::{
-    Action, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step, StepProfileSelection,
-    WorkflowConfig, WorkflowResolution,
+    Action, Harness, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step,
+    StepProfileSelection, WorkflowConfig, WorkflowResolution,
 };
 use agent_supervisor_domain::RepositoryId;
 use agent_supervisor_planning::{Candidate, CandidateKind};
+use agent_supervisor_process::route::Agent;
 use agent_supervisor_store::store::MachineState;
 
 use super::{DispatchConfig, DispatchPorts, DispatchRepository, error};
@@ -138,14 +139,24 @@ pub(super) fn resolve(
             &values,
         )
         .map_err(|failure| error(failure.to_string()))?;
-    let mut prompt = rendered.to_markdown();
+    let mut prompt = if rendered.entry_skill().is_some() {
+        let harness = dispatch_harness(profile.as_ref(), batch.route.agent)?;
+        rendered.to_markdown_for_harness(harness)
+    } else {
+        rendered.to_markdown()
+    };
     if candidate.kind == CandidateKind::Review {
         super::direct_review::append_continuation_note(state, batch.decisions.first(), &mut prompt);
-    } else if super::ci::pull_request(batch, state).is_none()
+    }
+    let scope = if candidate.kind != CandidateKind::Review
+        && super::ci::pull_request(batch, state).is_none()
         && is_linear_ticket(batch.decisions.first(), candidate)
     {
-        execution_context::append_linear_execution_context(&mut prompt, &candidate.id, state_root)?;
-    }
+        execution_context::ExecutionContextScope::LinearTicket
+    } else {
+        execution_context::ExecutionContextScope::Standard
+    };
+    execution_context::append_execution_context(&mut prompt, &candidate.id, state_root, scope)?;
     let launch = Launch {
         profile,
         workflow: name,
@@ -155,6 +166,18 @@ pub(super) fn resolve(
         branch,
     };
     Ok(Some((launch, resolved)))
+}
+
+fn dispatch_harness(profile: Option<&ResolvedProfile>, agent: Agent) -> Result<Harness, RunError> {
+    if let Some(profile) = profile {
+        return Ok(profile.definition.harness);
+    }
+    match agent {
+        Agent::Codex => Ok(Harness::Codex),
+        Agent::Agy => Ok(Harness::Agy),
+        Agent::Grok => Ok(Harness::Cursor),
+        Agent::None => Err(error("no eligible agent")),
+    }
 }
 
 fn match_planned_profile(
