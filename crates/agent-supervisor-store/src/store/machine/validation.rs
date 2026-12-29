@@ -121,6 +121,13 @@ fn validate_planning(
             }
         }
     }
+    for (work, validation) in &planning.post_merge_validations {
+        if !validation.valid_binding(work) {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted post-merge validation state",
+            });
+        }
+    }
     for (pool, circuit) in &planning.provider_circuits {
         circuit
             .validate(pool, updated_at)

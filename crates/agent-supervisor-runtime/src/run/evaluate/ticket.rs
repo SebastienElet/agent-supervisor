@@ -106,6 +106,57 @@ pub(super) fn evaluate_ticket_update(
     }
 }
 
+pub(super) fn evaluate_post_merge_validation(
+    event_ids: &[EventId],
+    degraded: &DegradedScopes,
+    adapters: &BTreeMap<AdapterId, AdapterResult>,
+) -> ReevaluationOutcome {
+    for event in event_ids {
+        let EventId::Ticket {
+            tracker, ticket_id, ..
+        } = event
+        else {
+            continue;
+        };
+        if *tracker != agent_supervisor_domain::Tracker::Linear {
+            return ReevaluationOutcome::Obsolete {
+                reason: "post_merge_validation applies only to Linear tickets".to_owned(),
+            };
+        }
+        let Some(ticket) = find_ticket(adapters, *tracker, ticket_id) else {
+            return ReevaluationOutcome::Obsolete {
+                reason: format!("ticket `{tracker}:{ticket_id}` is no longer present"),
+            };
+        };
+        if degraded.covers_ticket_pull_requests(ticket) {
+            return ReevaluationOutcome::DeferredDegraded;
+        }
+        if ticket.state().as_str() != "in_progress" {
+            return ReevaluationOutcome::Obsolete {
+                reason: format!(
+                    "ticket `{tracker}:{ticket_id}` is now in state `{}`",
+                    ticket.state()
+                ),
+            };
+        }
+        if ticket.has_open_pull_request() || !ticket.scheduling().linked_pull_requests.is_empty() {
+            return ReevaluationOutcome::Obsolete {
+                reason: "Issue already has an open pull request".to_owned(),
+            };
+        }
+        if ticket.forge_pull_requests_unavailable()
+            || !ticket.scheduling().unresolved_pull_requests.is_empty()
+        {
+            return ReevaluationOutcome::DeferredDegraded;
+        }
+        return ReevaluationOutcome::Justified;
+    }
+
+    ReevaluationOutcome::Obsolete {
+        reason: "post_merge_validation decision lacks a ticket event".to_owned(),
+    }
+}
+
 pub(super) fn is_terminal_ticket_state(state: &TicketState) -> bool {
     matches!(
         state.as_str(),

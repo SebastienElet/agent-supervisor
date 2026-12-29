@@ -190,7 +190,10 @@ pub(in crate::run) fn classify_pending_decisions(
             .unwrap_or(ReevaluationOutcome::DeferredDegraded)
         {
             ReevaluationOutcome::Justified => {
-                if personal::may_dispatch_for_policy(decision, state, policy) {
+                if (decision.kind().as_str() != crate::run::KIND_POST_MERGE_VALIDATION
+                    || personal::decision_matches_post_merge_request(decision, state, policy))
+                    && personal::may_dispatch_for_policy(decision, state, policy)
+                {
                     justified.push(decision.clone());
                 }
             }

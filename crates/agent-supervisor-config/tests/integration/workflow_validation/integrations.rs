@@ -143,3 +143,55 @@ fn rejects_invalid_provider_pool_policies_and_measured_quota_bypass() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn validates_linear_post_merge_validation_labels() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    harness.write(&format!(
+        "{BASE}\n[linear]\nteam = \"ACME\"\nexclude_labels = [\"blocked\"]\npost_merge_validation_labels = [\"verify-merged\", \"post-merge-check\"]\n"
+    ))?;
+    let loaded = harness.load()?;
+    assert_eq!(
+        loaded
+            .document()
+            .linear
+            .as_ref()
+            .map(|linear| linear.post_merge_validation_labels.as_slice()),
+        Some(&["verify-merged".to_owned(), "post-merge-check".to_owned()][..])
+    );
+
+    for (linear_toml, diagnostic) in [
+        (
+            "[linear]\nteam = \"ACME\"\npost_merge_validation_labels = [\"\"]\n",
+            "invalid label",
+        ),
+        (
+            "[linear]\nteam = \"ACME\"\npost_merge_validation_labels = [\" verify \"]\n",
+            "invalid label",
+        ),
+        (
+            "[linear]\nteam = \"ACME\"\npost_merge_validation_labels = [\"Verify\", \"verify\"]\n",
+            "duplicate label",
+        ),
+        (
+            "[linear]\nteam = \"ACME\"\npost_merge_validation_labels = [\"no-agent\"]\n",
+            "reserved label",
+        ),
+        (
+            "[linear]\nteam = \"ACME\"\npost_merge_validation_labels = [\"needs-design\"]\n",
+            "reserved label",
+        ),
+        (
+            "[linear]\nteam = \"ACME\"\npost_merge_validation_labels = [\"coord:qa\"]\n",
+            "reserved label",
+        ),
+        (
+            "[linear]\nteam = \"ACME\"\nexclude_labels = [\"qa-hold\"]\npost_merge_validation_labels = [\"QA-Hold\"]\n",
+            "conflicts with linear.exclude_labels",
+        ),
+    ] {
+        harness.write(&format!("{BASE}\n{linear_toml}"))?;
+        harness.rejects(diagnostic)?;
+    }
+    Ok(())
+}

@@ -224,6 +224,12 @@ pub(super) fn initialize_baseline_pass(
     }
     baseline.set_live_adapters(&inputs.adapter_results);
     let blocked_ctx = inputs.blocked_context();
+    let _ = personal::reconcile_post_merge_validations(
+        &mut baseline,
+        &inputs.degraded,
+        &inputs.now,
+        options.planning,
+    )?;
     let mut created_decisions = personal::enqueue_open_issues(
         &mut baseline,
         lock.paths(),

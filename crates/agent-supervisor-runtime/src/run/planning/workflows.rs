@@ -13,8 +13,8 @@ use agent_supervisor_store::store::{
 use crate::{
     plan::{Plan, PlanPolicy, PlanSnapshot, plan},
     run::{
-        DegradedScopes, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, RunError,
-        evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
+        DegradedScopes, KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE,
+        RunError, evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
     },
 };
 
@@ -53,7 +53,8 @@ pub(in crate::run) fn evaluate_snapshot(
             ticket.key().as_str(),
             std::slice::from_ref(&event),
             policy,
-        ) {
+        ) || crate::run::personal::handled_post_merge_validation(state, ticket.key().as_str())
+        {
             planning
                 .handled_events
                 .insert(format!("issue:{}", ticket.key()));
@@ -178,7 +179,9 @@ fn unresolved_resume_workflow_event(
     herdr: &HerdrSnapshot,
     policy: &PlanPolicy,
 ) -> Option<&'static str> {
-    if decision.has_unverified_direct_submission() {
+    if decision.has_unverified_direct_submission()
+        || decision.kind().as_str() == KIND_POST_MERGE_VALIDATION
+    {
         return None;
     }
     let candidate = decision_candidate(decision, state, herdr)?;
@@ -201,6 +204,18 @@ pub(in crate::run) fn filter_resolved_candidates(
 ) -> Vec<DecisionRecord> {
     let mut kept = Vec::with_capacity(candidates.len());
     for candidate in candidates {
+        if candidate.kind().as_str() == KIND_TICKET_UPDATE
+            && crate::run::personal::decision_matches_post_merge_request(&candidate, state, policy)
+        {
+            for event_id in candidate.event_ids() {
+                event_reasons.insert(
+                    event_id.clone(),
+                    "Explicit post-merge validation request supersedes ordinary ticket update"
+                        .to_owned(),
+                );
+            }
+            continue;
+        }
         if let Some(event) = unresolved_resume_workflow_event(&candidate, state, herdr, policy) {
             let reason = format!("No configured workflow step for `{event}`");
             for event_id in candidate.event_ids() {
@@ -230,9 +245,33 @@ pub(in crate::run) fn discard_ineligible_pending(
                     format!("No configured workflow step for `{event}`"),
                 ));
             }
+            if matches!(
+                decision.kind().as_str(),
+                KIND_ISSUE_START | KIND_TICKET_UPDATE
+            ) && crate::run::personal::decision_matches_post_merge_request(
+                decision, state, policy,
+            ) {
+                return Some((
+                    decision.id().clone(),
+                    "Superseded by explicit post-merge validation request".to_owned(),
+                ));
+            }
+            if decision.kind().as_str() == KIND_POST_MERGE_VALIDATION
+                && !crate::run::personal::decision_matches_post_merge_request(
+                    decision, state, policy,
+                )
+            {
+                return Some((
+                    decision.id().clone(),
+                    "Post-merge validation request is no longer active".to_owned(),
+                ));
+            }
             if !(matches!(
                 decision.kind().as_str(),
-                KIND_ISSUE_START | KIND_TICKET_UPDATE | KIND_TICKET_COMMENT
+                KIND_ISSUE_START
+                    | KIND_TICKET_UPDATE
+                    | KIND_TICKET_COMMENT
+                    | KIND_POST_MERGE_VALIDATION
             ) || decision.id().as_str().starts_with("relaunch-"))
             {
                 return None;
@@ -268,7 +307,11 @@ pub(in crate::run) fn discard_ineligible_pending(
             })
         })
         .collect();
-    mark_decisions_obsolete(state, now, obsolete)
+    let obsoleted = mark_decisions_obsolete(state, now, obsolete)?;
+    for id in &obsoleted {
+        crate::run::personal::reset_prelaunch_obsolete(state, id);
+    }
+    Ok(obsoleted)
 }
 
 pub(in crate::run) fn refresh_ignored(

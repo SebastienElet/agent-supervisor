@@ -6,6 +6,7 @@ mod finished_pr;
 mod fixtures;
 mod linear_dispatch;
 mod poll_interval_verification;
+mod post_merge_validation;
 mod snapshots;
 mod step_log_resilience;
 mod transports;

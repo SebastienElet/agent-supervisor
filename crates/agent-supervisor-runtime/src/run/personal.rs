@@ -1,10 +1,15 @@
 mod policy;
+mod post_merge;
 
 pub(super) use policy::{
     completed_ticket_revision, delivered_ticket_revision, has_handled_ticket_revision,
     may_dispatch as may_dispatch_for_policy, preserve_uncertain_ticket_submissions,
 };
 pub(crate) use policy::{has_active_session, is_personal, may_dispatch};
+pub(super) use post_merge::{
+    decision_matches_post_merge_request, handled_post_merge_validation,
+    reconcile_post_merge_validations, reset_prelaunch_obsolete,
+};
 
 use std::collections::BTreeMap;
 
@@ -73,7 +78,24 @@ pub(super) fn enqueue_open_issues(
             Tracker::GitlabIssues => continue,
         };
         let work = ticket.key().as_str();
-        let execution = state.planning().executions.get(work);
+        let execution = state.planning().executions.get(work).cloned();
+        if policy.is_post_merge_validation_request(&ticket) {
+            if let Some(id) = post_merge::enqueue_post_merge_validation(
+                state,
+                &ticket,
+                &candidate,
+                execution.as_ref(),
+                sessions,
+                &ignored,
+                degraded,
+                now,
+                policy,
+            )? {
+                created.push(id);
+            }
+            continue;
+        }
+        let execution = execution.as_ref();
         let event = ticket.event_id();
         if crate::plan::eligibility(&candidate, policy).is_some()
             || crate::lifecycle::legacy_ticket_excluded_by_lifecycle(state, &ticket, policy)
@@ -103,24 +125,36 @@ pub(super) fn enqueue_open_issues(
         }) else {
             continue;
         };
-        let kind = DecisionKind::parse(KIND_ISSUE_START).map_err(RunError::Store)?;
-        let base_id =
-            derive_decision_id(&kind, std::slice::from_ref(&event)).map_err(RunError::Store)?;
-        let id = DecisionId::parse(format!("{base_id}-{attempt}")).map_err(RunError::Store)?;
-        let reason = NonEmptyText::parse(format!(
-            "Eligible issue {}; no open pull request or active supervisor session",
-            ticket.key()
-        ))
-        .map_err(RunError::Validation)?;
-        state
-            .insert_pending_decision(
-                DecisionRecord::new_pending(id.clone(), kind, vec![event], reason, now.clone())
-                    .map_err(RunError::Store)?,
-            )
-            .map_err(RunError::Store)?;
-        created.push(id);
+        created.push(insert_issue_start_decision(
+            state, &ticket, event, attempt, now,
+        )?);
     }
     Ok(created)
+}
+
+fn insert_issue_start_decision(
+    state: &mut MachineState,
+    ticket: &Ticket,
+    event: agent_supervisor_domain::EventId,
+    attempt: usize,
+    now: &Timestamp,
+) -> Result<DecisionId, RunError> {
+    let kind = DecisionKind::parse(KIND_ISSUE_START).map_err(RunError::Store)?;
+    let base_id =
+        derive_decision_id(&kind, std::slice::from_ref(&event)).map_err(RunError::Store)?;
+    let id = DecisionId::parse(format!("{base_id}-{attempt}")).map_err(RunError::Store)?;
+    let reason = NonEmptyText::parse(format!(
+        "Eligible issue {}; no open pull request or active supervisor session",
+        ticket.key()
+    ))
+    .map_err(RunError::Validation)?;
+    state
+        .insert_pending_decision(
+            DecisionRecord::new_pending(id.clone(), kind, vec![event], reason, now.clone())
+                .map_err(RunError::Store)?,
+        )
+        .map_err(RunError::Store)?;
+    Ok(id)
 }
 
 fn is_unresolved_pending_comment(

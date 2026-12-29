@@ -70,6 +70,8 @@ pub struct PlanPolicy {
     pub linear_targets: BTreeMap<String, Vec<RepositoryId>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub linear_team_targets: BTreeMap<String, RepositoryId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linear_post_merge_validation_labels: Vec<String>,
     #[serde(default)]
     pub wakeup: WakeupPolicy,
     pub webhook_retry: DecisionRetryPolicy,
@@ -186,6 +188,33 @@ impl PlanPolicy {
 
     pub(crate) fn linear_target(&self, work_id: &str) -> Option<&RepositoryId> {
         self.planning().linear_target(work_id)
+    }
+
+    #[must_use]
+    pub(crate) fn has_post_merge_validation_label(&self, labels: &[String]) -> bool {
+        if self.linear_post_merge_validation_labels.is_empty() {
+            labels.iter().any(|label| {
+                label.eq_ignore_ascii_case(
+                    agent_supervisor_config::DEFAULT_POST_MERGE_VALIDATION_LABEL,
+                )
+            })
+        } else {
+            labels.iter().any(|label| {
+                self.linear_post_merge_validation_labels
+                    .iter()
+                    .any(|configured| label.eq_ignore_ascii_case(configured))
+            })
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_post_merge_validation_request(
+        &self,
+        ticket: &agent_supervisor_domain::Ticket,
+    ) -> bool {
+        ticket.tracker() == agent_supervisor_domain::Tracker::Linear
+            && ticket.state().as_str() == "in_progress"
+            && self.has_post_merge_validation_label(&ticket.scheduling().labels)
     }
 
     pub(super) fn planning(&self) -> planning::PlanPolicy<'_> {

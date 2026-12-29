@@ -13,7 +13,7 @@ pub(super) use workflows::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_supervisor_domain::AdapterId;
-use agent_supervisor_planning::{CandidateKind, Readiness};
+use agent_supervisor_planning::{CandidateKind, Readiness, StepTrigger};
 use agent_supervisor_process::{
     herdr::{AgentStatus, HerdrSnapshot},
     route::RouteDecision,
@@ -96,6 +96,11 @@ fn decision_is_justified(
 ) -> bool {
     if decision.kind().as_str() == super::human::REVIEW_REQUESTED {
         return super::human::review_is_justified(state, refreshed, decision, policy);
+    }
+    if decision.kind().as_str() == super::KIND_POST_MERGE_VALIDATION
+        && !super::personal::decision_matches_post_merge_request(decision, state, policy)
+    {
+        return false;
     }
     refreshed.iter().any(|(adapter, degraded)| {
         super::evaluate_pending_decision_with_herdr(decision, *adapter, degraded, state, herdr)
@@ -193,7 +198,9 @@ fn add_unrepresented_tickets(
 ) {
     let represented: BTreeSet<_> = candidates
         .iter()
-        .filter(|candidate| candidate.is_ticket_start())
+        .filter(|candidate| {
+            candidate.is_ticket_start() || candidate.trigger == StepTrigger::PostMergeValidation
+        })
         .map(|candidate| candidate.work_id.clone())
         .collect();
     for adapter in state.adapters().values() {
@@ -208,6 +215,12 @@ fn add_unrepresented_tickets(
                 herdr.active_issue_sessions(),
                 state.updated_at(),
             );
+            if policy.is_post_merge_validation_request(ticket)
+                && !super::personal::handled_post_merge_validation(state, &candidate.work_id)
+            {
+                candidate.kind = CandidateKind::Resume;
+                candidate.trigger = StepTrigger::PostMergeValidation;
+            }
             super::pr_links::apply_ticket_publication(&mut candidate, state, policy, refreshed);
             candidate.active_session |= execution_is_active(state, herdr, &candidate.work_id);
             if !candidate.active_session
