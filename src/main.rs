@@ -53,7 +53,9 @@ enum SupervisorCommand {
         long_about = "Run an opted-in review workflow with revision-bound forge gates.\n\nAutomated codex exec reviews run read-only and isolated (--ignore-user-config, --ignore-rules, cleared environment, separate agent_home), so they do not load global AGENTS.md or skills automatically. Supply instruction or criteria Markdown files explicitly via the workflow step's prompt and prompt_files fields in config.toml."
     )]
     Review(forge::ReviewArgs),
-    #[command(about = "Record local agent decision events (questions and Linear update slots)")]
+    #[command(
+        about = "Record local agent decision events (questions, review stops and Linear update slots)"
+    )]
     Events(events::EventsArgs),
     #[command(
         about = "Acknowledge a parked direct review question and authorize one bounded continuation"

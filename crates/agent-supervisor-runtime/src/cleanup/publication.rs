@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_domain::{CommitSha, PullRequestKey, PullRequestState, Tracker};
+use agent_supervisor_domain::{CommitSha, Forge, PullRequestKey, PullRequestState, Tracker};
 use agent_supervisor_forge::cleanup::CleanupForgePort;
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::AgentSnapshot;
@@ -13,10 +13,14 @@ pub(super) use super::ticket::forge_actor;
 use super::{
     CleanupInputs, binding,
     decisions::CompletionDecisions,
-    pull_requests::{Publication, pull_requests},
+    pull_requests::{Publication, github_open_pr_matches_branch, pull_requests},
     ticket::ticket_evidence,
 };
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "completion joins workspace binding, forge verification, exclusions and stop basis"
+)]
 pub(super) fn completion(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
@@ -25,6 +29,7 @@ pub(super) fn completion(
     agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
     head: &CommitSha,
+    explicit_review_stop: bool,
 ) -> Result<(CloseRequest, Vec<DecisionId>), String> {
     let launch = record
         .launch
@@ -58,7 +63,12 @@ pub(super) fn completion(
     let mut keys = BTreeSet::from([work.clone(), format!("herdr:{terminal}")]);
     let review =
         binding::verified_review(state, inputs, github, record, launch, bound.decision_id)?;
-    let evidence = if let Some(review) = &review {
+    let evidence = if explicit_review_stop {
+        let review = review.as_ref().ok_or("workspace_ownership_unverified")?;
+        stopped_review_publication(
+            inputs, github, launch, review, &decisions, ignored, head, &mut keys,
+        )?
+    } else if let Some(review) = &review {
         review_publication(
             inputs, github, launch, review, &decisions, ignored, head, &mut keys,
         )?
@@ -85,6 +95,7 @@ pub(super) fn completion(
 struct PublicationEvidence {
     published: Option<PullRequestKey>,
     merged: Option<PullRequestKey>,
+    stopped_review: bool,
     ticket_completed: bool,
 }
 
@@ -92,6 +103,8 @@ impl PublicationEvidence {
     const fn close_reason(&self) -> Option<&'static str> {
         if self.merged.is_some() {
             Some("pull_request_merged")
+        } else if self.stopped_review {
+            Some("review_stopped")
         } else if self.published.is_some() {
             Some("pull_request_ready")
         } else if self.ticket_completed {
@@ -123,9 +136,75 @@ impl PublicationEvidence {
         Ok(Self {
             published,
             merged,
+            stopped_review: false,
             ticket_completed,
         })
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "stopped review verification joins forge withdrawal lookup, workspace binding and exclusions"
+)]
+fn stopped_review_publication(
+    inputs: &CleanupInputs<'_>,
+    github: &dyn CleanupForgePort,
+    launch: &WorkspaceLaunch,
+    review: &binding::VerifiedReview<'_>,
+    decisions: &CompletionDecisions<'_>,
+    ignored: &BTreeSet<String>,
+    head: &CommitSha,
+    keys: &mut BTreeSet<String>,
+) -> Result<PublicationEvidence, String> {
+    let key = review.pr.to_string();
+    keys.insert(key.clone());
+    keys.insert(format!("pr:{key}"));
+    decisions.check_exclusions(keys, ignored)?;
+    let live_actor = forge_actor(inputs, github, launch.forge)?;
+    let live_actor_id = if launch.forge == Forge::Github {
+        github
+            .authenticated_actor_id()?
+            .map(|actor| actor.to_string())
+    } else {
+        None
+    };
+    let mut aliases = vec![
+        review.recorded_reviewer,
+        review.configured_reviewer,
+        live_actor.as_str(),
+    ];
+    if let Some(id) = live_actor_id.as_deref() {
+        aliases.push(id);
+    }
+    let withdrawn = inputs.adapters.iter().any(|adapter| {
+        crate::run::review_withdrawal_verified(adapter, review.pr, Some(&launch.branch), &aliases)
+    });
+    if withdrawn {
+        if launch.forge == Forge::Github
+            && !github_open_pr_matches_branch(github, launch, review.pr.number())?
+        {
+            return Err("review_withdrawal_unverified".to_owned());
+        }
+        return Ok(PublicationEvidence {
+            published: None,
+            merged: None,
+            stopped_review: true,
+            ticket_completed: false,
+        });
+    }
+    let prs = pull_requests(
+        inputs,
+        github,
+        launch,
+        Some(&key),
+        head,
+        Some(review.head_sha),
+    )?;
+    let evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
+    if evidence.merged.is_some() {
+        return Ok(evidence);
+    }
+    Err("review_withdrawal_unverified".to_owned())
 }
 
 #[expect(

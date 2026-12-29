@@ -4,7 +4,7 @@ use std::{
     process::ExitCode,
 };
 
-use agent_supervisor_domain::{NonEmptyText, now_utc_timestamp};
+use agent_supervisor_domain::{HerdrId, NonEmptyText, now_utc_timestamp};
 use agent_supervisor_store::store::{DecisionId, RunLockAcquisition, RunMode, StateStore};
 use clap::{Args, Subcommand};
 
@@ -20,12 +20,29 @@ pub(crate) enum EventsCommand {
     Question(DecisionEventArgs),
     #[command(about = "Reserve one read-write quota slot for a Linear ticket status update")]
     ReserveLinearUpdate(DecisionEventArgs),
+    #[command(about = "Record an explicit stop for a bound direct review session")]
+    StopReview(StopReviewArgs),
 }
 
 #[derive(Debug, Clone, Args)]
 pub(crate) struct DecisionEventArgs {
     #[arg(long)]
     pub decision: String,
+
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct StopReviewArgs {
+    #[arg(long)]
+    pub decision: String,
+
+    #[arg(
+        long,
+        help = "Verify the bound Herdr terminal identifier for the stopped session"
+    )]
+    pub terminal: Option<String>,
 
     #[arg(long)]
     pub state_dir: Option<PathBuf>,
@@ -43,6 +60,7 @@ pub(crate) fn run_cli(args: &EventsArgs) -> ExitCode {
                     .map_err(|err| err.to_string())
             })
         }
+        EventsCommand::StopReview(stop) => record_review_stop(stop),
     };
     match result {
         Ok(output) => {
@@ -57,6 +75,29 @@ pub(crate) fn run_cli(args: &EventsArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn record_review_stop(args: &StopReviewArgs) -> Result<String, String> {
+    let terminal = args
+        .terminal
+        .as_deref()
+        .map(HerdrId::parse)
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    let decision_args = DecisionEventArgs {
+        decision: args.decision.clone(),
+        state_dir: args.state_dir.clone(),
+    };
+    update_state(
+        &decision_args,
+        "Direct review stop recorded",
+        |state, id| {
+            let at = now_utc_timestamp().map_err(|err| err.to_string())?;
+            state
+                .record_direct_review_stop(id, terminal.as_ref(), at)
+                .map_err(|err| err.to_string())
+        },
+    )
 }
 
 fn record_question(args: &DecisionEventArgs) -> Result<String, String> {

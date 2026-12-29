@@ -46,6 +46,7 @@ fn direct_review_continuation_control_enforces_eligibility_and_idempotence()
             step_result: "steps.ticket.review.result".to_owned(),
             verdict_observed: false,
             continuation: None,
+            stopped: None,
         },
     );
     save_state_with_lock(&store, &state)?;
@@ -88,5 +89,72 @@ fn direct_review_continuation_control_enforces_eligibility_and_idempotence()
     save_state_with_lock(&store, &state)?;
     control::continue_direct_review(&store, &id, &answer, &ts("2026-12-15T14:07:00Z")?)?;
     assert!(!store.paths().review_continuation_path(&id).exists());
+    Ok(())
+}
+
+#[test]
+fn explicitly_stopped_direct_review_rejects_continuation() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::HerdrId;
+    use agent_supervisor_store::planning::Execution;
+
+    let temp = TempTestDir::new("review-stop-rejects-continue")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
+    let event: EventId =
+        "github:SebastienElet/agent-supervisor#9:head=0123456789abcdef0123456789abcdef01234567"
+            .parse()?;
+    let id = DecisionId::parse("review-direct-stop-1")?;
+    let mut state = MachineState::empty(RunMode::Live, ts("2026-12-15T14:00:00Z")?);
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        id.clone(),
+        DecisionKind::parse("review_requested")?,
+        vec![event.clone()],
+        text("Review requested")?,
+        ts("2026-12-15T14:00:00Z")?,
+    )?)?;
+    state.mark_decision_sent_via(&id, ts("2026-12-15T14:01:00Z")?, DeliveryChannel::Direct)?;
+    state.await_decision_human(
+        &id,
+        ts("2026-12-15T14:02:00Z")?,
+        text(control::REVIEWER_QUESTION_WAIT_REASON)?,
+    )?;
+    state.planning_mut().direct_reviews.insert(
+        event,
+        DirectReview {
+            reviewer: "work-bot".to_owned(),
+            attempts: 1,
+            step_result: "steps.review.review.result".to_owned(),
+            verdict_observed: false,
+            continuation: None,
+            stopped: None,
+        },
+    );
+    state.planning_mut().executions.insert(
+        "pr:github:SebastienElet/agent-supervisor#9".to_owned(),
+        Execution {
+            profile: None,
+            decision_id: id.to_string(),
+            workflow: "review".to_owned(),
+            step: "review".to_owned(),
+            terminal_id: "term-1".to_owned(),
+            before_seq: 0,
+            before_completion: None,
+            submitted: true,
+            verified: true,
+            expects_pr: false,
+            completion: None,
+        },
+    );
+    state.record_direct_review_stop(
+        &id,
+        Some(&HerdrId::parse("term-1")?),
+        ts("2026-12-15T14:03:00Z")?,
+    )?;
+    save_state_with_lock(&store, &state)?;
+
+    let answer = text("Proceed anyway")?;
+    assert!(matches!(
+        control::continue_direct_review(&store, &id, &answer, &ts("2026-12-15T14:04:00Z")?),
+        Err(StoreError::InvalidCombination { .. })
+    ));
     Ok(())
 }

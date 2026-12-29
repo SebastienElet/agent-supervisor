@@ -182,6 +182,7 @@ fn seed_parked_review_state(
             step_result: "steps.ticket.review.result".to_owned(),
             verdict_observed: false,
             continuation: None,
+            stopped: None,
         },
     );
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {

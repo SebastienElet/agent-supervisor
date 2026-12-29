@@ -139,6 +139,15 @@ fn collect_protected_decision_ids(machine: &MachineState) -> BTreeSet<String> {
             protected.insert(continuation.decision_id.to_string());
             protected.insert(continuation.source_decision_id.to_string());
         }
+        if let Some(stopped) = &review.stopped
+            && machine
+                .planning()
+                .session_cleanups
+                .get(stopped.terminal_id.as_str())
+                .is_some_and(|cleanup| !cleanup.closed || cleanup.retained.is_some())
+        {
+            protected.insert(stopped.decision_id.to_string());
+        }
     }
     protected
 }

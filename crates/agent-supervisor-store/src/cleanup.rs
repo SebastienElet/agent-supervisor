@@ -110,6 +110,13 @@ pub struct CloseRequest {
 impl SessionCleanup {
     #[must_use]
     pub fn blocks_ticket_start(&self) -> bool {
+        if self
+            .request
+            .as_ref()
+            .is_some_and(|request| request.reason == "review_stopped")
+        {
+            return false;
+        }
         if !self.closed {
             return self.request.is_some();
         }

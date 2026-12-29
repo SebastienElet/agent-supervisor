@@ -112,7 +112,7 @@ pub(super) fn apply_review_continuations(
             .planning()
             .direct_reviews
             .get(&event)
-            .is_some_and(|review| !review.verdict_observed);
+            .is_some_and(|review| !review.verdict_observed && review.stopped.is_none());
         if !review_ready || !is_eligible_parked_direct_review(&decision) {
             push_unique(completed, id);
             continue;

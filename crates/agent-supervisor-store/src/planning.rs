@@ -1,5 +1,5 @@
 use agent_supervisor_domain::{
-    CommitSha, EventId, NonEmptyText, ProviderCircuit, RepositoryId, Timestamp,
+    CommitSha, EventId, HerdrId, NonEmptyText, ProviderCircuit, RepositoryId, Timestamp,
     profile::{ResolvedProfile, validate_definition},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
@@ -111,6 +111,14 @@ pub struct DirectReviewContinuation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DirectReviewStop {
+    pub decision_id: DecisionId,
+    pub terminal_id: HerdrId,
+    pub stopped_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirectReview {
     pub reviewer: String,
     pub attempts: u8,
@@ -118,6 +126,8 @@ pub struct DirectReview {
     pub verdict_observed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<DirectReviewContinuation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<DirectReviewStop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

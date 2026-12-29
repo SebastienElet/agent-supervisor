@@ -94,6 +94,11 @@ pub(super) fn resolve_target(
             reason: "direct review verdict is already observed",
         });
     }
+    if review.stopped.is_some() {
+        return Err(StoreError::InvalidCombination {
+            reason: "direct review has an explicit stop recorded",
+        });
+    }
     let target = match decision.kind().as_str() {
         "review_requested" => state.active_decision(id),
         "agent_question" => state.decisions().iter().find(|candidate| {

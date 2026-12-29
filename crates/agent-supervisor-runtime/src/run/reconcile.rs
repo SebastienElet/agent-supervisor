@@ -217,14 +217,18 @@ fn obsolete_closed_pr_decisions(
                 NonEmptyText::parse(reason).map_err(RunError::Validation)?,
             )
             .map_err(RunError::Store)?;
-        retain_obsoleted_cleanup_evidence(state, id.as_str());
-        state
-            .planning_mut()
-            .executions
-            .retain(|_, execution| execution.decision_id != id.as_str());
+        retire_obsoleted_execution(state, id.as_str());
         ids.push(id);
     }
     Ok(ids)
+}
+
+pub(in crate::run) fn retire_obsoleted_execution(state: &mut MachineState, decision_id: &str) {
+    retain_obsoleted_cleanup_evidence(state, decision_id);
+    state
+        .planning_mut()
+        .executions
+        .retain(|_, execution| execution.decision_id != decision_id);
 }
 
 fn retain_obsoleted_cleanup_evidence(state: &mut MachineState, decision_id: &str) {

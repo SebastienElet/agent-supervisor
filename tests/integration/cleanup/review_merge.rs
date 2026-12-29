@@ -79,6 +79,7 @@ pub(super) fn seed_direct_review(
             step_result: "steps.review.review.result".to_owned(),
             verdict_observed: status == DecisionStatus::Handled,
             continuation: None,
+            stopped: None,
         },
     );
     let execution = fixture
