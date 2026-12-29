@@ -1,10 +1,14 @@
+#[macro_use]
+mod string_newtype;
 mod clock;
 pub use clock::{
     add_duration, civil_from_days, days_from_civil, elapsed_seconds, now_utc_timestamp,
     now_utc_timestamp_precise, timestamp_from_unix, timestamp_from_unix_secs, timestamp_to_unix,
 };
 mod identifiers;
-pub use identifiers::{ActorId, CommitSha, ExternalId, PullRequestNumber, RepositoryId, TicketKey};
+pub use identifiers::{ActorId, ExternalId, TicketKey};
+mod repo_identifiers;
+pub use repo_identifiers::{CommitSha, PullRequestNumber, RepositoryId};
 mod text;
 pub use text::{CoordinatorId, ErrorCode, NonEmptyText, TicketState, validate_lowercase_token};
 mod timestamp;

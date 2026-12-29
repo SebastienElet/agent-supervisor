@@ -9,15 +9,21 @@ mod session;
 mod snapshot;
 
 #[cfg(test)]
+mod intention_invariants_tests;
+#[cfg(test)]
+mod invariants_tests;
+#[cfg(test)]
+mod observation_invariants_tests;
+#[cfg(test)]
+mod reference_path_tests;
+#[cfg(test)]
+mod regressions_tests;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests_batch;
 #[cfg(test)]
 mod tests_escalation;
-#[cfg(test)]
-mod tests_invariants;
-#[cfg(test)]
-mod tests_regressions;
 
 use std::{error::Error, fmt};
 

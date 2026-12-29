@@ -1,8 +1,10 @@
-use super::ValidationError;
+use std::{cmp::Ordering, fmt, str::FromStr};
+
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
-use std::fmt;
-use std::str::FromStr;
+
+use super::ValidationError;
+
+const MONTH_DAYS: [u8; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UtcInstant {
@@ -43,7 +45,10 @@ impl Timestamp {
     /// Returns [`ValidationError`] if the timestamp is not a valid canonical UTC RFC 3339 string.
     pub fn parse(raw: impl Into<String>) -> Result<Self, ValidationError> {
         let value = raw.into();
-        let instant = parse_rfc3339_utc(&value)?;
+        let instant = parse_rfc3339_utc(&value).ok_or(ValidationError::InvalidField {
+            field: "timestamp",
+            reason: "must be a canonical RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.f{1..9}]Z`)",
+        })?;
         Ok(Self {
             raw: value,
             instant,
@@ -103,123 +108,77 @@ impl fmt::Display for Timestamp {
     }
 }
 
-fn parse_fixed_digits<const N: usize>(bytes: &[u8]) -> Option<u32> {
-    if bytes.len() != N {
-        return None;
+fn parse_two_digits(hi: u8, lo: u8) -> Option<u8> {
+    hi.checked_sub(b'0')
+        .filter(|&d| d <= 9)
+        .zip(lo.checked_sub(b'0').filter(|&d| d <= 9))
+        .map(|(d0, d1)| d0 * 10 + d1)
+}
+
+fn parse_digit_pairs<const N: usize>(pairs: [(u8, u8); N]) -> Option<[u8; N]> {
+    let mut out = [0_u8; N];
+    for (slot, (hi, lo)) in out.iter_mut().zip(pairs) {
+        *slot = parse_two_digits(hi, lo)?;
     }
-    let mut acc: u32 = 0;
-    for &b in bytes {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
-    }
-    Some(acc)
+    Some(out)
 }
 
 const fn is_leap_year(year: u16) -> bool {
     (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
-const fn days_in_month(year: u16, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
+fn days_in_month(year: u16, month: u8) -> Option<u8> {
+    month
+        .checked_sub(1)
+        .and_then(|idx| MONTH_DAYS.get(usize::from(idx)))
+        .map(|&base| base + u8::from(month == 2 && is_leap_year(year)))
 }
 
-fn parse_rfc3339_utc(value: &str) -> Result<UtcInstant, ValidationError> {
-    let invalid = || ValidationError::InvalidField {
-        field: "timestamp",
-        reason: "must be a canonical RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.f{1..9}]Z`)",
-    };
+fn parse_nanos(frac: &str) -> Option<u32> {
+    let len = u32::try_from(frac.len())
+        .ok()
+        .filter(|&n| (1..=9).contains(&n))?;
+    let digits = frac.bytes().try_fold(0_u32, |acc, b| {
+        let digit = u32::from(b.checked_sub(b'0').filter(|&d| d <= 9)?);
+        acc.checked_mul(10)?.checked_add(digit)
+    })?;
+    digits.checked_mul(10_u32.pow(9 - len))
+}
 
-    let without_z = value.strip_suffix('Z').ok_or_else(invalid)?;
-    let (date_part, time_and_frac) = without_z.split_once('T').ok_or_else(invalid)?;
-    let (time_part, frac_part) = match time_and_frac.split_once('.') {
-        Some((t, f)) => (t, Some(f)),
-        None => (time_and_frac, None),
-    };
+fn parse_rfc3339_utc(value: &str) -> Option<UtcInstant> {
+    let (date_part, time_and_frac) = value.strip_suffix('Z').and_then(|s| s.split_once('T'))?;
+    let (time_part, frac_part) = time_and_frac
+        .split_once('.')
+        .map_or((time_and_frac, None), |(t, f)| (t, Some(f)));
 
-    let date_bytes = date_part.as_bytes();
-    if date_bytes.len() != 10
-        || date_bytes.get(4) != Some(&b'-')
-        || date_bytes.get(7) != Some(&b'-')
+    let Ok([y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1]) =
+        <[u8; 10]>::try_from(date_part.as_bytes())
+    else {
+        return None;
+    };
+    let Ok([h0, h1, b':', mi0, mi1, b':', s0, s1]) = <[u8; 8]>::try_from(time_part.as_bytes())
+    else {
+        return None;
+    };
+    let [yy_hi, yy_lo, month, day, hour, minute, second] = parse_digit_pairs([
+        (y0, y1),
+        (y2, y3),
+        (m0, m1),
+        (d0, d1),
+        (h0, h1),
+        (mi0, mi1),
+        (s0, s1),
+    ])?;
+    let year = u16::from(yy_hi) * 100 + u16::from(yy_lo);
+    let max_day = days_in_month(year, month)?;
+    if !(1..=max_day).contains(&day) || !matches!((hour, minute, second), (0..=23, 0..=59, 0..=59))
     {
-        return Err(invalid());
-    }
-    let year = u16::try_from(
-        parse_fixed_digits::<4>(date_bytes.get(0..4).ok_or_else(invalid)?).ok_or_else(invalid)?,
-    )
-    .map_err(|_| invalid())?;
-    let month = u8::try_from(
-        parse_fixed_digits::<2>(date_bytes.get(5..7).ok_or_else(invalid)?).ok_or_else(invalid)?,
-    )
-    .map_err(|_| invalid())?;
-    let day = u8::try_from(
-        parse_fixed_digits::<2>(date_bytes.get(8..10).ok_or_else(invalid)?).ok_or_else(invalid)?,
-    )
-    .map_err(|_| invalid())?;
-
-    if !(1..=12).contains(&month) {
-        return Err(invalid());
-    }
-    let max_day = days_in_month(year, month);
-    if day == 0 || day > max_day {
-        return Err(invalid());
+        return None;
     }
 
-    let time_bytes = time_part.as_bytes();
-    if time_bytes.len() != 8 || time_bytes.get(2) != Some(&b':') || time_bytes.get(5) != Some(&b':')
-    {
-        return Err(invalid());
-    }
-    let hour = u8::try_from(
-        parse_fixed_digits::<2>(time_bytes.get(0..2).ok_or_else(invalid)?).ok_or_else(invalid)?,
-    )
-    .map_err(|_| invalid())?;
-    let minute = u8::try_from(
-        parse_fixed_digits::<2>(time_bytes.get(3..5).ok_or_else(invalid)?).ok_or_else(invalid)?,
-    )
-    .map_err(|_| invalid())?;
-    let second = u8::try_from(
-        parse_fixed_digits::<2>(time_bytes.get(6..8).ok_or_else(invalid)?).ok_or_else(invalid)?,
-    )
-    .map_err(|_| invalid())?;
+    let nanos = frac_part.map_or(Some(0), parse_nanos)?;
 
-    if hour > 23 || minute > 59 || second > 59 {
-        return Err(invalid());
-    }
-
-    let nanos = match frac_part {
-        None => 0,
-        Some(frac) => {
-            if frac.is_empty() || frac.len() > 9 || !frac.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(invalid());
-            }
-            let mut acc: u32 = 0;
-            for b in frac.bytes() {
-                acc = acc
-                    .checked_mul(10)
-                    .and_then(|v| v.checked_add(u32::from(b - b'0')))
-                    .ok_or_else(invalid)?;
-            }
-            for _ in frac.len()..9 {
-                acc = acc.checked_mul(10).ok_or_else(invalid)?;
-            }
-            acc
-        }
-    };
-
-    Ok(UtcInstant {
+    Some(UtcInstant {
         year,
         month,
         day,

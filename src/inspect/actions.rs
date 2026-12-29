@@ -1,5 +1,6 @@
+mod explain;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use std::fmt::Write as _;
 
 use super::{
     Snapshot,
@@ -8,13 +9,25 @@ use super::{
 };
 use agent_supervisor_domain::{NonEmptyText, now_utc_timestamp};
 use agent_supervisor_forge::priority::{CliPriorityAdapter, github_target};
-use agent_supervisor_planning::{CandidateKind, Priority, Reason, RepositoryPolicy};
+use agent_supervisor_planning::{CandidateKind, Priority, RepositoryPolicy};
 use agent_supervisor_process::herdr::HerdrCliAdapter;
 use agent_supervisor_runtime::{
     control, inspection,
     run::dispatch::{CommandRunnerBridge, DispatchCommand},
 };
 use agent_supervisor_store::store::{DecisionId, StateStore};
+
+const ACTION_KEYS: &[(char, Action)] = &[
+    ('p', Action::Pause),
+    ('P', Action::Priority),
+    ('n', Action::Start),
+    ('?', Action::Explain),
+    ('a', Action::Arbitrate),
+    ('A', Action::AnswerReview),
+    ('i', Action::Ignore),
+    ('r', Action::Relaunch),
+    ('f', Action::Force),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
@@ -45,23 +58,14 @@ impl Action {
         let KeyCode::Char(code) = key.code else {
             return None;
         };
-        let code = match (code, key.modifiers.contains(KeyModifiers::SHIFT)) {
+        let normalized = match (code, key.modifiers.contains(KeyModifiers::SHIFT)) {
             ('p', true) => 'P',
             ('a', true) => 'A',
             _ => code,
         };
-        match code {
-            'p' => Some(Self::Pause),
-            'P' => Some(Self::Priority),
-            'n' => Some(Self::Start),
-            '?' => Some(Self::Explain),
-            'a' => Some(Self::Arbitrate),
-            'A' => Some(Self::AnswerReview),
-            'i' => Some(Self::Ignore),
-            'r' => Some(Self::Relaunch),
-            'f' => Some(Self::Force),
-            _ => None,
-        }
+        ACTION_KEYS
+            .iter()
+            .find_map(|&(key_char, action)| (key_char == normalized).then_some(action))
     }
 }
 
@@ -71,6 +75,11 @@ pub(super) enum Outcome {
     Pass(Option<String>),
     Priority,
     AnswerReview,
+}
+
+fn parse_decision_id(target: &Target, missing_msg: &'static str) -> Result<DecisionId, String> {
+    let raw = target.decision_id.as_deref().ok_or(missing_msg)?;
+    DecisionId::parse(raw).map_err(|error| error.to_string())
 }
 
 pub(super) fn submit_review_answer(
@@ -85,11 +94,7 @@ pub(super) fn submit_review_answer(
             "DISABLED: observe or unresolved repository; writes and launches blocked".to_owned(),
         );
     }
-    let id = target
-        .decision_id
-        .as_deref()
-        .ok_or("Select a parked direct review decision first")?;
-    let id = DecisionId::parse(id).map_err(|error| error.to_string())?;
+    let id = parse_decision_id(target, "Select a parked direct review decision first")?;
     let answer = NonEmptyText::parse(raw_answer.trim())
         .map_err(|_| "Enter a non-empty answer or discussion reference".to_owned())?;
     let now = now_utc_timestamp().map_err(|error| error.to_string())?;
@@ -126,7 +131,7 @@ pub(super) fn perform(
     commands: &dyn DispatchCommand,
 ) -> Result<Outcome, String> {
     if matches!(action, Action::Explain | Action::Arbitrate) {
-        return explain(store, args, target).map(Outcome::Detail);
+        return explain::explain(store, args, target).map(Outcome::Detail);
     }
     if action == Action::Join {
         let bridge = CommandRunnerBridge(commands);
@@ -158,9 +163,10 @@ pub(super) fn perform(
     }
     match action {
         Action::Pause => {
-            let paused = control::is_paused(store.paths()).map_err(|error| error.to_string())?;
-            control::set_paused(store.paths(), !paused).map_err(|error| error.to_string())?;
-            Ok(Outcome::Message(format!("Paused: {}", !paused)))
+            let next_paused = control::is_paused(store.paths())
+                .and_then(|paused| control::set_paused(store.paths(), !paused).map(|()| !paused))
+                .map_err(|error| error.to_string())?;
+            Ok(Outcome::Message(format!("Paused: {next_paused}")))
         }
         Action::Priority => {
             let candidate = target.candidate()?;
@@ -182,21 +188,13 @@ pub(super) fn perform(
         }
         Action::Force => Ok(Outcome::Pass(None)),
         Action::AnswerReview => {
-            let id = target
-                .decision_id
-                .as_deref()
-                .ok_or("Select a parked direct review decision first")?;
-            let id = DecisionId::parse(id).map_err(|error| error.to_string())?;
+            let id = parse_decision_id(target, "Select a parked direct review decision first")?;
             control::validate_direct_review_continuation_target(store, &id)
                 .map_err(|error| error.to_string())?;
             Ok(Outcome::AnswerReview)
         }
         Action::Ignore | Action::Relaunch => {
-            let id = target
-                .decision_id
-                .as_deref()
-                .ok_or("Select a retained decision first")?;
-            let id = DecisionId::parse(id).map_err(|error| error.to_string())?;
+            let id = parse_decision_id(target, "Select a retained decision first")?;
             if action == Action::Ignore {
                 control::ignore(store, &id)
             } else {
@@ -212,60 +210,6 @@ pub(super) fn perform(
             Err("Unsupported mutation".to_owned())
         }
     }
-}
-
-fn explain(store: &StateStore, args: &TopArgs, target: &Target) -> Result<String, String> {
-    let Some(item) = target.item.as_ref() else {
-        return target.detail.as_ref().map(|detail| format!("{detail}\nArbitration: Enter joins the agent; i ignores; r requests a guarded relaunch; A answers a parked direct review question. Unknown repository identities remain read-only. Inspect ? on a queue item for the winning config rule.")).ok_or_else(|| "Select a planned item or blocked incident first".to_owned());
-    };
-    let mut text = format!("{}\n{}\n", item.candidate.work_id, item.explanation);
-    if let Some(next_retry) = &item.next_retry_at {
-        let _ = writeln!(text, "Next retry: {next_retry}");
-    }
-    if matches!(
-        item.reason,
-        Reason::NeedsTriage | Reason::Blocked | Reason::RunningDependencyConflict
-    ) {
-        text.push_str("Arbitration: correct missing metadata or the unique target in the source configuration; resolve dependencies in the forge. Enter joins the agent; i ignores; r requests a guarded relaunch; A answers a parked direct review question. n never overrides this blocker.\n");
-    }
-    let snapshot = Snapshot::read_at(store, args.state.at.as_deref())?;
-    if let Some(input) = &snapshot.planned.input {
-        let rule = target
-            .repository
-            .as_ref()
-            .and_then(|repo| input.policy.repositories.get(repo));
-        let _ = writeln!(
-            text,
-            "Saved winning planning rule: planning.repositories[{}] = {}",
-            target
-                .repository
-                .as_ref()
-                .map_or("unresolved", |repo| repo.as_str()),
-            serde_json::to_string(&rule).map_err(|error| error.to_string())?
-        );
-    }
-    let sources = action_context::sources(args)?;
-    if let (Some(dispatch), Some(repo)) = (&sources.dispatch, &target.repository)
-        && let Some(entry) = dispatch.entry(repo)
-    {
-        let resolution = dispatch
-            .load_config()
-            .map_err(|error| error.to_string())?
-            .resolve_with_origins(
-                &entry.context,
-                entry.forge,
-                repo.as_str(),
-                entry.bot.as_deref(),
-            )
-            .map_err(|error| error.to_string())?;
-        text.push_str("Current workflow rule winners (saved planning decision shown above):\n");
-        for (field, resolved) in resolution.fields {
-            let _ = writeln!(text, "{field} = {} <- {}", resolved.value, resolved.winner);
-        }
-    } else {
-        text.push_str("Workflow rule winners unavailable: no direct dispatch configuration.\n");
-    }
-    Ok(text)
 }
 
 #[cfg(test)]

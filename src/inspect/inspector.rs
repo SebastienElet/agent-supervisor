@@ -14,7 +14,10 @@ use super::{
         clock_time, human_duration, merged_panel_block, normalize_work_key, status_color,
         status_glyph, terminal_text, truncate,
     },
-    inspector_format::{kv_line, push_styled_detail_line, push_value_lines},
+    inspector_format::{
+        divider_line, empty_inspector_lines, inspector_title, kv_line, pill,
+        push_styled_detail_line, push_value_lines, render_overlay_lines,
+    },
     pipeline::PipelineRow,
     rail,
     timeline::{self, CorrelationKeys},
@@ -69,122 +72,6 @@ pub(super) fn render(
     );
 }
 
-fn inspector_title(mode: InspectorMode) -> Line<'static> {
-    let active = Style::default()
-        .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
-    let muted = Style::default().fg(Color::DarkGray);
-    let (d, r, a) = match mode {
-        InspectorMode::Detail => (
-            Span::styled("[Detail]", active),
-            Span::styled("  ? Rules  ", muted),
-            Span::styled("a Arbitrate ", muted),
-        ),
-        InspectorMode::Rules => (
-            Span::styled("Detail  ", muted),
-            Span::styled("[? Rules]", active),
-            Span::styled("  a Arbitrate ", muted),
-        ),
-        InspectorMode::Arbitrate => (
-            Span::styled("Detail   ", muted),
-            Span::styled("? Rules  ", muted),
-            Span::styled("[a Arbitrate] ", active),
-        ),
-    };
-    Line::from(vec![
-        Span::styled(
-            " Inspector │ ",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        d,
-        r,
-        a,
-    ])
-}
-
-fn render_overlay_lines(mode: InspectorMode, overlay_text: Option<&str>) -> Vec<Line<'static>> {
-    let hint = match mode {
-        InspectorMode::Rules => "Esc/? return to Detail · PgUp/PgDn scroll",
-        InspectorMode::Arbitrate => {
-            "Enter join · i ignore · r relaunch · A answer review · Esc return to Detail · PgUp/PgDn scroll"
-        }
-        InspectorMode::Detail => "",
-    };
-    let mut lines = vec![
-        Line::styled(hint, Style::default().fg(Color::Cyan)),
-        Line::raw(""),
-    ];
-    let body = overlay_text.unwrap_or("Select a work item to inspect rules or arbitration.");
-    for line in body.lines() {
-        let style = if line.starts_with("Arbitration:") {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
-        } else if line.contains(" <- ") {
-            Style::default().fg(Color::Green)
-        } else {
-            Style::default()
-        };
-        lines.push(Line::styled(terminal_text(line), style));
-    }
-    lines
-}
-
-fn empty_inspector_lines(snapshot: &Snapshot, filter: &str) -> Vec<Line<'static>> {
-    let initialized = snapshot
-        .status
-        .get("initialized")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let mut lines = Vec::new();
-    if !filter.trim().is_empty() {
-        lines.push(Line::styled(
-            format!(
-                "No items match filter \"{}\".",
-                terminal_text(filter.trim())
-            ),
-            Style::default().fg(Color::Yellow),
-        ));
-        lines.push(Line::styled(
-            "Press Esc to clear the active filter.",
-            Style::default().fg(Color::Gray),
-        ));
-    } else if !initialized {
-        lines.push(Line::styled(
-            "State is not initialized yet.",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ));
-        lines.push(Line::raw(
-            "Run a pass (`agent-supervisor run` or press `f`) to collect sources and populate the console.",
-        ));
-    } else {
-        lines.push(Line::styled(
-            "No matching items in this view.",
-            Style::default().fg(Color::Gray),
-        ));
-        lines.push(Line::styled(
-            "Press 3 for All, 4 for Queue, or t for Global Activity.",
-            Style::default().fg(Color::DarkGray),
-        ));
-    }
-    append_degraded_notice(&mut lines, snapshot);
-    lines
-}
-
-fn pill(text: &str, color: Color) -> Span<'static> {
-    Span::styled(
-        format!(" {text} "),
-        Style::default()
-            .fg(Color::Black)
-            .bg(color)
-            .add_modifier(Modifier::BOLD),
-    )
-}
-
 fn item_heading(row: &PipelineRow) -> String {
     if let Some(work_id) = &row.work_id
         && row.short_title.is_none()
@@ -231,13 +118,6 @@ fn badge_strip_for_row(row: &PipelineRow) -> Line<'static> {
     Line::from(spans)
 }
 
-fn divider_line(width: usize) -> Line<'static> {
-    Line::styled(
-        "─".repeat(width.max(12)),
-        Style::default().fg(Color::DarkGray),
-    )
-}
-
 fn row_detail_lines(row: &PipelineRow, snapshot: &Snapshot, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let heading = item_heading(row);
@@ -253,14 +133,12 @@ fn row_detail_lines(row: &PipelineRow, snapshot: &Snapshot, width: usize) -> Vec
     if !row.origin.is_empty() && row.origin != heading {
         lines.push(kv_line("Source", &row.origin));
     }
-    if !row.links.is_empty() {
-        for (idx, link) in row.links.iter().enumerate() {
-            let label = if idx == 0 { "Link" } else { "" };
-            lines.push(Line::from(vec![
-                Span::styled(format!("{label:<10}"), Style::default().fg(Color::DarkGray)),
-                Span::styled(terminal_text(link), Style::default().fg(Color::Cyan)),
-            ]));
-        }
+    for (idx, link) in row.links.iter().enumerate() {
+        let label = if idx == 0 { "Link" } else { "" };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label:<10}"), Style::default().fg(Color::DarkGray)),
+            Span::styled(terminal_text(link), Style::default().fg(Color::Cyan)),
+        ]));
     }
     append_degraded_notice(&mut lines, snapshot);
 
@@ -333,7 +211,7 @@ fn queue_detail_lines(item: &PlannedItem, snapshot: &Snapshot, width: usize) -> 
     lines
 }
 
-fn append_degraded_notice(lines: &mut Vec<Line<'static>>, snapshot: &Snapshot) {
+pub(super) fn append_degraded_notice(lines: &mut Vec<Line<'static>>, snapshot: &Snapshot) {
     let degraded = snapshot
         .planned
         .items

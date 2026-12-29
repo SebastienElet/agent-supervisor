@@ -1,0 +1,294 @@
+mod keys;
+
+use std::{io, process::Child};
+
+use agent_supervisor_planning::Priority;
+use agent_supervisor_runtime::run::dispatch::DispatchCommand;
+use agent_supervisor_store::store::StateStore;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use ratatui::Frame;
+
+use super::{
+    Snapshot,
+    action_context::Target,
+    actions::{Action, Outcome},
+    inspector::InspectorMode,
+    timeline::ActivityFilter,
+    tui::{RenderState, TopArgs, View, force_pass, render},
+};
+
+pub(super) struct Interaction {
+    pub selected: usize,
+    pub view: View,
+    pub previous_view: View,
+    pub scroll: u16,
+    pub message: String,
+    pub child: Option<Child>,
+    pub filter: String,
+    pub filter_editing: bool,
+    pub inspector_mode: InspectorMode,
+    pub activity_filter: ActivityFilter,
+    overlay_text: Option<String>,
+    overlay_target: Option<Target>,
+    priority_target: Option<Target>,
+    answer_target: Option<Target>,
+    answer_input: String,
+    selection: Option<String>,
+}
+
+impl Interaction {
+    pub const fn new(view: View) -> Self {
+        let previous = match view {
+            View::Log => View::Attention,
+            View::Attention | View::Observations | View::All | View::Queue | View::Webhooks => view,
+        };
+        Self {
+            selected: 0,
+            view,
+            previous_view: previous,
+            scroll: 0,
+            message: String::new(),
+            child: None,
+            filter: String::new(),
+            filter_editing: false,
+            inspector_mode: InspectorMode::Detail,
+            activity_filter: ActivityFilter::All,
+            overlay_text: None,
+            overlay_target: None,
+            priority_target: None,
+            answer_target: None,
+            answer_input: String::new(),
+            selection: None,
+        }
+    }
+
+    pub fn poll_child(&mut self) -> io::Result<()> {
+        if let Some(running) = self.child.as_mut()
+            && let Some(status) = running.try_wait()?
+        {
+            self.message = format!("Guarded pass finished: {status}");
+            self.child = None;
+        }
+        Ok(())
+    }
+
+    pub fn refresh(&mut self, snapshot: &Snapshot) {
+        let len = self.view.len_filtered(snapshot, &self.filter);
+        if let Some(identity) = &self.selection
+            && let Some(index) = (0..len).find(|index| {
+                Self::identity(&self.view.target_filtered(snapshot, *index, &self.filter)).as_ref()
+                    == Some(identity)
+            })
+        {
+            self.selected = index;
+        }
+        self.selected = self.selected.min(len.saturating_sub(1));
+        self.selection = Self::identity(&self.view.target_filtered(
+            snapshot,
+            self.selected,
+            &self.filter,
+        ));
+    }
+
+    fn identity(target: &Target) -> Option<String> {
+        target
+            .item
+            .as_ref()
+            .map(|item| item.candidate.id.clone())
+            .or_else(|| target.decision_id.clone())
+            .or_else(|| target.terminal_id.clone())
+    }
+
+    pub fn render(&self, frame: &mut Frame<'_>, snapshot: &Snapshot) {
+        let state = RenderState {
+            view: self.view,
+            selected: self.selected,
+            scroll: self.scroll,
+            message: &self.message,
+            filter: &self.filter,
+            filter_editing: self.filter_editing,
+            inspector_mode: self.inspector_mode,
+            overlay_text: self.overlay_text.as_deref(),
+            activity_filter: self.activity_filter,
+            answer_input: self
+                .answer_target
+                .as_ref()
+                .map(|_| self.answer_input.as_str()),
+        };
+        render(frame, snapshot, &state);
+    }
+
+    pub fn key(
+        &mut self,
+        key: KeyEvent,
+        snapshot: Option<&Snapshot>,
+        store: &StateStore,
+        args: &TopArgs,
+        commands: &dyn DispatchCommand,
+    ) -> bool {
+        if key.kind != KeyEventKind::Press {
+            return false;
+        }
+        if let Some(target) = self.priority_target.take() {
+            let priority = if let KeyCode::Char(value) = key.code {
+                Priority::from_name(&format!("P{value}"))
+            } else {
+                None
+            };
+            self.message = priority.map_or_else(
+                || "Priority cancelled".to_owned(),
+                |priority| {
+                    super::actions::write_priority(args, &target, priority, commands)
+                        .unwrap_or_else(|error| error)
+                },
+            );
+            return false;
+        }
+        if self.answer_target.is_some() {
+            self.handle_answer_key(key, store, args);
+            return false;
+        }
+        if self.filter_editing {
+            self.handle_filter_key(key, snapshot);
+            return false;
+        }
+        if self.handle_overlay_or_escape(key, snapshot, store, args, commands) {
+            return false;
+        }
+        if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) && self.child.is_none() {
+            return true;
+        }
+        if self.handle_navigation_and_modes(key, snapshot, store, args, commands) {
+            return false;
+        }
+        if let Some(action) = Action::key(key) {
+            let target = snapshot.map_or_else(Target::default, |snapshot| {
+                self.view
+                    .target_filtered(snapshot, self.selected, &self.filter)
+            });
+            self.execute(action, &target, store, args, commands);
+        }
+        false
+    }
+
+    fn reset_selection(&mut self) {
+        self.selected = 0;
+        self.selection = None;
+        self.scroll = 0;
+    }
+
+    fn toggle_full_view(&mut self, target: View) {
+        if self.view == target {
+            self.view = self.previous_view;
+        } else {
+            if self.view != View::Log {
+                self.previous_view = self.view;
+            }
+            self.view = target;
+            self.close_overlay();
+        }
+        self.scroll = 0;
+    }
+
+    fn close_overlay(&mut self) {
+        self.inspector_mode = InspectorMode::Detail;
+        self.overlay_text = None;
+        self.overlay_target = None;
+        self.scroll = 0;
+    }
+
+    fn move_selection(
+        &mut self,
+        down: bool,
+        snapshot: Option<&Snapshot>,
+        store: &StateStore,
+        args: &TopArgs,
+        commands: &dyn DispatchCommand,
+    ) {
+        self.scroll = 0;
+        self.selected = if down {
+            self.selected.saturating_add(1)
+        } else {
+            self.selected.saturating_sub(1)
+        };
+        self.selection = None;
+        if let Some(snapshot) = snapshot {
+            self.refresh(snapshot);
+            self.refresh_overlay(snapshot, store, args, commands);
+        }
+    }
+
+    fn refresh_overlay(
+        &mut self,
+        snapshot: &Snapshot,
+        store: &StateStore,
+        args: &TopArgs,
+        commands: &dyn DispatchCommand,
+    ) {
+        let action = match self.inspector_mode {
+            InspectorMode::Detail => return,
+            InspectorMode::Rules => Action::Explain,
+            InspectorMode::Arbitrate => Action::Arbitrate,
+        };
+        let target = self
+            .view
+            .target_filtered(snapshot, self.selected, &self.filter);
+        match super::actions::perform(action, store, args, &target, commands) {
+            Ok(Outcome::Detail(result)) => {
+                self.overlay_text = Some(result);
+                self.overlay_target = Some(target);
+            }
+            Err(error) => {
+                self.overlay_text = Some(error);
+                self.overlay_target = Some(target);
+            }
+            Ok(_) => {}
+        }
+    }
+
+    fn execute(
+        &mut self,
+        action: Action,
+        target: &Target,
+        store: &StateStore,
+        args: &TopArgs,
+        commands: &dyn DispatchCommand,
+    ) {
+        if self.child.is_some() {
+            "Wait for the current pass before another action".clone_into(&mut self.message);
+            return;
+        }
+        match super::actions::perform(action, store, args, target, commands) {
+            Ok(Outcome::Message(result)) => self.message = result,
+            Ok(Outcome::Detail(result)) => {
+                self.inspector_mode = if action == Action::Explain {
+                    InspectorMode::Rules
+                } else {
+                    InspectorMode::Arbitrate
+                };
+                self.overlay_text = Some(result);
+                self.overlay_target = Some(target.clone());
+                self.scroll = 0;
+            }
+            Ok(Outcome::Priority) => {
+                self.priority_target = Some(target.clone());
+                "Priority: 0=P0 1=P1 2=P2 3=P3; any other key cancels"
+                    .clone_into(&mut self.message);
+            }
+            Ok(Outcome::AnswerReview) => {
+                self.answer_target = Some(target.clone());
+                self.answer_input.clear();
+                "Type recorded answer or discussion reference; Enter submits, Esc cancels"
+                    .clone_into(&mut self.message);
+            }
+            Ok(Outcome::Pass(work)) => match force_pass(store, args, work.as_deref()) {
+                Ok(child) => {
+                    self.child = Some(child);
+                    "Guarded pass started".clone_into(&mut self.message);
+                }
+                Err(error) => self.message = format!("Pass failed to start: {error}"),
+            },
+            Err(error) => self.message = error,
+        }
+    }
+}

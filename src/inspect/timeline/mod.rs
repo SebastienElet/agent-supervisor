@@ -1,0 +1,224 @@
+mod activity;
+
+use std::collections::BTreeSet;
+
+use agent_supervisor_domain::EventId;
+use agent_supervisor_process::herdr::AgentSnapshot;
+use agent_supervisor_runtime::projection::DecisionRow;
+use agent_supervisor_store::store::MachineState;
+use ratatui::style::Color;
+
+use super::{format::normalize_work_key, pipeline::PipelineRow};
+
+pub(super) use super::timeline_collect::collect;
+pub(super) use activity::global_activity;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActivityFilter {
+    All,
+    Urgent,
+    Webhooks,
+}
+
+impl ActivityFilter {
+    pub(super) const ALL: [Self; 3] = [Self::All, Self::Urgent, Self::Webhooks];
+
+    pub(super) const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Urgent,
+            Self::Urgent => Self::Webhooks,
+            Self::Webhooks => Self::All,
+        }
+    }
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Urgent => "Urgent",
+            Self::Webhooks => "Webhooks",
+        }
+    }
+
+    pub(super) const fn matches(self, entry: &TimelineEntry) -> bool {
+        match self {
+            Self::All => true,
+            Self::Urgent => matches!(
+                entry.severity,
+                TimelineSeverity::Error | TimelineSeverity::Warning
+            ),
+            Self::Webhooks => matches!(entry.category, EntryCategory::Webhook),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EntryCategory {
+    Pass,
+    Decision,
+    Webhook,
+    Cleanup,
+    SelfUpdate,
+    DetectedEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TimelineSeverity {
+    Error,
+    Warning,
+    Success,
+    Info,
+    Quiet,
+}
+
+impl TimelineSeverity {
+    pub(super) const fn color(self) -> Color {
+        match self {
+            Self::Error => Color::Red,
+            Self::Warning => Color::Yellow,
+            Self::Success => Color::Green,
+            Self::Info => Color::Cyan,
+            Self::Quiet => Color::DarkGray,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TimelineEntry {
+    pub at: String,
+    pub category: EntryCategory,
+    pub severity: TimelineSeverity,
+    pub tag: &'static str,
+    pub summary: String,
+    pub decision_ids: Vec<String>,
+    pub work_ids: Vec<String>,
+    pub terminal_id: Option<String>,
+    pub repository: Option<String>,
+    pub quiet_pass: bool,
+    pub burst_kind: Option<&'static str>,
+}
+
+impl TimelineEntry {
+    pub(super) const fn new(
+        at: String,
+        category: EntryCategory,
+        severity: TimelineSeverity,
+        tag: &'static str,
+        summary: String,
+    ) -> Self {
+        Self {
+            at,
+            category,
+            severity,
+            tag,
+            summary,
+            decision_ids: Vec::new(),
+            work_ids: Vec::new(),
+            terminal_id: None,
+            repository: None,
+            quiet_pass: false,
+            burst_kind: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ActivityLine {
+    pub clock: String,
+    pub tag: &'static str,
+    pub summary: String,
+    pub severity: TimelineSeverity,
+}
+
+#[derive(Default)]
+pub(super) struct CorrelationKeys {
+    pub decisions: BTreeSet<String>,
+    pub works: BTreeSet<String>,
+    pub terminals: BTreeSet<String>,
+}
+
+impl CorrelationKeys {
+    pub(super) fn for_row(
+        row: &PipelineRow,
+        decisions: &[DecisionRow],
+        agents: &[AgentSnapshot],
+        _state: Option<&MachineState>,
+    ) -> Self {
+        let mut keys = Self::default();
+        if let Some(id) = &row.decision_id {
+            keys.decisions.insert(id.clone());
+            if let Some(decision) = decisions.iter().find(|d| &d.id == id) {
+                for source in &decision.sources {
+                    keys.works.insert(source.reference.clone());
+                    keys.works.insert(normalize_work_key(&source.reference));
+                }
+                for event in &decision.event_ids {
+                    if let EventId::Herdr { terminal_id, .. } = event {
+                        keys.terminals.insert(terminal_id.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(work_id) = &row.work_id {
+            keys.works.insert(work_id.clone());
+            keys.works.insert(normalize_work_key(work_id));
+        }
+        if let Some(tid) = &row.terminal_id {
+            keys.terminals.insert(tid.clone());
+        }
+        for tid in keys.terminals.clone() {
+            if let Some(agent) = agents.iter().find(|a| a.terminal_id().as_str() == tid)
+                && let Some(issue_key) = agent.issue_key()
+            {
+                keys.works.insert(issue_key.to_string());
+            }
+        }
+        for work in keys.works.clone() {
+            for agent in agents {
+                if agent.issue_key().is_some_and(|key| {
+                    key.as_str() == work || normalize_work_key(&work) == key.as_str()
+                }) {
+                    keys.terminals.insert(agent.terminal_id().to_string());
+                }
+            }
+        }
+        keys
+    }
+
+    pub(super) fn matches(&self, entry: &TimelineEntry) -> bool {
+        if entry.quiet_pass {
+            return false;
+        }
+        if entry
+            .decision_ids
+            .iter()
+            .any(|id| self.decisions.contains(id))
+        {
+            return true;
+        }
+        if entry
+            .terminal_id
+            .as_ref()
+            .is_some_and(|tid| self.terminals.contains(tid))
+        {
+            return true;
+        }
+        entry.work_ids.iter().any(|w| self.works.contains(w))
+    }
+}
+
+pub(super) fn correlate<'a>(
+    entries: &'a [TimelineEntry],
+    keys: &CorrelationKeys,
+) -> Vec<&'a TimelineEntry> {
+    entries
+        .iter()
+        .rev()
+        .filter(|entry| keys.matches(entry))
+        .collect()
+}
+
+pub(super) fn repo_from_work_id(work_id: &str) -> Option<String> {
+    let normalized = normalize_work_key(work_id);
+    let (repo, _) = normalized.rsplit_once('#')?;
+    repo.contains('/').then(|| repo.to_owned())
+}
