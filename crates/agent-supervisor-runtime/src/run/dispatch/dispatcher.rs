@@ -24,27 +24,6 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         false
     }
 
-    fn recheck_work_publication(
-        &self,
-        state: &MachineState,
-        terminal: &agent_supervisor_domain::HerdrId,
-    ) -> Result<bool, RunError> {
-        let Some(launch) = state
-            .planning()
-            .session_cleanups
-            .get(terminal.as_str())
-            .and_then(|record| record.launch.as_ref())
-            .filter(|launch| launch.forge == Forge::Github)
-        else {
-            return Ok(false);
-        };
-        GithubDispatchAdapter {
-            commands: &CommandRunnerBridge(&self.commands),
-        }
-        .branch_is_published(&launch.repository, &launch.branch)
-        .map_err(error)
-    }
-
     fn dispatch_supervisor_failure(
         &self,
         now: &agent_supervisor_domain::Timestamp,

@@ -80,16 +80,6 @@ pub trait WakeupDispatcher {
     }
 
     /// # Errors
-    /// Returns an error when publication of this bound worktree cannot be verified.
-    fn recheck_work_publication(
-        &self,
-        _state: &MachineState,
-        _terminal: &agent_supervisor_domain::HerdrId,
-    ) -> Result<bool, RunError> {
-        Ok(false)
-    }
-
-    /// # Errors
     /// Returns an error when the supervisor failure alert could not be delivered.
     fn dispatch_supervisor_failure(
         &self,

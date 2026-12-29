@@ -36,6 +36,7 @@ pub(in crate::run) fn closed_ticket_reason(
             | KIND_TICKET_COMMENT
             | KIND_POST_MERGE_VALIDATION
             | KIND_FINISHED_WITHOUT_PR
+            | "agent_question"
     ) || decision.id().as_str().starts_with("relaunch-"))
     {
         return None;

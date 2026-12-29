@@ -10,6 +10,7 @@ pub(super) use agent_output::{
 pub(super) use questions::{
     auto_resolve_dependency_wait_questions, is_known_prerequisite_wait_question,
     is_prerequisite_wait_question, should_auto_resolve_wait_question, surface_questions,
+    work_has_ended,
 };
 pub(super) use reconcile::{is_inactive_pr_decision, reconcile, terminal_linear_stall};
 pub(crate) use reviews::{REVIEW_REQUESTED, review_withdrawal_verified, same_actor};
