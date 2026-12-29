@@ -3,23 +3,33 @@ use agent_supervisor_domain::{
     NonEmptyText,
     lifecycle::{ObservedCheckout, WorkItemCommand},
 };
-use agent_supervisor_planning::wakeup::WakeupPolicy;
 use agent_supervisor_runtime::{
     lifecycle::{
         CheckoutInspection, GithubLifecycleRuntime, ShadowAction, ShadowDivergenceSeverity,
     },
     observations::Observations,
-    run::execute_run_pass_with_lifecycle,
 };
 
 use super::{
+    MapCheckoutInspector, REPO, RecordingDispatcher, RecordingPort, StaticAdapter, StaticHerdr,
+    TestResult, github_issues_adapter, live_store,
     pilot_fixtures::{
-        OkCodexbar, RecordingLegacyDispatcher, default_options, degraded_github_adapter,
-        github_issues_with_open_pr_adapter, herdr_with_single_agent,
-        herdr_with_unresolved_workspace, policy_with_mode,
+        degraded_github_adapter, github_issues_with_open_pr_adapter, herdr_with_single_agent,
+        herdr_with_unresolved_workspace, policy_with_mode, run_lifecycle_pass,
     },
-    *,
+    sha, temp_root, ts, work_item,
 };
+
+fn shadow_runtime<'a>(
+    inspector: &'a MapCheckoutInspector,
+    port: &'a RecordingPort,
+) -> GithubLifecycleRuntime<'a> {
+    GithubLifecycleRuntime {
+        checkout_inspector: Some(inspector),
+        execution_port: Some(port),
+        ..GithubLifecycleRuntime::default()
+    }
+}
 
 #[test]
 #[expect(
@@ -28,34 +38,26 @@ use super::{
 )]
 fn shadow_mode_has_zero_divergences_on_reference_path_and_no_duplicate_external_effects()
 -> TestResult {
-    let dir = TempDir::new("shadow-ref-path")?;
-    let store = dir.store();
+    let dir = temp_root("shadow-ref-path")?;
+    let store = live_store(&dir);
     let policy = policy_with_mode(REPO, GithubLifecycleMode::Shadow)?;
-    let wakeup = WakeupPolicy::default();
-    let legacy_dispatcher = RecordingLegacyDispatcher::default();
+    let legacy_dispatcher = RecordingDispatcher::accepting();
     let unified_port = RecordingPort::default();
     let inspector = MapCheckoutInspector::absent();
-    let runtime = GithubLifecycleRuntime {
-        checkout_inspector: Some(&inspector),
-        execution_port: Some(&unified_port),
-        ..GithubLifecycleRuntime::default()
-    };
+    let runtime = shadow_runtime(&inspector, &unified_port);
 
     let t0 = ts("2026-12-28T10:00:00Z")?;
-    let gh0 = StaticGithub {
-        result: github_issues_adapter(REPO, &[42], t0.clone())?,
-    };
-    let herdr0 = StaticHerdr::empty()?;
-    let pass1 = execute_run_pass_with_lifecycle(
+    let gh0 = StaticAdapter::ok(github_issues_adapter(REPO, &[42], t0.clone())?);
+    let herdr0 = StaticHerdr::ok()?;
+    let pass1 = run_lifecycle_pass(
         &store,
         t0,
         &herdr0,
-        &[&gh0],
-        &OkCodexbar,
+        &gh0,
         &legacy_dispatcher,
+        &runtime,
+        &policy,
         None,
-        Some(&runtime),
-        default_options(&policy, &wakeup),
     )
     .result?;
     let shadow1 = pass1
@@ -74,22 +76,23 @@ fn shadow_mode_has_zero_divergences_on_reference_path_and_no_duplicate_external_
     assert!(unified_port.probe_calls.borrow().is_empty());
 
     let t1 = ts("2026-12-28T10:01:00Z")?;
-    let gh1 = StaticGithub {
-        result: github_issues_adapter(REPO, &[42], t1.clone())?,
-    };
-    let herdr1 = StaticHerdr {
-        snapshot: herdr_with_single_agent("term-42", REPO, 42, "working", Some(0))?,
-    };
-    let pass2 = execute_run_pass_with_lifecycle(
+    let gh1 = StaticAdapter::ok(github_issues_adapter(REPO, &[42], t1.clone())?);
+    let herdr1 = StaticHerdr::from_snapshot(herdr_with_single_agent(
+        "term-42",
+        REPO,
+        42,
+        "working",
+        Some(0),
+    )?);
+    let pass2 = run_lifecycle_pass(
         &store,
         t1,
         &herdr1,
-        &[&gh1],
-        &OkCodexbar,
+        &gh1,
         &legacy_dispatcher,
+        &runtime,
+        &policy,
         None,
-        Some(&runtime),
-        default_options(&policy, &wakeup),
     )
     .result?;
     let shadow2 = pass2
@@ -105,27 +108,24 @@ fn shadow_mode_has_zero_divergences_on_reference_path_and_no_duplicate_external_
 
     let t2 = ts("2026-12-28T10:05:00Z")?;
     let head = sha('a')?;
-    let gh2 = StaticGithub {
-        result: github_issues_with_open_pr_adapter(
-            REPO,
-            &[42],
-            42,
-            101,
-            head.as_str(),
-            "OPEN",
-            t2.clone(),
-        )?,
-    };
-    let pass3 = execute_run_pass_with_lifecycle(
+    let gh2 = StaticAdapter::ok(github_issues_with_open_pr_adapter(
+        REPO,
+        &[42],
+        42,
+        101,
+        head.as_str(),
+        "OPEN",
+        t2.clone(),
+    )?);
+    let pass3 = run_lifecycle_pass(
         &store,
         t2,
         &herdr0,
-        &[&gh2],
-        &OkCodexbar,
+        &gh2,
         &legacy_dispatcher,
+        &runtime,
+        &policy,
         None,
-        Some(&runtime),
-        default_options(&policy, &wakeup),
     )
     .result?;
     let shadow3 = pass3
@@ -138,7 +138,7 @@ fn shadow_mode_has_zero_divergences_on_reference_path_and_no_duplicate_external_
     assert_eq!(item3.legacy_action, ShadowAction::NoOp);
     assert_eq!(item3.unified_action, ShadowAction::NoOp);
     assert!(unified_port.launch_calls.borrow().is_empty());
-    assert!(legacy_dispatcher.batches.borrow().is_empty());
+    assert!(legacy_dispatcher.batches().is_empty());
 
     let obs = Observations::load(store.paths())?;
     let history = obs
@@ -154,11 +154,10 @@ fn shadow_mode_has_zero_divergences_on_reference_path_and_no_duplicate_external_
 
 #[test]
 fn shadow_mode_logs_and_counts_structured_divergence_without_external_effects() -> TestResult {
-    let dir = TempDir::new("shadow-divergence")?;
-    let store = dir.store();
+    let dir = temp_root("shadow-divergence")?;
+    let store = live_store(&dir);
     let policy = policy_with_mode(REPO, GithubLifecycleMode::Shadow)?;
-    let wakeup = WakeupPolicy::default();
-    let legacy_dispatcher = RecordingLegacyDispatcher::default();
+    let legacy_dispatcher = RecordingDispatcher::accepting();
     let unified_port = RecordingPort::default();
     let id42 = work_item(REPO, "42", 1)?;
 
@@ -169,27 +168,20 @@ fn shadow_mode_logs_and_counts_structured_divergence_without_external_effects() 
             branch: NonEmptyText::parse("issue-42-workflow")?,
         }),
     );
-    let runtime = GithubLifecycleRuntime {
-        checkout_inspector: Some(&inspector),
-        execution_port: Some(&unified_port),
-        ..GithubLifecycleRuntime::default()
-    };
+    let runtime = shadow_runtime(&inspector, &unified_port);
 
     let t0 = ts("2026-12-28T10:00:00Z")?;
-    let gh = StaticGithub {
-        result: github_issues_adapter(REPO, &[42], t0.clone())?,
-    };
-    let herdr = StaticHerdr::empty()?;
-    let report = execute_run_pass_with_lifecycle(
+    let gh = StaticAdapter::ok(github_issues_adapter(REPO, &[42], t0.clone())?);
+    let herdr = StaticHerdr::ok()?;
+    let report = run_lifecycle_pass(
         &store,
         t0,
         &herdr,
-        &[&gh],
-        &OkCodexbar,
+        &gh,
         &legacy_dispatcher,
+        &runtime,
+        &policy,
         None,
-        Some(&runtime),
-        default_options(&policy, &wakeup),
     )
     .result?;
 
@@ -234,36 +226,26 @@ fn shadow_mode_logs_and_counts_structured_divergence_without_external_effects() 
 
 #[test]
 fn shadow_mode_suspends_on_unknown_observations_with_zero_external_effects() -> TestResult {
-    let dir = TempDir::new("shadow-unknown")?;
-    let store = dir.store();
+    let dir = temp_root("shadow-unknown")?;
+    let store = live_store(&dir);
     let policy = policy_with_mode(REPO, GithubLifecycleMode::Shadow)?;
-    let wakeup = WakeupPolicy::default();
-    let legacy_dispatcher = RecordingLegacyDispatcher::default();
+    let legacy_dispatcher = RecordingDispatcher::accepting();
     let unified_port = RecordingPort::default();
     let inspector = MapCheckoutInspector::absent();
-    let runtime = GithubLifecycleRuntime {
-        checkout_inspector: Some(&inspector),
-        execution_port: Some(&unified_port),
-        ..GithubLifecycleRuntime::default()
-    };
+    let runtime = shadow_runtime(&inspector, &unified_port);
 
     let t0 = ts("2026-12-28T10:00:00Z")?;
-    let gh_degraded = StaticGithub {
-        result: degraded_github_adapter(REPO, &[42], t0.clone())?,
-    };
-    let herdr_unresolved = StaticHerdr {
-        snapshot: herdr_with_unresolved_workspace()?,
-    };
-    let report = execute_run_pass_with_lifecycle(
+    let gh_degraded = StaticAdapter::ok(degraded_github_adapter(REPO, &[42], t0.clone())?);
+    let herdr_unresolved = StaticHerdr::from_snapshot(herdr_with_unresolved_workspace()?);
+    let report = run_lifecycle_pass(
         &store,
         t0,
         &herdr_unresolved,
-        &[&gh_degraded],
-        &OkCodexbar,
+        &gh_degraded,
         &legacy_dispatcher,
+        &runtime,
+        &policy,
         None,
-        Some(&runtime),
-        default_options(&policy, &wakeup),
     )
     .result?;
 
@@ -281,6 +263,6 @@ fn shadow_mode_suspends_on_unknown_observations_with_zero_external_effects() -> 
     ));
     assert!(unified_port.launch_calls.borrow().is_empty());
     assert!(unified_port.cleanup_calls.borrow().is_empty());
-    assert!(legacy_dispatcher.batches.borrow().is_empty());
+    assert!(legacy_dispatcher.batches().is_empty());
     Ok(())
 }

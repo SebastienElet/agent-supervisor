@@ -1,16 +1,12 @@
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    error::Error,
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{cell::RefCell, collections::BTreeMap, error::Error};
 
 use agent_supervisor_collect::linear::{
     LinearConfig, LinearError, LinearRequest, LinearResponse, LinearTransport, digest_linear,
 };
-use agent_supervisor_domain::Timestamp;
+use agent_supervisor_domain::{AdapterResult, Timestamp};
+use agent_supervisor_runtime::run::{AdapterSource, LinearAdapterSource};
+
+use crate::runtime_support::{codexbar::StubCodexbar, herdr::StaticHerdr, temp_root::TempRoot, ts};
 
 const COMPLETE: &str = include_str!("../../../../tests/fixtures/linear/complete.json");
 
@@ -54,54 +50,32 @@ impl LinearTransport for RecordingTransport {
     }
 }
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-struct TempDir(PathBuf);
-impl TempDir {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "linear-polling-test-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-}
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn assert_restarted_poll_resumes(
+    previous: &AdapterResult,
+    skipped_at: &str,
+    resumed_at: &str,
+    label: &str,
+) -> Result<(), Box<dyn Error>> {
+    let restarted = LinearAdapterSource::new(
+        LinearConfig::new("ENG".to_owned())?,
+        RecordingTransport::complete(),
+    );
+    let skipped = restarted.collect_with_previous(Some(previous), ts(skipped_at)?)?;
+    assert_eq!(skipped.api_consumption().consumed(), 0, "{label}");
+    let skipped: AdapterResult = serde_json::from_str(&serde_json::to_string(&skipped)?)?;
+    let resumed = restarted.collect_with_previous(Some(&skipped), ts(resumed_at)?)?;
+    assert_eq!(resumed.api_consumption().consumed(), 1, "{label}");
+    Ok(())
 }
 
 #[test]
 fn supervisor_deduplicates_comments_and_obsoletes_them_after_dot_transfer()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
-    use agent_supervisor_process::route::{
-        CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
-    };
     use agent_supervisor_runtime::run::{
-        DisabledWakeupDispatcher, HerdrSource, KIND_TICKET_COMMENT, LinearAdapterSource, RunStatus,
-        run_pass,
+        DisabledWakeupDispatcher, KIND_TICKET_COMMENT, RunStatus, run_pass,
     };
-    use agent_supervisor_store::store::{RunMode, StateStore};
-    struct Herdr;
-    impl HerdrSource for Herdr {
-        fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-            parse_snapshot_str(include_str!(
-                "../../../../tests/fixtures/herdr/snapshot_no_agents.json"
-            ))
-        }
-    }
-    struct Codexbar;
-    impl CodexbarRunner for Codexbar {
-        fn run_usage(&self, _: Provider) -> Result<CommandOutput, RunnerError> {
-            Err(RunnerError::SpawnFailed("offline fixture".to_owned()))
-        }
-        fn run_guard(&self, _: Provider, _: GuardWindow) -> Result<CommandOutput, RunnerError> {
-            Err(RunnerError::SpawnFailed("offline fixture".to_owned()))
-        }
-    }
+    use agent_supervisor_store::store::RunMode;
+
     struct Sequence(RefCell<std::collections::VecDeque<String>>);
     impl LinearTransport for Sequence {
         fn execute(&self, _: &LinearRequest) -> Result<LinearResponse, LinearError> {
@@ -112,7 +86,8 @@ fn supervisor_deduplicates_comments_and_obsoletes_them_after_dot_transfer()
             })
         }
     }
-    let dir = TempDir::new()?;
+
+    let dir = TempRoot::new("linear-polling", "dot-transfer")?;
     let mut changed: serde_json::Value = serde_json::from_str(COMPLETE)?;
     *changed
         .pointer_mut("/data/issues/nodes/0/comments/nodes/0/id")
@@ -130,7 +105,9 @@ fn supervisor_deduplicates_comments_and_obsoletes_them_after_dot_transfer()
         .into(),
     ));
     let source = LinearAdapterSource::new(LinearConfig::new("ENG".to_owned())?, transport);
-    let store = StateStore::new(&dir.0, RunMode::DryRun);
+    let store = dir.store(RunMode::DryRun);
+    let herdr = StaticHerdr::ok()?;
+    let codexbar = StubCodexbar::all_unavailable();
     let mut reports = Vec::new();
     for at in [
         "2026-12-01T10:00:00Z",
@@ -140,10 +117,10 @@ fn supervisor_deduplicates_comments_and_obsoletes_them_after_dot_transfer()
     ] {
         reports.push(run_pass(
             &store,
-            Timestamp::parse(at)?,
-            &Herdr,
+            ts(at)?,
+            &herdr,
             &source,
-            &Codexbar,
+            &codexbar,
             &DisabledWakeupDispatcher,
         )?);
     }
@@ -170,18 +147,15 @@ fn supervisor_deduplicates_comments_and_obsoletes_them_after_dot_transfer()
 
 #[test]
 fn run_source_enforces_poll_interval_without_sliding_after_skips() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor_runtime::run::{AdapterSource, LinearAdapterSource};
     let source = LinearAdapterSource::new(
         LinearConfig::new("ENG".to_owned())?,
         RecordingTransport::complete(),
     );
-    let first = source.collect_with_previous(None, Timestamp::parse("2026-12-01T10:00:00Z")?)?;
-    let skipped =
-        source.collect_with_previous(Some(&first), Timestamp::parse("2026-12-01T10:01:59Z")?)?;
+    let first = source.collect_with_previous(None, ts("2026-12-01T10:00:00Z")?)?;
+    let skipped = source.collect_with_previous(Some(&first), ts("2026-12-01T10:01:59Z")?)?;
     assert_eq!(skipped.api_consumption().consumed(), 0);
     assert!(skipped.event_ids().is_empty());
-    let resumed =
-        source.collect_with_previous(Some(&skipped), Timestamp::parse("2026-12-01T10:02:00Z")?)?;
+    let resumed = source.collect_with_previous(Some(&skipped), ts("2026-12-01T10:02:00Z")?)?;
     assert_eq!(resumed.api_consumption().consumed(), 1);
     assert_eq!(resumed.tickets().len(), 1);
     Ok(())
@@ -218,12 +192,7 @@ fn depleted_quota_is_honored_without_a_cost_or_limit_header() -> Result<(), Box<
             format!("X-RateLimit-{prefix}-Reset"),
             "1796119800000".to_owned(),
         );
-        let pass = digest_linear(
-            &config,
-            None,
-            Timestamp::parse("2026-12-01T10:00:00Z")?,
-            &transport,
-        )?;
+        let pass = digest_linear(&config, None, ts("2026-12-01T10:00:00Z")?, &transport)?;
         assert!(pass.result.event_ids().is_empty(), "{prefix}");
         assert!(
             agent_supervisor_collect::github::is_rate_limit_skipped(&pass.result),
@@ -240,7 +209,7 @@ fn depleted_quota_is_honored_without_a_cost_or_limit_header() -> Result<(), Box<
         let _ = digest_linear(
             &config,
             Some(&pass),
-            Timestamp::parse("2026-12-01T10:09:59Z")?,
+            ts("2026-12-01T10:09:59Z")?,
             &transport,
         )?;
         assert_eq!(transport.calls.borrow().len(), 1);
@@ -250,8 +219,6 @@ fn depleted_quota_is_honored_without_a_cost_or_limit_header() -> Result<(), Box<
 
 #[test]
 fn run_persists_retry_after_across_source_restarts() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor_domain::AdapterResult;
-    use agent_supervisor_runtime::run::{AdapterSource, LinearAdapterSource};
     let mut transport = RecordingTransport::complete();
     transport.response.status_code = 429;
     transport.response.body =
@@ -261,31 +228,23 @@ fn run_persists_retry_after_across_source_restarts() -> Result<(), Box<dyn Error
         .headers
         .insert("Retry-After".to_owned(), "900".to_owned());
     let source = LinearAdapterSource::new(LinearConfig::new("ENG".to_owned())?, transport);
-    let limited = source.collect_with_previous(None, Timestamp::parse("2026-12-01T10:00:00Z")?)?;
+    let limited = source.collect_with_previous(None, ts("2026-12-01T10:00:00Z")?)?;
     let stored = serde_json::to_value(limited)?;
     assert_eq!(
         stored.pointer("/api_consumption/next_poll_at"),
         Some(&serde_json::json!("2026-12-01T10:15:00Z"))
     );
     let previous: AdapterResult = serde_json::from_value(stored)?;
-    let restarted = LinearAdapterSource::new(
-        LinearConfig::new("ENG".to_owned())?,
-        RecordingTransport::complete(),
-    );
-    let skipped = restarted
-        .collect_with_previous(Some(&previous), Timestamp::parse("2026-12-01T10:02:00Z")?)?;
-    assert_eq!(skipped.api_consumption().consumed(), 0);
-    let skipped: AdapterResult = serde_json::from_str(&serde_json::to_string(&skipped)?)?;
-    let resumed = restarted
-        .collect_with_previous(Some(&skipped), Timestamp::parse("2026-12-01T10:15:00Z")?)?;
-    assert_eq!(resumed.api_consumption().consumed(), 1);
-    Ok(())
+    assert_restarted_poll_resumes(
+        &previous,
+        "2026-12-01T10:02:00Z",
+        "2026-12-01T10:15:00Z",
+        "retry-after",
+    )
 }
 
 #[test]
 fn run_persists_complexity_and_endpoint_reset_deadlines() -> Result<(), Box<dyn Error>> {
-    use agent_supervisor_domain::AdapterResult;
-    use agent_supervisor_runtime::run::{AdapterSource, LinearAdapterSource};
     for prefix in ["Complexity", "Endpoint-Requests"] {
         let mut transport = RecordingTransport::complete();
         transport
@@ -297,19 +256,14 @@ fn run_persists_complexity_and_endpoint_reset_deadlines() -> Result<(), Box<dyn 
             "1796119800000".to_owned(),
         );
         let source = LinearAdapterSource::new(LinearConfig::new("ENG".to_owned())?, transport);
-        let limited =
-            source.collect_with_previous(None, Timestamp::parse("2026-12-01T10:00:00Z")?)?;
+        let limited = source.collect_with_previous(None, ts("2026-12-01T10:00:00Z")?)?;
         let previous: AdapterResult = serde_json::from_str(&serde_json::to_string(&limited)?)?;
-        let restarted = LinearAdapterSource::new(
-            LinearConfig::new("ENG".to_owned())?,
-            RecordingTransport::complete(),
-        );
-        let skipped = restarted
-            .collect_with_previous(Some(&previous), Timestamp::parse("2026-12-01T10:09:59Z")?)?;
-        assert_eq!(skipped.api_consumption().consumed(), 0, "{prefix}");
-        let resumed = restarted
-            .collect_with_previous(Some(&skipped), Timestamp::parse("2026-12-01T10:10:00Z")?)?;
-        assert_eq!(resumed.api_consumption().consumed(), 1, "{prefix}");
+        assert_restarted_poll_resumes(
+            &previous,
+            "2026-12-01T10:09:59Z",
+            "2026-12-01T10:10:00Z",
+            prefix,
+        )?;
     }
     Ok(())
 }

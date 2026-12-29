@@ -1,31 +1,34 @@
-use agent_supervisor_config::{Permission, WorkflowConfig, WorkflowForge};
-use agent_supervisor_domain::CommitSha;
-use agent_supervisor_forge::{
-    CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target, WithdrawReviewOutcome,
-};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     error::Error,
     fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    path::{Path, PathBuf},
 };
 
-pub type TestResult = std::result::Result<(), Box<dyn Error>>;
+use agent_supervisor_config::{Permission, WorkflowConfig, WorkflowForge};
+use agent_supervisor_domain::CommitSha;
+use agent_supervisor_forge::{
+    CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target, WithdrawReviewOutcome,
+};
+
+use crate::runtime_support::temp_root::TempRoot;
+
+pub use crate::runtime_support::TestResult;
 pub const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-pub struct Harness(pub PathBuf);
+const ALL_PERMISSIONS: &[&str] = &["publish", "approve", "merge"];
+const BOTS_LINE: &str =
+    "bots = [\"1001\", \"1002\", \"work-bot\", \"{11111111-1111-1111-1111-111111111111}\"]";
+
+pub struct Harness {
+    root: TempRoot,
+}
+
 impl Harness {
     pub fn new() -> std::result::Result<Self, Box<dyn Error>> {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "forge-{}-{}",
-            std::process::id(),
-            NEXT_ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root)?;
+        let root = TempRoot::new("forge", "review")?;
         fs::write(
             root.join("review.md"),
             "Review {{pr.head}} in {{repo}}: {{pr.description}}",
@@ -34,8 +37,34 @@ impl Harness {
             root.join("fix.md"),
             "Fix {{pr.head}} in {{repo}}: {{steps.review-loop.review.result}}",
         )?;
-        Ok(Self(root))
+        Ok(Self { root })
     }
+
+    pub fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    pub fn join(&self, segment: impl AsRef<Path>) -> PathBuf {
+        self.root.join(segment)
+    }
+
+    pub fn default_config(&self) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
+        self.config("work", "acme-corp/service", "1001", ALL_PERMISSIONS, true)
+    }
+
+    pub fn enable_review_yield(
+        &self,
+        mode: &str,
+    ) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
+        let path = self.join("config.toml");
+        let raw = fs::read_to_string(&path)?.replace(
+            "forge = \"github\"",
+            &format!("forge = \"github\"\nreview_yield = \"{mode}\""),
+        );
+        fs::write(&path, raw)?;
+        Ok(WorkflowConfig::load(self.path())?)
+    }
+
     pub fn config(
         &self,
         context: &str,
@@ -46,6 +75,7 @@ impl Harness {
     ) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
         self.config_for_forge(context, "github", selector, bot, permissions, opt_in)
     }
+
     pub fn config_for_forge(
         &self,
         context: &str,
@@ -60,42 +90,35 @@ impl Harness {
             .map(|p| format!("\"{p}\""))
             .collect::<Vec<_>>()
             .join(",");
-        let rule_section = if selector == "*" {
-            let opt_in = if opt_in {
+        let review_block = |header: &str| {
+            if opt_in {
                 format!(
-                    "[contexts.{context}.review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
+                    "[{header}.review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
                 )
             } else {
                 String::new()
-            };
+            }
+        };
+        let rule_section = if selector == "*" {
+            let opt = review_block(&format!("contexts.{context}"));
             format!(
-                "[contexts.{context}]\nbots = [\"1001\", \"1002\", \"work-bot\", \"{{11111111-1111-1111-1111-111111111111}}\"]\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt_in}\n[contexts.{context}.repositories.\"acme-corp/service\"]\nforge = \"{forge}\"\n"
+                "[contexts.{context}]\n{BOTS_LINE}\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt}\n[contexts.{context}.repositories.\"acme-corp/service\"]\nforge = \"{forge}\"\n"
             )
         } else if let Some(owner) = selector.strip_suffix("/*") {
-            let opt_in = if opt_in {
-                format!(
-                    "[contexts.{context}.owners.\"{owner}\".review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
-                )
-            } else {
-                String::new()
-            };
+            let opt = review_block(&format!("contexts.{context}.owners.\"{owner}\""));
             format!(
-                "[contexts.{context}]\nbots = [\"1001\", \"1002\", \"work-bot\", \"{{11111111-1111-1111-1111-111111111111}}\"]\n[contexts.{context}.owners.\"{owner}\"]\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt_in}\n[contexts.{context}.repositories.\"acme-corp/service\"]\nforge = \"{forge}\"\n"
+                "[contexts.{context}]\n{BOTS_LINE}\n[contexts.{context}.owners.\"{owner}\"]\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt}\n[contexts.{context}.repositories.\"acme-corp/service\"]\nforge = \"{forge}\"\n"
             )
         } else {
-            let opt_in = if opt_in {
-                format!(
-                    "[contexts.{context}.repositories.\"{selector}\".bots.\"{bot}\".review]\nworkflow = \"review-loop\"\nreviewer = \"2001\"\ncheckout = \"/tmp/acme-corp/service\"\nagent_home = \"/tmp/work-bot\"\ntests = [\"cargo\", \"test\"]"
-                )
-            } else {
-                String::new()
-            };
+            let opt = review_block(&format!(
+                "contexts.{context}.repositories.\"{selector}\".bots.\"{bot}\""
+            ));
             format!(
-                "[contexts.{context}]\nbots = [\"1001\", \"1002\", \"work-bot\", \"{{11111111-1111-1111-1111-111111111111}}\"]\n[contexts.{context}.repositories.\"{selector}\"]\nforge = \"{forge}\"\n[contexts.{context}.repositories.\"{selector}\".bots.\"{bot}\"]\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt_in}\n"
+                "[contexts.{context}]\n{BOTS_LINE}\n[contexts.{context}.repositories.\"{selector}\"]\nforge = \"{forge}\"\n[contexts.{context}.repositories.\"{selector}\".bots.\"{bot}\"]\npermissions = [{grants}]\nworkflows = [\"review-loop\"]\n{opt}\n"
             )
         };
         fs::write(
-            self.0.join("config.toml"),
+            self.join("config.toml"),
             format!(
                 r#"
 version = 1
@@ -115,12 +138,7 @@ variables = ["repo", "pr.head", "steps.review-loop.review.result"]
 "#
             ),
         )?;
-        Ok(WorkflowConfig::load(&self.0)?)
-    }
-}
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        Ok(WorkflowConfig::load(self.path())?)
     }
 }
 
@@ -133,6 +151,7 @@ pub fn target() -> Target {
         bot: "1001".into(),
     }
 }
+
 pub fn snapshot() -> std::result::Result<Snapshot, Box<dyn Error>> {
     Ok(Snapshot {
         head: CommitSha::parse(SHA)?,
@@ -163,6 +182,7 @@ pub struct ForgeStub {
     pub fail_write: Cell<bool>,
     pub fail_read: Cell<bool>,
 }
+
 impl ForgeStub {
     pub fn new() -> std::result::Result<Self, Box<dyn Error>> {
         Ok(Self {
@@ -178,6 +198,7 @@ impl ForgeStub {
         })
     }
 }
+
 impl ForgePort for ForgeStub {
     fn snapshot(&self, _: &Target) -> Result<Snapshot> {
         self.reads.set(self.reads.get() + 1);
@@ -197,6 +218,7 @@ impl ForgePort for ForgeStub {
         }
         Ok(self.current.borrow().clone())
     }
+
     fn write(&self, _: &Target, permission: Permission, verdict: &Evaluation) -> Result<()> {
         self.writes.borrow_mut().push((permission, verdict.clone()));
         if self.fail_write.get() {
@@ -205,6 +227,7 @@ impl ForgePort for ForgeStub {
             Ok(())
         }
     }
+
     fn withdraw_review_request(
         &self,
         _: &Target,
@@ -225,6 +248,7 @@ pub struct AgentStub {
     pub calls: Cell<usize>,
     pub needs_fix: Cell<bool>,
 }
+
 impl CodingAgent for AgentStub {
     fn evaluate(&self, _: &WorkflowConfig, _: &Target, snapshot: &Snapshot) -> Result<Evaluation> {
         self.calls.set(self.calls.get() + 1);

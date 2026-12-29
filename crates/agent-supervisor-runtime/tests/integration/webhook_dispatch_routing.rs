@@ -2,32 +2,17 @@ use std::{
     collections::BTreeMap,
     error::Error,
     fs,
-    num::NonZeroU32,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    path::Path,
+    sync::{Arc, Mutex, atomic::AtomicU16},
 };
 
-use agent_supervisor_config::{SourceScope, WebhookDestinationConfig, WorkflowForge};
-use agent_supervisor_domain::{
-    AdapterId, AdapterResult, AdapterResultInput, AgentStatus, ApiConsumption, ConsumptionUnit,
-    EventId, HerdrId, NonEmptyText, RepositoryId, SCHEMA_VERSION, Timestamp,
-};
+use agent_supervisor_config::WorkflowForge;
+use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp};
 use agent_supervisor_planning::{budget::BudgetPolicy, wakeup::WakeupPolicy};
-use agent_supervisor_process::{
-    command::{CommandOutput, RunnerError},
-    herdr::{
-        AgentSnapshot, AgentSnapshotInput, HerdrError, HerdrSnapshot, HerdrSnapshotInput,
-        SnapshotCounters, parse_snapshot_str,
-    },
-    route::{CodexbarRunner, GuardWindow, Provider},
-};
+use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_runtime::{
     run::{
-        AdapterSource, BlockedConfig, HerdrSource, RunError, RunPassOptions, RunReport,
-        WakeupDispatcher,
+        BlockedConfig, RunError, RunPassOptions, RunReport, WakeupDispatcher,
         dispatch::{DispatchCommand, WorkflowDispatcher},
         execute_run_pass,
         sources::{RunSources, SourceOverrides},
@@ -37,96 +22,15 @@ use agent_supervisor_runtime::{
 use agent_supervisor_store::store::{
     DecisionId, DecisionKind, DecisionRecord, MachineState, RunMode, StateStore,
 };
-use agent_supervisor_webhook::{
-    WebhookConfig, WebhookError, WebhookHttpResponse, WebhookPayload, WebhookRequest,
-    WebhookSecret, WebhookTransport, WebhookUrl, WebhookWakeupDispatcher,
+
+use crate::runtime_support::{
+    TestResult,
+    adapter::{StaticAdapter, github_adapter},
+    codexbar::StubCodexbar,
+    herdr::{StaticHerdr, blocked_agent, empty_herdr, herdr_snapshot},
+    temp_root::TempRoot,
+    webhook_transport::{env_dest, github_scope, recording_webhook_dispatcher},
 };
-
-type TestResult = Result<(), Box<dyn Error>>;
-
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "runtime-dispatch-routing-{label}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-struct StaticHerdr(HerdrSnapshot);
-
-impl HerdrSource for StaticHerdr {
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-        Ok(self.0.clone())
-    }
-
-    fn read_recent_agent_output(&self, agent: &AgentSnapshot) -> Option<String> {
-        let question = match agent.terminal_id().as_str() {
-            "term_personal" => "Which option should I use?",
-            "term_work" => "Which validation should I run?",
-            _ => return None,
-        };
-        Some(format!("• {question}"))
-    }
-}
-
-struct StaticAdapter(AdapterResult);
-
-impl AdapterSource for StaticAdapter {
-    fn adapter_id(&self) -> AdapterId {
-        self.0.adapter()
-    }
-
-    fn collect(
-        &self,
-        _previous_consumption: Option<&ApiConsumption>,
-        _collected_at: Timestamp,
-    ) -> Result<AdapterResult, RunError> {
-        Ok(self.0.clone())
-    }
-}
-
-struct OkCodexbar;
-
-impl CodexbarRunner for OkCodexbar {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        let stdout = match provider {
-            Provider::Codex => {
-                include_str!("../../../../tests/fixtures/codexbar/codex_usage_ok.json")
-            }
-            Provider::Cursor => {
-                include_str!("../../../../tests/fixtures/codexbar/cursor_usage_ok.json")
-            }
-            Provider::Antigravity => return Err(RunnerError::SpawnFailed("unused".to_owned())),
-        };
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: stdout.to_owned(),
-            stderr: String::new(),
-        })
-    }
-
-    fn run_guard(&self, _: Provider, _: GuardWindow) -> Result<CommandOutput, RunnerError> {
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../tests/fixtures/codexbar/codex_guard_ok.json")
-                .to_owned(),
-            stderr: String::new(),
-        })
-    }
-}
 
 struct UnusedDispatchCommands;
 
@@ -142,92 +46,6 @@ impl DispatchCommand for UnusedDispatchCommands {
             message: format!("unexpected dispatch text command {program} {args:?}"),
         })
     }
-}
-
-#[derive(Debug, Clone)]
-struct RecordedCall {
-    url: String,
-    secret: String,
-    payload: WebhookPayload,
-}
-
-struct RecordingTransport {
-    status_code: u16,
-    calls: Arc<Mutex<Vec<RecordedCall>>>,
-}
-
-impl WebhookTransport for RecordingTransport {
-    fn send(&self, request: &WebhookRequest) -> Result<WebhookHttpResponse, WebhookError> {
-        let payload: WebhookPayload =
-            serde_json::from_slice(&request.body).map_err(|err| WebhookError::Serialization {
-                message: err.to_string(),
-            })?;
-        let secret = String::from_utf8_lossy(request.secret.as_bytes()).into_owned();
-        if let Ok(mut guard) = self.calls.lock() {
-            guard.push(RecordedCall {
-                url: request.url.as_str().to_owned(),
-                secret,
-                payload,
-            });
-        }
-        Ok(WebhookHttpResponse {
-            status_code: self.status_code,
-        })
-    }
-}
-
-fn recording_dispatcher(
-    url: &str,
-    secret: &str,
-    status_code: u16,
-    calls: &Arc<Mutex<Vec<RecordedCall>>>,
-) -> Result<WebhookWakeupDispatcher<RecordingTransport>, Box<dyn Error>> {
-    Ok(WebhookWakeupDispatcher::new(
-        WebhookConfig::new(WebhookUrl::parse(url)?, WebhookSecret::parse(secret)?),
-        RecordingTransport {
-            status_code,
-            calls: Arc::clone(calls),
-        },
-    ))
-}
-
-fn empty_adapter(at: &Timestamp) -> Result<AdapterResult, Box<dyn Error>> {
-    Ok(AdapterResult::new(AdapterResultInput {
-        schema_version: SCHEMA_VERSION,
-        adapter: AdapterId::Github,
-        collected_at: at.clone(),
-        api_consumption: ApiConsumption::new(
-            ConsumptionUnit::Points,
-            1,
-            Some(4999),
-            Some(5000),
-            None,
-        )?,
-        partial_errors: Vec::new(),
-        pull_requests: Vec::new(),
-        tickets: Vec::new(),
-    })?)
-}
-
-fn blocked_agent(
-    terminal_id: &str,
-    workspace_id: &str,
-    repo: &str,
-) -> Result<AgentSnapshot, Box<dyn Error>> {
-    Ok(AgentSnapshot::new(AgentSnapshotInput {
-        terminal_id: HerdrId::parse(terminal_id)?,
-        workspace_id: HerdrId::parse(workspace_id)?,
-        tab_id: HerdrId::parse(format!("{workspace_id}:tab"))?,
-        pane_id: HerdrId::parse(format!("{workspace_id}:pane"))?,
-        agent: Some(NonEmptyText::parse("codex")?),
-        status: AgentStatus::Blocked,
-        focused: false,
-        revision: 1,
-        state_change_seq: 1,
-        completion_seq: None,
-        issue_key: None,
-        repository: Some(RepositoryId::parse(repo)?),
-    }))
 }
 
 fn load_config(dir: &Path, body: &str) -> Result<RunSources, Box<dyn Error>> {
@@ -252,7 +70,7 @@ fn run_blocked_pass(
     dispatcher: &dyn WakeupDispatcher,
 ) -> Result<RunReport, Box<dyn Error>> {
     let ts = Timestamp::parse(at)?;
-    let adapter = StaticAdapter(empty_adapter(&ts)?);
+    let adapter = StaticAdapter::ok(github_adapter(&ts, Vec::new(), Vec::new(), Vec::new())?);
     let blocked_scope = sources.blocked_scope();
     let wakeup = WakeupPolicy::default();
     Ok(execute_run_pass(
@@ -260,7 +78,7 @@ fn run_blocked_pass(
         ts,
         herdr,
         &[&adapter],
-        &OkCodexbar,
+        &StubCodexbar::codex_and_cursor(),
         dispatcher,
         RunPassOptions {
             planning: &sources.planning,
@@ -275,37 +93,23 @@ fn run_blocked_pass(
 }
 
 fn two_blocked_herdr() -> Result<StaticHerdr, Box<dyn Error>> {
-    Ok(StaticHerdr(HerdrSnapshot::new(HerdrSnapshotInput {
-        schema_version: SCHEMA_VERSION,
-        herdr_version: NonEmptyText::parse("0.9.5")?,
-        protocol: NonZeroU32::new(22).ok_or("protocol")?,
-        counters: SnapshotCounters {
-            workspaces: 2,
-            tabs: 2,
-            panes: 2,
-            agents: 2,
-            idle: 0,
-            working: 0,
-            blocked: 2,
-            done: 0,
-            unknown: 0,
-        },
-        agents: vec![
-            blocked_agent("term_personal", "ws_p", "me/personal-app")?,
-            blocked_agent("term_work", "ws_w", "acme/work-api")?,
-        ],
-        active_issue_sessions: Vec::new(),
-    })?))
+    let snapshot = herdr_snapshot(vec![
+        blocked_agent("term_personal", "ws_p", Some("me/personal-app"), None)?,
+        blocked_agent("term_work", "ws_w", Some("acme/work-api"), None)?,
+    ])?;
+    Ok(StaticHerdr::from_snapshot(snapshot)
+        .with_recent_output("term_personal", "• Which option should I use?")
+        .with_recent_output("term_work", "• Which validation should I run?"))
 }
 
 #[test]
 fn dispatch_enabled_routes_mixed_dispatched_and_non_dispatched_contexts_to_their_webhooks()
 -> TestResult {
-    let temp = TempRoot::new("dispatch-mixed-contexts")?;
-    let checkout_personal = temp.0.join("checkouts/personal-app");
+    let temp = TempRoot::new("dispatch-routing", "mixed-contexts")?;
+    let checkout_personal = temp.join("checkouts/personal-app");
     fs::create_dir_all(&checkout_personal)?;
     let sources = load_config(
-        &temp.0.join("config"),
+        &temp.join("config"),
         &format!(
             "version = 1\n[dispatch]\ncompletion_confirm_secs = 60\n[defaults]\nworkflows = [\"ticket\"]\n\
              [workflows.ticket.steps.start]\non = [\"ticket_ready\"]\npriority = 60\naction = \"agent\"\n\
@@ -327,19 +131,19 @@ fn dispatch_enabled_routes_mixed_dispatched_and_non_dispatched_contexts_to_their
     let destinations = BTreeMap::from([
         (
             "personal_bot".to_owned(),
-            recording_dispatcher(
+            recording_webhook_dispatcher(
                 "https://personal.example.invalid/hook",
                 "secret-personal",
-                200,
+                Arc::new(AtomicU16::new(200)),
                 &personal_calls,
             )?,
         ),
         (
             "work_bot".to_owned(),
-            recording_dispatcher(
+            recording_webhook_dispatcher(
                 "https://work.example.invalid/hook",
                 "secret-work",
-                202,
+                Arc::new(AtomicU16::new(202)),
                 &work_calls,
             )?,
         ),
@@ -354,7 +158,7 @@ fn dispatch_enabled_routes_mixed_dispatched_and_non_dispatched_contexts_to_their
         )),
     };
     let herdr = two_blocked_herdr()?;
-    let store = StateStore::new(temp.0.join("state"), RunMode::Live);
+    let store = StateStore::new(temp.join("state"), RunMode::Live);
     let _ = run_blocked_pass(
         &store,
         "2026-12-15T14:00:00Z",
@@ -401,9 +205,7 @@ fn work_pr_decision(
 ) -> Result<(MachineState, HerdrSnapshot, DecisionRecord), Box<dyn Error>> {
     let t0 = Timestamp::parse("2026-12-15T14:00:00Z")?;
     let state = MachineState::empty(RunMode::Live, t0.clone());
-    let herdr = parse_snapshot_str(include_str!(
-        "../../../../tests/fixtures/herdr/snapshot_no_agents.json"
-    ))?;
+    let herdr = empty_herdr()?;
     let event: EventId =
         "github:acme/work-api#9:head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".parse()?;
     let decision = DecisionRecord::new_pending(
@@ -414,25 +216,6 @@ fn work_pr_decision(
         t0,
     )?;
     Ok((state, herdr, decision))
-}
-
-fn env_dest(url_env: &str, secret_env: &str) -> WebhookDestinationConfig {
-    WebhookDestinationConfig {
-        url_env: Some(url_env.to_owned()),
-        secret_env: Some(secret_env.to_owned()),
-        ..WebhookDestinationConfig::default()
-    }
-}
-
-fn github_scope(repo: &str) -> BTreeMap<WorkflowForge, SourceScope> {
-    BTreeMap::from([(
-        WorkflowForge::Github,
-        SourceScope {
-            repos: vec![repo.to_owned()],
-            bots: Vec::new(),
-            worktrees: Vec::new(),
-        },
-    )])
 }
 
 #[test]
@@ -481,11 +264,11 @@ fn active_context_does_not_override_repository_context_or_mask_conflicts() -> Te
 
 #[test]
 fn dispatch_enabled_without_per_context_destinations_preserves_legacy_default() -> TestResult {
-    let temp = TempRoot::new("dispatch-default-legacy")?;
-    let checkout_work = temp.0.join("checkouts/work-api");
+    let temp = TempRoot::new("dispatch-routing", "default-legacy")?;
+    let checkout_work = temp.join("checkouts/work-api");
     fs::create_dir_all(&checkout_work)?;
     let sources = load_config(
-        &temp.0.join("config"),
+        &temp.join("config"),
         &format!(
             "version = 1\n[dispatch]\ncompletion_confirm_secs = 60\n[defaults]\nworkflows = [\"ticket\"]\n\
              [workflows.ticket.steps.start]\non = [\"ticket_ready\"]\npriority = 60\naction = \"agent\"\n\

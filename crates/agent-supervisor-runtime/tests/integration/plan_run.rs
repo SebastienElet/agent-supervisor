@@ -2,41 +2,45 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     error::Error,
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use agent_supervisor_collect::github::{GithubRepo, RawGraphqlResponse, parse_graphql_response};
 use agent_supervisor_domain::{AdapterId, AdapterResult, RepositoryId, Timestamp};
-use agent_supervisor_planning::{Reason, RepositoryPolicy, RepositoryRule};
-use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
-use agent_supervisor_process::route::{
-    CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
-};
-use agent_supervisor_runtime::plan::PlanPolicy;
-use agent_supervisor_runtime::run::{
-    AdapterSource, HerdrSource, RunError, RunPolicies, WakeupBatch, WakeupDispatcher,
-    WakeupOutcome, run_pass_with_planning,
+use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule};
+use agent_supervisor_runtime::{
+    plan::PlanPolicy,
+    run::{
+        AdapterSource, RunError, RunPolicies, RunReport, WakeupBatch, WakeupDispatcher,
+        WakeupOutcome, run_pass_with_planning,
+    },
 };
 use agent_supervisor_store::store::{RunLockAcquisition, RunMode, StateStore};
 use serde_json::{Value, json};
 
-struct Harness {
-    root: PathBuf,
-    store: StateStore,
-    policies: RunPolicies,
+use crate::runtime_support::{codexbar::StubCodexbar, herdr::StaticHerdr, temp_root::TempRoot};
+
+mod capacity;
+mod delivery;
+mod dependencies;
+mod linear_and_issues;
+mod manual_sessions;
+mod pr_lifecycle;
+mod preview;
+mod queue;
+mod reservations;
+mod resilience;
+mod upgrade;
+
+pub struct Harness {
+    pub root: TempRoot,
+    pub store: StateStore,
+    pub policies: RunPolicies,
 }
+
 impl Harness {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "supervisor-plan-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root)?;
-        let store = StateStore::new(&root, RunMode::Live);
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        let root = TempRoot::new("plan-run", "harness")?;
+        let store = root.store(RunMode::Live);
         let planning = PlanPolicy {
             repositories: BTreeMap::from([(
                 RepositoryId::parse("acme-corp/service")?,
@@ -57,72 +61,40 @@ impl Harness {
             },
         })
     }
-    fn pass(
+
+    pub fn pass(
         &self,
         minute: u8,
         source: &dyn AdapterSource,
         dispatcher: &dyn WakeupDispatcher,
-    ) -> Result<agent_supervisor_runtime::run::RunReport, RunError> {
+    ) -> Result<RunReport, RunError> {
+        let herdr = StaticHerdr::ok().map_err(|error| RunError::SourceConfig {
+            message: error.to_string(),
+        })?;
+        let codexbar = StubCodexbar::codex_eligible();
         run_pass_with_planning(
             &self.store,
             Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
                 .map_err(RunError::Validation)?,
-            &EmptyHerdr,
+            &herdr,
             &[source],
-            &Quota,
+            &codexbar,
             dispatcher,
             &self.policies,
         )
     }
 }
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
+
+pub struct Source {
+    pub scope: Vec<GithubRepo>,
+    pub include_issues: bool,
+    pub body: RefCell<Value>,
+    pub calls: Cell<usize>,
+    pub unassign_at: Option<usize>,
 }
-struct EmptyHerdr;
-impl HerdrSource for EmptyHerdr {
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-        parse_snapshot_str(include_str!(
-            "../../../../tests/fixtures/herdr/snapshot_no_agents.json"
-        ))
-    }
-}
-struct Quota;
-impl CodexbarRunner for Quota {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        if provider != Provider::Codex {
-            return Err(RunnerError::SpawnFailed(
-                "unavailable fixture provider".into(),
-            ));
-        }
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../tests/fixtures/codexbar/codex_usage_ok.json").into(),
-            stderr: String::new(),
-        })
-    }
-    fn run_guard(
-        &self,
-        _provider: Provider,
-        _window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError> {
-        Ok(CommandOutput {
-            exit_code: Some(0),
-            stdout: include_str!("../../../../tests/fixtures/codexbar/codex_guard_ok.json").into(),
-            stderr: String::new(),
-        })
-    }
-}
-struct Source {
-    scope: Vec<GithubRepo>,
-    include_issues: bool,
-    body: RefCell<Value>,
-    calls: Cell<usize>,
-    unassign_at: Option<usize>,
-}
+
 impl Source {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let connection = |nodes| json!({"nodes":nodes,"pageInfo":{"hasNextPage":false}});
         Self {
             scope: Vec::new(),
@@ -134,7 +106,24 @@ impl Source {
             ),
         }
     }
-    fn edit(&self, field: &str, value: Value) -> Result<(), Box<dyn Error>> {
+
+    pub fn with_second_issue() -> Result<Self, Box<dyn Error>> {
+        let source = Self::new();
+        {
+            let mut body = source.body.borrow_mut();
+            let nodes = body
+                .pointer_mut("/data/r0/issues/nodes")
+                .and_then(Value::as_array_mut)
+                .ok_or("nodes")?;
+            let mut second = nodes.first().ok_or("first")?.clone();
+            *second.get_mut("id").ok_or("id")? = json!("acme-issue-2");
+            *second.get_mut("number").ok_or("number")? = json!(2);
+            nodes.push(second);
+        }
+        Ok(source)
+    }
+
+    pub fn edit(&self, field: &str, value: Value) -> Result<(), Box<dyn Error>> {
         let mut body = self.body.borrow_mut();
         let issue = body
             .pointer_mut("/data/r0/issues/nodes/0")
@@ -143,6 +132,7 @@ impl Source {
         Ok(())
     }
 }
+
 impl AdapterSource for Source {
     fn github_scope(&self) -> Option<(&[GithubRepo], bool)> {
         (!self.scope.is_empty()).then_some((&self.scope, self.include_issues))
@@ -151,6 +141,7 @@ impl AdapterSource for Source {
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Github
     }
+
     fn collect(
         &self,
         _previous: Option<&agent_supervisor_domain::ApiConsumption>,
@@ -178,11 +169,13 @@ impl AdapterSource for Source {
         .map_err(RunError::Digest)
     }
 }
-struct Dispatcher<'a> {
-    store: &'a StateStore,
-    calls: Cell<usize>,
-    outcome: Option<WakeupOutcome>,
+
+pub struct Dispatcher<'a> {
+    pub store: &'a StateStore,
+    pub calls: Cell<usize>,
+    pub outcome: Option<WakeupOutcome>,
 }
+
 impl WakeupDispatcher for Dispatcher<'_> {
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
         self.calls.set(self.calls.get() + 1);
@@ -209,251 +202,3 @@ impl WakeupDispatcher for Dispatcher<'_> {
         })
     }
 }
-
-#[test]
-fn webhook_delivery_blocks_duplicates_without_reserving_compute() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    let baseline = h.pass(0, &source, &dispatcher)?;
-    assert_eq!(baseline.pending_decisions.len(), 1);
-    let sent = h.pass(2, &source, &dispatcher)?;
-    assert_eq!(sent.sent_decisions.len(), 1);
-    let state = h.store.load_state()?.ok_or("state")?;
-    assert_eq!(state.planning().wakeups.len(), 1);
-    let plan = h.pass(14, &source, &dispatcher)?.plan.ok_or("plan")?;
-    assert_eq!(plan.capacity.active.used, 0);
-    assert_eq!(dispatcher.calls.get(), 1);
-    Ok(())
-}
-
-#[test]
-fn uncertain_delivery_waits_for_ack_timeout_or_explicit_relaunch() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: None,
-    };
-    h.pass(0, &source, &dispatcher)?;
-    assert!(h.pass(2, &source, &dispatcher).is_err());
-    let held = h.store.load_state()?.ok_or("state")?;
-    assert_eq!(held.planning().retry_after.len(), 1);
-    let next = h.pass(14, &source, &dispatcher)?;
-    assert_eq!(next.counters.wakeups, 0);
-    assert_eq!(dispatcher.calls.get(), 1);
-    let id = held.decisions().first().ok_or("pending")?.id();
-    agent_supervisor_runtime::control::relaunch(
-        &h.store,
-        id,
-        &Timestamp::parse("2026-12-15T14:15:00Z")?,
-    )?;
-    let accepted = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    assert_eq!(h.pass(16, &source, &accepted)?.sent_decisions.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn skipped_launch_releases_delivery_retry_guard() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let skipped = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Skipped),
-    };
-    h.pass(0, &source, &skipped)?;
-    h.pass(2, &source, &skipped)?;
-    let accepted = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    assert_eq!(h.pass(4, &source, &accepted)?.sent_decisions.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn assignment_is_verified_again_immediately_before_dispatch() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source {
-        unassign_at: Some(2),
-        ..Source::new()
-    };
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    h.pass(0, &source, &dispatcher)?;
-    let changed = h.pass(2, &source, &dispatcher)?;
-    assert_eq!(dispatcher.calls.get(), 0);
-    assert!(
-        changed
-            .plan
-            .ok_or("plan")?
-            .items
-            .iter()
-            .all(|item| item.reason == Reason::NotAssigned)
-    );
-    let dropped = h.pass(4, &source, &dispatcher)?;
-    assert!(dropped.pending_decisions.is_empty());
-    assert!(!dropped.obsoleted_decisions.is_empty());
-    Ok(())
-}
-
-#[test]
-fn native_dependencies_re_evaluate_on_the_next_pass() -> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    source.edit(
-        "labels",
-        json!({"nodes":[{"name":"urgent"}],"pageInfo":{"hasNextPage":false}}),
-    )?;
-    source.edit("blockedBy",json!({"nodes":[{"number":2,"state":"OPEN","stateReason":null,"repository":{"nameWithOwner":"acme-corp/service"}}],"pageInfo":{"hasNextPage":false}}))?;
-    let baseline = h.pass(0, &source, &dispatcher)?;
-    assert!(
-        baseline
-            .plan
-            .ok_or("plan")?
-            .items
-            .iter()
-            .all(|item| item.reason == Reason::WaitDependency)
-    );
-    h.pass(2, &source, &dispatcher)?;
-    assert_eq!(dispatcher.calls.get(), 0);
-    source.edit("blockedBy",json!({"nodes":[{"number":2,"state":"CLOSED","stateReason":"NOT_PLANNED","repository":{"nameWithOwner":"acme-corp/service"}}],"pageInfo":{"hasNextPage":false}}))?;
-    assert!(
-        h.pass(4, &source, &dispatcher)?
-            .plan
-            .ok_or("plan")?
-            .items
-            .iter()
-            .all(|item| item.reason == Reason::DependencyConfirmation)
-    );
-    source.edit("blockedBy",json!({"nodes":[{"number":2,"state":"CLOSED","stateReason":"COMPLETED","repository":{"nameWithOwner":"acme-corp/service"}}],"pageInfo":{"hasNextPage":false}}))?;
-    assert_eq!(h.pass(6, &source, &dispatcher)?.sent_decisions.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn open_github_blocker_unblocks_as_soon_as_its_pr_merges_into_integration_branch()
--> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let source = Source::new();
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Sent),
-    };
-    let set_blocker_prs = |prs: Value| -> Result<(), Box<dyn Error>> {
-        source.edit(
-            "blockedBy",
-            json!({
-                "nodes": [{
-                    "number": 2,
-                    "state": "OPEN",
-                    "stateReason": null,
-                    "repository": {
-                        "nameWithOwner": "acme-corp/service",
-                        "defaultBranchRef": { "name": "main" }
-                    },
-                    "closedByPullRequestsReferences": {
-                        "pageInfo": { "hasNextPage": false },
-                        "nodes": prs
-                    }
-                }],
-                "pageInfo": { "hasNextPage": false }
-            }),
-        )
-    };
-
-    set_blocker_prs(json!([{"state": "MERGED", "baseRefName": "feature/staging"}]))?;
-    let baseline = h.pass(0, &source, &dispatcher)?;
-    let plan = baseline.plan.ok_or("plan")?;
-    assert_eq!(plan.capacity.active.used, 0);
-    assert_eq!(plan.capacity.open.used, 0);
-    assert!(plan.items.iter().all(|item| {
-        item.reason == Reason::WaitDependency
-            && item.explanation.contains("acme-corp/service#2")
-            && item.explanation.contains("WAIT_DEPENDENCY")
-    }));
-
-    h.pass(2, &source, &dispatcher)?;
-    assert_eq!(dispatcher.calls.get(), 0);
-
-    set_blocker_prs(json!([{"state": "MERGED", "baseRefName": "main"}]))?;
-    let unblocked = h.pass(4, &source, &dispatcher)?;
-    assert_eq!(unblocked.sent_decisions.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn local_planning_fields_publish_together_and_legacy_state_is_readable()
--> Result<(), Box<dyn Error>> {
-    let h = Harness::new()?;
-    let dispatcher = Dispatcher {
-        store: &h.store,
-        calls: Cell::new(0),
-        outcome: Some(WakeupOutcome::Skipped),
-    };
-    h.pass(0, &Source::new(), &dispatcher)?;
-    let RunLockAcquisition::Acquired(lock) = h.store.try_acquire_run_lock()? else {
-        return Err("lock".into());
-    };
-    let initial = lock.load_state()?.ok_or("state")?;
-    let mut next = initial.clone();
-    let until = Timestamp::parse("2026-12-15T15:00:00Z")?;
-    next.planning_mut()
-        .cooldowns
-        .insert("acme-corp/service#1".into(), until.clone());
-    next.planning_mut()
-        .retry_after
-        .insert("acme-corp/service#1".into(), until);
-    next.planning_mut()
-        .paused_repositories
-        .insert(RepositoryId::parse("acme-corp/service")?);
-    next.planning_mut().handled_events.insert("event-1".into());
-    let staged = lock.stage_state(&next)?;
-    assert_eq!(h.store.load_state()?, Some(initial.clone()));
-    staged.abort()?;
-    assert_eq!(h.store.load_state()?, Some(initial));
-    lock.save_state(&next)?;
-    assert_eq!(h.store.load_state()?, Some(next.clone()));
-    let mut legacy = serde_json::to_value(next)?;
-    legacy.as_object_mut().ok_or("object")?.remove("planning");
-    let decoded: agent_supervisor_store::store::MachineState = serde_json::from_value(legacy)?;
-    assert_eq!(
-        decoded.planning(),
-        &agent_supervisor_store::planning::PlanState::default()
-    );
-    Ok(())
-}
-
-mod capacity;
-
-mod queue;
-
-mod preview;
-
-mod resilience;
-
-mod reservations;
-
-mod pr_lifecycle;
-
-mod upgrade;

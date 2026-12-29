@@ -1,10 +1,22 @@
-use super::*;
+#![expect(
+    clippy::indexing_slicing,
+    reason = "test fixtures have fixed, asserted sizes"
+)]
+
+use std::{collections::BTreeMap, error::Error};
+
+use agent_supervisor_domain::Timestamp;
+use agent_supervisor_planning::{Priority, Reason, StepTrigger};
+use agent_supervisor_runtime::plan::{PlanSnapshot, plan};
+use agent_supervisor_store::planning::PlanState;
+
+use crate::queue_support::{candidate, now, policy, snapshot};
 
 #[test]
 fn p0_ticket_start_respects_quota_calendar_and_hourly_limits() -> Result<(), Box<dyn Error>> {
     let mut item = candidate("1")?;
     item.priority = Priority::P0;
-    item.trigger = agent_supervisor_planning::StepTrigger::IssueStart;
+    item.trigger = StepTrigger::IssueStart;
     let mut snapshot = snapshot(vec![item]);
     for (used, expected) in [
         (None, Reason::QuotaUnknown),
@@ -91,7 +103,7 @@ fn durable_controls_and_duplicate_inputs_have_explicit_results() -> Result<(), B
     assert!(
         plan(
             &PlanSnapshot {
-                profile_routes: std::collections::BTreeMap::new(),
+                profile_routes: BTreeMap::new(),
                 candidates: vec![item.clone(), item],
                 ..snapshot
             },

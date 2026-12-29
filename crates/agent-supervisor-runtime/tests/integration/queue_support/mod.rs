@@ -1,12 +1,18 @@
-use agent_supervisor_domain::{RepositoryId, Timestamp};
+use std::{collections::BTreeMap, error::Error};
+
+use agent_supervisor_domain::{ExternalId, Forge, RepositoryId, Timestamp};
 use agent_supervisor_planning::{
-    Candidate, CandidateKind, Priority, RepositoryPolicy, RepositoryRule,
+    Candidate, CandidateKind, ForgeRequest, Priority, Readiness, RepositoryPolicy, RepositoryRule,
+    StepTrigger,
 };
 use agent_supervisor_runtime::plan::{PlanPolicy, PlanSnapshot};
-use std::{collections::BTreeMap, error::Error};
+
+use crate::runtime_support::ts;
+
 pub fn now() -> Result<Timestamp, Box<dyn Error>> {
-    Ok(Timestamp::parse("2026-12-15T14:00:00Z")?)
+    ts("2026-12-15T14:00:00Z")
 }
+
 pub fn policy() -> Result<PlanPolicy, Box<dyn Error>> {
     Ok(PlanPolicy {
         repositories: BTreeMap::from([(
@@ -20,14 +26,15 @@ pub fn policy() -> Result<PlanPolicy, Box<dyn Error>> {
         ..PlanPolicy::default()
     })
 }
+
 pub fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
     Ok(Candidate {
         id: id.into(),
         work_id: format!("acme-corp/service#{id}"),
         repository: Some(RepositoryId::parse("acme-corp/service")?),
         human_request: None,
-        trigger: agent_supervisor_planning::StepTrigger::Automatic,
-        readiness: agent_supervisor_planning::Readiness::Ready,
+        trigger: StepTrigger::Automatic,
+        readiness: Readiness::Ready,
         step_score: None,
         kind: CandidateKind::Issue,
         issue: true,
@@ -45,12 +52,13 @@ pub fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
         available: true,
     })
 }
+
 pub const fn snapshot(candidates: Vec<Candidate>) -> PlanSnapshot {
     PlanSnapshot {
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
         non_launching_steps: BTreeMap::new(),
-        review_yield_details: std::collections::BTreeMap::new(),
+        review_yield_details: BTreeMap::new(),
         candidates,
         workload: vec![],
         quota_used_percent: Some(20.0),
@@ -62,10 +70,10 @@ pub fn review(id: &str) -> Result<Candidate, Box<dyn Error>> {
     let mut item = candidate(id)?;
     item.kind = CandidateKind::Review;
     item.issue = false;
-    item.trigger = agent_supervisor_planning::StepTrigger::ReviewRequested {
-        request: agent_supervisor_planning::ForgeRequest {
-            forge: agent_supervisor_domain::Forge::Github,
-            id: agent_supervisor_domain::ExternalId::parse(format!("request-{id}"))?,
+    item.trigger = StepTrigger::ReviewRequested {
+        request: ForgeRequest {
+            forge: Forge::Github,
+            id: ExternalId::parse(format!("request-{id}"))?,
         },
     };
     Ok(item)

@@ -27,8 +27,8 @@ fn assert_closed_pr_decisions_archived(pr_state: &str) -> Result<(), Box<dyn Err
             "pr_comment",
             "workflow_human",
         ] {
-            let tmp = TempDir::new("closed-pr")?;
-            let store = StateStore::new(tmp.path(), RunMode::Live);
+            let tmp = temp_dir("closed-pr")?;
+            let store = tmp.store(RunMode::Live);
             let at = ts("2026-12-15T14:00:00Z")?;
             let snapshot = pr_snapshot(&at, Vec::new(), Vec::new(), Vec::new())?;
             let mut state =
@@ -112,8 +112,8 @@ fn absent_pr_decisions_are_archived_before_delivery_regardless_of_status_or_kind
 
 #[test]
 fn unacknowledged_decisions_stop_requeueing_after_three_deliveries() -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new("bounded-retries")?;
-    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let tmp = temp_dir("bounded-retries")?;
+    let store = tmp.store(RunMode::Live);
     let at = ts("2026-12-15T14:00:00Z")?;
     let snapshot = pr_snapshot(&at, Vec::new(), Vec::new(), Vec::new())?;
     let mut state = agent_supervisor_store::store::MachineState::empty(RunMode::Live, at.clone());
@@ -154,8 +154,8 @@ fn unacknowledged_decisions_stop_requeueing_after_three_deliveries() -> Result<(
 #[test]
 fn degraded_pr_reads_preserve_active_alerts_until_a_complete_refresh() -> Result<(), Box<dyn Error>>
 {
-    let tmp = TempDir::new("degraded-lifecycle")?;
-    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let tmp = temp_dir("degraded-lifecycle")?;
+    let store = tmp.store(RunMode::Live);
     let at = ts("2026-12-15T14:00:00Z")?;
     let original = pr_snapshot(&at, Vec::new(), Vec::new(), Vec::new())?;
     let id = DecisionId::parse("blocked-degraded")?;
@@ -224,8 +224,8 @@ fn degraded_pr_reads_preserve_active_alerts_until_a_complete_refresh() -> Result
 #[test]
 fn old_pr_stalls_are_retired_and_unconfigured_review_requests_stay_local()
 -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new("needed-review")?;
-    let store = StateStore::new(tmp.path(), RunMode::Live);
+    let tmp = temp_dir("needed-review")?;
+    let store = tmp.store(RunMode::Live);
     let at = ts("2026-12-15T14:00:00Z")?;
     let mut snapshot = serde_json::to_value(pr_snapshot(&at, vec![], vec![], vec![])?)?;
     let pr = snapshot

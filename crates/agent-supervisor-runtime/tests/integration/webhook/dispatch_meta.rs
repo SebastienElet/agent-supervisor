@@ -24,8 +24,8 @@ fn dry_run_simulates_without_calling_dispatcher_with_webhook_env_set() -> Result
         return Ok(());
     }
 
-    let tmp = TempDir::new("dry-run-configured-webhook")?;
-    let store = StateStore::new(tmp.path(), RunMode::DryRun);
+    let tmp = temp_dir("dry-run-configured-webhook")?;
+    let store = tmp.store(RunMode::DryRun);
     let dispatcher =
         EnvWebhookDispatcher::from_env_for_mode(RunMode::Live, Duration::from_secs(5))?;
     assert!(dispatcher.is_configured());

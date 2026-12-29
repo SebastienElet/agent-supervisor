@@ -1,244 +1,36 @@
-use crate::scheduling;
-use scheduling::run_pass_with_budget;
-use std::{
-    collections::HashMap,
-    env,
-    error::Error,
-    fs,
-    path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+use std::{error::Error, fs, time::Duration};
 
-use agent_supervisor_domain::{
-    ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, Comment, CommitSha,
-    ConsumptionUnit, ExternalId, Forge, NonEmptyText, PullRequest, PullRequestInput,
-    PullRequestNumber, PullRequestState, RepositoryId, SCHEMA_VERSION, Timestamp,
-};
+use agent_supervisor_domain::{AdapterResult, Comment, Timestamp};
 use agent_supervisor_planning::budget::{
     BudgetBlockReason, BudgetGate, BudgetPolicy, GrokBotUsageProbe, GrokBotUsageReading,
     evaluate_budget_gate,
 };
 use agent_supervisor_planning::wakeup::WakeupPolicy;
-use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, parse_snapshot_str};
 use agent_supervisor_process::route::{
-    CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError, SystemCodexbarRunner,
+    CodexbarRunner, CommandOutput, RunnerError, SystemCodexbarRunner,
 };
 use agent_supervisor_process::usage::{
     GROK_BOT_WINDOW_ID, parse_grok_bot_usage, read_grok_bot_usage,
 };
 use agent_supervisor_runtime::budget::evaluate_state_budget_gate;
 use agent_supervisor_runtime::run::{
-    AdapterSource, HerdrSource, KIND_DECLARED_BLOCKED, KIND_PR_COMMENT, RunError, RunPolicies,
-    RunReport, WakeupBatch, WakeupDispatcher, WakeupOutcome, extract_wakeup_timestamps,
+    KIND_DECLARED_BLOCKED, KIND_PR_COMMENT, RunError, RunPolicies, RunReport, WakeupDispatcher,
+    extract_wakeup_timestamps,
 };
 use agent_supervisor_store::clock::{Clock, ManualClock};
-use agent_supervisor_store::store::{DecisionId, RunLockAcquisition, RunMode, StateStore};
+use agent_supervisor_store::store::{DecisionId, RunMode, StateStore};
 use serde_json::{Value, json};
 
-const HERDR_EMPTY_FIXTURE: &str =
-    include_str!("../../../../tests/fixtures/herdr/snapshot_no_agents.json");
-const CODEX_USAGE_OK: &str =
-    include_str!("../../../../tests/fixtures/codexbar/codex_usage_ok.json");
-const CODEX_GUARD_OK: &str =
-    include_str!("../../../../tests/fixtures/codexbar/codex_guard_ok.json");
-const CURSOR_USAGE_OK: &str =
-    include_str!("../../../../tests/fixtures/codexbar/cursor_usage_ok.json");
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!(
-            "agent-supervisor-budget-{prefix}-{}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-struct StaticHerdr {
-    snapshot: HerdrSnapshot,
-}
-
-impl StaticHerdr {
-    fn ok() -> Result<Self, Box<dyn Error>> {
-        Ok(Self {
-            snapshot: parse_snapshot_str(HERDR_EMPTY_FIXTURE)?,
-        })
-    }
-}
-
-impl HerdrSource for StaticHerdr {
-    fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
-        Ok(self.snapshot.clone())
-    }
-}
-
-struct StubCodexbar {
-    usage: HashMap<Provider, Result<CommandOutput, RunnerError>>,
-    guard: HashMap<(Provider, GuardWindow), Result<CommandOutput, RunnerError>>,
-}
-
-impl StubCodexbar {
-    fn codex_eligible_with_cursor_usage(cursor_usage: Result<CommandOutput, RunnerError>) -> Self {
-        let mut usage = HashMap::new();
-        usage.insert(
-            Provider::Codex,
-            Ok(CommandOutput {
-                exit_code: Some(0),
-                stdout: CODEX_USAGE_OK.to_owned(),
-                stderr: String::new(),
-            }),
-        );
-        usage.insert(Provider::Cursor, cursor_usage);
-        let mut guard = HashMap::new();
-        guard.insert(
-            (Provider::Codex, GuardWindow::Weekly),
-            Ok(CommandOutput {
-                exit_code: Some(0),
-                stdout: CODEX_GUARD_OK.to_owned(),
-                stderr: String::new(),
-            }),
-        );
-        Self { usage, guard }
-    }
-
-    fn with_cursor_only(cursor_usage: Result<CommandOutput, RunnerError>) -> Self {
-        let mut usage = HashMap::new();
-        usage.insert(Provider::Cursor, cursor_usage);
-        Self {
-            usage,
-            guard: HashMap::new(),
-        }
-    }
-}
-
-impl CodexbarRunner for StubCodexbar {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        self.usage
-            .get(&provider)
-            .cloned()
-            .unwrap_or_else(|| Err(RunnerError::SpawnFailed("codexbar unavailable".to_owned())))
-    }
-
-    fn run_guard(
-        &self,
-        provider: Provider,
-        window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError> {
-        self.guard
-            .get(&(provider, window))
-            .cloned()
-            .unwrap_or_else(|| Err(RunnerError::SpawnFailed("codexbar unavailable".to_owned())))
-    }
-}
-
-struct StubAdapter {
-    result: AdapterResult,
-}
-
-impl StubAdapter {
-    const fn ok(result: AdapterResult) -> Self {
-        Self { result }
-    }
-}
-
-impl AdapterSource for StubAdapter {
-    fn adapter_id(&self) -> AdapterId {
-        AdapterId::Github
-    }
-
-    fn collect(
-        &self,
-        _previous_consumption: Option<&ApiConsumption>,
-        _collected_at: Timestamp,
-    ) -> Result<AdapterResult, RunError> {
-        Ok(self.result.clone())
-    }
-}
-
-struct RecordingDispatcher {
-    outcome: Result<WakeupOutcome, String>,
-    batches: Mutex<Vec<WakeupBatch>>,
-}
-
-impl RecordingDispatcher {
-    const fn accepting() -> Self {
-        Self {
-            outcome: Ok(WakeupOutcome::Sent),
-            batches: Mutex::new(Vec::new()),
-        }
-    }
-
-    const fn skipping() -> Self {
-        Self {
-            outcome: Ok(WakeupOutcome::Skipped),
-            batches: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn failing(message: &str) -> Self {
-        Self {
-            outcome: Err(message.to_owned()),
-            batches: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn batches(&self) -> Vec<WakeupBatch> {
-        self.batches
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
-    }
-}
-
-impl WakeupDispatcher for RecordingDispatcher {
-    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
-        if let Ok(mut guard) = self.batches.lock() {
-            guard.push(batch.clone());
-        }
-        self.outcome
-            .as_ref()
-            .map(|outcome| *outcome)
-            .map_err(|_| RunError::WebhookRejected { status_code: 503 })
-    }
-}
-
-fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
-    Ok(Timestamp::parse(raw)?)
-}
-
-fn ok_output(stdout: impl Into<String>) -> CommandOutput {
-    CommandOutput {
-        exit_code: Some(0),
-        stdout: stdout.into(),
-        stderr: String::new(),
-    }
-}
-
-use crate::support;
-
-use support::write_executable;
+use crate::runtime_support::adapter::{
+    RecordingDispatcher, StaticAdapter, github_adapter, record_handled_decisions,
+};
+use crate::runtime_support::codexbar::{CURSOR_USAGE_OK, StubCodexbar, ok_output};
+use crate::runtime_support::fixtures::{PrBuilder, comment};
+use crate::runtime_support::herdr::StaticHerdr;
+use crate::runtime_support::temp_root::TempRoot;
+use crate::runtime_support::ts;
+use crate::scheduling::run_pass_with_budget;
+use crate::support::write_executable;
 
 fn assert_approx(actual: f64, expected: f64) {
     assert!(
@@ -276,56 +68,19 @@ fn available_probe(used_percent: f64) -> GrokBotUsageProbe {
     })
 }
 
-fn comment(id: &str, author: &str, at: &Timestamp) -> Result<Comment, Box<dyn Error>> {
-    Ok(Comment::new(
-        ExternalId::parse(id)?,
-        ActorId::parse(author)?,
-        at.clone(),
-        at.clone(),
-    )?)
-}
-
 fn pr_snapshot(at: &Timestamp, comments: Vec<Comment>) -> Result<AdapterResult, Box<dyn Error>> {
-    let pr = PullRequest::new(PullRequestInput {
-        forge: Forge::Github,
-        repository: RepositoryId::parse("acme-corp/service")?,
-        number: PullRequestNumber::new(42)?,
-        title: NonEmptyText::parse("PR #42")?,
-        source_branch: None,
-        destination_branch: None,
-        state: PullRequestState::Open,
-        is_draft: false,
-        head_sha: CommitSha::parse(std::iter::repeat_n('a', 40).collect::<String>())?,
-        author: ActorId::parse("alice")?,
-        updated_at: at.clone(),
-        ci_runs: Vec::new(),
-        reviews: Vec::new(),
-        requested_reviewers: None,
-        reviewer_assignments: None,
-        review_viewer: None,
-        comments,
-        threads: Vec::new(),
-        tasks: Vec::new(),
-    })?;
-    Ok(AdapterResult::new(AdapterResultInput {
-        schema_version: SCHEMA_VERSION,
-        adapter: AdapterId::Github,
-        collected_at: at.clone(),
-        api_consumption: ApiConsumption::new(
-            ConsumptionUnit::Points,
-            25,
-            Some(4800),
-            Some(5000),
-            Some(ts("2026-12-31T23:59:59Z")?),
-        )?,
-        pull_requests: vec![pr],
-        tickets: Vec::new(),
-        partial_errors: Vec::new(),
-    })?)
+    let builder = PrBuilder::open(42, 'a', at.clone())
+        .repository("acme-corp/service")
+        .author("alice");
+    let pr = comments
+        .into_iter()
+        .fold(builder, PrBuilder::comment)
+        .build()?;
+    github_adapter(at, vec![pr], Vec::new(), Vec::new())
 }
 
 struct BudgetRunHarness {
-    _tmp: TempDir,
+    _tmp: TempRoot,
     store: StateStore,
     herdr: StaticHerdr,
     clock: ManualClock,
@@ -337,8 +92,8 @@ struct BudgetRunHarness {
 
 impl BudgetRunHarness {
     fn new(label: &str, start_at: &str, mode: RunMode) -> Result<Self, Box<dyn Error>> {
-        let tmp = TempDir::new(label)?;
-        let store = StateStore::new(tmp.path(), mode);
+        let tmp = TempRoot::new("budget", label)?;
+        let store = tmp.store(mode);
         let policies = RunPolicies {
             wakeup: WakeupPolicy::default(),
             budget: BudgetPolicy::default()
@@ -381,7 +136,7 @@ impl BudgetRunHarness {
             &self.store,
             now,
             &self.herdr,
-            &StubAdapter::ok(snap),
+            &StaticAdapter::ok(snap),
             codexbar,
             dispatcher,
             &self.policies,
@@ -393,20 +148,13 @@ impl BudgetRunHarness {
     }
 
     fn record_handled(&self, ids: &[DecisionId], at: &Timestamp) -> Result<(), Box<dyn Error>> {
-        let RunLockAcquisition::Acquired(lock) = self.store.try_acquire_run_lock()? else {
-            return Err("expected run lock to record handled decision".into());
-        };
-        if let Some(mut state) = lock.load_state()? {
-            for id in ids {
-                state.mark_decision_handled(id, at.clone(), None, None)?;
-            }
-            lock.save_state(&state)?;
-        }
-        lock.release()?;
-        Ok(())
+        record_handled_decisions(&self.store, ids, at)
     }
 }
 
-mod limits;
-
+mod count_caps;
 mod dispatch;
+mod limits;
+mod payload_errors;
+mod runner_errors;
+mod weekly_caps;

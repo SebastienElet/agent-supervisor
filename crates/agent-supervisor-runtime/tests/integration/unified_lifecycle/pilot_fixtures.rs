@@ -1,6 +1,8 @@
-use std::{cell::RefCell, error::Error};
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+};
 
-use agent_supervisor_collect::github::{GithubRepo, RawGraphqlResponse, parse_graphql_response};
 use agent_supervisor_config::GithubLifecycleMode;
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, AgentStatus, ApiConsumption, ConsumptionUnit,
@@ -9,58 +11,57 @@ use agent_supervisor_domain::{
 };
 use agent_supervisor_planning::wakeup::WakeupPolicy;
 use agent_supervisor_process::{
-    command::{CommandOutput, RunnerError},
+    command::CommandOutput,
     herdr::{
         AgentSnapshot, AgentSnapshotInput, HerdrSnapshot, HerdrSnapshotInput, SnapshotCounters,
     },
-    route::{CodexbarRunner, GuardWindow, Provider},
 };
 use agent_supervisor_runtime::{
+    lifecycle::GithubLifecycleRuntime,
     plan::PlanPolicy,
-    run::{BlockedConfig, RunError, RunPassOptions, WakeupBatch, WakeupDispatcher, WakeupOutcome},
+    run::{BlockedConfig, RunPassOptions, RunPassOutcome, execute_run_pass_with_lifecycle},
+    self_update::{SelfUpdateRunConfig, SelfUpdateRunner},
 };
-use serde_json::{Value, json};
+use agent_supervisor_store::store::StateStore;
 
-use super::{github_issues_adapter, trusted_policy};
+use super::{
+    LinkedPrFixture, RecordingDispatcher, StaticAdapter, StaticHerdr, StubCodexbar,
+    github_issues_adapter, github_issues_adapter_with_pr, trusted_policy,
+};
 
-pub(super) struct OkCodexbar;
+pub(super) struct NoOpSelfUpdater {
+    pub root: PathBuf,
+}
 
-impl CodexbarRunner for OkCodexbar {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        if provider != Provider::Codex {
-            return Err(RunnerError::SpawnFailed("fixture unavailable".to_owned()));
-        }
+impl SelfUpdateRunner for NoOpSelfUpdater {
+    fn git(&self, _cwd: &Path, args: &[&str]) -> Result<CommandOutput, String> {
+        let stdout = match args {
+            ["rev-parse", "--show-toplevel"] => format!("{}\n", self.root.display()),
+            ["symbolic-ref", "--quiet", "--short", "HEAD"] => "main\n".to_owned(),
+            [
+                "rev-parse",
+                "--verify",
+                "HEAD^{commit}" | "refs/remotes/origin/main^{commit}",
+            ] => "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".to_owned(),
+            _ => String::new(),
+        };
         Ok(CommandOutput {
             exit_code: Some(0),
-            stdout: include_str!("../../../../../tests/fixtures/codexbar/codex_usage_ok.json")
-                .to_owned(),
+            stdout,
             stderr: String::new(),
         })
     }
 
-    fn run_guard(
-        &self,
-        _provider: Provider,
-        _window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError> {
+    fn build_release(&self, _cwd: &Path) -> Result<CommandOutput, String> {
         Ok(CommandOutput {
             exit_code: Some(0),
-            stdout: include_str!("../../../../../tests/fixtures/codexbar/codex_guard_ok.json")
-                .to_owned(),
+            stdout: String::new(),
             stderr: String::new(),
         })
     }
-}
 
-#[derive(Default)]
-pub(super) struct RecordingLegacyDispatcher {
-    pub batches: RefCell<Vec<WakeupBatch>>,
-}
-
-impl WakeupDispatcher for RecordingLegacyDispatcher {
-    fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
-        self.batches.borrow_mut().push(batch.clone());
-        Ok(WakeupOutcome::Sent)
+    fn verify_binary(&self, _binary: &Path) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -89,6 +90,37 @@ pub(super) fn default_options<'a>(
         blocked_scope: None,
         budget_policy: None,
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test harness helper forwards pass dependencies directly to execute_run_pass_with_lifecycle"
+)]
+pub(super) fn run_lifecycle_pass(
+    store: &StateStore,
+    at: Timestamp,
+    herdr: &StaticHerdr,
+    gh: &StaticAdapter,
+    dispatcher: &RecordingDispatcher,
+    runtime: &GithubLifecycleRuntime<'_>,
+    policy: &PlanPolicy,
+    self_update: Option<(&SelfUpdateRunConfig, &dyn SelfUpdateRunner)>,
+) -> RunPassOutcome {
+    let wakeup = WakeupPolicy::default();
+    let codexbar = StubCodexbar::codex_eligible();
+    let mut opts = default_options(policy, &wakeup);
+    opts.self_update = self_update.map(|(cfg, _)| cfg);
+    execute_run_pass_with_lifecycle(
+        store,
+        at,
+        herdr,
+        &[gh],
+        &codexbar,
+        dispatcher,
+        self_update.map(|(_, runner)| runner),
+        Some(runtime),
+        opts,
+    )
 }
 
 pub(super) fn herdr_with_agents(
@@ -222,86 +254,11 @@ pub(super) fn github_issues_with_open_pr_adapter(
     state: &str,
     collected_at: Timestamp,
 ) -> Result<AdapterResult, Box<dyn Error>> {
-    let mut fixture: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/github_graphql_complete.json"
-    ))?;
-    let empty = json!({"nodes":[],"pageInfo":{"hasNextPage":false}});
-    *fixture
-        .pointer_mut("/data/r0/nameWithOwner")
-        .ok_or("repo")? = json!(repo);
-    fixture
-        .get_mut("data")
-        .ok_or("data")?
-        .as_object_mut()
-        .ok_or("data")?
-        .retain(|key, _| key == "r0" || key == "rateLimit");
-    let pr_node = json!({
-        "id": format!("pr-{pr_number}"),
-        "number": pr_number,
-        "title": format!("Fix #{pr_issue_number}"),
-        "state": state,
-        "isDraft": false,
-        "headRefName": format!("issue-{pr_issue_number}-workflow"),
-        "baseRefName": "main",
-        "headRefOid": head_sha,
-        "updatedAt": "2026-12-28T10:02:00Z",
-        "author": {"login": "work-bot"},
-        "reviews": empty,
-        "reviewRequests": empty,
-        "comments": empty,
-        "reviewThreads": empty,
-        "commits": {"nodes": [{"commit": {"oid": head_sha, "statusCheckRollup": null}}]}
-    });
-    *fixture
-        .pointer_mut("/data/r0/pullRequests")
-        .ok_or("pull requests")? = json!({
-        "nodes": [pr_node],
-        "pageInfo": {"hasNextPage": false}
-    });
-    let nodes: Vec<Value> = numbers
-        .iter()
-        .map(|number| {
-            let linked = if *number == pr_issue_number {
-                json!({
-                    "nodes": [{
-                        "number": pr_number,
-                        "state": state,
-                        "repository": {"nameWithOwner": repo}
-                    }],
-                    "pageInfo": {"hasNextPage": false}
-                })
-            } else {
-                empty.clone()
-            };
-            json!({
-                "id": format!("work-item-{number}"),
-                "number": number,
-                "title": format!("Implement issue {number}"),
-                "state": "OPEN",
-                "body": "Task body",
-                "createdAt": "2026-12-28T09:00:00Z",
-                "updatedAt": "2026-12-28T10:00:00Z",
-                "author": {"login": "work-bot"},
-                "assignees": {"nodes": [{"login": "work-bot"}], "pageInfo": {"hasNextPage": false}},
-                "labels": empty,
-                "projectItems": empty,
-                "issueFieldValues": empty,
-                "blockedBy": empty,
-                "closedByPullRequestsReferences": linked,
-                "comments": empty
-            })
-        })
-        .collect();
-    *fixture.pointer_mut("/data/r0/issues").ok_or("issues")? = json!({
-        "nodes": nodes,
-        "pageInfo": {"hasNextPage": false}
-    });
-    Ok(parse_graphql_response(
-        &[GithubRepo::parse(repo)?],
-        &RawGraphqlResponse {
-            status_code: 200,
-            body: fixture.to_string(),
-        },
-        collected_at,
-    )?)
+    let pr = LinkedPrFixture {
+        issue_number: pr_issue_number,
+        pr_number,
+        head_sha,
+        state,
+    };
+    github_issues_adapter_with_pr(repo, numbers, Some(&pr), collected_at)
 }
