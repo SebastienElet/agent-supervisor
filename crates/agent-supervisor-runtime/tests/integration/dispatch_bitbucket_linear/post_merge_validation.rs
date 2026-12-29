@@ -281,6 +281,14 @@ fn explicit_post_merge_validation_dispatches_once_deduplicates_updates_and_surfa
     assert!(prompt.starts_with("Validate merged "), "{prompt}");
     assert!(prompt.contains("ACME-42"), "{prompt}");
     assert!(
+        prompt.contains(&format!(
+            "agent-supervisor events reserve-linear-update --decision '{}' --state-dir '{}'",
+            validation_id.as_str(),
+            h.root.join("state").display()
+        )),
+        "{prompt}"
+    );
+    assert!(
         h.dispatcher
             .commands
             .calls

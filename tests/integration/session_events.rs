@@ -15,6 +15,7 @@ use agent_supervisor_store::{
 
 use crate::{cli_support::bin_command, temp::TempDir};
 
+mod linear_update_context;
 mod pr_launches;
 
 pub(crate) fn run_events_cli(args: &[&str], stdin_bytes: &[u8]) -> Result<Output, Box<dyn Error>> {

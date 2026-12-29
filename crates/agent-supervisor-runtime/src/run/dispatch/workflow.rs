@@ -1,5 +1,8 @@
+mod execution_context;
 mod selection;
 mod values;
+
+use std::path::Path;
 
 use selection::first_unmet_condition;
 pub(in crate::run) use selection::resolved_step_for_candidate;
@@ -12,11 +15,10 @@ use agent_supervisor_config::{
     WorkflowConfig, WorkflowResolution,
 };
 use agent_supervisor_domain::RepositoryId;
-use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchLinearPort};
 use agent_supervisor_planning::{Candidate, CandidateKind};
 use agent_supervisor_store::store::MachineState;
 
-use super::{DispatchConfig, DispatchRepository, error};
+use super::{DispatchConfig, DispatchPorts, DispatchRepository, error};
 use crate::run::{RunError, WakeupBatch};
 
 pub(super) struct Launch {
@@ -56,12 +58,12 @@ impl Launch {
 
 pub(super) fn resolve(
     config: &DispatchConfig,
-    forge: &dyn DispatchForgePort,
-    linear: &dyn DispatchLinearPort,
+    ports: DispatchPorts<'_>,
     batch: &WakeupBatch,
     candidate: &Candidate,
     state: &MachineState,
     planned: Option<&ResolvedProfile>,
+    state_root: &Path,
 ) -> Result<Option<(Launch, ResolvedWorkflowConfig)>, RunError> {
     let Some(repo) = candidate.repository.as_ref() else {
         return Err(error("missing repository"));
@@ -100,7 +102,7 @@ pub(super) fn resolve(
         return Ok(Some((launch, resolved)));
     }
     let (mut values, branch) =
-        values::resolve_values(forge, linear, entry, batch, candidate, state)?;
+        values::resolve_values(ports.forge, ports.linear, entry, batch, candidate, state)?;
     if !super::scope::allows_target(
         &resolved,
         candidate.kind,
@@ -139,6 +141,10 @@ pub(super) fn resolve(
     let mut prompt = rendered.to_markdown();
     if candidate.kind == CandidateKind::Review {
         super::direct_review::append_continuation_note(state, batch.decisions.first(), &mut prompt);
+    } else if super::ci::pull_request(batch, state).is_none()
+        && is_linear_ticket(batch.decisions.first(), candidate)
+    {
+        execution_context::append_linear_execution_context(&mut prompt, &candidate.id, state_root)?;
     }
     let launch = Launch {
         profile,
