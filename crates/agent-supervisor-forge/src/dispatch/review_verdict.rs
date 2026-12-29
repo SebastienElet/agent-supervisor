@@ -70,7 +70,7 @@ fn github(
     for row in read(format!("repos/{repo}/pulls/{number}/reviews?per_page=100"))? {
         let body = row.get("body").and_then(Value::as_str).unwrap_or_default();
         let status = crate::github::text(&row, "/state")?;
-        let is_verdict = matches!(status, "APPROVED" | "CHANGES_REQUESTED")
+        let is_verdict = ["APPROVED", "CHANGES_REQUESTED"].contains(&status)
             || status == "COMMENTED" && (marked(body, marker) || engine_verdict(body, head));
         if is_verdict
             && github_author(&row, reviewer)?
@@ -97,15 +97,16 @@ fn github(
 }
 
 fn github_author(row: &Value, reviewer: &str) -> Result<bool> {
-    if row.get("user").is_some_and(Value::is_null) {
+    let Some(user) = row.get("user").filter(|user| !user.is_null()) else {
         return Ok(false);
-    }
+    };
     if let Ok(id) = reviewer.parse::<u64>() {
-        return row
-            .pointer("/user/id")
+        return user
+            .get("id")
             .and_then(Value::as_u64)
             .map(|author| author == id)
-            .ok_or_else(|| "Missing GitHub reviewer ID".to_owned());
+            .ok_or("Missing GitHub reviewer ID")
+            .map_err(str::to_owned);
     }
     Ok(crate::github::text(row, "/user/login")?.eq_ignore_ascii_case(reviewer))
 }
@@ -130,9 +131,11 @@ fn bitbucket(
         let mut next = format!("{path}?pagelen=100");
         for page_index in 0..20 {
             let mut args = vec!["api".into(), next, "--method".into(), "GET".into()];
-            if let Some(context) = context {
-                args.extend(["--context".into(), context.into()]);
-            }
+            args.extend(
+                context
+                    .into_iter()
+                    .flat_map(|value| ["--context".into(), value.into()]),
+            );
             let page = commands.run("bkt", &args)?;
             for row in page
                 .get("values")
@@ -148,16 +151,14 @@ fn bitbucket(
                 let body = crate::github::text(row, "/content/raw")?;
                 let is_marked = marked(body, marker);
                 let is_unscoped = commit_comment && engine_verdict(body, head);
-                if (is_marked || is_unscoped)
+                let author_matches = (is_marked || is_unscoped)
                     && crate::github::text(row, "/user/uuid")?
                         .trim_matches(['{', '}'])
-                        .eq_ignore_ascii_case(reviewer.trim_matches(['{', '}']))
-                {
-                    if is_marked {
-                        return Ok(ReviewVerdict::Published);
-                    }
-                    unscoped = true;
+                        .eq_ignore_ascii_case(reviewer.trim_matches(['{', '}']));
+                if author_matches && is_marked {
+                    return Ok(ReviewVerdict::Published);
                 }
+                unscoped |= author_matches;
             }
             let Some(link) = page.get("next").filter(|link| !link.is_null()) else {
                 break;

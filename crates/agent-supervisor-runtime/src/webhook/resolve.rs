@@ -29,11 +29,14 @@ where
         (Some(override_url), _, _) => override_url,
         (None, Some(toml_url), _) => toml_url.clone(),
         (None, None, Some(url_env)) => {
-            lookup(url_env, "url")?.ok_or_else(|| WebhookError::MissingDestinationEnv {
-                destination: "default".to_owned(),
-                field: "URL",
-                env_var: url_env.clone(),
-            })?
+            let Some(raw) = lookup(url_env, "url")? else {
+                return Err(WebhookError::MissingDestinationEnv {
+                    destination: "default".to_owned(),
+                    field: "URL",
+                    env_var: url_env.clone(),
+                });
+            };
+            raw
         }
         (None, None, None) => return Err(WebhookError::MissingUrl),
     };
@@ -43,13 +46,13 @@ where
             load_configured_secret_file(secret_file, routing.config_dir.as_deref(), worktrees)?
         }
         (None, None, Some(secret_env)) => {
-            let raw = lookup(secret_env, "secret")?.ok_or_else(|| {
-                WebhookError::MissingDestinationEnv {
+            let Some(raw) = lookup(secret_env, "secret")? else {
+                return Err(WebhookError::MissingDestinationEnv {
                     destination: "default".to_owned(),
                     field: "secret",
                     env_var: secret_env.clone(),
-                }
-            })?;
+                });
+            };
             WebhookSecret::parse(raw)?
         }
         (None, None, None) => return Err(WebhookError::MissingSecret),
@@ -144,19 +147,17 @@ pub(super) fn missing_destination_hint(
     context: &str,
     spec: &WebhookDestinationConfig,
 ) -> String {
-    match (&spec.url_env, &spec.secret_env) {
-        (Some(url_env), Some(secret_env)) => format!(
-            "webhook destination `{destination}` for context `{context}` is not configured (set {url_env} and {secret_env})"
-        ),
-        (None, Some(secret_env)) => format!(
-            "webhook destination `{destination}` for context `{context}` is not configured (set {secret_env})"
-        ),
-        (Some(url_env), None) => format!(
-            "webhook destination `{destination}` for context `{context}` is not configured (set {url_env})"
-        ),
-        (None, None) => {
-            format!("webhook destination `{destination}` for context `{context}` is not configured")
-        }
+    let envs: Vec<&str> = [spec.url_env.as_deref(), spec.secret_env.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if envs.is_empty() {
+        format!("webhook destination `{destination}` for context `{context}` is not configured")
+    } else {
+        format!(
+            "webhook destination `{destination}` for context `{context}` is not configured (set {})",
+            envs.join(" and ")
+        )
     }
 }
 
