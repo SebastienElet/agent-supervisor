@@ -1,45 +1,32 @@
 use std::{
-    env,
     error::Error,
-    fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use agent_supervisor_store::store::{RunMode, StateStore};
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+use crate::temp::TempDir;
 
 pub struct TempRoot {
-    path: PathBuf,
+    dir: TempDir,
 }
 
 impl TempRoot {
     pub fn new(suite: &str, label: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!(
-            "agent-supervisor-{suite}-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
+        Ok(Self {
+            dir: TempDir::new(&format!("{suite}-{label}"))?,
+        })
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.dir.path()
     }
 
     pub fn join(&self, segment: impl AsRef<Path>) -> PathBuf {
-        self.path.join(segment)
+        self.dir.join(segment)
     }
 
     pub fn store(&self, mode: RunMode) -> StateStore {
-        StateStore::new(&self.path, mode)
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        StateStore::new(self.dir.path(), mode)
     }
 }

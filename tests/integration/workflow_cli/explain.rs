@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::workflow_fixtures::{
     BASE_WORKFLOW_TOML, CONTEXT_OVERRIDE_TOML, EXACT_BOT_OVERRIDE_TOML, OWNER_OVERRIDE_TOML,
+    expected_override_fields, ordered_profile_list_toml, single_profile_override_toml,
 };
 
 use super::CliHarness;
@@ -83,41 +84,7 @@ fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<
             "--bot",
             "work-bot",
         ])?;
-        for (field, value, winner) in [
-            ("caps.active_agents", json!(2), "contexts.work"),
-            ("caps.open_tasks", json!(6), "global.caps"),
-            (
-                "steps.ticket.start.priority",
-                json!(100),
-                "contexts.work.repositories.acme-corp/api.bots.work-bot",
-            ),
-            (
-                "steps.ticket.start.on",
-                json!(["issue_assigned"]),
-                "contexts.work",
-            ),
-            (
-                "steps.ticket.start.skills",
-                json!([]),
-                "contexts.work.repositories.acme-corp/api.bots.work-bot",
-            ),
-            (
-                "steps.ticket.start.action",
-                json!("agent"),
-                "global.workflow",
-            ),
-            (
-                "steps.ticket.start.next.pr_opened",
-                json!("human"),
-                "contexts.work.repositories.acme-corp/api.bots.work-bot",
-            ),
-            (
-                "steps.ticket.start.next.blocked",
-                json!("human"),
-                "global.workflow",
-            ),
-            ("prohibited", json!(["merge"]), "global.prohibited"),
-        ] {
+        for (field, value, winner) in expected_override_fields() {
             let resolved = result
                 .get("resolution")
                 .and_then(|resolution| resolution.get("fields"))
@@ -134,24 +101,7 @@ fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<
 #[test]
 fn explain_reports_resolved_profile_and_origin() -> Result<(), Box<dyn Error>> {
     let harness = CliHarness::new()?;
-    let base = BASE_WORKFLOW_TOML.replace(
-        "[workflows.ticket.steps.start]",
-        "[workflows.ticket.steps.start]\nprofile = \"qwen\"",
-    );
-    harness.write(&format!(
-        r#"{base}
-[profiles.qwen]
-harness = "claude"
-model = "qwen3-coder"
-provider_pool = "local"
-[profiles.oss]
-harness = "claude"
-model = "gpt-oss-120b"
-provider_pool = "local"
-[contexts.work.repositories."acme-corp/api".steps.ticket.start]
-profile = "oss"
-"#
-    ))?;
+    harness.write(&single_profile_override_toml())?;
     let explained = harness.explain_json(&["--context", "work", "--repo", "acme-corp/api"])?;
     assert_eq!(
         explained.pointer("/resolution/fields/steps.ticket.start.profile/value"),
@@ -171,28 +121,7 @@ profile = "oss"
 #[test]
 fn explain_reports_ordered_profile_list_and_origin() -> Result<(), Box<dyn Error>> {
     let harness = CliHarness::new()?;
-    let base = BASE_WORKFLOW_TOML.replace(
-        "[workflows.ticket.steps.start]",
-        "[workflows.ticket.steps.start]\nprofiles = [\"agy\", \"codex\"]",
-    );
-    harness.write(&format!(
-        r#"{base}
-[profiles.agy]
-harness = "agy"
-model = "gemini-4-neon-high"
-provider_pool = "antigravity"
-[profiles.codex]
-harness = "codex"
-model = "gpt-5"
-provider_pool = "codex"
-[profiles.cursor]
-harness = "cursor"
-model = "grok-4.7"
-provider_pool = "cursor"
-[contexts.work.repositories."acme-corp/api".steps.ticket.start]
-profiles = ["cursor", "codex"]
-"#
-    ))?;
+    harness.write(&ordered_profile_list_toml(""))?;
     let explained = harness.explain_json(&["--context", "work", "--repo", "acme-corp/api"])?;
     assert_eq!(
         explained.pointer("/resolution/fields/steps.ticket.start.profiles/value"),

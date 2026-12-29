@@ -6,49 +6,10 @@ use agent_supervisor_collect::linear::{
 use agent_supervisor_domain::{AdapterResult, Timestamp};
 use agent_supervisor_runtime::run::{AdapterSource, LinearAdapterSource};
 
-use crate::runtime_support::{codexbar::StubCodexbar, herdr::StaticHerdr, temp_root::TempRoot, ts};
-
-const COMPLETE: &str = include_str!("../../../../tests/fixtures/linear/complete.json");
-
-struct RecordingTransport {
-    calls: RefCell<Vec<LinearRequest>>,
-    response: LinearResponse,
-}
-
-impl RecordingTransport {
-    fn complete() -> Self {
-        Self {
-            calls: RefCell::new(Vec::new()),
-            response: LinearResponse {
-                status_code: 200,
-                body: COMPLETE.to_owned(),
-                headers: BTreeMap::from([
-                    ("X-Complexity".to_owned(), "850".to_owned()),
-                    ("X-RateLimit-Requests-Limit".to_owned(), "2500".to_owned()),
-                    (
-                        "X-RateLimit-Requests-Remaining".to_owned(),
-                        "2499".to_owned(),
-                    ),
-                    (
-                        "X-RateLimit-Complexity-Limit".to_owned(),
-                        "3000000".to_owned(),
-                    ),
-                    (
-                        "X-RateLimit-Complexity-Remaining".to_owned(),
-                        "2999150".to_owned(),
-                    ),
-                ]),
-            },
-        }
-    }
-}
-
-impl LinearTransport for RecordingTransport {
-    fn execute(&self, request: &LinearRequest) -> Result<LinearResponse, LinearError> {
-        self.calls.borrow_mut().push(request.clone());
-        Ok(self.response.clone())
-    }
-}
+use crate::{
+    linear_support::{COMPLETE, RecordingTransport},
+    runtime_support::{codexbar::StubCodexbar, herdr::StaticHerdr, temp_root::TempRoot, ts},
+};
 
 fn assert_restarted_poll_resumes(
     previous: &AdapterResult,

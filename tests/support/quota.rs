@@ -1,8 +1,17 @@
 use agent_supervisor_process::route::{
     CodexbarRunner, CommandOutput, GuardWindow, Provider, RunnerError,
 };
+use serde_json::{Value, json};
 
-use crate::fakes::{CODEX_GUARD_OK, CODEX_USAGE_OK, CURSOR_USAGE_OK};
+const CODEX_USAGE_OK: &str = include_str!("../fixtures/codexbar/codex_usage_ok.json");
+const CODEX_GUARD_OK: &str = include_str!("../fixtures/codexbar/codex_guard_ok.json");
+const CURSOR_USAGE_OK: &str = include_str!("../fixtures/codexbar/cursor_usage_ok.json");
+const CURSOR_GUARD_SESSION_OK: &str =
+    include_str!("../fixtures/codexbar/cursor_guard_session_ok.json");
+const CURSOR_GUARD_WEEKLY_OK: &str =
+    include_str!("../fixtures/codexbar/cursor_guard_weekly_ok.json");
+const ANTIGRAVITY_USAGE_OK: &str = include_str!("../fixtures/codexbar/antigravity_usage_ok.json");
+const ANTIGRAVITY_GUARD_OK: &str = include_str!("../fixtures/codexbar/antigravity_guard_ok.json");
 
 #[derive(Clone, Copy)]
 pub enum PoolQuota {
@@ -33,9 +42,7 @@ impl CodexbarRunner for ConfigurableQuota {
     fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
         let base = match provider {
             Provider::Codex => CODEX_USAGE_OK,
-            Provider::Antigravity => {
-                include_str!("../../fixtures/codexbar/antigravity_usage_ok.json")
-            }
+            Provider::Antigravity => ANTIGRAVITY_USAGE_OK,
             Provider::Cursor => CURSOR_USAGE_OK,
         };
         match self.state(provider) {
@@ -67,15 +74,9 @@ impl CodexbarRunner for ConfigurableQuota {
     ) -> Result<CommandOutput, RunnerError> {
         let base = match (provider, window) {
             (Provider::Codex, _) => CODEX_GUARD_OK,
-            (Provider::Antigravity, _) => {
-                include_str!("../../fixtures/codexbar/antigravity_guard_ok.json")
-            }
-            (Provider::Cursor, GuardWindow::Session) => {
-                include_str!("../../fixtures/codexbar/cursor_guard_session_ok.json")
-            }
-            (Provider::Cursor, GuardWindow::Weekly) => {
-                include_str!("../../fixtures/codexbar/cursor_guard_weekly_ok.json")
-            }
+            (Provider::Antigravity, _) => ANTIGRAVITY_GUARD_OK,
+            (Provider::Cursor, GuardWindow::Session) => CURSOR_GUARD_SESSION_OK,
+            (Provider::Cursor, GuardWindow::Weekly) => CURSOR_GUARD_WEEKLY_OK,
         };
         match self.state(provider) {
             PoolQuota::Ok => Ok(CommandOutput {
@@ -108,26 +109,20 @@ impl CodexbarRunner for ConfigurableQuota {
 }
 
 fn with_used_percent(raw: &str, percent: f64) -> String {
-    let mut value: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    let mut value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     if let Some(usage) = value.pointer_mut("/0/usage") {
         for field in ["primary", "secondary"] {
-            if let Some(window) = usage
-                .get_mut(field)
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                window.insert("usedPercent".to_owned(), serde_json::json!(percent));
+            if let Some(window) = usage.get_mut(field).and_then(Value::as_object_mut) {
+                window.insert("usedPercent".to_owned(), json!(percent));
             }
         }
         if let Some(extras) = usage
             .get_mut("extraRateWindows")
-            .and_then(serde_json::Value::as_array_mut)
+            .and_then(Value::as_array_mut)
         {
             for extra in extras {
-                if let Some(window) = extra
-                    .get_mut("window")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    window.insert("usedPercent".to_owned(), serde_json::json!(percent));
+                if let Some(window) = extra.get_mut("window").and_then(Value::as_object_mut) {
+                    window.insert("usedPercent".to_owned(), json!(percent));
                 }
             }
         }
@@ -136,9 +131,9 @@ fn with_used_percent(raw: &str, percent: f64) -> String {
 }
 
 fn with_remaining_percent(raw: &str, remaining: f64) -> String {
-    let mut value: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    let mut value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
-        object.insert("remainingPercent".to_owned(), serde_json::json!(remaining));
+        object.insert("remainingPercent".to_owned(), json!(remaining));
     }
     value.to_string()
 }

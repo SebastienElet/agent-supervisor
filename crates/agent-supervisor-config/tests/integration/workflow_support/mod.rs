@@ -1,87 +1,21 @@
-use std::{
-    error::Error,
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{error::Error, fs};
 
 use agent_supervisor_config::{ConfigError, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge};
 
-pub const BASE: &str = r#"
-version = 1
-skills = ["implement", "review"]
-prohibited = ["merge"]
+use crate::temp::TempDir;
+pub use crate::workflow_fixtures::{
+    BASE_WORKFLOW_TOML as BASE, CONTEXT_OVERRIDE_TOML, EXACT_BOT_OVERRIDE_TOML,
+    OWNER_OVERRIDE_TOML, expected_override_fields, ordered_profile_list_toml,
+    single_profile_override_toml, write_base_workflow_dir,
+};
 
-[caps]
-active_agents = 3
-open_tasks = 6
-active_per_repo = 1
-new_starts_per_pass = 1
-
-[defaults]
-workflows = ["ticket"]
-
-[workflows.ticket.steps.start]
-on = ["ticket_ready"]
-when = ["assigned"]
-priority = 60
-action = "agent"
-prompt = "prompts/start.md"
-skills = ["implement"]
-variables = ["repo", "ticket.id"]
-required_variables = ["repo"]
-next = { pr_opened = "wait_ci", blocked = "human" }
-
-[workflows.ticket.steps.wait_ci]
-on = ["pr_opened"]
-priority = 80
-action = "wait"
-next = { ci_failed = "start", blocked = "human" }
-max_visits = 3
-
-[workflows.ticket.steps.human]
-on = ["blocked"]
-priority = 0
-action = "human"
-
-[contexts.work]
-bots = ["work-bot"]
-
-[contexts.work.repositories."acme-corp/api"]
-forge = "github"
-
-[contexts.work.repositories."acme-corp/web"]
-forge = "github"
-
-[contexts.work.repositories."acme-corp/bb-api"]
-forge = "bitbucket"
-
-[contexts.personal]
-bots = ["work-bot"]
-
-[contexts.personal.repositories."personal-org/tool"]
-forge = "github"
-"#;
-
-pub struct Harness(pub PathBuf);
+pub struct Harness(pub TempDir);
 
 impl Harness {
     pub fn new() -> Result<Self, Box<dyn Error>> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "supervisor-workflows-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(root.join("prompts"))?;
-        let harness = Self(root);
-        harness.write(BASE)?;
-        fs::write(
-            harness.0.join("prompts/start.md"),
-            "Implement {{ticket.id}} in {{repo}}.",
-        )?;
-        fs::write(harness.0.join("prompts/api.md"), "Review {{repo}}.")?;
-        Ok(harness)
+        let root = TempDir::new("workflows")?;
+        write_base_workflow_dir(root.path())?;
+        Ok(Self(root))
     }
 
     pub fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
@@ -90,7 +24,7 @@ impl Harness {
     }
 
     pub fn load(&self) -> Result<WorkflowConfig, ConfigError> {
-        WorkflowConfig::load(&self.0)
+        WorkflowConfig::load(self.0.path())
     }
 
     pub fn resolve(&self) -> Result<ResolvedWorkflowConfig, ConfigError> {
@@ -111,11 +45,5 @@ impl Harness {
             "expected {diagnostic:?}: {message}"
         );
         Ok(())
-    }
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }

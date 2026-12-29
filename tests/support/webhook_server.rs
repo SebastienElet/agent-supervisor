@@ -13,8 +13,10 @@ use std::{
 
 #[derive(Debug, Clone)]
 pub struct RecordedHttpRequest {
+    pub method: String,
     pub target: String,
     pub headers: HashMap<String, String>,
+    pub raw_headers: String,
     pub body: Vec<u8>,
 }
 
@@ -35,6 +37,20 @@ impl PlannedHttpResponse {
             delay: Duration::ZERO,
         }
     }
+
+    pub fn redirect(location: &str) -> Self {
+        Self {
+            status_line: "HTTP/1.1 302 Found".to_owned(),
+            extra_headers: vec![format!("Location: {location}")],
+            body: String::new(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    pub const fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
 }
 
 pub struct LocalWebhookServer {
@@ -46,6 +62,28 @@ pub struct LocalWebhookServer {
 
 impl LocalWebhookServer {
     pub fn start(planned: Vec<PlannedHttpResponse>) -> Result<Self, Box<dyn Error>> {
+        Self::start_with_default(
+            planned,
+            PlannedHttpResponse::status(200, "OK", "{\"accepted\":true}"),
+        )
+    }
+
+    pub fn start_static(status_line: &str, body: &str) -> Result<Self, Box<dyn Error>> {
+        Self::start_with_default(
+            Vec::new(),
+            PlannedHttpResponse {
+                status_line: status_line.to_owned(),
+                extra_headers: Vec::new(),
+                body: body.to_owned(),
+                delay: Duration::ZERO,
+            },
+        )
+    }
+
+    fn start_with_default(
+        planned: Vec<PlannedHttpResponse>,
+        default_response: PlannedHttpResponse,
+    ) -> Result<Self, Box<dyn Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
@@ -61,7 +99,12 @@ impl LocalWebhookServer {
             while !stop_flag.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let _ = handle_http_connection(stream, &req_store, &resp_store);
+                        let _ = handle_http_connection(
+                            stream,
+                            &req_store,
+                            &resp_store,
+                            &default_response,
+                        );
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -118,15 +161,12 @@ fn read_http_head(stream: &mut TcpStream) -> HttpHeadRead {
     }
 }
 
-fn parse_http_head(head_bytes: &[u8]) -> (String, HashMap<String, String>, usize) {
-    let head_text = String::from_utf8_lossy(head_bytes);
-    let mut lines = head_text.split("\r\n");
-    let request_line = lines.next().unwrap_or_default();
-    let target = request_line
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or_default()
-        .to_owned();
+fn parse_http_head(head_bytes: &[u8]) -> (String, String, HashMap<String, String>, String, usize) {
+    let raw_headers = String::from_utf8_lossy(head_bytes).into_owned();
+    let mut lines = raw_headers.split("\r\n");
+    let mut req_parts = lines.next().unwrap_or_default().split_whitespace();
+    let method = req_parts.next().unwrap_or_default().to_owned();
+    let target = req_parts.next().unwrap_or_default().to_owned();
 
     let mut headers = HashMap::new();
     let mut content_length = 0_usize;
@@ -141,7 +181,7 @@ fn parse_http_head(head_bytes: &[u8]) -> (String, HashMap<String, String>, usize
         }
         headers.insert(lower, trimmed);
     }
-    (target, headers, content_length)
+    (method, target, headers, raw_headers, content_length)
 }
 
 fn read_http_body(
@@ -162,18 +202,22 @@ fn read_http_body(
     Ok(body)
 }
 
-fn next_response(responses: &Arc<Mutex<Vec<PlannedHttpResponse>>>) -> PlannedHttpResponse {
+fn next_response(
+    responses: &Arc<Mutex<Vec<PlannedHttpResponse>>>,
+    default_response: &PlannedHttpResponse,
+) -> PlannedHttpResponse {
     responses
         .lock()
         .ok()
         .and_then(|mut guard| (!guard.is_empty()).then(|| guard.remove(0)))
-        .unwrap_or_else(|| PlannedHttpResponse::status(200, "OK", "{\"accepted\":true}"))
+        .unwrap_or_else(|| default_response.clone())
 }
 
 fn handle_http_connection(
     mut stream: TcpStream,
     requests: &Arc<Mutex<Vec<RecordedHttpRequest>>>,
     responses: &Arc<Mutex<Vec<PlannedHttpResponse>>>,
+    default_response: &PlannedHttpResponse,
 ) -> Result<(), Box<dyn Error>> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -182,7 +226,7 @@ fn handle_http_connection(
         return Ok(());
     };
     let head_bytes = buffer.get(..header_end).ok_or("missing header slice")?;
-    let (target, headers, content_length) = parse_http_head(head_bytes);
+    let (method, target, headers, raw_headers, content_length) = parse_http_head(head_bytes);
     let body = read_http_body(
         &mut stream,
         buffer.get(header_end + 4..).unwrap_or_default(),
@@ -191,13 +235,15 @@ fn handle_http_connection(
 
     if let Ok(mut guard) = requests.lock() {
         guard.push(RecordedHttpRequest {
+            method,
             target,
             headers,
+            raw_headers,
             body,
         });
     }
 
-    let response = next_response(responses);
+    let response = next_response(responses, default_response);
     if !response.delay.is_zero() {
         thread::sleep(response.delay);
     }

@@ -1,4 +1,4 @@
-use std::{error::Error, fmt::Write, fs, time::Duration};
+use std::{error::Error, fs, time::Duration};
 
 use agent_supervisor_collect::{
     bitbucket::{BitbucketConfig, BktCliTransport},
@@ -19,6 +19,9 @@ use crate::{
         temp_root::TempRoot,
     },
     support,
+    tools::{
+        bitbucket_cloud_discovery_responses, write_fake_bkt, write_fake_herdr, write_fake_linear,
+    },
 };
 
 struct Harness(TempRoot);
@@ -27,70 +30,23 @@ impl Harness {
     fn new() -> Result<Self, Box<dyn Error>> {
         let root = TempRoot::new("sources", "polling")?;
         let harness = Self(root);
-        support::write_executable(
-            &harness.0.join("herdr"),
-            &format!("#!/bin/sh\ncat <<'JSON'\n{HERDR_EMPTY_FIXTURE}\nJSON\n"),
-        )?;
+        write_fake_herdr(harness.0.path(), harness.0.path(), HERDR_EMPTY_FIXTURE)?;
         support::write_executable(&harness.0.join("codexbar"), "#!/bin/sh\nexit 1\n")?;
         harness.linear_response(&serde_json::from_str(include_str!(
             "../../../../tests/fixtures/linear/complete.json"
         ))?)?;
-        let original: Value = serde_json::from_str(
-            &include_str!("../../../../tests/fixtures/bitbucket_cloud.json")
-                .replace("acme/", "acme-corp/"),
-        )?;
-        let mut responses = original.as_object().ok_or("fixture object")?.clone();
-        for (path, response) in original.as_object().ok_or("fixture object")? {
-            responses.insert(path.replace("/service/", "/web/"), response.clone());
-        }
-        responses.insert("/user".into(), json!({"uuid":"{user-id}"}));
-        responses.insert(
-            "/user/workspaces?pagelen=100".into(),
-            json!({"values":[{"workspace":{"slug":"acme-corp"}}]}),
-        );
-        responses.insert(
-            "/workspaces/acme-corp/pullrequests/%7Buser-id%7D?state=OPEN&pagelen=50".into(),
-            json!({"values":[
-                {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
-                {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
-                {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/web"}}}
-            ]}),
-        );
-        harness.responses(&Value::Object(responses))?;
+        harness.responses(&bitbucket_cloud_discovery_responses()?)?;
         Ok(harness)
     }
 
     fn linear_response(&self, response: &Value) -> Result<(), Box<dyn Error>> {
-        fs::write(self.0.join("linear.json"), response.to_string())?;
-        let root = self.0.path().display();
-        support::write_executable(
-            &self.0.join("linear"),
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$4\" > '{root}/linear-variables.json'\nprintf '%s\\n' \"$*\" > '{root}/linear-call'\ncat '{root}/linear.json'\n",
-            ),
-        )?;
+        write_fake_linear(self.0.path(), self.0.path(), &response.to_string(), true)?;
         Ok(())
     }
 
     fn responses(&self, responses: &Value) -> Result<(), Box<dyn Error>> {
         fs::write(self.0.join("responses.json"), responses.to_string())?;
-        let mut script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}/calls'\ncase \"$2\" in\n",
-            self.0.path().display()
-        );
-        for (index, (path, response)) in responses
-            .as_object()
-            .ok_or("responses object")?
-            .iter()
-            .enumerate()
-        {
-            let file = self.0.join(format!("response-{index}.json"));
-            fs::write(&file, response.to_string())?;
-            writeln!(script, "'{path}') cat '{}' ;;", file.display())?;
-        }
-        script.push_str("*) exit 1 ;;\nesac\n");
-        support::write_executable(&self.0.join("bkt"), &script)?;
-        Ok(())
+        write_fake_bkt(self.0.path(), self.0.path(), responses, "calls")
     }
 }
 

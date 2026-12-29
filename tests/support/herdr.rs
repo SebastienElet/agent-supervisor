@@ -13,8 +13,7 @@ use agent_supervisor_process::herdr::{
 };
 use agent_supervisor_runtime::run::HerdrSource;
 
-pub const HERDR_EMPTY_FIXTURE: &str =
-    include_str!("../../../../../tests/fixtures/herdr/snapshot_no_agents.json");
+pub const HERDR_EMPTY_FIXTURE: &str = include_str!("../fixtures/herdr/snapshot_no_agents.json");
 
 pub fn empty_herdr() -> Result<HerdrSnapshot, Box<dyn Error>> {
     Ok(parse_snapshot_str(HERDR_EMPTY_FIXTURE)?)

@@ -95,6 +95,16 @@ fn launch_and_mark_done(
     Ok((h, initial, source, dispatcher))
 }
 
+fn missing_pr_alert_count(h: &Harness) -> Result<usize, Box<dyn std::error::Error>> {
+    Ok(h.store
+        .load_state()?
+        .ok_or("state")?
+        .decisions()
+        .iter()
+        .filter(|d| d.kind().as_str() == "finished_without_pr")
+        .count())
+}
+
 #[test]
 fn partial_github_read_defers_missing_pr_alert_until_complete_read() -> TestResult {
     let (h, initial, source, dispatcher) = launch_and_mark_done(None)?;
@@ -121,12 +131,7 @@ fn partial_github_read_defers_missing_pr_alert_until_complete_read() -> TestResu
             .tickets()
             .any(|key| key.as_str() == WORK)
     );
-    assert!(
-        !partial_state
-            .decisions()
-            .iter()
-            .any(|d| d.kind().as_str() == "finished_without_pr")
-    );
+    assert_eq!(missing_pr_alert_count(&h)?, 0);
 
     source.set(mutate_github_read(
         &initial,
@@ -140,25 +145,11 @@ fn partial_github_read_defers_missing_pr_alert_until_complete_read() -> TestResu
         )?],
     )?);
     run_minute(&h, &source, &dispatcher, 5)?;
-    assert!(
-        !h.store
-            .load_state()?
-            .ok_or("state")?
-            .decisions()
-            .iter()
-            .any(|d| d.kind().as_str() == "finished_without_pr")
-    );
+    assert_eq!(missing_pr_alert_count(&h)?, 0);
 
     source.set(mutate_github_read(&initial, false, true, Vec::new())?);
     run_minute(&h, &source, &dispatcher, 6)?;
-    assert!(
-        !h.store
-            .load_state()?
-            .ok_or("state")?
-            .decisions()
-            .iter()
-            .any(|d| d.kind().as_str() == "finished_without_pr")
-    );
+    assert_eq!(missing_pr_alert_count(&h)?, 0);
     Ok(())
 }
 
@@ -179,14 +170,7 @@ fn unrelated_repository_error_does_not_suppress_confirmed_missing_pr_alert() -> 
         )?],
     )?);
     run_minute(&h, &source, &dispatcher, 3)?;
-    assert!(
-        !h.store
-            .load_state()?
-            .ok_or("state")?
-            .decisions()
-            .iter()
-            .any(|d| d.kind().as_str() == "finished_without_pr")
-    );
+    assert_eq!(missing_pr_alert_count(&h)?, 0);
 
     source.set(mutate_github_read(
         &initial,
@@ -202,26 +186,11 @@ fn unrelated_repository_error_does_not_suppress_confirmed_missing_pr_alert() -> 
     )?);
     let report = run_minute(&h, &source, &dispatcher, 8)?;
     assert_eq!(report.partial_errors.len(), 1);
-    let alerted = h.store.load_state()?.ok_or("state")?;
-    assert_eq!(
-        alerted
-            .decisions()
-            .iter()
-            .filter(|d| d.kind().as_str() == "finished_without_pr")
-            .count(),
-        1
-    );
+    assert_eq!(missing_pr_alert_count(&h)?, 1);
 
     source.set(mutate_github_read(&initial, false, true, Vec::new())?);
     run_minute(&h, &source, &dispatcher, 10)?;
-    assert!(
-        !h.store
-            .load_state()?
-            .ok_or("state")?
-            .decisions()
-            .iter()
-            .any(|d| d.kind().as_str() == "finished_without_pr")
-    );
+    assert_eq!(missing_pr_alert_count(&h)?, 0);
     Ok(())
 }
 

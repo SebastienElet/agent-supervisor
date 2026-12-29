@@ -79,3 +79,33 @@ fn user_reviewer(login: &str, id: u64) -> Value {
         }
     })
 }
+
+fn setup_review_yield(
+    mode: Option<&str>,
+    requested: Option<&[&str]>,
+    assignments: Option<&Value>,
+) -> Result<(Harness, Source, WorkflowDispatcher<Commands>), Box<dyn std::error::Error>> {
+    let mut h = Harness::new(false)?;
+    configure_yield(&mut h, mode)?;
+    let source = github_source_with_reviewers(&h, requested, assignments)?;
+    h.save_state()?;
+    let disp = h.dispatcher()?;
+    disp.commands.has_agent.set(false);
+    Ok((h, source, disp))
+}
+
+fn has_review_prompt(disp: &WorkflowDispatcher<Commands>) -> bool {
+    disp.commands
+        .calls
+        .borrow()
+        .iter()
+        .any(|(_, args)| args.iter().any(|arg| arg.contains("Review head")))
+}
+
+fn has_delete_call(disp: &WorkflowDispatcher<Commands>) -> bool {
+    disp.commands
+        .calls
+        .borrow()
+        .iter()
+        .any(|(_, args)| args.iter().any(|arg| arg == "DELETE"))
+}

@@ -30,7 +30,7 @@ done
 exec curl "$@"
 "#,
     )?;
-    let server = LocalWebhookServer::start("HTTP/1.1 200 OK", "{}")?;
+    let server = LocalWebhookServer::start_static("HTTP/1.1 200 OK", "{}")?;
     let secret = WebhookSecret::parse("unit-test-\"quoted\"-key\\with\\backslashes")?;
     let body = "{\n  \"message\": \"Héllo, webhook!\"\n}\n"
         .as_bytes()

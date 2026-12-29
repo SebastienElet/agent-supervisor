@@ -1,36 +1,11 @@
 use std::error::Error;
 
 use agent_supervisor_config::{Action, Permission, WorkflowForge};
-use serde_json::json;
 
-use crate::workflow_support::{BASE, Harness};
-
-const CONTEXT_OVERRIDES: &str = r#"
-[contexts.work.caps]
-active_agents = 2
-[contexts.work.steps.ticket.start]
-on = ["issue_assigned"]
-when = ["ready", "available"]
-priority = 70
-skills = ["review", "implement"]
-"#;
-
-const OWNER_OVERRIDES: &str = r#"
-[contexts.work.owners."acme-corp".steps.ticket.start]
-priority = 90
-skills = ["review"]
-"#;
-
-const BOT_OVERRIDES: &str = r#"
-[contexts.work.repositories."acme-corp/api".bots."work-bot"]
-permissions = ["publish", "approve"]
-[contexts.work.repositories."acme-corp/api".bots."work-bot".steps.ticket.start]
-priority = 100
-prompt = "prompts/api.md"
-when = []
-skills = []
-next = { pr_opened = "human" }
-"#;
+use crate::workflow_support::{
+    BASE, CONTEXT_OVERRIDE_TOML as CONTEXT_OVERRIDES, EXACT_BOT_OVERRIDE_TOML as BOT_OVERRIDES,
+    Harness, OWNER_OVERRIDE_TOML as OWNER_OVERRIDES, expected_override_fields,
+};
 
 #[test]
 fn hierarchical_levels_resolve_fields_in_all_declaration_orders() -> Result<(), Box<dyn Error>> {
@@ -214,41 +189,7 @@ fn resolve_with_origins_reports_winning_fields_and_inherited_transitions()
         "acme-corp/api",
         Some("work-bot"),
     )?;
-    for (field, value, winner) in [
-        ("caps.active_agents", json!(2), "contexts.work"),
-        ("caps.open_tasks", json!(6), "global.caps"),
-        (
-            "steps.ticket.start.priority",
-            json!(100),
-            "contexts.work.repositories.acme-corp/api.bots.work-bot",
-        ),
-        (
-            "steps.ticket.start.on",
-            json!(["issue_assigned"]),
-            "contexts.work",
-        ),
-        (
-            "steps.ticket.start.skills",
-            json!([]),
-            "contexts.work.repositories.acme-corp/api.bots.work-bot",
-        ),
-        (
-            "steps.ticket.start.action",
-            json!("agent"),
-            "global.workflow",
-        ),
-        (
-            "steps.ticket.start.next.pr_opened",
-            json!("human"),
-            "contexts.work.repositories.acme-corp/api.bots.work-bot",
-        ),
-        (
-            "steps.ticket.start.next.blocked",
-            json!("human"),
-            "global.workflow",
-        ),
-        ("prohibited", json!(["merge"]), "global.prohibited"),
-    ] {
+    for (field, value, winner) in expected_override_fields() {
         let resolved = resolution.fields.get(field).ok_or("field")?;
         assert_eq!(resolved.value, value, "{field}");
         assert_eq!(resolved.winner, winner, "{field}");

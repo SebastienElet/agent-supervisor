@@ -1,19 +1,15 @@
-use agent_supervisor_domain::{
-    ActorId, CommitSha, Forge, HerdrId, PullRequestNumber, PullRequestState,
-};
+use agent_supervisor_domain::{ActorId, CommitSha, Forge, HerdrId, PullRequestNumber};
 use agent_supervisor_forge::cleanup::{
     CleanupAuthor, CleanupPullRequest, CleanupPullRequestSummary,
 };
 use agent_supervisor_process::herdr::AgentStatus;
-use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, RunMode};
+use agent_supervisor_store::store::{DecisionStatus, RunMode};
 
 use super::{
     completion_confirm::{recovery_dispatcher, run_recovery_and_cleanup_pass},
     fixture::Fixture,
     ports::{ACTOR, BRANCH, TestResult},
-    review_merge::{
-        PR_AUTHOR, github_adapter_with_pr, run_reconcile_only_pass, seed_direct_review,
-    },
+    review_merge::{PR_AUTHOR, seed_and_reconcile_merged_review, seed_direct_review},
 };
 
 #[test]
@@ -27,37 +23,8 @@ fn review_cleanup_confirms_completion_after_pr_merge_and_protects_working_and_di
         .get_mut(&fixture.work)
         .ok_or("execution")?
         .completion = None;
-    let head = fixture.git.head.clone();
-    let (decision_id, _) = seed_direct_review(
-        &mut fixture,
-        Forge::Github,
-        1,
-        ACTOR,
-        head.clone(),
-        DecisionStatus::Sent,
-    )?;
-    fixture.save_and_release()?;
-
-    let merged_adapter = github_adapter_with_pr(
-        "2026-01-02T03:05:00Z",
-        PullRequestState::Merged,
-        head,
-        PR_AUTHOR,
-    )?;
-    run_reconcile_only_pass(
-        &mut fixture,
-        "2026-01-02T03:05:00Z",
-        AgentStatus::Working,
-        None,
-        merged_adapter.clone(),
-    )?;
-    assert_eq!(
-        fixture
-            .state
-            .find_decision(&decision_id)
-            .map(DecisionRecord::status),
-        Some(DecisionStatus::Obsolete)
-    );
+    let (_, merged_adapter) =
+        seed_and_reconcile_merged_review(&mut fixture, ACTOR, AgentStatus::Working, None)?;
 
     let dispatcher = recovery_dispatcher(&fixture, 300)?;
     fixture.adapters = vec![merged_adapter];

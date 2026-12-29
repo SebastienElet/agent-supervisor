@@ -159,6 +159,29 @@ fn per_context_bot_enforces_assigned_condition_without_cross_context_leak() -> T
     Ok(())
 }
 
+fn single_ticket_prompt(
+    tmp: &TempRoot,
+    sources: &RunSources,
+    checkout: &str,
+    repo: &str,
+    number: u64,
+    assignee: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let t0 = now()?;
+    let (_, dispatcher, result) = run_baseline_and_dispatch(
+        tmp,
+        sources,
+        &[(checkout, repo)],
+        t0.clone(),
+        vec![github_ticket(repo, number, Some(assignee), &t0)?],
+    )?;
+    assert_eq!(result?.sent_decisions.len(), 1);
+    let prompts = dispatcher.commands.prompts();
+    assert_eq!(prompts.len(), 1);
+    let (_, prompt) = prompts.first().ok_or("prompt")?;
+    Ok(prompt.clone())
+}
+
 #[test]
 fn single_context_configuration_behaves_unchanged() -> TestResult {
     let config = format!(
@@ -194,18 +217,7 @@ prompt = "prompts/work-bot.md"
         Some(vec![Permission::Publish])
     );
 
-    let t0 = now()?;
-    let (_, dispatcher, result) = run_baseline_and_dispatch(
-        &tmp,
-        &sources,
-        &[(WORK_CHECKOUT, WORK_REPO)],
-        t0.clone(),
-        vec![github_ticket(WORK_REPO, 1, Some("work-bot"), &t0)?],
-    )?;
-    assert_eq!(result?.sent_decisions.len(), 1);
-    let prompts = dispatcher.commands.prompts();
-    assert_eq!(prompts.len(), 1);
-    let (_, prompt) = prompts.first().ok_or("prompt")?;
+    let prompt = single_ticket_prompt(&tmp, &sources, WORK_CHECKOUT, WORK_REPO, 1, "work-bot")?;
     assert!(prompt.contains("WORK_BOT_PROMPT"), "{prompt}");
     Ok(())
 }
@@ -238,18 +250,14 @@ prompt = "prompts/personal-bot.md"
         workflow_definitions(false)
     );
     let (tmp, sources) = load_configured_sources("context-without-bot", &config)?;
-    let t0 = now()?;
-    let (_, dispatcher, result) = run_baseline_and_dispatch(
+    let prompt = single_ticket_prompt(
         &tmp,
         &sources,
-        &[(PERSONAL_CHECKOUT, PERSONAL_REPO)],
-        t0.clone(),
-        vec![github_ticket(PERSONAL_REPO, 10, Some("owner"), &t0)?],
+        PERSONAL_CHECKOUT,
+        PERSONAL_REPO,
+        10,
+        "owner",
     )?;
-    assert_eq!(result?.sent_decisions.len(), 1);
-    let prompts = dispatcher.commands.prompts();
-    assert_eq!(prompts.len(), 1);
-    let (_, prompt) = prompts.first().ok_or("prompt")?;
     assert!(prompt.contains("PERSONAL_GENERIC"), "{prompt}");
     assert!(!prompt.contains("PERSONAL_BOT_PROMPT"), "{prompt}");
     Ok(())

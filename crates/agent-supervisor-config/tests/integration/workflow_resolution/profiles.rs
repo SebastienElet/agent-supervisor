@@ -2,29 +2,14 @@ use std::error::Error;
 
 use agent_supervisor_config::{Harness as AgentHarness, ProviderPoolQuota, WorkflowForge};
 
-use crate::workflow_support::{BASE, Harness};
+use crate::workflow_support::{
+    BASE, Harness, ordered_profile_list_toml, single_profile_override_toml,
+};
 
 #[test]
 fn profiles_share_a_pool_and_follow_step_rule_precedence() -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let base = BASE.replace(
-        "[workflows.ticket.steps.start]",
-        "[workflows.ticket.steps.start]\nprofile = \"qwen\"",
-    );
-    harness.write(&format!(
-        r#"{base}
-[profiles.qwen]
-harness = "claude"
-model = "qwen3-coder"
-provider_pool = "local"
-[profiles.oss]
-harness = "claude"
-model = "gpt-oss-120b"
-provider_pool = "local"
-[contexts.work.repositories."acme-corp/api".steps.ticket.start]
-profile = "oss"
-"#
-    ))?;
+    harness.write(&single_profile_override_toml())?;
     let config = harness.load()?;
     for (repo, name, model, origin) in [
         (
@@ -52,29 +37,8 @@ profile = "oss"
 fn ordered_profile_lists_resolve_with_rule_precedence_and_clear_opposite_field()
 -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    let base = BASE.replace(
-        "[workflows.ticket.steps.start]",
-        "[workflows.ticket.steps.start]\nprofiles = [\"agy\", \"codex\"]",
-    );
-    harness.write(&format!(
-        r#"{base}
-[profiles.agy]
-harness = "agy"
-model = "gemini-4-neon-high"
-provider_pool = "antigravity"
-[profiles.codex]
-harness = "codex"
-model = "gpt-5"
-provider_pool = "codex"
-[profiles.cursor]
-harness = "cursor"
-model = "grok-4.7"
-provider_pool = "cursor"
-[contexts.work.repositories."acme-corp/api".steps.ticket.start]
-profiles = ["cursor", "codex"]
-[contexts.work.repositories."acme-corp/web".steps.ticket.start]
-profile = "codex"
-"#
+    harness.write(&ordered_profile_list_toml(
+        "[contexts.work.repositories.\"acme-corp/web\".steps.ticket.start]\nprofile = \"codex\"\n",
     ))?;
     let config = harness.load()?;
 

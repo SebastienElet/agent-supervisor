@@ -93,7 +93,7 @@ fn overlapping_passes_launch_once_and_restart_does_not_repeat_delivery()
     release_tx.send(())?;
     let sent = worker.join().map_err(|_| "worker failed")??;
     assert_eq!(sent.sent_decisions.len(), 1);
-    let restart = h.root.store(RunMode::Live);
+    let restart = StateStore::new(h.root.path(), RunMode::Live);
     let herdr = StaticHerdr::ok()?;
     let codexbar = StubCodexbar::codex_eligible();
     let report = run_pass_with_planning(
@@ -186,7 +186,7 @@ fn killed_sender_keeps_retry_guard_and_existing_session_blocks_relaunch()
     child.kill()?;
     child.wait()?;
     assert!(accepted, "delivery was not accepted before the deadline");
-    let restart = h.root.store(RunMode::Live);
+    let restart = StateStore::new(h.root.path(), RunMode::Live);
     let state = restart.load_state()?.ok_or("state")?;
     assert_eq!(state.planning().retry_after.len(), 1);
     let dispatcher = Dispatcher {

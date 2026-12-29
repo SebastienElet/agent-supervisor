@@ -10,6 +10,18 @@ use super::{
     ports::{ACTOR, TestResult},
 };
 
+fn assert_closed_pr_ready(fixture: &Fixture) -> TestResult {
+    assert_eq!(
+        fixture.herdr.closed.borrow().as_slice(),
+        [HerdrId::parse("w1")?]
+    );
+    assert_eq!(
+        fixture.outcomes()?.last().map(String::as_str),
+        Some("closed:pull_request_ready")
+    );
+    Ok(())
+}
+
 #[test]
 fn working_resume_resets_confirmation_until_reconfirmed() -> TestResult {
     let (mut fixture, _) = unconfirmed_fixture_with_launch(false)?;
@@ -79,15 +91,7 @@ fn working_resume_resets_confirmation_until_reconfirmed() -> TestResult {
         4,
         Some(2),
     )?;
-    assert_eq!(
-        fixture.herdr.closed.borrow().as_slice(),
-        [HerdrId::parse("w1")?]
-    );
-    assert_eq!(
-        fixture.outcomes()?.last().map(String::as_str),
-        Some("closed:pull_request_ready")
-    );
-    Ok(())
+    assert_closed_pr_ready(&fixture)
 }
 
 #[test]
@@ -153,15 +157,7 @@ fn newer_turn_invalidates_prior_confirmation_until_reconfirmed() -> TestResult {
         4,
         Some(2),
     )?;
-    assert_eq!(
-        fixture.herdr.closed.borrow().as_slice(),
-        [HerdrId::parse("w1")?]
-    );
-    assert_eq!(
-        fixture.outcomes()?.last().map(String::as_str),
-        Some("closed:pull_request_ready")
-    );
-    Ok(())
+    assert_closed_pr_ready(&fixture)
 }
 
 #[test]

@@ -5,12 +5,7 @@ use super::*;
 
 #[test]
 fn default_disabled_policy_launches_review_even_when_other_reviewers_are_assigned() -> TestResult {
-    let mut h = Harness::new(false)?;
-    configure_yield(&mut h, None)?;
-    let source = github_source_with_reviewers(&h, Some(&["work-bot", "casey"]), None)?;
-    h.save_state()?;
-    let disp = h.dispatcher()?;
-    disp.commands.has_agent.set(false);
+    let (h, source, disp) = setup_review_yield(None, Some(&["work-bot", "casey"]), None)?;
 
     let report = run_review_pass(&h, &source, &disp, 12)?;
     assert_eq!(report.sent_decisions.len(), 1);
@@ -19,27 +14,16 @@ fn default_disabled_policy_launches_review_even_when_other_reviewers_are_assigne
         plan.selected().next().map(|c| c.kind),
         Some(CandidateKind::Review)
     );
-    assert!(
-        disp.commands
-            .calls
-            .borrow()
-            .iter()
-            .any(|(_, args)| args.iter().any(|arg| arg.contains("Review head")))
-    );
+    assert!(has_review_prompt(&disp));
     Ok(())
 }
 
 #[test]
 fn sole_reviewer_with_grouped_aliases_proceeds_under_enabled_policy() -> TestResult {
+    let assignments = json!([{"aliases": ["work-bot", "1001"], "login": "work-bot"}]);
     for mode in ["defer", "withdraw"] {
-        let mut h = Harness::new(false)?;
-        configure_yield(&mut h, Some(mode))?;
-        let assignments = json!([{"aliases": ["work-bot", "1001"], "login": "work-bot"}]);
-        let source =
-            github_source_with_reviewers(&h, Some(&["work-bot", "1001"]), Some(&assignments))?;
-        h.save_state()?;
-        let disp = h.dispatcher()?;
-        disp.commands.has_agent.set(false);
+        let (h, source, disp) =
+            setup_review_yield(Some(mode), Some(&["work-bot", "1001"]), Some(&assignments))?;
 
         let report = run_review_pass(&h, &source, &disp, 12)?;
         assert_eq!(report.sent_decisions.len(), 1);
@@ -48,31 +32,22 @@ fn sole_reviewer_with_grouped_aliases_proceeds_under_enabled_policy() -> TestRes
             plan.selected().next().map(|c| c.kind),
             Some(CandidateKind::Review)
         );
-        assert!(
-            !disp
-                .commands
-                .calls
-                .borrow()
-                .iter()
-                .any(|(_, args)| args.iter().any(|arg| arg == "DELETE"))
-        );
+        assert!(!has_delete_call(&disp));
     }
     Ok(())
 }
 
 #[test]
 fn multiple_reviewers_yield_records_reason_and_leaves_capacity_for_other_work() -> TestResult {
-    let mut h = Harness::new(false)?;
-    configure_yield(&mut h, Some("defer"))?;
     let assignments = json!([
         {"aliases": ["work-bot", "1001"], "login": "work-bot"},
         {"aliases": ["casey", "2002"], "login": "casey"}
     ]);
-    let source =
-        github_source_with_reviewers(&h, Some(&["work-bot", "casey"]), Some(&assignments))?;
-    h.save_state()?;
-    let disp = h.dispatcher()?;
-    disp.commands.has_agent.set(false);
+    let (h, source, disp) = setup_review_yield(
+        Some("defer"),
+        Some(&["work-bot", "casey"]),
+        Some(&assignments),
+    )?;
 
     let report = run_review_pass(&h, &source, &disp, 12)?;
     let plan = report.plan.ok_or("plan")?;
@@ -93,33 +68,14 @@ fn multiple_reviewers_yield_records_reason_and_leaves_capacity_for_other_work() 
         "yielding must leave start capacity available for eligible issue work"
     );
     assert_eq!(report.sent_decisions.len(), 1);
-    assert!(
-        !disp
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .any(|(_, args)| args.iter().any(|arg| arg.contains("Review head")))
-    );
-    assert!(
-        !disp
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .any(|(_, args)| args.iter().any(|arg| arg == "DELETE"))
-    );
+    assert!(!has_review_prompt(&disp));
+    assert!(!has_delete_call(&disp));
     Ok(())
 }
 
 #[test]
 fn incomplete_reviewer_data_defers_safely_and_leaves_capacity_available() -> TestResult {
-    let mut h = Harness::new(false)?;
-    configure_yield(&mut h, Some("defer"))?;
-    let source = github_source_with_reviewers(&h, None, None)?;
-    h.save_state()?;
-    let disp = h.dispatcher()?;
-    disp.commands.has_agent.set(false);
+    let (h, source, disp) = setup_review_yield(Some("defer"), None, None)?;
 
     let report = run_review_pass(&h, &source, &disp, 12)?;
     let plan = report.plan.ok_or("plan")?;
@@ -139,14 +95,7 @@ fn incomplete_reviewer_data_defers_safely_and_leaves_capacity_available() -> Tes
         Some(CandidateKind::Issue)
     );
     assert_eq!(report.sent_decisions.len(), 1);
-    assert!(
-        !disp
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .any(|(_, args)| args.iter().any(|arg| arg.contains("Review head")))
-    );
+    assert!(!has_review_prompt(&disp));
     Ok(())
 }
 
@@ -190,12 +139,7 @@ fn pre_dispatch_recheck_skips_late_assignment_incomplete_or_moved_head_without_s
         ),
     ];
     for (mode, response, expect_delete, expect_obsolete) in cases {
-        let mut h = Harness::new(false)?;
-        configure_yield(&mut h, Some(mode))?;
-        let source = github_source_with_reviewers(&h, Some(&["work-bot"]), None)?;
-        h.save_state()?;
-        let disp = h.dispatcher()?;
-        disp.commands.has_agent.set(false);
+        let (h, source, disp) = setup_review_yield(Some(mode), Some(&["work-bot"]), None)?;
         disp.commands
             .reviewer_recheck_responses
             .borrow_mut()
