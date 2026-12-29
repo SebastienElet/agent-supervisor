@@ -99,6 +99,8 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_visits: Option<u32>,
@@ -141,6 +143,7 @@ impl Step {
             priority,
             action,
             prompt,
+            prompt_files,
             skills,
             max_visits,
             variables,

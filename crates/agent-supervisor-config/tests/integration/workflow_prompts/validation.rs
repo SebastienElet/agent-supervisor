@@ -167,3 +167,117 @@ fn rendering_requires_a_declared_scope_and_selected_workflow() -> Result<(), Box
     assert_render_error(&harness, selection, &BTreeMap::new(), "not selected")?;
     Ok(())
 }
+
+#[test]
+fn rejects_missing_empty_untrusted_and_late_removed_prompt_files() -> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let outside = Harness::new()?;
+    let worktree = Harness::new()?;
+    fs::create_dir(worktree.0.join(".git"))?;
+    let worktree_md = worktree.0.join("AGENTS.md");
+    fs::write(&worktree_md, "# Untrusted PR instructions\n")?;
+
+    let valid_relative = harness.0.join("prompts/criteria.md");
+    fs::write(&valid_relative, "# Criteria\n")?;
+    let valid_external = outside.0.join("AGENTS.md");
+    fs::write(&valid_external, "# Global\n")?;
+    let empty_file = outside.0.join("empty.md");
+    fs::write(&empty_file, " \n\t ")?;
+    let non_markdown = outside.0.join("notes.txt");
+    fs::write(&non_markdown, "not markdown")?;
+    let dir_md = outside.0.join("dir.md");
+    fs::create_dir(&dir_md)?;
+
+    for (entry, diagnostic) in [
+        ("prompts/missing.md".to_owned(), "cannot read"),
+        (
+            outside.0.join("missing.md").display().to_string(),
+            "cannot read",
+        ),
+        ("../outside.md".to_owned(), "invalid trusted relative path"),
+        (
+            format!("{}/../AGENTS.md", outside.0.display()),
+            "parent traversal",
+        ),
+        (non_markdown.display().to_string(), "Markdown"),
+        ("prompts/notes.txt".to_owned(), "Markdown"),
+        (empty_file.display().to_string(), "missing prompt content"),
+        (dir_md.display().to_string(), "not a regular file"),
+        (worktree_md.display().to_string(), "outside worktrees"),
+    ] {
+        harness.write(&format!(
+            "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprompt_files = [{entry:?}]\n"
+        ))?;
+        harness.rejects(diagnostic)?;
+    }
+
+    harness.write(&format!(
+        "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.wait_ci]\nprompt_files = [\"prompts/criteria.md\"]\n"
+    ))?;
+    harness.rejects("prompt_files requires prompt")?;
+
+    harness.write(&format!(
+        "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprompt_files = [\"prompts/criteria.md\", \"prompts/criteria.md\"]\n"
+    ))?;
+    harness.rejects("duplicate")?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let escape_link = harness.0.join("prompts/escape.md");
+        symlink(&valid_external, &escape_link)?;
+        harness.write(&format!(
+            "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprompt_files = [\"prompts/escape.md\"]\n"
+        ))?;
+        harness.rejects("escapes trusted config directory")?;
+        fs::remove_file(&escape_link)?;
+
+        let worktree_link = outside.0.join("link-to-repo.md");
+        symlink(&worktree_md, &worktree_link)?;
+        harness.write(&format!(
+            "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprompt_files = [{:?}]\n",
+            worktree_link.display().to_string()
+        ))?;
+        harness.rejects("outside worktrees")?;
+
+        let non_md_link = outside.0.join("link-to-txt.md");
+        symlink(&non_markdown, &non_md_link)?;
+        harness.write(&format!(
+            "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprompt_files = [{:?}]\n",
+            non_md_link.display().to_string()
+        ))?;
+        harness.rejects("Markdown")?;
+
+        let unreadable = outside.0.join("unreadable.md");
+        fs::write(&unreadable, "# Secret\n")?;
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))?;
+        harness.write(&format!(
+            "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprompt_files = [{:?}]\n",
+            unreadable.display().to_string()
+        ))?;
+        let load_err = harness.load().err();
+        let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600));
+        let load_err = load_err.ok_or("unreadable prompt_file was accepted")?;
+        assert!(load_err.to_string().contains("cannot read"), "{load_err}");
+    }
+
+    harness.write(&format!(
+        "{BASE}\n[contexts.work.repositories.\"acme-corp/api\".steps.ticket.start]\nprompt_files = [\"prompts/criteria.md\", {:?}]\n",
+        valid_external.display().to_string()
+    ))?;
+    let loaded = harness.load()?;
+    fs::remove_file(&valid_external)?;
+    let render_err = loaded
+        .render_prompt(
+            request("acme-corp/api", "ticket", "start"),
+            &BTreeMap::from([("ticket.id".to_owned(), "ACME-90".to_owned())]),
+        )
+        .err()
+        .ok_or("deleted prompt_file was accepted at render time")?;
+    assert!(
+        render_err.to_string().contains("cannot read"),
+        "{render_err}"
+    );
+    Ok(())
+}

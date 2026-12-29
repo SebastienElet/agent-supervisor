@@ -270,3 +270,64 @@ permissions = ["publish"]
     );
     Ok(())
 }
+
+#[test]
+fn configured_prompt_files_render_for_selected_repo_only_and_preserve_literal_braces()
+-> Result<(), Box<dyn Error>> {
+    let harness = Harness::new()?;
+    let external = Harness::new()?;
+    let external_agents = external.0.join("AGENTS.md");
+    fs::write(
+        &external_agents,
+        "# Global Instructions\n\nKeep `${{ github.event }}` and `{{example}}` literal.\n",
+    )?;
+    fs::write(harness.0.join("prompts/review.md"), "Review {{repo}}.")?;
+    fs::write(
+        harness.0.join("prompts/criteria.md"),
+        "# Review Criteria\n\n- Verify error paths.",
+    )?;
+    let config = format!(
+        r#"{BASE}{REVIEW}
+[contexts.work.repositories."acme-corp/api".steps.review.inspect]
+prompt_files = ["prompts/criteria.md", "{}"]
+"#,
+        external_agents.display()
+    )
+    .replace(
+        "workflows = [\"ticket\"]",
+        "workflows = [\"ticket\", \"review\"]",
+    );
+    harness.write(&config)?;
+
+    let loaded = harness.load()?;
+    let resolution =
+        loaded.resolve_with_origins("work", WorkflowForge::Github, "acme-corp/api", None)?;
+    assert_eq!(
+        resolution
+            .fields
+            .get("steps.review.inspect.prompt_files")
+            .map(|field| field.winner.as_str()),
+        Some("contexts.work.repositories.acme-corp/api")
+    );
+
+    let api_prompt = render_prompt(
+        &harness.0,
+        request("acme-corp/api", "review", "inspect"),
+        &BTreeMap::new(),
+    )?;
+    assert_eq!(
+        api_prompt.to_markdown(),
+        "Review \n```text\nacme-corp/api\n```\n.\n\n# Review Criteria\n\n- Verify error paths.\n\n# Global Instructions\n\nKeep `${{ github.event }}` and `{{example}}` literal.\n"
+    );
+
+    let web_prompt = render_prompt(
+        &harness.0,
+        request("acme-corp/web", "review", "inspect"),
+        &BTreeMap::new(),
+    )?;
+    assert_eq!(
+        web_prompt.to_markdown(),
+        "Review \n```text\nacme-corp/web\n```\n."
+    );
+    Ok(())
+}

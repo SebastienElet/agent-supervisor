@@ -226,6 +226,78 @@ impl TrustedDirectory {
         fs::read_to_string(&path)
             .map_err(|error| ConfigError(format!("cannot read {name:?}: {error}")))
     }
+
+    pub fn read_markdown_file(&self, name: &str) -> Result<String, ConfigError> {
+        let candidate = Path::new(name);
+        if candidate.as_os_str().is_empty() {
+            return fail(format!("invalid trusted prompt file path {name:?}"));
+        }
+        if !has_markdown_extension(candidate) {
+            return fail(format!(
+                "prompt file {name:?} must reference a Markdown .md file"
+            ));
+        }
+        let canonical = if candidate.is_absolute() {
+            if candidate
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+            {
+                return fail(format!(
+                    "invalid trusted prompt file path {name:?}; parent traversal is forbidden"
+                ));
+            }
+            reject_git_worktree(candidate)?;
+            if self
+                .worktrees
+                .iter()
+                .any(|worktree| candidate.starts_with(worktree))
+            {
+                return fail(format!("path {name:?} is inside analyzed worktree"));
+            }
+            candidate
+                .canonicalize()
+                .map_err(|error| ConfigError(format!("cannot read {name:?}: {error}")))?
+        } else {
+            if candidate
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+            {
+                return fail(format!("invalid trusted relative path {name:?}"));
+            }
+            let resolved = self
+                .root
+                .join(candidate)
+                .canonicalize()
+                .map_err(|error| ConfigError(format!("cannot read {name:?}: {error}")))?;
+            if !resolved.starts_with(&self.root) {
+                return fail(format!("path {name:?} escapes trusted config directory"));
+            }
+            resolved
+        };
+        if !canonical.is_file() {
+            return fail(format!("cannot read {name:?}: path is not a regular file"));
+        }
+        if !has_markdown_extension(&canonical) {
+            return fail(format!(
+                "prompt file {name:?} must resolve to a Markdown .md file"
+            ));
+        }
+        if self
+            .worktrees
+            .iter()
+            .any(|worktree| canonical.starts_with(worktree))
+        {
+            return fail(format!("path {name:?} is inside analyzed worktree"));
+        }
+        reject_git_worktree(&canonical)?;
+        fs::read_to_string(&canonical)
+            .map_err(|error| ConfigError(format!("cannot read {name:?}: {error}")))
+    }
+}
+
+fn has_markdown_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }
 
 fn reject_git_worktree(path: &Path) -> Result<(), ConfigError> {
