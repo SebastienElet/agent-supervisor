@@ -1,9 +1,10 @@
 mod lock;
+mod prepare;
 mod yield_policy;
 
 use std::time::Duration;
 
-use agent_supervisor_config::{Permission, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge};
+use agent_supervisor_config::{Permission, ResolvedWorkflowConfig, WorkflowConfig};
 use agent_supervisor_domain::Timestamp;
 use agent_supervisor_store::store::{MachineState, RunLock, StateStore};
 use serde::Serialize;
@@ -15,6 +16,7 @@ pub use lock::{
     ReviewLock, ReviewLockAcquisition, is_review_in_progress, review_key, review_lock_path,
     try_acquire_review_lock,
 };
+use prepare::{StepPreparation, prepare_step};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", content = "reason", rename_all = "snake_case")]
@@ -273,20 +275,6 @@ pub fn advance_locked(
     Ok(Outcome::Reverify)
 }
 
-enum StepPreparation {
-    Finished(Outcome),
-    NeedsEvaluation {
-        resolved: ResolvedWorkflowConfig,
-        reviewer: String,
-        snapshot: Snapshot,
-    },
-    ReadyToPublish {
-        resolved: ResolvedWorkflowConfig,
-        reviewer: String,
-        evaluation: Evaluation,
-    },
-}
-
 /// # Errors
 /// Returns configuration, evidence or durable checkpoint failures before further effects.
 pub fn advance(
@@ -338,118 +326,5 @@ pub fn advance(
             progress,
             checkpoint,
         ),
-    }
-}
-
-fn prepare_step(
-    config: &WorkflowConfig,
-    target: &Target,
-    forge: &dyn ForgePort,
-    progress: &mut Progress,
-    checkpoint: &mut dyn FnMut(&Progress) -> Result<()>,
-) -> Result<StepPreparation> {
-    let resolved = config
-        .resolve(
-            &target.context,
-            target.forge,
-            &target.repository,
-            Some(&target.bot),
-        )
-        .map_err(|e| e.to_string())?;
-    let Some(settings) = &resolved.review else {
-        return Ok(StepPreparation::Finished(Outcome::Disabled));
-    };
-    if !resolved.workflows.contains_key(&settings.workflow) {
-        return Ok(StepPreparation::Finished(Outcome::Disabled));
-    }
-    if target.number == 0
-        || !real_id(target.forge, &target.bot)
-        || !real_id(target.forge, &settings.reviewer)
-    {
-        return Ok(StepPreparation::Finished(Outcome::Human(
-            "Stable forge account IDs are required".into(),
-        )));
-    }
-    if let Some(intent) = &progress.intent {
-        return Ok(StepPreparation::Finished(Outcome::Human(format!(
-            "Reconcile uncertain {intent} before retrying"
-        ))));
-    }
-    if progress.completed.contains(&Permission::Merge) {
-        return Ok(StepPreparation::Finished(Outcome::Done));
-    }
-    let snapshot = match forge.snapshot(target) {
-        Ok(s) => s,
-        Err(e) => return Ok(StepPreparation::Finished(Outcome::Human(e))),
-    };
-    if snapshot.bot != target.bot || !snapshot.open {
-        return Ok(StepPreparation::Finished(Outcome::Human(
-            "Bot identity mismatch or PR is not open".into(),
-        )));
-    }
-    let reviewer = settings.reviewer.clone();
-    if !progress.started {
-        if !snapshot
-            .requested_reviewers
-            .iter()
-            .any(|assigned| yield_policy::same_account(assigned, &reviewer))
-        {
-            return Ok(StepPreparation::Finished(Outcome::WaitingForRequest));
-        }
-        if let Some(outcome) = yield_policy::check_before_start(
-            target,
-            forge,
-            &reviewer,
-            resolved.review_yield,
-            &snapshot,
-        ) {
-            return Ok(StepPreparation::Finished(outcome));
-        }
-        progress.started = true;
-        checkpoint(progress)?;
-    } else if let Some(outcome) =
-        yield_policy::check_in_flight_overlap(&reviewer, resolved.review_yield, &snapshot)
-    {
-        return Ok(StepPreparation::Finished(outcome));
-    }
-    if progress
-        .evaluation
-        .as_ref()
-        .is_some_and(|evaluation| evaluation.head != snapshot.head)
-    {
-        progress.evaluation = None;
-        progress.completed.clear();
-        checkpoint(progress)?;
-    }
-    Ok(match progress.evaluation.clone() {
-        None => StepPreparation::NeedsEvaluation {
-            resolved,
-            reviewer,
-            snapshot,
-        },
-        Some(evaluation) => StepPreparation::ReadyToPublish {
-            resolved,
-            reviewer,
-            evaluation,
-        },
-    })
-}
-
-fn real_id(forge: WorkflowForge, value: &str) -> bool {
-    match forge {
-        WorkflowForge::Github => value.parse::<u64>().is_ok_and(|id| id > 0),
-        WorkflowForge::Bitbucket => value
-            .strip_prefix('{')
-            .and_then(|v| v.strip_suffix('}'))
-            .is_some_and(|v| {
-                v.len() == 36
-                    && v.bytes().enumerate().all(|(i, b)| {
-                        if [8, 13, 18, 23].contains(&i) {
-                            b == b'-'
-                        } else {
-                            b.is_ascii_hexdigit()
-                        }
-                    })
-            }),
     }
 }

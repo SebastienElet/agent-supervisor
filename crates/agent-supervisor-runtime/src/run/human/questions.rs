@@ -46,9 +46,6 @@ pub(in crate::run) fn waitable_dependency_keys(state: &MachineState, work: &str)
 }
 
 pub(in crate::run) fn is_prerequisite_wait_question(question: &str, blockers: &[String]) -> bool {
-    if blockers.is_empty() {
-        return false;
-    }
     let lower = question.to_ascii_lowercase();
     let asks_about_waiting = [
         "wait",
@@ -74,17 +71,14 @@ pub(in crate::run) fn is_prerequisite_wait_question(question: &str, blockers: &[
     ]
     .iter()
     .any(|phrase| lower.contains(phrase));
-    if !asks_about_waiting {
-        return false;
-    }
-    let mentions_blocker_key = blockers.iter().any(|blocker| {
-        mentions_ticket_key(question, blocker)
-            || blocker
-                .rsplit_once('#')
-                .is_some_and(|(_, number)| mentions_ticket_key(question, &format!("#{number}")))
-    });
-    mentions_blocker_key
-        || [
+    !blockers.is_empty()
+        && asks_about_waiting
+        && (blockers.iter().any(|blocker| {
+            mentions_ticket_key(question, blocker)
+                || blocker
+                    .rsplit_once('#')
+                    .is_some_and(|(_, number)| mentions_ticket_key(question, &format!("#{number}")))
+        }) || [
             "prerequisite",
             "pre-requisite",
             "dependency",
@@ -102,7 +96,7 @@ pub(in crate::run) fn is_prerequisite_wait_question(question: &str, blockers: &[
             "bloque par",
         ]
         .iter()
-        .any(|phrase| lower.contains(phrase))
+        .any(|phrase| lower.contains(phrase)))
 }
 
 pub(in crate::run) fn should_auto_resolve_wait_question(
@@ -179,46 +173,43 @@ pub(in crate::run) fn surface_questions(
 ) -> Result<Vec<DecisionId>, RunError> {
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
     let mut pending = Vec::new();
-    for (work, execution) in &state.planning().executions {
-        if !execution.verified || !execution.submitted {
-            continue;
-        }
+    for (work, execution) in state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| execution.verified && execution.submitted)
+    {
         let Some(origin) = DecisionId::parse(&execution.decision_id)
             .ok()
             .and_then(|id| state.find_decision(&id))
-        else {
-            continue;
-        };
-        if origin.kind().as_str() == super::REVIEW_REQUESTED && origin.status().is_terminal() {
-            continue;
-        }
-        let Some(context) = origin
-            .human_context()
-            .filter(|context| context.question.is_some())
-        else {
-            continue;
-        };
-        if origin
-            .event_ids()
-            .iter()
-            .any(|event| ignored.contains(&crate::control::work_key(event)))
-            || linear_work_has_ended(work, origin, inputs, policy)
-            || !inputs.herdr_snapshot.agents().iter().any(|agent| {
-                agent.terminal_id().as_str() == execution.terminal_id
-                    && matches!(
-                        agent.status(),
-                        agent_supervisor_domain::AgentStatus::Blocked
-                            | agent_supervisor_domain::AgentStatus::Idle
-                            | agent_supervisor_domain::AgentStatus::Done
-                    )
-                    && !inputs
-                        .herdr_snapshot
-                        .is_workspace_unresolved(agent.workspace_id())
+            .filter(|origin| {
+                !(origin.kind().as_str() == super::REVIEW_REQUESTED
+                    && origin.status().is_terminal())
             })
-        {
+        else {
             continue;
-        }
-        if state.decisions().iter().any(|decision| {
+        };
+        let Some((context, question)) = origin.human_context().and_then(|context| {
+            context
+                .question
+                .as_ref()
+                .map(|question| (context, question))
+        }) else {
+            continue;
+        };
+        let agent_available = inputs.herdr_snapshot.agents().iter().any(|agent| {
+            agent.terminal_id().as_str() == execution.terminal_id
+                && matches!(
+                    agent.status(),
+                    agent_supervisor_domain::AgentStatus::Blocked
+                        | agent_supervisor_domain::AgentStatus::Idle
+                        | agent_supervisor_domain::AgentStatus::Done
+                )
+                && !inputs
+                    .herdr_snapshot
+                    .is_workspace_unresolved(agent.workspace_id())
+        });
+        let already_surfaced = state.decisions().iter().any(|decision| {
             (matches!(
                 decision.kind().as_str(),
                 AGENT_QUESTION | "declared_blocked"
@@ -230,13 +221,20 @@ pub(in crate::run) fn surface_questions(
                 && decision
                     .human_context()
                     .is_some_and(|existing| existing.question == context.question)
-        }) {
-            continue;
-        }
-        let Some(question) = context.question.as_ref() else {
-            continue;
-        };
-        if should_auto_resolve_wait_question(state, work, question.as_str()) {
+        });
+        let skip = [
+            origin
+                .event_ids()
+                .iter()
+                .any(|event| ignored.contains(&crate::control::work_key(event))),
+            linear_work_has_ended(work, origin, inputs, policy),
+            !agent_available,
+            already_surfaced,
+            should_auto_resolve_wait_question(state, work, question.as_str()),
+        ]
+        .into_iter()
+        .any(std::convert::identity);
+        if skip {
             continue;
         }
         let id = hashed_decision_id(

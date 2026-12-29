@@ -234,7 +234,10 @@ fn base_explanation<P>(
         Reason::Blocked => "BLOCKED".to_owned(),
         Reason::ReviewVerdictHuman => "HUMAN no verified verdict for the reviewed head".to_owned(),
         Reason::ReviewYielded | Reason::ReviewersIncomplete | Reason::ReviewOverlap => {
-            review_yield_explanation(item, snapshot)
+            review_yield_explanation(
+                item.reason,
+                snapshot.review_yield_details.get(&item.candidate.id),
+            )
         }
         Reason::NeedsTriage => "NEEDS_TRIAGE".to_owned(),
         Reason::WaitingForCi => "REVIEW · WAIT CI".to_owned(),
@@ -269,65 +272,27 @@ fn base_explanation<P>(
     }
 }
 
-fn review_yield_explanation<P>(item: &PlannedItem<P>, snapshot: &PlanSnapshot<P>) -> String {
-    let detail = snapshot.review_yield_details.get(&item.candidate.id);
-    match item.reason {
-        Reason::ReviewYielded => detail.map_or_else(
-            || "REVIEW · YIELDED to other assigned reviewer".to_owned(),
-            |text| format!("REVIEW · YIELDED ({text})"),
-        ),
-        Reason::ReviewersIncomplete => detail.map_or_else(
-            || "REVIEW · DEFERRED reviewer assignments incomplete; waiting to verify".to_owned(),
+fn review_yield_explanation(reason: Reason, detail: Option<&String>) -> String {
+    let (default, format_detail): (&str, fn(&str) -> String) = if reason == Reason::ReviewYielded {
+        ("REVIEW · YIELDED to other assigned reviewer", |text| {
+            format!("REVIEW · YIELDED ({text})")
+        })
+    } else if reason == Reason::ReviewersIncomplete {
+        (
+            "REVIEW · DEFERRED reviewer assignments incomplete; waiting to verify",
             |text| format!("REVIEW · DEFERRED ({text})"),
-        ),
-        Reason::ReviewOverlap => detail.map_or_else(
-            || "HUMAN reviewer overlap during active review; automated retries paused".to_owned(),
+        )
+    } else {
+        (
+            "HUMAN reviewer overlap during active review; automated retries paused",
             |text| {
                 format!(
                     "HUMAN reviewer overlap during active review ({text}); automated retries paused"
                 )
             },
-        ),
-        Reason::Selected
-        | Reason::WaitingForCi
-        | Reason::Blocked
-        | Reason::ReviewNotRequested
-        | Reason::ReviewVerdictHuman
-        | Reason::Observe
-        | Reason::NotAssigned
-        | Reason::AssignedElsewhere
-        | Reason::NoAgent
-        | Reason::NeedsDesign
-        | Reason::NeedsTriage
-        | Reason::Closed
-        | Reason::LinkedPr
-        | Reason::ActiveSession
-        | Reason::WaitDependency
-        | Reason::DependencyConfirmation
-        | Reason::RunningDependencyConflict
-        | Reason::Degraded
-        | Reason::Paused
-        | Reason::Handled
-        | Reason::Ignored
-        | Reason::Reserved
-        | Reason::Cooldown
-        | Reason::Retry
-        | Reason::UnresolvedWorkflowStep
-        | Reason::WorkflowWait
-        | Reason::WorkflowHuman
-        | Reason::QuotaUnknown
-        | Reason::QuotaExceeded
-        | Reason::OutsideWindow
-        | Reason::Debounce
-        | Reason::HourlyCap
-        | Reason::ManualOverflow
-        | Reason::ActiveCapacity
-        | Reason::OpenTaskCapacity
-        | Reason::RepositoryCapacity
-        | Reason::ProviderCapacity
-        | Reason::ProviderOutage
-        | Reason::PassCapacity => item.reason.as_str().to_owned(),
-    }
+        )
+    };
+    detail.map_or_else(|| default.to_owned(), |text| format_detail(text))
 }
 
 fn non_launching_explanation<P>(item: &PlannedItem<P>, snapshot: &PlanSnapshot<P>) -> String {

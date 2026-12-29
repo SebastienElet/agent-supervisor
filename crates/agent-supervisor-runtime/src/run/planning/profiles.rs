@@ -11,12 +11,24 @@ use crate::plan::{PlanPolicy, ProfileOption, ProfileRoute};
 
 const PLANNING_MAX_QUOTA_USED_EXCLUSIVE: f64 = 85.0;
 
+fn valid_percent(value: f64) -> bool {
+    value.is_finite() && (0.0..=100.0).contains(&value)
+}
+
+fn quota_within_limit(used: f64) -> bool {
+    used.is_finite() && (0.0..PLANNING_MAX_QUOTA_USED_EXCLUSIVE).contains(&used)
+}
+
+fn quota_exceeded(used: f64) -> bool {
+    used.is_finite() && (PLANNING_MAX_QUOTA_USED_EXCLUSIVE..=100.0).contains(&used)
+}
+
 pub(in crate::run) fn quota(route: &RouteDecision) -> Option<f64> {
-    let evaluation = route
+    route
         .evaluations
         .iter()
-        .find(|evaluation| evaluation.agent == route.agent)?;
-    evaluation_quota(evaluation)
+        .find(|evaluation| evaluation.agent == route.agent)
+        .and_then(evaluation_quota)
 }
 
 pub(in crate::run) fn resolve_profile_route(
@@ -24,10 +36,10 @@ pub(in crate::run) fn resolve_profile_route(
     selection: StepProfileSelection,
     policy: &PlanPolicy,
 ) -> ProfileRoute {
-    match selection {
+    let profiles = match selection {
         StepProfileSelection::Single(profile) => {
             let option = profile_option(route, profile);
-            ProfileRoute {
+            return ProfileRoute {
                 quota_used_percent: option.quota_used_percent,
                 provider_pool: Some(option.provider_pool.clone()),
                 profile: Some(option.profile.clone()),
@@ -35,64 +47,55 @@ pub(in crate::run) fn resolve_profile_route(
                 skipped: Vec::new(),
                 options: vec![option],
                 ordered_fallback: false,
-            }
+            };
         }
-        StepProfileSelection::Ordered(profiles) => {
-            let options: Vec<_> = profiles
-                .into_iter()
-                .map(|profile| profile_option(route, profile))
-                .collect();
-            let mut skipped = Vec::new();
-            let mut max_exceeded: Option<f64> = None;
-            let mut any_unknown = false;
-            for option in &options {
-                if pool_quota_allowed(&option.provider_pool, option.quota_used_percent, policy) {
-                    return ProfileRoute {
-                        selected_name: Some(option.name.clone()),
-                        provider_pool: Some(option.provider_pool.clone()),
-                        profile: Some(option.profile.clone()),
-                        quota_used_percent: option.quota_used_percent,
-                        skipped,
-                        options,
-                        ordered_fallback: true,
-                    };
-                }
-                match option.quota_used_percent {
-                    Some(used)
-                        if used.is_finite()
-                            && (PLANNING_MAX_QUOTA_USED_EXCLUSIVE..=100.0).contains(&used) =>
-                    {
-                        max_exceeded = Some(max_exceeded.map_or(used, |current| current.max(used)));
-                        skipped.push(SkippedProfile {
-                            name: option.name.clone(),
-                            provider_pool: option.provider_pool.clone(),
-                            reason: Reason::QuotaExceeded,
-                            detail: option.quota_detail.clone(),
-                            next_retry_at: None,
-                        });
-                    }
-                    _ => {
-                        any_unknown = true;
-                        skipped.push(SkippedProfile {
-                            name: option.name.clone(),
-                            provider_pool: option.provider_pool.clone(),
-                            reason: Reason::QuotaUnknown,
-                            detail: option.quota_detail.clone(),
-                            next_retry_at: None,
-                        });
-                    }
-                }
-            }
-            ProfileRoute {
-                profile: None,
-                selected_name: None,
-                provider_pool: None,
-                quota_used_percent: if any_unknown { None } else { max_exceeded },
+        StepProfileSelection::Ordered(profiles) => profiles,
+    };
+    let options: Vec<_> = profiles
+        .into_iter()
+        .map(|profile| profile_option(route, profile))
+        .collect();
+    let mut skipped = Vec::new();
+    let mut max_exceeded: Option<f64> = None;
+    let mut any_unknown = false;
+    for option in &options {
+        if pool_quota_allowed(&option.provider_pool, option.quota_used_percent, policy) {
+            return ProfileRoute {
+                selected_name: Some(option.name.clone()),
+                provider_pool: Some(option.provider_pool.clone()),
+                profile: Some(option.profile.clone()),
+                quota_used_percent: option.quota_used_percent,
                 skipped,
                 options,
                 ordered_fallback: true,
-            }
+            };
         }
+        let reason = match option.quota_used_percent {
+            Some(used) if quota_exceeded(used) => {
+                max_exceeded = Some(max_exceeded.map_or(used, |current| current.max(used)));
+                Reason::QuotaExceeded
+            }
+            _ => {
+                any_unknown = true;
+                Reason::QuotaUnknown
+            }
+        };
+        skipped.push(SkippedProfile {
+            name: option.name.clone(),
+            provider_pool: option.provider_pool.clone(),
+            reason,
+            detail: option.quota_detail.clone(),
+            next_retry_at: None,
+        });
+    }
+    ProfileRoute {
+        profile: None,
+        selected_name: None,
+        provider_pool: None,
+        quota_used_percent: (!any_unknown).then_some(max_exceeded).flatten(),
+        skipped,
+        options,
+        ordered_fallback: true,
     }
 }
 
@@ -114,26 +117,23 @@ pub(in crate::run) fn select_dispatch_target(
             StepProfileSelection::Single(profile) => vec![profile],
             StepProfileSelection::Ordered(profiles) => profiles,
         };
-        for profile in profiles {
-            let option = profile_option(route, profile);
-            let pool = option.provider_pool.as_str();
-            if !pool_quota_allowed(pool, option.quota_used_percent, policy) {
-                continue;
-            }
-            if !pool_circuit_allowed(pool, state, candidate, now) {
-                continue;
-            }
-            return DispatchTarget::Launch(Some(option.profile));
-        }
-        return DispatchTarget::Skip;
+        return profiles
+            .into_iter()
+            .map(|profile| profile_option(route, profile))
+            .find(|option| {
+                let pool = option.provider_pool.as_str();
+                pool_quota_allowed(pool, option.quota_used_percent, policy)
+                    && pool_circuit_allowed(pool, state, candidate, now)
+            })
+            .map_or(DispatchTarget::Skip, |option| {
+                DispatchTarget::Launch(Some(option.profile))
+            });
     }
     let default_pool = route.provider.map(Provider::as_str);
+    let current_quota = quota(route);
     let quota_ok = default_pool.map_or_else(
-        || {
-            quota(route)
-                .is_some_and(|usage| (0.0..PLANNING_MAX_QUOTA_USED_EXCLUSIVE).contains(&usage))
-        },
-        |pool| pool_quota_allowed(pool, quota(route), policy),
+        || current_quota.is_some_and(quota_within_limit),
+        |pool| pool_quota_allowed(pool, current_quota, policy),
     );
     let circuit_ok =
         default_pool.is_none_or(|pool| pool_circuit_allowed(pool, state, candidate, now));
@@ -153,12 +153,7 @@ pub(in crate::run) fn pool_quota_allowed(
         .provider_pools
         .get(pool)
         .is_none_or(ProviderPoolPolicy::requires_measured_quota);
-    if !requires_quota {
-        return true;
-    }
-    quota_used_percent.is_some_and(|used| {
-        used.is_finite() && (0.0..PLANNING_MAX_QUOTA_USED_EXCLUSIVE).contains(&used)
-    })
+    !requires_quota || quota_used_percent.is_some_and(quota_within_limit)
 }
 
 pub(in crate::run) fn pool_circuit_allowed(
@@ -186,22 +181,14 @@ fn profile_option(route: &RouteDecision, profile: ResolvedProfile) -> ProfileOpt
         .find(|evaluation| evaluation.provider.as_str() == profile.definition.provider_pool);
     let quota_used_percent = evaluation.and_then(evaluation_quota);
     let quota_detail = match quota_used_percent {
-        Some(used)
-            if used.is_finite() && (PLANNING_MAX_QUOTA_USED_EXCLUSIVE..=100.0).contains(&used) =>
-        {
-            evaluation
-                .and_then(|entry| entry.reason.clone())
-                .or_else(|| {
-                    Some(format!(
-                        "quota usage {used}% (limit < {PLANNING_MAX_QUOTA_USED_EXCLUSIVE}%)"
-                    ))
-                })
-        }
-        Some(used)
-            if used.is_finite() && (0.0..PLANNING_MAX_QUOTA_USED_EXCLUSIVE).contains(&used) =>
-        {
-            None
-        }
+        Some(used) if quota_exceeded(used) => evaluation
+            .and_then(|entry| entry.reason.clone())
+            .or_else(|| {
+                Some(format!(
+                    "quota usage {used}% (limit < {PLANNING_MAX_QUOTA_USED_EXCLUSIVE}%)"
+                ))
+            }),
+        Some(used) if quota_within_limit(used) => None,
         _ => Some(evaluation.map_or_else(
             || {
                 format!(
@@ -229,28 +216,30 @@ fn profile_option(route: &RouteDecision, profile: ResolvedProfile) -> ProfileOpt
 }
 
 fn evaluation_quota(evaluation: &CandidateEvaluation) -> Option<f64> {
-    if evaluation.windows.is_empty() {
+    if evaluation.windows.is_empty()
+        || !evaluation
+            .windows
+            .iter()
+            .all(|window| valid_percent(window.used_percent))
+    {
         return None;
     }
-    let mut used: f64 = 0.0;
-    for window in &evaluation.windows {
-        if !window.used_percent.is_finite() || !(0.0..=100.0).contains(&window.used_percent) {
-            return None;
-        }
-        used = used.max(window.used_percent);
-    }
+    let mut used = evaluation.windows.iter().fold(0.0_f64, |max_used, window| {
+        max_used.max(window.used_percent)
+    });
     match evaluation.status {
         CandidateStatus::QuotaExceeded => {
-            if let Some(guard) = &evaluation.guard {
-                for check in &guard.checks {
-                    if let Some(remaining) = check.remaining_percent.filter(|remaining| {
-                        remaining.is_finite() && (0.0..=100.0).contains(remaining)
-                    }) {
-                        used = used.max(100.0 - remaining);
-                    }
-                }
-            }
-            return Some(used.max(MAX_USED_PERCENT_EXCLUSIVE));
+            let guard_used = evaluation
+                .guard
+                .iter()
+                .flat_map(|guard| &guard.checks)
+                .filter_map(|check| {
+                    check
+                        .remaining_percent
+                        .filter(|remaining| valid_percent(*remaining))
+                })
+                .fold(used, |max_used, remaining| max_used.max(100.0 - remaining));
+            return Some(guard_used.max(MAX_USED_PERCENT_EXCLUSIVE));
         }
         CandidateStatus::Unavailable => return None,
         CandidateStatus::Eligible => {}
@@ -262,7 +251,7 @@ fn evaluation_quota(evaluation: &CandidateEvaluation) -> Option<f64> {
     for check in &guard.checks {
         let remaining = check
             .remaining_percent
-            .filter(|remaining| remaining.is_finite() && (0.0..=100.0).contains(remaining))?;
+            .filter(|remaining| valid_percent(*remaining))?;
         used = used.max(100.0 - remaining);
     }
     Some(used)

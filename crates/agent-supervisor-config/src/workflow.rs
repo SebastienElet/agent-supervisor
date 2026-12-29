@@ -18,17 +18,20 @@ pub fn validate(
         if !identifier(id) {
             return fail(format!("{label}: invalid step identity"));
         }
-        if step.action.is_none() || step.on.is_none() || step.priority.is_none() {
+        let (Some(_), Some(_), Some(_)) = (&step.action, &step.on, &step.priority) else {
             return fail(format!("{label}: on, priority and action are required"));
-        }
+        };
         validate_step_profiles(config, &label, step, true)?;
         if step.max_visits == Some(0) {
             return fail(format!("{label}: max_visits must be positive"));
         }
-        for skill in step.skills.iter().flatten() {
-            if !config.document.skills.contains(skill) {
-                return fail(format!("{label}: unknown skill reference {skill:?}"));
-            }
+        if let Some(skill) = step
+            .skills
+            .iter()
+            .flatten()
+            .find(|skill| !config.document.skills.contains(*skill))
+        {
+            return fail(format!("{label}: unknown skill reference {skill:?}"));
         }
         for values in [
             &step.on,
@@ -68,38 +71,32 @@ pub fn validate_step_profiles(
     step: &Step,
     require_agent_action: bool,
 ) -> Result<(), ConfigError> {
-    if step.profile.is_some() && step.profiles.is_some() {
-        return fail(format!(
-            "{label}: cannot set both profile and profiles on the same step"
-        ));
-    }
-    if let Some(profile) = &step.profile {
+    let profiles = match (&step.profile, &step.profiles) {
+        (Some(_), Some(_)) => {
+            return fail(format!(
+                "{label}: cannot set both profile and profiles on the same step"
+            ));
+        }
+        (Some(profile), None) => std::slice::from_ref(profile),
+        (None, Some(profiles)) => {
+            if profiles.is_empty() {
+                return fail(format!("{label}: profiles list must not be empty"));
+            }
+            unique(profiles, &format!("{label} profile"))?;
+            profiles.as_slice()
+        }
+        (None, None) => return Ok(()),
+    };
+    for profile in profiles {
         if !identifier(profile) {
             return fail(format!("{label}: invalid profile {profile:?}"));
         }
         if !config.document.profiles.contains_key(profile) {
             return fail(format!("{label}: unknown profile {profile:?}"));
         }
-        if require_agent_action && step.action != Some(Action::Agent) {
-            return fail(format!("{label}: profiles require an agent action"));
-        }
     }
-    if let Some(profiles) = &step.profiles {
-        if profiles.is_empty() {
-            return fail(format!("{label}: profiles list must not be empty"));
-        }
-        unique(profiles, &format!("{label} profile"))?;
-        for profile in profiles {
-            if !identifier(profile) {
-                return fail(format!("{label}: invalid profile {profile:?}"));
-            }
-            if !config.document.profiles.contains_key(profile) {
-                return fail(format!("{label}: unknown profile {profile:?}"));
-            }
-        }
-        if require_agent_action && step.action != Some(Action::Agent) {
-            return fail(format!("{label}: profiles require an agent action"));
-        }
+    if require_agent_action && step.action != Some(Action::Agent) {
+        return fail(format!("{label}: profiles require an agent action"));
     }
     Ok(())
 }
@@ -109,26 +106,23 @@ fn validate_variables(
     label: &str,
     step: &Step,
 ) -> Result<(), ConfigError> {
-    for variable in step
+    if let Some(variable) = step
         .variables
         .iter()
         .chain(&step.required_variables)
         .flatten()
+        .find(|variable| !template::known_variable(config, variable))
     {
-        if !template::known_variable(config, variable) {
-            return fail(format!("{label}: unknown variable {variable:?}"));
-        }
+        return fail(format!("{label}: unknown variable {variable:?}"));
     }
-    for required in step.required_variables.iter().flatten() {
-        if step
-            .variables
+    if let Some(required) = step.required_variables.iter().flatten().find(|required| {
+        step.variables
             .as_ref()
-            .is_none_or(|allowed| !allowed.contains(required))
-        {
-            return fail(format!(
-                "{label}: required variable {required:?} is not declared in variables"
-            ));
-        }
+            .is_none_or(|allowed| !allowed.contains(*required))
+    }) {
+        return fail(format!(
+            "{label}: required variable {required:?} is not declared in variables"
+        ));
     }
     match &step.prompt {
         Some(path) => {
@@ -169,14 +163,14 @@ fn validate_cycles(name: &str, workflow: &Workflow) -> Result<(), ConfigError> {
         .filter(|(_, step)| step.max_visits.is_none())
         .map(|(id, _)| (id, 0))
         .collect();
-    for (id, step) in &workflow.steps {
-        if !incoming.contains_key(id) {
-            continue;
-        }
-        for target in step.next.values() {
-            if let Some(count) = incoming.get_mut(target) {
-                *count += 1;
-            }
+    for target in workflow
+        .steps
+        .values()
+        .filter(|step| step.max_visits.is_none())
+        .flat_map(|step| step.next.values())
+    {
+        if let Some(count) = incoming.get_mut(target) {
+            *count += 1;
         }
     }
     let mut ready: VecDeque<_> = incoming
@@ -187,13 +181,14 @@ fn validate_cycles(name: &str, workflow: &Workflow) -> Result<(), ConfigError> {
     let mut visited = BTreeSet::new();
     while let Some(id) = ready.pop_front() {
         visited.insert(id);
-        if let Some(step) = workflow.steps.get(id) {
-            for target in step.next.values() {
-                if let Some(count) = incoming.get_mut(target) {
-                    *count -= 1;
-                    if *count == 0 {
-                        ready.push_back(target);
-                    }
+        let Some(step) = workflow.steps.get(id) else {
+            continue;
+        };
+        for target in step.next.values() {
+            if let Some(count) = incoming.get_mut(target) {
+                *count -= 1;
+                if *count == 0 {
+                    ready.push_back(target);
                 }
             }
         }

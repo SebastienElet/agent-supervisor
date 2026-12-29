@@ -1,11 +1,17 @@
 use super::{
-    Candidate, CandidateKind, DependencyResolution, PlanPolicy, PlanSnapshot, PlanState, Reason,
-    RepositoryPolicy,
+    Candidate, CandidateKind, DependencyResolution, PlanPolicy, PlanSnapshot, PlanState, Readiness,
+    Reason, RepositoryPolicy, RepositoryRule, StepTrigger,
     capacity::{Capacity, repo_cap},
     provider::ProviderEvaluation,
 };
 use crate::wakeup::WakeupGate;
 use agent_supervisor_domain::Timestamp;
+
+fn first_reason(rules: &[(bool, Reason)]) -> Option<Reason> {
+    rules
+        .iter()
+        .find_map(|&(matched, reason)| matched.then_some(reason))
+}
 
 #[must_use]
 pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason> {
@@ -15,59 +21,51 @@ pub fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason>
     let Some(rule) = policy.repositories.get(repository) else {
         return Some(Reason::Observe);
     };
-    if rule.policy == RepositoryPolicy::Observe {
-        return Some(Reason::Observe);
-    }
-    if candidate
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("no-agent"))
-    {
-        return Some(Reason::NoAgent);
-    }
-    if candidate
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("needs-design"))
-    {
-        return Some(Reason::NeedsDesign);
-    }
-    if !candidate.open {
-        return Some(Reason::Closed);
-    }
-    if !candidate.metadata_complete {
-        return Some(Reason::NeedsTriage);
-    }
-    if candidate.issue {
-        let Some(user) = rule.user.as_ref().filter(|user| !user.trim().is_empty()) else {
-            return Some(Reason::NotAssigned);
-        };
-        if candidate
-            .assignees
+    let has_label = |target: &str| {
+        candidate
+            .labels
             .iter()
-            .any(|assignee| !assignee.eq_ignore_ascii_case(user))
-        {
-            return Some(Reason::AssignedElsewhere);
-        }
-        let assigned = candidate
-            .assignees
-            .iter()
-            .any(|assignee| assignee.eq_ignore_ascii_case(user));
-        let authored = candidate
-            .author
-            .as_ref()
-            .is_some_and(|author| author.eq_ignore_ascii_case(user));
-        if !(assigned || rule.policy == RepositoryPolicy::Trusted && authored) {
-            return Some(Reason::NotAssigned);
-        }
-        if candidate.linked_pr {
-            return Some(Reason::LinkedPr);
-        }
+            .any(|label| label.eq_ignore_ascii_case(target))
+    };
+    if let Some(reason) = first_reason(&[
+        (rule.policy == RepositoryPolicy::Observe, Reason::Observe),
+        (has_label("no-agent"), Reason::NoAgent),
+        (has_label("needs-design"), Reason::NeedsDesign),
+        (!candidate.open, Reason::Closed),
+        (!candidate.metadata_complete, Reason::NeedsTriage),
+    ]) {
+        return Some(reason);
     }
-    if !candidate.available {
-        return Some(Reason::Degraded);
+    if candidate.issue
+        && let Some(reason) = issue_eligibility(candidate, rule)
+    {
+        return Some(reason);
     }
-    None
+    (!candidate.available).then_some(Reason::Degraded)
+}
+
+fn issue_eligibility(candidate: &Candidate, rule: &RepositoryRule) -> Option<Reason> {
+    let Some(user) = rule.user.as_ref().filter(|user| !user.trim().is_empty()) else {
+        return Some(Reason::NotAssigned);
+    };
+    let assigned_elsewhere = candidate
+        .assignees
+        .iter()
+        .any(|assignee| !assignee.eq_ignore_ascii_case(user));
+    let assigned = candidate
+        .assignees
+        .iter()
+        .any(|assignee| assignee.eq_ignore_ascii_case(user));
+    let authored = candidate
+        .author
+        .as_ref()
+        .is_some_and(|author| author.eq_ignore_ascii_case(user));
+    let permitted = assigned || (rule.policy == RepositoryPolicy::Trusted && authored);
+    first_reason(&[
+        (assigned_elsewhere, Reason::AssignedElsewhere),
+        (!permitted, Reason::NotAssigned),
+        (candidate.linked_pr, Reason::LinkedPr),
+    ])
 }
 
 pub fn pre_provider_reason<P>(
@@ -88,82 +86,80 @@ pub fn pre_provider_reason<P>(
         return Some(Reason::RunningDependencyConflict);
     }
     if let Some(reason) = eligibility(candidate, policy) {
-        if reason == Reason::Degraded {
-            if state.ignored_work.contains(&candidate.work_id) {
-                return Some(Reason::Ignored);
-            }
-            if state.handled_events.contains(&candidate.id) {
-                return Some(Reason::Handled);
-            }
-        }
-        return Some(reason);
+        return Some(if reason == Reason::Degraded {
+            first_reason(&[
+                (
+                    state.ignored_work.contains(&candidate.work_id),
+                    Reason::Ignored,
+                ),
+                (
+                    state.handled_events.contains(&candidate.id),
+                    Reason::Handled,
+                ),
+            ])
+            .unwrap_or(reason)
+        } else {
+            reason
+        });
     }
-    if candidate
+    let has_open_dep = candidate
         .dependencies
         .iter()
-        .any(|dep| dep.resolution == DependencyResolution::Open)
-    {
-        return Some(Reason::WaitDependency);
+        .any(|dep| dep.resolution == DependencyResolution::Open);
+    if let Some(reason) = first_reason(&[
+        (has_open_dep, Reason::WaitDependency),
+        (unresolved, Reason::DependencyConfirmation),
+    ]) {
+        return Some(reason);
     }
-    if unresolved {
-        return Some(Reason::DependencyConfirmation);
+    if let Some(reason) = readiness_reason(candidate.readiness) {
+        return Some(reason);
     }
-    match candidate.readiness {
-        super::Readiness::WaitingForCi => return Some(Reason::WaitingForCi),
-        super::Readiness::Blocked => return Some(Reason::Blocked),
-        super::Readiness::ReviewYielded => return Some(Reason::ReviewYielded),
-        super::Readiness::ReviewersIncomplete => return Some(Reason::ReviewersIncomplete),
-        super::Readiness::ReviewOverlap => return Some(Reason::ReviewOverlap),
-        super::Readiness::ReviewVerdictHuman => return Some(Reason::ReviewVerdictHuman),
-        super::Readiness::Ready | super::Readiness::DispatchBlocked => {}
-    }
-    if candidate.kind == CandidateKind::Review
-        && !matches!(
-            candidate.trigger,
-            super::StepTrigger::ReviewRequested { .. }
-        )
-    {
-        return Some(Reason::ReviewNotRequested);
-    }
-    if candidate.active_session {
-        return Some(Reason::ActiveSession);
+    let review_not_requested = candidate.kind == CandidateKind::Review
+        && !matches!(candidate.trigger, StepTrigger::ReviewRequested { .. });
+    if let Some(reason) = first_reason(&[
+        (review_not_requested, Reason::ReviewNotRequested),
+        (candidate.active_session, Reason::ActiveSession),
+    ]) {
+        return Some(reason);
     }
     let Some(repository) = &candidate.repository else {
         return Some(Reason::NeedsTriage);
     };
-    if state.paused_repositories.contains(repository) {
-        return Some(Reason::Paused);
-    }
-    if state.ignored_work.contains(&candidate.work_id) {
-        return Some(Reason::Ignored);
-    }
-    if state.handled_events.contains(&candidate.id) {
-        return Some(Reason::Handled);
-    }
-    if state
+    let in_cooldown = state
         .cooldowns
         .get(&candidate.work_id)
-        .is_some_and(|until| until > now)
-    {
-        return Some(Reason::Cooldown);
-    }
-    if state
+        .is_some_and(|until| until > now);
+    let in_retry = state
         .retry_after
         .get(&candidate.work_id)
         .into_iter()
         .chain(state.retry_after.get(&candidate.id))
-        .any(|until| until > now)
-    {
-        return Some(Reason::Retry);
-    }
-    if candidate.kind == CandidateKind::Cleanup {
-        return Some(Reason::Selected);
-    }
-    if snapshot
-        .unresolved_workflow_events
-        .contains_key(&candidate.id)
-    {
-        return Some(Reason::UnresolvedWorkflowStep);
+        .any(|until| until > now);
+    if let Some(reason) = first_reason(&[
+        (
+            state.paused_repositories.contains(repository),
+            Reason::Paused,
+        ),
+        (
+            state.ignored_work.contains(&candidate.work_id),
+            Reason::Ignored,
+        ),
+        (
+            state.handled_events.contains(&candidate.id),
+            Reason::Handled,
+        ),
+        (in_cooldown, Reason::Cooldown),
+        (in_retry, Reason::Retry),
+        (candidate.kind == CandidateKind::Cleanup, Reason::Selected),
+        (
+            snapshot
+                .unresolved_workflow_events
+                .contains_key(&candidate.id),
+            Reason::UnresolvedWorkflowStep,
+        ),
+    ]) {
+        return Some(reason);
     }
     if let Some(step) = snapshot.non_launching_steps.get(&candidate.id) {
         return Some(match step.action {
@@ -171,10 +167,19 @@ pub fn pre_provider_reason<P>(
             super::NonLaunchingAction::Human => Reason::WorkflowHuman,
         });
     }
-    if candidate.readiness == super::Readiness::DispatchBlocked {
-        return Some(Reason::Blocked);
+    (candidate.readiness == Readiness::DispatchBlocked).then_some(Reason::Blocked)
+}
+
+const fn readiness_reason(readiness: Readiness) -> Option<Reason> {
+    match readiness {
+        Readiness::WaitingForCi => Some(Reason::WaitingForCi),
+        Readiness::Blocked => Some(Reason::Blocked),
+        Readiness::ReviewYielded => Some(Reason::ReviewYielded),
+        Readiness::ReviewersIncomplete => Some(Reason::ReviewersIncomplete),
+        Readiness::ReviewOverlap => Some(Reason::ReviewOverlap),
+        Readiness::ReviewVerdictHuman => Some(Reason::ReviewVerdictHuman),
+        Readiness::Ready | Readiness::DispatchBlocked => None,
     }
-    None
 }
 
 pub fn post_provider_reason<P>(
@@ -218,28 +223,30 @@ fn capacity_reason(
             .copied()
             .unwrap_or_default()
             > 0;
-    if !owns_slot && capacity.active >= policy.caps.active_agents {
-        return Reason::ActiveCapacity;
-    }
-    if !owns_slot
-        && capacity
-            .per_repo
-            .get(repository)
-            .copied()
-            .unwrap_or_default()
-            >= repo_cap(policy, repository)
-    {
-        return Reason::RepositoryCapacity;
-    }
-    if !capacity.tasks.contains(&candidate.work_id)
-        && capacity.tasks.len() >= policy.caps.open_tasks
-    {
-        return Reason::OpenTaskCapacity;
-    }
-    if !capacity.launches.contains(&candidate.work_id)
-        && capacity.launches.len() >= policy.caps.new_starts_per_pass
-    {
-        return Reason::PassCapacity;
-    }
-    Reason::Selected
+    let repo_active = capacity
+        .per_repo
+        .get(repository)
+        .copied()
+        .unwrap_or_default();
+    first_reason(&[
+        (
+            !owns_slot && capacity.active >= policy.caps.active_agents,
+            Reason::ActiveCapacity,
+        ),
+        (
+            !owns_slot && repo_active >= repo_cap(policy, repository),
+            Reason::RepositoryCapacity,
+        ),
+        (
+            !capacity.tasks.contains(&candidate.work_id)
+                && capacity.tasks.len() >= policy.caps.open_tasks,
+            Reason::OpenTaskCapacity,
+        ),
+        (
+            !capacity.launches.contains(&candidate.work_id)
+                && capacity.launches.len() >= policy.caps.new_starts_per_pass,
+            Reason::PassCapacity,
+        ),
+    ])
+    .unwrap_or(Reason::Selected)
 }

@@ -21,41 +21,55 @@ use super::{
     CheckoutInspection, GithubObservationContext, find_linked_pull_request, github_ticket_work_key,
 };
 
-pub(super) fn project_ticket(
-    id: &WorkItemId,
-    retained: &RetainedWorkItemObservations,
-    ctx: &GithubObservationContext<'_>,
-) -> Observation<ObservedTicket> {
+fn github_adapter_or_retain<'a, T: Clone>(
+    retained: Option<&RetainedDimension<T>>,
+    ctx: &'a GithubObservationContext<'_>,
+) -> Result<&'a AdapterResult, Observation<T>> {
     let Some(adapter) = ctx.github_adapter else {
-        return retain_or_unknown(
-            retained.ticket.as_ref(),
+        return Err(retain_or_unknown(
+            retained,
             ctx.now,
             ctx.stale_budget_secs,
             None,
             UnknownReason::SourceUnavailable {
                 detail: text_or_fallback("github adapter unavailable"),
             },
-        );
+        ));
     };
     if is_poll_interval_only(adapter) {
-        return retain_complete_or_unknown(
-            retained.ticket.as_ref(),
+        return Err(retain_with_coverage(
+            retained,
             ctx.now,
             ctx.stale_budget_secs,
-            "github:poll_interval",
-        );
+            Some(ObservationCoverage::Complete),
+            UnknownReason::PartialRead {
+                scope: text_or_fallback("github:poll_interval"),
+            },
+        ));
     }
     if is_rate_limit_skipped(adapter) {
-        return retain_or_unknown(
-            retained.ticket.as_ref(),
+        return Err(retain_or_unknown(
+            retained,
             ctx.now,
             ctx.stale_budget_secs,
             Some("github:rate_limit"),
             UnknownReason::PartialRead {
                 scope: text_or_fallback("github:rate_limit"),
             },
-        );
+        ));
     }
+    Ok(adapter)
+}
+
+pub(super) fn project_ticket(
+    id: &WorkItemId,
+    retained: &RetainedWorkItemObservations,
+    ctx: &GithubObservationContext<'_>,
+) -> Observation<ObservedTicket> {
+    let adapter = match github_adapter_or_retain(retained.ticket.as_ref(), ctx) {
+        Ok(adapter) => adapter,
+        Err(observation) => return observation,
+    };
     let found = find_github_ticket(adapter, id);
     if ctx.degraded.is_some_and(|scopes| {
         scopes.covers_repository(Forge::Github, id.repository().id())
@@ -112,36 +126,10 @@ pub(super) fn project_pull_request(
 ) -> Observation<ObservedPullRequest> {
     let id = entry.lifecycle.id();
     let retained = &entry.retained;
-    let Some(adapter) = ctx.github_adapter else {
-        return retain_or_unknown(
-            retained.pull_request.as_ref(),
-            ctx.now,
-            ctx.stale_budget_secs,
-            None,
-            UnknownReason::SourceUnavailable {
-                detail: text_or_fallback("github adapter unavailable"),
-            },
-        );
+    let adapter = match github_adapter_or_retain(retained.pull_request.as_ref(), ctx) {
+        Ok(adapter) => adapter,
+        Err(observation) => return observation,
     };
-    if is_poll_interval_only(adapter) {
-        return retain_complete_or_unknown(
-            retained.pull_request.as_ref(),
-            ctx.now,
-            ctx.stale_budget_secs,
-            "github:poll_interval",
-        );
-    }
-    if is_rate_limit_skipped(adapter) {
-        return retain_or_unknown(
-            retained.pull_request.as_ref(),
-            ctx.now,
-            ctx.stale_budget_secs,
-            Some("github:rate_limit"),
-            UnknownReason::PartialRead {
-                scope: text_or_fallback("github:rate_limit"),
-            },
-        );
-    }
     let found_ticket = find_github_ticket(adapter, id);
     let degraded_pr = ctx.degraded.is_some_and(|scopes| {
         scopes.covers_repository(Forge::Github, id.repository().id())
@@ -253,34 +241,6 @@ pub(super) fn project_checkout(
     }
 }
 
-fn retain_complete_or_unknown<T: Clone>(
-    retained: Option<&RetainedDimension<T>>,
-    now: &Timestamp,
-    stale_budget_secs: u64,
-    scope: &str,
-) -> Observation<T> {
-    retained.map_or_else(
-        || {
-            Observation::unknown(UnknownReason::PartialRead {
-                scope: text_or_fallback(scope),
-            })
-        },
-        |prev| {
-            if within_stale_budget(&prev.observed_at, now, stale_budget_secs) {
-                Observation::retained(
-                    prev.value.clone(),
-                    prev.observed_at.clone(),
-                    ObservationCoverage::Complete,
-                )
-            } else {
-                Observation::unknown(UnknownReason::StaleBeyondBudget {
-                    observed_at: prev.observed_at.clone(),
-                })
-            }
-        },
-    )
-}
-
 fn retain_or_unknown<T: Clone>(
     retained: Option<&RetainedDimension<T>>,
     now: &Timestamp,
@@ -288,33 +248,31 @@ fn retain_or_unknown<T: Clone>(
     partial_scope: Option<&str>,
     fallback: UnknownReason,
 ) -> Observation<T> {
-    match (retained, partial_scope) {
-        (Some(prev), Some(scope)) => {
-            if within_stale_budget(&prev.observed_at, now, stale_budget_secs) {
-                Observation::retained(
-                    prev.value.clone(),
-                    prev.observed_at.clone(),
-                    ObservationCoverage::Partial {
-                        scope: text_or_fallback(scope),
-                    },
-                )
-            } else {
-                Observation::unknown(UnknownReason::StaleBeyondBudget {
-                    observed_at: prev.observed_at.clone(),
-                })
-            }
-        }
-        (Some(prev), None) => {
-            if within_stale_budget(&prev.observed_at, now, stale_budget_secs) {
-                Observation::unknown(fallback)
-            } else {
-                Observation::unknown(UnknownReason::StaleBeyondBudget {
-                    observed_at: prev.observed_at.clone(),
-                })
-            }
-        }
-        (None, _) => Observation::unknown(fallback),
+    let coverage = partial_scope.map(|scope| ObservationCoverage::Partial {
+        scope: text_or_fallback(scope),
+    });
+    retain_with_coverage(retained, now, stale_budget_secs, coverage, fallback)
+}
+
+fn retain_with_coverage<T: Clone>(
+    retained: Option<&RetainedDimension<T>>,
+    now: &Timestamp,
+    stale_budget_secs: u64,
+    coverage: Option<ObservationCoverage>,
+    fallback: UnknownReason,
+) -> Observation<T> {
+    let Some(prev) = retained else {
+        return Observation::unknown(fallback);
+    };
+    if !within_stale_budget(&prev.observed_at, now, stale_budget_secs) {
+        return Observation::unknown(UnknownReason::StaleBeyondBudget {
+            observed_at: prev.observed_at.clone(),
+        });
     }
+    let Some(coverage) = coverage else {
+        return Observation::unknown(fallback);
+    };
+    Observation::retained(prev.value.clone(), prev.observed_at.clone(), coverage)
 }
 
 fn within_stale_budget(observed_at: &Timestamp, now: &Timestamp, stale_budget_secs: u64) -> bool {
@@ -322,12 +280,16 @@ fn within_stale_budget(observed_at: &Timestamp, now: &Timestamp, stale_budget_se
 }
 
 fn is_poll_interval_only(adapter: &AdapterResult) -> bool {
-    adapter.adapter() == AdapterId::Github
-        && !adapter.partial_errors().is_empty()
-        && adapter.partial_errors().iter().all(|err| {
+    [
+        adapter.adapter() == AdapterId::Github,
+        !adapter.partial_errors().is_empty(),
+        adapter.partial_errors().iter().all(|err| {
             err.scope() == &PartialErrorScope::Adapter
                 && err.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
-        })
+        }),
+    ]
+    .into_iter()
+    .all(std::convert::identity)
 }
 
 fn find_github_ticket<'a>(adapter: &'a AdapterResult, id: &WorkItemId) -> Option<&'a Ticket> {
@@ -368,11 +330,15 @@ fn find_matching_agent<'a>(
     let work_key = github_ticket_work_key(entry.lifecycle.id());
     let expected_repo = entry.lifecycle.id().repository().id();
     herdr.agents().iter().find(|agent| {
-        agent.agent().is_some()
-            && agent
+        [
+            agent.agent().is_some(),
+            agent
                 .issue_key()
-                .is_some_and(|key| key.as_str() == work_key)
-            && agent.repository().is_none_or(|repo| repo == expected_repo)
+                .is_some_and(|key| key.as_str() == work_key),
+            agent.repository().is_none_or(|repo| repo == expected_repo),
+        ]
+        .into_iter()
+        .all(std::convert::identity)
     })
 }
 
@@ -401,35 +367,23 @@ fn is_ticket_eligible_for_supervisor(
     let Some(rule) = policy.repositories.get(repo) else {
         return false;
     };
-    if rule.policy == RepositoryPolicy::Observe {
-        return false;
-    }
-    let meta = ticket.scheduling();
-    if !meta.complete {
-        return false;
-    }
-    if meta.labels.iter().any(|label| {
-        label.eq_ignore_ascii_case("no-agent") || label.eq_ignore_ascii_case("needs-design")
-    }) {
-        return false;
-    }
-    if meta
-        .dependencies
-        .iter()
-        .any(|dep| dep.resolution != DependencyResolution::Completed)
-    {
-        return false;
-    }
     let Some(user) = rule.user.as_ref().filter(|u| !u.trim().is_empty()) else {
         return false;
     };
-    if meta
+    let meta = ticket.scheduling();
+    let blocked_by_label = meta.labels.iter().any(|label| {
+        ["no-agent", "needs-design"]
+            .iter()
+            .any(|tag| label.eq_ignore_ascii_case(tag))
+    });
+    let has_open_dep = meta
+        .dependencies
+        .iter()
+        .any(|dep| dep.resolution != DependencyResolution::Completed);
+    let assigned_elsewhere = meta
         .assignees
         .iter()
-        .any(|assignee| !assignee.eq_ignore_ascii_case(user))
-    {
-        return false;
-    }
+        .any(|assignee| !assignee.eq_ignore_ascii_case(user));
     let assigned = meta
         .assignees
         .iter()
@@ -438,7 +392,16 @@ fn is_ticket_eligible_for_supervisor(
         .author
         .as_ref()
         .is_some_and(|author| author.eq_ignore_ascii_case(user));
-    assigned || (rule.policy == RepositoryPolicy::Trusted && authored)
+    [
+        rule.policy != RepositoryPolicy::Observe,
+        meta.complete,
+        !blocked_by_label,
+        !has_open_dep,
+        !assigned_elsewhere,
+        assigned || (rule.policy == RepositoryPolicy::Trusted && authored),
+    ]
+    .into_iter()
+    .all(std::convert::identity)
 }
 
 fn text_or_fallback(raw: &str) -> NonEmptyText {
