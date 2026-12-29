@@ -54,9 +54,11 @@ jobs:
               .github/*) workflows=true ;;
             esac
           done < "$RUNNER_TEMP/changed-paths"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "deny=$deny" >> "$GITHUB_OUTPUT"
-          echo "workflows=$workflows" >> "$GITHUB_OUTPUT"
+          {
+            echo "rust=$rust"
+            echo "deny=$deny"
+            echo "workflows=$workflows"
+          } >> "$GITHUB_OUTPUT"
 
   deny:
     needs: changes
