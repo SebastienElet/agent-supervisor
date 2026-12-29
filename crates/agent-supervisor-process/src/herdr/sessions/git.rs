@@ -9,7 +9,7 @@ use agent_supervisor_domain::{RepositoryId, TicketKey};
 
 use crate::{
     command::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw},
-    git::{sanitized_git_command, strip_https_host},
+    git::{parse_forge_remote, sanitized_git_command},
 };
 
 use super::super::{HerdrError, HerdrId};
@@ -42,7 +42,10 @@ pub(super) fn read_workspace_git(
     else {
         return Ok((None, None));
     };
-    let Some((repository, is_github)) = parse_remote_repository(&remote) else {
+    let Some((repo, is_github)) = parse_forge_remote(&remote) else {
+        return Ok((None, None));
+    };
+    let Ok(repository) = RepositoryId::parse(repo) else {
         return Ok((None, None));
     };
     let branch = git_read(
@@ -53,55 +56,25 @@ pub(super) fn read_workspace_git(
         options,
         deadline,
     )?;
-    let issue = if is_github {
-        branch
-            .as_deref()
-            .and_then(|branch| {
-                issue_number(branch)
-                    .map(|number| format!("{repository}#{number}"))
-                    .or_else(|| linear_issue_key(branch).map(str::to_owned))
-            })
-            .map(TicketKey::parse)
-            .transpose()?
-    } else {
-        branch
-            .as_deref()
-            .and_then(linear_issue_key)
-            .map(TicketKey::parse)
-            .transpose()?
-    };
+    let issue = branch
+        .as_deref()
+        .and_then(|branch| branch_issue_key(branch, &repository, is_github))
+        .map(TicketKey::parse)
+        .transpose()?;
     Ok((Some(repository), issue))
 }
 
-fn parse_remote_repository(remote: &str) -> Option<(RepositoryId, bool)> {
-    let remote = remote.trim();
-    let (path, is_github) = if let Some(rest) = remote
-        .strip_prefix("git@github.com:")
-        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| strip_https_host(remote, "github.com"))
-    {
-        (rest, true)
-    } else {
-        let rest = remote
-            .strip_prefix("git@bitbucket.org:")
-            .or_else(|| remote.strip_prefix("ssh://git@bitbucket.org/"))
-            .or_else(|| strip_https_host(remote, "bitbucket.org"))?;
-        (rest, false)
-    };
-    let repo = path.trim_end_matches('/');
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    if repo.split('/').count() != 2 {
-        return None;
+fn branch_issue_key(branch: &str, repository: &RepositoryId, is_github: bool) -> Option<String> {
+    if is_github && let Some(number) = issue_number(branch) {
+        return Some(format!("{repository}#{number}"));
     }
-    let repository = RepositoryId::parse(repo).ok()?;
-    Some((repository, is_github))
+    linear_issue_key(branch).map(str::to_owned)
 }
 
 fn issue_number(branch: &str) -> Option<u64> {
-    let suffix = branch
-        .strip_prefix("issue-")
-        .or_else(|| branch.strip_prefix("issue/"))
-        .or_else(|| branch.strip_prefix("issues/"))?;
+    let suffix = ["issue-", "issue/", "issues/"]
+        .into_iter()
+        .find_map(|prefix| branch.strip_prefix(prefix))?;
     let number = suffix.split(['-', '/']).next()?;
     if number.starts_with('0') {
         return None;
@@ -111,20 +84,21 @@ fn issue_number(branch: &str) -> Option<u64> {
 
 fn linear_issue_key(branch: &str) -> Option<&str> {
     let (prefix, rest) = branch.split_once('-')?;
-    if prefix.is_empty()
-        || !prefix.as_bytes().first()?.is_ascii_uppercase()
-        || !prefix
+    let valid_prefix = prefix
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_uppercase)
+        && prefix
             .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-    {
-        return None;
-    }
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
     let number = rest.split(['-', '/']).next()?;
-    if number.is_empty() || number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+    let valid_number = !number.is_empty()
+        && !number.starts_with('0')
+        && number.bytes().all(|b| b.is_ascii_digit());
+    if !valid_prefix || !valid_number {
         return None;
     }
-    let key_len = prefix.len() + 1 + number.len();
-    branch.get(..key_len)
+    branch.get(..prefix.len() + 1 + number.len())
 }
 
 fn git_read(
@@ -135,7 +109,8 @@ fn git_read(
     options: &GitReadOptions<'_>,
     pass_deadline: Instant,
 ) -> Result<Option<String>, HerdrError> {
-    for attempt in 0..=MAX_GIT_TIMEOUT_RETRIES {
+    let mut attempt = 0;
+    loop {
         let remaining = pass_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(HerdrError::GitDeadlineExceeded {
@@ -156,9 +131,7 @@ fn git_read(
             .with_poll_interval(GIT_POLL_INTERVAL);
 
         match execute_command_raw(&mut command, None, cmd_options) {
-            Ok(output) => {
-                return interpret_git_output(workspace_id, command_label, output);
-            }
+            Ok(output) => return interpret_git_output(workspace_id, command_label, output),
             Err(ProcessError::TimedOut { .. }) => {
                 if limited_by_deadline {
                     return Err(HerdrError::GitDeadlineExceeded {
@@ -166,11 +139,12 @@ fn git_read(
                         deadline: options.overall_deadline,
                     });
                 }
-                let has_budget_for_retry = attempt < MAX_GIT_TIMEOUT_RETRIES
+                let can_retry = attempt < MAX_GIT_TIMEOUT_RETRIES
                     && !pass_deadline
                         .saturating_duration_since(Instant::now())
                         .is_zero();
-                if has_budget_for_retry {
+                if can_retry {
+                    attempt += 1;
                     continue;
                 }
                 return Err(HerdrError::GitCommandTimedOut {
@@ -189,12 +163,6 @@ fn git_read(
             ) => return Err(HerdrError::Io(source)),
         }
     }
-
-    Err(HerdrError::GitCommandTimedOut {
-        workspace_id: workspace_id.cloned(),
-        command: command_label,
-        timeout: options.command_timeout,
-    })
 }
 
 fn build_git_command(program: &Path, path: &Path, args: &[&str]) -> Command {
@@ -217,13 +185,11 @@ fn interpret_git_output(
         return Ok(Some(stdout.trim().to_owned()));
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if output.exit_code == Some(1) && stderr.is_empty() {
-        return Ok(None);
-    }
-    if output.exit_code == Some(128)
-        && (stderr.contains("--local can only be used inside a git repository")
-            || stderr.contains("not a git repository"))
-    {
+    let ignorable = (output.exit_code == Some(1) && stderr.is_empty())
+        || (output.exit_code == Some(128)
+            && (stderr.contains("--local can only be used inside a git repository")
+                || stderr.contains("not a git repository")));
+    if ignorable {
         return Ok(None);
     }
     Err(HerdrError::GitCommandFailed {

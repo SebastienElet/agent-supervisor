@@ -1,7 +1,9 @@
 mod collect;
+mod enrichment;
 mod pages;
 mod parser;
 mod query;
+mod selection;
 mod transport;
 
 use std::{

@@ -333,11 +333,13 @@ impl LifecycleState {
             .map(|intention| intention.idempotency_key().clone());
         let output = transition(&mut entry.lifecycle, now.clone())?;
         entry.updated_at = now.clone();
-        if let Some(idempotency_key) = idempotency_key
-            && let Some(outbox_entry) = self
-                .outbox
-                .iter_mut()
-                .find(|record| record.idempotency_key == idempotency_key)
+        let Some(idempotency_key) = idempotency_key else {
+            return Ok(output);
+        };
+        if let Some(outbox_entry) = self
+            .outbox
+            .iter_mut()
+            .find(|record| record.idempotency_key == idempotency_key)
         {
             sync_outbox(outbox_entry, &output, now.clone());
             outbox_entry.updated_at = now;
@@ -380,14 +382,12 @@ impl LifecycleState {
             .items
             .get(&id.to_string())
             .and_then(|entry| entry.lifecycle.last_fencing_token());
-        let high_water = match (self.last_fencing_token, item_last) {
-            (Some(global), Some(local)) => Some(global.max(local)),
-            (Some(token), None) | (None, Some(token)) => Some(token),
-            (None, None) => None,
-        };
-        match high_water {
-            Some(token) => Ok(token.next()?),
-            None => Ok(FencingToken::INITIAL),
-        }
+        let high_water = [self.last_fencing_token, item_last]
+            .into_iter()
+            .flatten()
+            .max();
+        high_water.map_or(Ok(FencingToken::INITIAL), |token| {
+            token.next().map_err(Into::into)
+        })
     }
 }

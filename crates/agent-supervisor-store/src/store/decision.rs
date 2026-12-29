@@ -1,13 +1,16 @@
 mod record;
+mod transition;
+
 pub use record::{
     DecisionRecord, DecisionRecordInput, HumanDecisionContext, PersistedWebhookRoute,
 };
+pub use transition::DecisionTransition;
 
-use std::{fmt, num::NonZeroU64, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use agent_supervisor_domain::{NonEmptyText, Timestamp, validate_lowercase_token};
+use agent_supervisor_domain::validate_lowercase_token;
 
 use super::StoreError;
 
@@ -25,18 +28,18 @@ impl DecisionId {
     /// non-alphanumeric character, contains `..`, or uses unsafe filename characters.
     pub fn parse(raw: impl Into<String>) -> Result<Self, StoreError> {
         let value = raw.into();
-        if value.is_empty() || value.len() > MAX_DECISION_ID_BYTES {
+        let Some(&first) = value.as_bytes().first() else {
+            return Err(StoreError::InvalidField {
+                field: "decision_id",
+                reason: "must be between 1 and 128 bytes",
+            });
+        };
+        if value.len() > MAX_DECISION_ID_BYTES {
             return Err(StoreError::InvalidField {
                 field: "decision_id",
                 reason: "must be between 1 and 128 bytes",
             });
         }
-        let Some(&first) = value.as_bytes().first() else {
-            return Err(StoreError::InvalidField {
-                field: "decision_id",
-                reason: "must not be empty",
-            });
-        };
         if !first.is_ascii_alphanumeric() {
             return Err(StoreError::InvalidField {
                 field: "decision_id",
@@ -235,128 +238,5 @@ impl DecisionStatus {
 impl fmt::Display for DecisionStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "RawDecisionTransition")]
-pub struct DecisionTransition {
-    from: DecisionStatus,
-    to: DecisionStatus,
-    at: Timestamp,
-    claim_number: Option<NonZeroU64>,
-    reason: Option<NonEmptyText>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawDecisionTransition {
-    from: DecisionStatus,
-    to: DecisionStatus,
-    at: Timestamp,
-    claim_number: Option<NonZeroU64>,
-    reason: Option<NonEmptyText>,
-}
-
-impl DecisionTransition {
-    /// Creates a validated decision state transition entry.
-    ///
-    /// # Errors
-    /// Returns [`StoreError`] if the transition edge is disallowed or its metadata conflicts with
-    /// the target state.
-    pub fn new(
-        from: DecisionStatus,
-        to: DecisionStatus,
-        at: Timestamp,
-        claim_number: Option<NonZeroU64>,
-        reason: Option<NonEmptyText>,
-    ) -> Result<Self, StoreError> {
-        if !from.can_transition_to(to) {
-            return Err(StoreError::InvalidTransition {
-                from: from.as_str(),
-                to: to.as_str(),
-            });
-        }
-        match to {
-            DecisionStatus::Claimed => {
-                if claim_number.is_none() {
-                    return Err(StoreError::InvalidCombination {
-                        reason: "transition to `claimed` requires claim_number",
-                    });
-                }
-            }
-            DecisionStatus::Pending => {
-                if claim_number.is_some() {
-                    return Err(StoreError::InvalidCombination {
-                        reason: "transition to `pending` must not carry claim_number",
-                    });
-                }
-                if reason.is_none() {
-                    return Err(StoreError::InvalidCombination {
-                        reason: "requeue transition to `pending` requires a reason",
-                    });
-                }
-            }
-            DecisionStatus::Sent => {
-                if claim_number.is_some() {
-                    return Err(StoreError::InvalidCombination {
-                        reason: "transition to `sent` must not carry claim_number",
-                    });
-                }
-            }
-            DecisionStatus::Handled => {}
-            DecisionStatus::AwaitingHuman | DecisionStatus::Obsolete => {
-                if claim_number.is_some() {
-                    return Err(StoreError::InvalidCombination {
-                        reason: "transition to waiting or obsolete must not carry claim_number",
-                    });
-                }
-                if reason.is_none() {
-                    return Err(StoreError::InvalidCombination {
-                        reason: "transition to waiting or obsolete requires a reason",
-                    });
-                }
-            }
-        }
-        Ok(Self {
-            from,
-            to,
-            at,
-            claim_number,
-            reason,
-        })
-    }
-
-    #[must_use]
-    pub const fn from(&self) -> DecisionStatus {
-        self.from
-    }
-
-    #[must_use]
-    pub const fn to(&self) -> DecisionStatus {
-        self.to
-    }
-
-    #[must_use]
-    pub const fn at(&self) -> &Timestamp {
-        &self.at
-    }
-
-    #[must_use]
-    pub const fn claim_number(&self) -> Option<NonZeroU64> {
-        self.claim_number
-    }
-
-    #[must_use]
-    pub const fn reason(&self) -> Option<&NonEmptyText> {
-        self.reason.as_ref()
-    }
-}
-
-impl TryFrom<RawDecisionTransition> for DecisionTransition {
-    type Error = StoreError;
-
-    fn try_from(raw: RawDecisionTransition) -> Result<Self, Self::Error> {
-        Self::new(raw.from, raw.to, raw.at, raw.claim_number, raw.reason)
     }
 }
