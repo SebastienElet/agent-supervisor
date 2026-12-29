@@ -109,7 +109,7 @@ pub(crate) fn render(
     if source.trim().is_empty() {
         return fail("missing prompt content");
     }
-    let parts = template::validate(config, step, &source)?
+    let mut parts: Vec<PromptPart> = template::validate(config, step, &source)?
         .into_iter()
         .map(|part| match part {
             template::Part::Markdown(text) => PromptPart::Markdown(text.to_owned()),
@@ -119,7 +119,28 @@ pub(crate) fn render(
             },
         })
         .collect();
+    for file in step.prompt_files.iter().flatten() {
+        let content = config
+            .directory
+            .read_markdown_file(file)
+            .map_err(|error| ConfigError(format!("prompt_file {file:?}: {error}")))?;
+        if content.trim().is_empty() {
+            return fail(format!("prompt_file {file:?}: missing prompt content"));
+        }
+        let separator = blank_line_separator(parts.last());
+        parts.push(PromptPart::Markdown(format!("{separator}{content}")));
+    }
     Ok(RenderedPrompt { parts })
+}
+
+fn blank_line_separator(previous: Option<&PromptPart>) -> &'static str {
+    match previous {
+        None => "",
+        Some(PromptPart::Data { .. }) => "\n",
+        Some(PromptPart::Markdown(text)) if text.ends_with("\n\n") => "",
+        Some(PromptPart::Markdown(text)) if text.ends_with('\n') => "\n",
+        Some(PromptPart::Markdown(_)) => "\n\n",
+    }
 }
 
 fn value<'a>(

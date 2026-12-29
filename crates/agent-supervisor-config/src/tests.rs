@@ -15,6 +15,7 @@ fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()
         priority = 60
         action = "agent"
         prompt = "prompts/start.md"
+        prompt_files = ["prompts/criteria.md"]
         skills = ["implement"]
         variables = ["repo"]
         required_variables = ["repo"]
@@ -25,6 +26,7 @@ fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()
         r#"
         when = []
         priority = 100
+        prompt_files = []
         skills = ["review"]
         variables = []
         required_variables = []
@@ -34,6 +36,7 @@ fn step_patch_retains_missing_fields_replaces_lists_and_merges_transitions()
     step.apply(&patch);
     assert_eq!(step.on, Some(vec!["issue_ready".to_owned()]));
     assert_eq!(step.when, Some(vec![]));
+    assert_eq!(step.prompt_files, Some(vec![]));
     assert_eq!(step.skills, Some(vec!["review".to_owned()]));
     assert_eq!(step.variables, Some(vec![]));
     assert_eq!(step.required_variables, Some(vec![]));

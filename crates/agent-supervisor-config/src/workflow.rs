@@ -37,6 +37,7 @@ pub(crate) fn validate(
             &step.on,
             &step.when,
             &step.skills,
+            &step.prompt_files,
             &step.variables,
             &step.required_variables,
         ]
@@ -148,6 +149,22 @@ fn validate_variables(
             return fail(format!("{label}: missing prompt for agent action"));
         }
         None => {}
+    }
+    if let Some(files) = &step.prompt_files {
+        if !files.is_empty() && step.prompt.is_none() {
+            return fail(format!("{label}: prompt_files requires prompt"));
+        }
+        for path in files {
+            let content = config
+                .directory
+                .read_markdown_file(path)
+                .map_err(|error| ConfigError(format!("{label}: prompt_file {path:?}: {error}")))?;
+            if content.trim().is_empty() {
+                return fail(format!(
+                    "{label}: prompt_file {path:?}: missing prompt content"
+                ));
+            }
+        }
     }
     for condition in step.when.iter().flatten() {
         template::validate(config, step, condition)

@@ -83,6 +83,9 @@ fn review_cli_help_lists_supported_forges_and_rejects_unknown_forge() -> Result<
     let stdout = String::from_utf8(help.stdout)?;
     assert!(stdout.contains("github"), "{stdout}");
     assert!(stdout.contains("bitbucket"), "{stdout}");
+    assert!(stdout.contains("--ignore-user-config"), "{stdout}");
+    assert!(stdout.contains("--ignore-rules"), "{stdout}");
+    assert!(stdout.contains("prompt_files"), "{stdout}");
 
     let rejected = bin_command()
         .args([
