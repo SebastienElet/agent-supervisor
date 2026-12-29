@@ -6,13 +6,13 @@ use crate::temp::set_mode;
 
 use super::harness::TestResult;
 
-pub fn script(path: &Path, body: &str) -> TestResult {
+pub(super) fn script(path: &Path, body: &str) -> TestResult {
     fs::write(path, body)?;
     set_mode(path, 0o700)?;
     Ok(())
 }
 
-pub fn write_config(root: &Path) -> TestResult {
+pub(super) fn write_config(root: &Path) -> TestResult {
     fs::write(
         root.join("trusted/review.md"),
         "Review {{pr.head}} in {{repo}} with body {{pr.description}}.",
@@ -60,7 +60,7 @@ tests = ["/bin/sh", "{}/verify"]
     Ok(())
 }
 
-pub fn write_tools(root: &Path, git: &str) -> TestResult {
+pub(super) fn write_tools(root: &Path, git: &str) -> TestResult {
     let git_script = format!(
         r#"#!/bin/sh
 if [ "$1 $2 $3" = 'remote get-url origin' ]; then

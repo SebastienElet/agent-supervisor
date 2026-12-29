@@ -7,7 +7,7 @@ mod pull_request;
 mod ticket;
 
 use ci::{evaluate_ci_failure, evaluate_ci_passed};
-pub use derive::{DecisionDerivation, derive_new_decisions};
+pub(super) use derive::{DecisionDerivation, derive_new_decisions};
 pub(in crate::run) use lifecycle::{closed_pr_reason, closed_ticket_reason, closed_work_reason};
 use pull_request::{
     evaluate_pr_approved, evaluate_pr_comment, evaluate_pr_task, evaluate_review_changes_requested,
@@ -26,7 +26,7 @@ use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::store::{DecisionRecord, MachineState};
 
 pub const KIND_CI_FAILURE: &str = "ci_failure";
-pub const KIND_CI_INTERVENTION: &str = "ci_intervention";
+pub(crate) const KIND_CI_INTERVENTION: &str = "ci_intervention";
 pub const KIND_CI_PASSED: &str = "ci_passed";
 pub const KIND_REVIEW_CHANGES_REQUESTED: &str = "review_changes_requested";
 pub const KIND_PR_APPROVED: &str = "pr_approved";
@@ -34,7 +34,7 @@ pub const KIND_PR_COMMENT: &str = "pr_comment";
 pub const KIND_PR_TASK: &str = "pr_task";
 pub const KIND_TICKET_COMMENT: &str = "ticket_comment";
 pub const KIND_TICKET_UPDATE: &str = "ticket_update";
-pub const KIND_ISSUE_START: &str = "issue_start";
+pub(super) const KIND_ISSUE_START: &str = "issue_start";
 pub const KIND_FINISHED_WITHOUT_PR: &str = "finished_without_pr";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

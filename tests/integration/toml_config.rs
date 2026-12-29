@@ -5,9 +5,9 @@ use crate::cli_support::run_clean;
 mod multi_context;
 mod webhook_secrets;
 
-pub type TestResult = Result<(), Box<dyn Error>>;
+pub(crate) type TestResult = Result<(), Box<dyn Error>>;
 
-pub fn run_validate(cfg: &Path, home: &Path) -> Result<Output, Box<dyn Error>> {
+pub(crate) fn run_validate(cfg: &Path, home: &Path) -> Result<Output, Box<dyn Error>> {
     run_clean(
         &["validate", "--config-dir", cfg.to_str().ok_or("path")?],
         home,
@@ -16,7 +16,7 @@ pub fn run_validate(cfg: &Path, home: &Path) -> Result<Output, Box<dyn Error>> {
 }
 
 #[cfg(unix)]
-pub fn assert_validate_rejects(
+pub(crate) fn assert_validate_rejects(
     cfg: &Path,
     home: &Path,
     expected: &[&str],

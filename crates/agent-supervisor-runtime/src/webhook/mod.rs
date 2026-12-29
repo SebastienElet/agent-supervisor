@@ -12,8 +12,8 @@ use agent_supervisor_webhook::{
 };
 pub(crate) use recovery::is_direct_delivery;
 pub use recovery::{
-    DEFAULT_SENT_ACK_TIMEOUT, DEFAULT_SENT_ACK_TIMEOUT_SECS, SentReconcileSummary,
-    WebhookRecoveryError, reconcile_decisions, reconcile_unacknowledged_sent,
+    DEFAULT_SENT_ACK_TIMEOUT, SentReconcileSummary, WebhookRecoveryError, reconcile_decisions,
+    reconcile_unacknowledged_sent,
 };
 pub use retry::{DEFAULT_MAX_DELIVERY_ATTEMPTS, DecisionRetryPolicy};
 pub use routing::{RoutedWebhookDispatcher, WebhookRouteTarget, WebhookRoutingConfig};
@@ -24,7 +24,9 @@ use crate::run::{RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome};
 ///
 /// # Errors
 /// Returns [`WebhookError::InvalidConfig`] if the delivery attempt counter overflows `u64`.
-pub fn decision_metadata(decision: &DecisionRecord) -> Result<WebhookDecisionMeta, WebhookError> {
+pub(crate) fn decision_metadata(
+    decision: &DecisionRecord,
+) -> Result<WebhookDecisionMeta, WebhookError> {
     let prior_sends = decision
         .transitions()
         .iter()

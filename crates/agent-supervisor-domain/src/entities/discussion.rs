@@ -68,7 +68,7 @@ impl Comment {
     }
 
     #[must_use]
-    pub fn pr_event_id(&self, pr: &PullRequestKey) -> EventId {
+    pub(super) fn pr_event_id(&self, pr: &PullRequestKey) -> EventId {
         EventId::Comment {
             pr: pr.clone(),
             comment_id: self.id.clone(),

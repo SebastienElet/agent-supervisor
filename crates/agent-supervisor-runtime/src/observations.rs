@@ -1,7 +1,5 @@
 mod record;
 
-pub use record::partial_error_code;
-
 use std::{collections::BTreeMap, io};
 
 use serde::{Deserialize, Serialize};
@@ -140,24 +138,6 @@ impl Observations {
             Err(error) => Err(io::Error::other(error)),
         }
     }
-}
-
-/// Persists durable pass observations and derived queue/source projections under the active run lock.
-///
-/// # Errors
-/// Returns an error on observation load, state load, projection, or atomic save failure.
-pub fn record_pass(
-    lock: &RunLock,
-    store: &StateStore,
-    now: &Timestamp,
-    result: &Result<RunReport, RunError>,
-    dispatcher: &dyn crate::run::WakeupDispatcher,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let self_update = result
-        .as_ref()
-        .ok()
-        .and_then(|report| report.self_update.as_ref());
-    record_pass_with_self_update(lock, store, now, result, self_update, false, dispatcher)
 }
 
 pub(crate) fn record_pass_with_self_update(

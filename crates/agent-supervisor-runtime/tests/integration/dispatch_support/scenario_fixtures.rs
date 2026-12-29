@@ -16,7 +16,7 @@ use super::{
     minute_ts,
 };
 
-pub const STANDARD_PROFILES_TOML: &str = r#"[profiles.agy]
+pub(crate) const STANDARD_PROFILES_TOML: &str = r#"[profiles.agy]
 harness = "agy"
 model = "gemini-4-neon-high"
 provider_pool = "antigravity"
@@ -37,9 +37,13 @@ model = "qwen3-coder"
 provider_pool = "local"
 "#;
 
-pub const NON_LAUNCH_WORK: &str = "acme-corp/alpha#2";
+pub(crate) const NON_LAUNCH_WORK: &str = "acme-corp/alpha#2";
 
-pub fn configure_profiles(harness: &mut Harness, profiles: &[&str], section: &str) -> TestResult {
+pub(crate) fn configure_profiles(
+    harness: &mut Harness,
+    profiles: &[&str],
+    section: &str,
+) -> TestResult {
     let path = harness.root.join("config.toml");
     let original = fs::read_to_string(&path)?;
     let list = profiles
@@ -56,7 +60,7 @@ pub fn configure_profiles(harness: &mut Harness, profiles: &[&str], section: &st
     Ok(())
 }
 
-pub fn run_two_passes(
+pub(crate) fn run_two_passes(
     h: &Harness,
     quota: &dyn CodexbarRunner,
     dispatcher: &WorkflowDispatcher<Commands>,
@@ -89,14 +93,16 @@ pub fn run_two_passes(
     Ok((report, t1))
 }
 
-pub struct NonLaunchingSetup {
+pub(crate) struct NonLaunchingSetup {
     pub h: Harness,
     pub source: StaticAdapter,
     pub dispatcher: WorkflowDispatcher<Commands>,
     pub policies: RunPolicies,
 }
 
-pub fn two_repo_non_launching_setup(action: &str) -> Result<NonLaunchingSetup, Box<dyn Error>> {
+pub(crate) fn two_repo_non_launching_setup(
+    action: &str,
+) -> Result<NonLaunchingSetup, Box<dyn Error>> {
     let mut h = Harness::new(false)?;
     let non_launch_repo = RepositoryId::parse("acme-corp/alpha")?;
     fs::write(

@@ -84,9 +84,9 @@ impl DerivationContext<'_> {
     }
 }
 
-pub struct DecisionDerivation {
-    pub decisions: Vec<DecisionRecord>,
-    pub reasons: BTreeMap<EventId, String>,
+pub(in crate::run) struct DecisionDerivation {
+    pub(in crate::run) decisions: Vec<DecisionRecord>,
+    pub(in crate::run) reasons: BTreeMap<EventId, String>,
 }
 
 /// Derives new justified `pending` decisions from newly detected events against the current
@@ -94,7 +94,7 @@ pub struct DecisionDerivation {
 ///
 /// # Errors
 /// Returns [`StoreError`] if a generated decision fails strict store validation.
-pub fn derive_new_decisions(
+pub(in crate::run) fn derive_new_decisions(
     new_events: &[EventId],
     adapters: &BTreeMap<AdapterId, AdapterResult>,
     refreshed_adapter: AdapterId,

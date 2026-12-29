@@ -3,7 +3,7 @@ use std::{error::Error, fs};
 use agent_supervisor_planning::wakeup::WakeupPolicy;
 use agent_supervisor_runtime::run::RunReport;
 
-pub use crate::fakes::cursor_fixture_with_grok_bot;
+pub(crate) use crate::fakes::cursor_fixture_with_grok_bot;
 use crate::{
     cli_support::{assert_success_json, bin_command},
     temp::TempDir,
@@ -13,7 +13,7 @@ use crate::{
 mod toml_cli;
 mod toml_cli_tests;
 
-pub fn assert_approx(actual: f64, expected: f64) {
+pub(crate) fn assert_approx(actual: f64, expected: f64) {
     assert!(
         (actual - expected).abs() < 1e-6,
         "expected {expected}, got {actual}"

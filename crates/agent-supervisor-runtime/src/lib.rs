@@ -9,7 +9,7 @@ mod path;
 pub mod plan;
 pub mod projection;
 pub mod review;
-pub mod route;
+mod route;
 pub mod run;
 pub mod self_update;
 pub mod webhook;

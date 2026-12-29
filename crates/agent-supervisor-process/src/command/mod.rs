@@ -22,7 +22,7 @@ use streams::{
 };
 
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(10);
-pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const DEFAULT_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamPolicy {
@@ -67,7 +67,7 @@ impl CommandOptions {
     }
 
     #[must_use]
-    pub const fn with_poll_interval(mut self, poll_interval: Duration) -> Self {
+    pub(crate) const fn with_poll_interval(mut self, poll_interval: Duration) -> Self {
         self.poll_interval = poll_interval;
         self
     }

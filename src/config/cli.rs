@@ -9,7 +9,7 @@ use clap::Args;
 use agent_supervisor_runtime::config_tools::validate_config_dir;
 
 #[derive(Debug, Clone, Args)]
-pub struct ValidateArgs {
+pub(crate) struct ValidateArgs {
     #[arg(
         long,
         value_name = "PATH",
@@ -30,7 +30,7 @@ fn resolve_config_dir(config_dir: Option<&PathBuf>) -> Result<PathBuf, String> {
 }
 
 #[must_use]
-pub fn run_validate(args: &ValidateArgs) -> ExitCode {
+pub(crate) fn run_validate(args: &ValidateArgs) -> ExitCode {
     let result =
         resolve_config_dir(args.config_dir.as_ref()).and_then(|path| validate_config_dir(&path));
     match result {

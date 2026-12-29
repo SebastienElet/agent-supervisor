@@ -83,6 +83,7 @@ workspace = true
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "forbid"
+unreachable_pub = "deny"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -2 }
@@ -109,6 +110,7 @@ multiple_unsafe_ops_per_block = "deny"
 undocumented_unsafe_blocks = "deny"
 integer_division = "deny"
 wildcard_enum_match_arm = "deny"
+redundant_pub_crate = "allow"
 
 [profile.dev]
 debug = "line-tables-only"

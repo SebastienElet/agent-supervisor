@@ -6,18 +6,15 @@ mod pilot;
 mod ports;
 mod shadow;
 
-pub use bridge::{
-    GithubLifecyclePassOutcome, lifecycle_capacity_workloads, run_github_lifecycle_pass,
-    sync_github_pass_lifecycles,
-};
+pub use bridge::{GithubLifecyclePassOutcome, run_github_lifecycle_pass};
+pub(crate) use bridge::{lifecycle_capacity_workloads, sync_github_pass_lifecycles};
 pub use execute::{
     BatchExecutionReport, BatchItemInput, ExecutedItemOutcome, LifecyclePassConfig,
-    execute_github_lifecycle_batch, recover_crashed_dispatched_intentions,
+    execute_github_lifecycle_batch,
 };
 pub use observe::{
     CheckoutInspection, CheckoutInspector, GitCheckoutInspector, GithubObservationContext,
-    absorb_observations, default_github_branch, github_ticket_work_key, github_work_item_id,
-    inspect_git_checkout, project_github_observations,
+    absorb_observations, inspect_git_checkout, project_github_observations,
 };
 pub use pilot::{
     GithubLifecyclePilotHistory, GithubLifecyclePilotReport, GithubLifecycleRuntime,
@@ -29,7 +26,7 @@ pub(crate) use pilot::{
 };
 pub use ports::{
     CleanupEffectOutcome, CleanupEffectRequest, ExternalProbeResult, LaunchEffectOutcome,
-    LaunchEffectRequest, LifecycleExecutionPort, LiveGithubLifecyclePort, ProbeRequest,
+    LaunchEffectRequest, LifecycleExecutionPort, ProbeRequest,
 };
 pub(crate) use shadow::evaluate_github_shadow_pass;
 pub use shadow::{

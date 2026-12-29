@@ -10,10 +10,7 @@ mod url;
 
 use serde::{Deserialize, Serialize};
 
-pub use config::{
-    DEFAULT_WEBHOOK_TIMEOUT, DEFAULT_WEBHOOK_TIMEOUT_SECS, WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV,
-    WebhookConfig, sanitize_diagnostic,
-};
+pub use config::{WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV, WebhookConfig};
 pub use env::read_env_utf8;
 pub use error::WebhookError;
 pub use payload::{
@@ -75,11 +72,6 @@ impl<T: WebhookTransport> WebhookWakeupDispatcher<T> {
     #[must_use]
     pub const fn config(&self) -> &WebhookConfig {
         &self.config
-    }
-
-    #[must_use]
-    pub const fn transport(&self) -> &T {
-        &self.transport
     }
 
     /// Builds, authenticates, and sends a minimal metadata-only webhook POST for `batch`.
@@ -154,13 +146,5 @@ impl WebhookWakeupDispatcher<CurlWebhookTransport> {
     pub fn with_curl(config: WebhookConfig) -> Result<Self, WebhookError> {
         let transport = CurlWebhookTransport::new(config.timeout())?;
         Ok(Self::new(config, transport))
-    }
-
-    /// Constructs an authenticated webhook dispatcher from process environment variables.
-    ///
-    /// # Errors
-    /// Returns [`WebhookError`] if required environment variables are missing or invalid.
-    pub fn from_env() -> Result<Self, WebhookError> {
-        Self::with_curl(WebhookConfig::from_env()?)
     }
 }

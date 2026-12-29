@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     CLI_VERSION, PACKAGE_VERSION, UNKNOWN_BUILD_ID, build_id_label, git_head::resolve_build_id,
-    is_valid_build_id, normalize_build_id,
+    is_valid_build_id,
 };
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -52,10 +52,6 @@ fn validates_safe_local_build_ids_and_rejects_paths_secrets_and_unknown_sentinel
         "0123456789abcdef0123456789abcdef01234567",
     ] {
         assert!(is_valid_build_id(valid), "expected valid: {valid}");
-        assert_eq!(
-            normalize_build_id(&format!(" {valid} ")),
-            Some(valid.to_owned())
-        );
         assert_eq!(build_id_label(Some(valid)), valid);
     }
 
@@ -79,7 +75,6 @@ fn validates_safe_local_build_ids_and_rejects_paths_secrets_and_unknown_sentinel
         too_long.as_str(),
     ] {
         assert!(!is_valid_build_id(invalid), "expected invalid: {invalid}");
-        assert_eq!(normalize_build_id(invalid), None);
         assert_eq!(build_id_label(Some(invalid)), UNKNOWN_BUILD_ID);
     }
     assert_eq!(build_id_label(None), UNKNOWN_BUILD_ID);

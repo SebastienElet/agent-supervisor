@@ -4,15 +4,15 @@ use agent_supervisor_collect::linear::{
     LinearError, LinearRequest, LinearResponse, LinearTransport,
 };
 
-pub const COMPLETE: &str = include_str!("../fixtures/linear/complete.json");
+pub(crate) const COMPLETE: &str = include_str!("../fixtures/linear/complete.json");
 
-pub struct RecordingTransport {
+pub(crate) struct RecordingTransport {
     pub calls: RefCell<Vec<LinearRequest>>,
     pub response: LinearResponse,
 }
 
 impl RecordingTransport {
-    pub fn complete() -> Self {
+    pub(crate) fn complete() -> Self {
         Self {
             calls: RefCell::new(Vec::new()),
             response: LinearResponse {

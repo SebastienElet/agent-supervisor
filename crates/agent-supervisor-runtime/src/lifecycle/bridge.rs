@@ -37,7 +37,7 @@ pub struct GithubLifecyclePassOutcome {
 
 /// Synchronizes GitHub `WorkItemLifecycle` aggregates in `MachineState` from the current pass
 /// observations and applies bounded compaction before atomic persistence.
-pub fn sync_github_pass_lifecycles(
+pub(crate) fn sync_github_pass_lifecycles(
     state: &mut MachineState,
     herdr: &HerdrSnapshot,
     active_worktrees: &[ActiveWorktree],
@@ -110,7 +110,7 @@ pub fn sync_github_pass_lifecycles(
 }
 
 #[must_use]
-pub fn lifecycle_capacity_workloads(
+pub(crate) fn lifecycle_capacity_workloads(
     state: &MachineState,
     active_works: &mut BTreeSet<String>,
 ) -> Vec<Workload> {

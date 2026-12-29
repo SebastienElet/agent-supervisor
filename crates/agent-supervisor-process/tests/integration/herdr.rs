@@ -1,4 +1,4 @@
-pub mod support;
+pub(crate) mod support;
 
 mod control;
 mod parsing;

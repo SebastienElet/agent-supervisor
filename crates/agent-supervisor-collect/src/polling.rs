@@ -15,17 +15,17 @@ pub use agent_supervisor_domain::{DegradedScopes, POLL_INTERVAL_CODE};
 pub const RATE_LIMIT_LOW_CODE: &str = "rate_limit_low";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RateLimitSkip {
-    pub remaining: u64,
-    pub limit: NonZeroU64,
-    pub min_remaining_percent: u8,
-    pub reset_at: Option<Timestamp>,
+pub(crate) struct RateLimitSkip {
+    pub(crate) remaining: u64,
+    pub(crate) limit: NonZeroU64,
+    pub(crate) min_remaining_percent: u8,
+    pub(crate) reset_at: Option<Timestamp>,
 }
 
 /// Checks whether a pass must be skipped because remaining quota is strictly below
 /// `min_remaining_percent` and the current rate-limit window has not reset yet.
 #[must_use]
-pub fn should_skip_for_rate_limit(
+pub(crate) fn should_skip_for_rate_limit(
     previous: &ApiConsumption,
     now: &Timestamp,
     min_remaining_percent: u8,

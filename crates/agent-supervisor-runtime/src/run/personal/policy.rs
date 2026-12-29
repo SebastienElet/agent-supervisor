@@ -57,7 +57,11 @@ pub(in crate::run) fn completed_ticket_revision(
         })
 }
 
-pub fn is_personal(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {
+pub(crate) fn is_personal(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    policy: &PlanPolicy,
+) -> bool {
     !decision.event_ids().is_empty()
         && decision
             .event_ids()
@@ -65,7 +69,11 @@ pub fn is_personal(decision: &DecisionRecord, state: &MachineState, policy: &Pla
             .all(|event| event_allows_dispatch(decision, event, state, policy))
 }
 
-pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {
+pub(crate) fn may_dispatch(
+    decision: &DecisionRecord,
+    state: &MachineState,
+    policy: &PlanPolicy,
+) -> bool {
     is_personal(decision, state, policy)
         && no_conflicting_active_issue_start(decision, state)
         && !crate::lifecycle::legacy_decision_excluded_by_pilot(decision, state, policy)
@@ -156,7 +164,7 @@ fn no_conflicting_active_issue_start(decision: &DecisionRecord, state: &MachineS
         })
 }
 
-pub fn has_active_session(
+pub(crate) fn has_active_session(
     decision: &DecisionRecord,
     state: &MachineState,
     sessions: &[TicketKey],

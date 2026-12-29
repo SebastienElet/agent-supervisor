@@ -98,7 +98,7 @@ impl WebhookDestinationConfig {
     /// # Errors
     /// Returns a [`ConfigError`] if the path is invalid, escapes `config_dir`, or lies in a
     /// worktree.
-    pub fn resolve_secret_file(
+    fn resolve_secret_file(
         &self,
         config_dir: &Path,
         worktrees: &[PathBuf],
@@ -115,7 +115,7 @@ impl WebhookDestinationConfig {
     /// # Errors
     /// Returns a [`ConfigError`] if the secret file is missing, symlinked, overly permissive, or
     /// invalid.
-    pub fn validate_secret_file(
+    fn validate_secret_file(
         &self,
         label: &str,
         config_dir: &Path,
@@ -129,7 +129,7 @@ impl WebhookDestinationConfig {
     }
 }
 
-pub fn validate_definitions(config: &WorkflowConfig) -> Result<(), ConfigError> {
+pub(crate) fn validate_definitions(config: &WorkflowConfig) -> Result<(), ConfigError> {
     if let Some(webhook) = &config.document.webhook {
         webhook.validate_definition("webhook")?;
     }
@@ -154,7 +154,7 @@ pub fn validate_definitions(config: &WorkflowConfig) -> Result<(), ConfigError> 
     Ok(())
 }
 
-pub fn validate_secrets(config: &WorkflowConfig) -> Result<(), ConfigError> {
+pub(crate) fn validate_secrets(config: &WorkflowConfig) -> Result<(), ConfigError> {
     if let Some(webhook) = &config.document.webhook {
         webhook.validate_secret_file(
             "webhook",

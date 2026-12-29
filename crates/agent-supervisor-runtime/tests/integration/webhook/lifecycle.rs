@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn save(
+pub(super) fn save(
     store: &StateStore,
     state: &agent_supervisor_store::store::MachineState,
 ) -> Result<(), Box<dyn Error>> {

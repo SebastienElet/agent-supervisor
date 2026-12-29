@@ -126,7 +126,7 @@ impl StatePaths {
     }
 
     #[must_use]
-    pub fn legacy_backup_root(&self) -> PathBuf {
+    pub(crate) fn legacy_backup_root(&self) -> PathBuf {
         self.state_dir.join(LEGACY_BACKUP_DIR_NAME)
     }
 
@@ -161,12 +161,12 @@ impl StatePaths {
     }
 
     #[must_use]
-    pub fn relaunch_dir(&self) -> PathBuf {
+    pub(crate) fn relaunch_dir(&self) -> PathBuf {
         self.state_dir.join(RELAUNCH_DIR_NAME)
     }
 
     #[must_use]
-    pub fn review_continuations_dir(&self) -> PathBuf {
+    pub(crate) fn review_continuations_dir(&self) -> PathBuf {
         self.state_dir.join(REVIEW_CONTINUATIONS_DIR_NAME)
     }
 

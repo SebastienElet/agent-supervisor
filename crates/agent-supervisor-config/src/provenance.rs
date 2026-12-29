@@ -39,7 +39,7 @@ impl WorkflowConfig {
     }
 }
 
-pub fn initial(
+pub(crate) fn initial(
     resolved: &ResolvedWorkflowConfig,
     global_caps: &CapOverrides,
     budget: &BudgetConfig,
@@ -104,7 +104,7 @@ pub fn initial(
     Ok(fields)
 }
 
-pub fn record(
+pub(crate) fn record(
     fields: &mut BTreeMap<String, FieldResolution>,
     settings: &Settings,
     winner: &str,

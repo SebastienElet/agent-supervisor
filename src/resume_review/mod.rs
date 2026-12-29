@@ -10,7 +10,7 @@ use agent_supervisor_store::store::{DecisionId, RunMode, StateStore};
 use clap::Args;
 
 #[derive(Debug, Clone, Args)]
-pub struct ResumeReviewArgs {
+pub(crate) struct ResumeReviewArgs {
     #[arg(
         long,
         help = "Parked direct review (or surfaced review question) decision identifier"
@@ -31,7 +31,7 @@ pub struct ResumeReviewArgs {
 }
 
 #[must_use]
-pub fn run_cli(args: &ResumeReviewArgs) -> ExitCode {
+pub(crate) fn run_cli(args: &ResumeReviewArgs) -> ExitCode {
     match run(args) {
         Ok(message) => {
             if let Err(err) = writeln!(io::stdout().lock(), "{message}") {

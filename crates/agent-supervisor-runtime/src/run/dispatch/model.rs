@@ -30,7 +30,7 @@ impl DispatchRepository {
     }
 
     #[must_use]
-    pub fn linear_assignee(&self) -> Option<&str> {
+    pub(super) fn linear_assignee(&self) -> Option<&str> {
         self.user.as_deref().or(self.bot.as_deref())
     }
 }

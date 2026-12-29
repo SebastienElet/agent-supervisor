@@ -91,11 +91,6 @@ impl<T> Observation<T> {
     }
 
     #[must_use]
-    pub const fn is_retained(&self) -> bool {
-        matches!(self, Self::Retained { .. })
-    }
-
-    #[must_use]
     pub const fn is_unknown(&self) -> bool {
         matches!(self, Self::Unknown { .. })
     }
@@ -127,22 +122,6 @@ impl<T> Observation<T> {
         match self {
             Self::Fresh { value, .. } | Self::Retained { value, .. } => Some(value),
             Self::Unknown { .. } => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn fresh_value(&self) -> Option<&T> {
-        match self {
-            Self::Fresh { value, .. } => Some(value),
-            Self::Retained { .. } | Self::Unknown { .. } => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn unknown_reason(&self) -> Option<&UnknownReason> {
-        match self {
-            Self::Unknown { reason } => Some(reason),
-            Self::Fresh { .. } | Self::Retained { .. } => None,
         }
     }
 

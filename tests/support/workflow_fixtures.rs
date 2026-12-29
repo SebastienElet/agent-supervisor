@@ -2,7 +2,7 @@ use std::{error::Error, fs, path::Path};
 
 use serde_json::{Value, json};
 
-pub const BASE_WORKFLOW_TOML: &str = r#"
+pub(crate) const BASE_WORKFLOW_TOML: &str = r#"
 version = 1
 skills = ["implement", "review"]
 prohibited = ["merge"]
@@ -58,7 +58,7 @@ bots = ["work-bot"]
 forge = "github"
 "#;
 
-pub const CONTEXT_OVERRIDE_TOML: &str = r#"
+pub(crate) const CONTEXT_OVERRIDE_TOML: &str = r#"
 [contexts.work.caps]
 active_agents = 2
 [contexts.work.steps.ticket.start]
@@ -68,13 +68,13 @@ priority = 70
 skills = ["review", "implement"]
 "#;
 
-pub const OWNER_OVERRIDE_TOML: &str = r#"
+pub(crate) const OWNER_OVERRIDE_TOML: &str = r#"
 [contexts.work.owners."acme-corp".steps.ticket.start]
 priority = 90
 skills = ["review"]
 "#;
 
-pub const EXACT_BOT_OVERRIDE_TOML: &str = r#"
+pub(crate) const EXACT_BOT_OVERRIDE_TOML: &str = r#"
 [contexts.work.repositories."acme-corp/api".bots."work-bot"]
 permissions = ["publish", "approve"]
 [contexts.work.repositories."acme-corp/api".bots."work-bot".steps.ticket.start]
@@ -85,7 +85,7 @@ skills = []
 next = { pr_opened = "human" }
 "#;
 
-pub fn write_base_workflow_dir(root: &Path) -> Result<(), Box<dyn Error>> {
+pub(crate) fn write_base_workflow_dir(root: &Path) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(root.join("prompts"))?;
     fs::write(root.join("config.toml"), BASE_WORKFLOW_TOML)?;
     fs::write(
@@ -96,7 +96,7 @@ pub fn write_base_workflow_dir(root: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-pub fn expected_override_fields() -> Vec<(&'static str, Value, &'static str)> {
+pub(crate) fn expected_override_fields() -> Vec<(&'static str, Value, &'static str)> {
     vec![
         ("caps.active_agents", json!(2), "contexts.work"),
         ("caps.open_tasks", json!(6), "global.caps"),
@@ -134,7 +134,7 @@ pub fn expected_override_fields() -> Vec<(&'static str, Value, &'static str)> {
     ]
 }
 
-pub fn single_profile_override_toml() -> String {
+pub(crate) fn single_profile_override_toml() -> String {
     let base = BASE_WORKFLOW_TOML.replace(
         "[workflows.ticket.steps.start]",
         "[workflows.ticket.steps.start]\nprofile = \"qwen\"",
@@ -155,7 +155,7 @@ profile = "oss"
     )
 }
 
-pub fn ordered_profile_list_toml(extra_repo_override: &str) -> String {
+pub(crate) fn ordered_profile_list_toml(extra_repo_override: &str) -> String {
     let base = BASE_WORKFLOW_TOML.replace(
         "[workflows.ticket.steps.start]",
         "[workflows.ticket.steps.start]\nprofiles = [\"agy\", \"codex\"]",
@@ -180,7 +180,7 @@ profiles = ["cursor", "codex"]
     )
 }
 
-pub fn write_minimal_ticket_config(
+pub(crate) fn write_minimal_ticket_config(
     config_dir: &Path,
     extra_toml: &str,
     repo_policy: &str,

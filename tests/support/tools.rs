@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::support::write_executable;
 
-pub fn bitbucket_cloud_discovery_responses() -> Result<Value, Box<dyn Error>> {
+pub(crate) fn bitbucket_cloud_discovery_responses() -> Result<Value, Box<dyn Error>> {
     let original: Value = serde_json::from_str(
         &include_str!("../fixtures/bitbucket_cloud.json").replace("acme/", "acme-corp/"),
     )?;
@@ -34,13 +34,13 @@ pub fn bitbucket_cloud_discovery_responses() -> Result<Value, Box<dyn Error>> {
     Ok(Value::Object(responses))
 }
 
-pub struct StandardFakeTools {
+pub(crate) struct StandardFakeTools {
     pub gh_file: PathBuf,
     pub cursor_usage_file: PathBuf,
     pub path_env: String,
 }
 
-pub fn prepended_path(bin_dir: &Path) -> String {
+pub(crate) fn prepended_path(bin_dir: &Path) -> String {
     format!(
         "{}:{}",
         bin_dir.display(),
@@ -48,7 +48,7 @@ pub fn prepended_path(bin_dir: &Path) -> String {
     )
 }
 
-pub fn write_executable_in(
+pub(crate) fn write_executable_in(
     dir: &Path,
     name: &str,
     script: &str,
@@ -58,7 +58,7 @@ pub fn write_executable_in(
     Ok(path)
 }
 
-pub fn strip_github_issues(raw_fixture: &str) -> Result<String, Box<dyn Error>> {
+pub(crate) fn strip_github_issues(raw_fixture: &str) -> Result<String, Box<dyn Error>> {
     let mut gh: Value = serde_json::from_str(raw_fixture)?;
     for repository in gh
         .get_mut("data")
@@ -73,7 +73,7 @@ pub fn strip_github_issues(raw_fixture: &str) -> Result<String, Box<dyn Error>> 
     Ok(serde_json::to_string(&gh)?)
 }
 
-pub fn write_fake_herdr(
+pub(crate) fn write_fake_herdr(
     root: &Path,
     bin_dir: &Path,
     snapshot_json: &str,
@@ -87,7 +87,7 @@ pub fn write_fake_herdr(
     Ok(herdr_file)
 }
 
-pub fn write_fake_gh(
+pub(crate) fn write_fake_gh(
     root: &Path,
     bin_dir: &Path,
     graphql_json: &str,
@@ -108,7 +108,7 @@ pub fn write_fake_gh(
     Ok(gh_file)
 }
 
-pub fn write_fake_codexbar(
+pub(crate) fn write_fake_codexbar(
     root: &Path,
     bin_dir: &Path,
     codex_usage: &str,
@@ -144,7 +144,7 @@ pub fn write_fake_codexbar(
     Ok(cursor_usage_file)
 }
 
-pub fn write_fake_linear(
+pub(crate) fn write_fake_linear(
     root: &Path,
     bin_dir: &Path,
     response_json: &str,
@@ -170,7 +170,7 @@ pub fn write_fake_linear(
     Ok(payload)
 }
 
-pub fn write_fake_bkt(
+pub(crate) fn write_fake_bkt(
     root: &Path,
     bin_dir: &Path,
     responses: &Value,
@@ -195,7 +195,7 @@ pub fn write_fake_bkt(
     Ok(())
 }
 
-pub fn write_standard_fake_tools(
+pub(crate) fn write_standard_fake_tools(
     root: &Path,
     bin_dir: &Path,
     strip_issues: bool,

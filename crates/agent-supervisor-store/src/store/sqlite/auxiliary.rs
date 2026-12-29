@@ -7,7 +7,7 @@ use crate::store::{RunMode, StoreError};
 
 use super::{decode_json, encode_json, open_readonly, parse_mode, sqlite_err};
 
-pub fn load_blocked_sqlite<T: DeserializeOwned>(
+pub(crate) fn load_blocked_sqlite<T: DeserializeOwned>(
     db_path: &Path,
     expected_mode: RunMode,
 ) -> Result<Option<T>, StoreError> {
@@ -17,7 +17,7 @@ pub fn load_blocked_sqlite<T: DeserializeOwned>(
     read_blocked_row(&conn, expected_mode, db_path)
 }
 
-pub fn load_observations_sqlite<T: DeserializeOwned>(
+pub(crate) fn load_observations_sqlite<T: DeserializeOwned>(
     db_path: &Path,
 ) -> Result<Option<T>, StoreError> {
     let Some(conn) = open_readonly(db_path)? else {
@@ -60,7 +60,7 @@ pub(super) fn verify_existing_db_mode(
     Ok(())
 }
 
-pub fn read_blocked_row<T: DeserializeOwned>(
+pub(super) fn read_blocked_row<T: DeserializeOwned>(
     conn: &Connection,
     expected_mode: RunMode,
     db_path: &Path,
@@ -86,7 +86,7 @@ pub fn read_blocked_row<T: DeserializeOwned>(
     decode_json(&payload_json, db_path).map(Some)
 }
 
-pub fn read_observations_row<T: DeserializeOwned>(
+pub(super) fn read_observations_row<T: DeserializeOwned>(
     conn: &Connection,
     db_path: &Path,
 ) -> Result<Option<T>, StoreError> {

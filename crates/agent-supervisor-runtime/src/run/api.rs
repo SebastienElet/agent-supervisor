@@ -47,60 +47,6 @@ pub fn run_pass(
     codexbar: &dyn CodexbarRunner,
     dispatcher: &dyn WakeupDispatcher,
 ) -> Result<RunReport, RunError> {
-    run_pass_with_policy(
-        store,
-        now,
-        herdr,
-        adapter,
-        codexbar,
-        dispatcher,
-        &WakeupPolicy::default(),
-    )
-}
-
-/// Executes a single deterministic supervisor pass with an explicit [`WakeupPolicy`].
-///
-/// Polling, state reconciliation, pending decision creation, and re-evaluation run on every pass;
-/// `policy` gates only wake-up delivery.
-///
-/// # Errors
-/// Returns [`RunError`] on lock/store I/O errors, Herdr or adapter read failures, validation
-/// errors, timestamp regression, or wake-up dispatch failures.
-pub fn run_pass_with_policy(
-    store: &StateStore,
-    now: Timestamp,
-    herdr: &dyn HerdrSource,
-    adapter: &dyn AdapterSource,
-    codexbar: &dyn CodexbarRunner,
-    dispatcher: &dyn WakeupDispatcher,
-    policy: &WakeupPolicy,
-) -> Result<RunReport, RunError> {
-    let planning = PlanPolicy::default();
-    execute_run_pass(
-        store,
-        now,
-        herdr,
-        &[adapter],
-        codexbar,
-        dispatcher,
-        default_options(policy, BlockedConfig::default(), &planning),
-    )
-}
-
-/// Executes a single deterministic supervisor pass with an explicit declared-blocked threshold.
-///
-/// # Errors
-/// Returns [`RunError`] on lock/store I/O errors, Herdr or adapter read failures, validation
-/// errors, timestamp regression, or wake-up dispatch failures.
-pub fn run_pass_with_blocked_config(
-    store: &StateStore,
-    now: Timestamp,
-    herdr: &dyn HerdrSource,
-    adapter: &dyn AdapterSource,
-    codexbar: &dyn CodexbarRunner,
-    dispatcher: &dyn WakeupDispatcher,
-    blocked_config: BlockedConfig,
-) -> Result<RunReport, RunError> {
     let policy = WakeupPolicy::default();
     let planning = PlanPolicy::default();
     execute_run_pass(
@@ -110,7 +56,15 @@ pub fn run_pass_with_blocked_config(
         &[adapter],
         codexbar,
         dispatcher,
-        default_options(&policy, blocked_config, &planning),
+        RunPassOptions {
+            cleanup: None,
+            self_update: None,
+            policy: &policy,
+            blocked_config: BlockedConfig::default(),
+            blocked_scope: None,
+            budget_policy: None,
+            planning: &planning,
+        },
     )
 }
 
@@ -139,48 +93,6 @@ impl RunPolicies {
             planning: &self.planning,
         }
     }
-}
-
-const fn default_options<'a>(
-    policy: &'a WakeupPolicy,
-    blocked_config: BlockedConfig,
-    planning: &'a PlanPolicy,
-) -> RunPassOptions<'a> {
-    RunPassOptions {
-        cleanup: None,
-        self_update: None,
-        policy,
-        blocked_config,
-        blocked_scope: None,
-        budget_policy: None,
-        planning,
-    }
-}
-
-/// Executes a single deterministic supervisor pass with explicit debounce, budget, and blocked
-/// policies.
-///
-/// # Errors
-/// Returns [`RunError`] on lock/store I/O errors, Herdr or adapter read failures, validation
-/// errors, timestamp regression, budget errors, or wake-up dispatch failures.
-pub fn run_pass_with_budget(
-    store: &StateStore,
-    now: Timestamp,
-    herdr: &dyn HerdrSource,
-    adapter: &dyn AdapterSource,
-    codexbar: &dyn CodexbarRunner,
-    dispatcher: &dyn WakeupDispatcher,
-    policies: &RunPolicies,
-) -> Result<RunReport, RunError> {
-    run_pass_with_sources(
-        store,
-        now,
-        herdr,
-        &[adapter],
-        codexbar,
-        dispatcher,
-        policies,
-    )
 }
 
 /// Executes one pass over distinct adapters, sharing the lock, state and grouped wake-up.

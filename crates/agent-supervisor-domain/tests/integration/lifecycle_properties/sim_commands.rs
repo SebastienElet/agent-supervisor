@@ -16,7 +16,7 @@ use super::{
 };
 
 impl SimItem {
-    pub fn apply_command(
+    pub(super) fn apply_command(
         &mut self,
         rng: &mut Rng,
         cmd: &WorkItemCommand,
@@ -115,7 +115,7 @@ impl SimItem {
         Ok(())
     }
 
-    pub fn maybe_reopen(&mut self, rng: &mut Rng) -> Result<bool, Box<dyn Error>> {
+    pub(super) fn maybe_reopen(&mut self, rng: &mut Rng) -> Result<bool, Box<dyn Error>> {
         if self.lifecycle.has_in_flight_intention() {
             assert!(matches!(
                 self.lifecycle.reopen_next_epoch(),

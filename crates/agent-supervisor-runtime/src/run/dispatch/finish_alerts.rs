@@ -45,7 +45,7 @@ fn finished_without_pr_alert_id(
     )
 }
 
-pub fn matches_finished_without_pr_alert(
+pub(crate) fn matches_finished_without_pr_alert(
     state: &MachineState,
     work: &str,
     execution: &Execution,

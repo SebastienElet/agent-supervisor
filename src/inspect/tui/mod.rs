@@ -62,7 +62,7 @@ impl Default for RenderState<'_> {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct TopArgs {
+pub(crate) struct TopArgs {
     #[command(flatten)]
     pub state: StateArgs,
     #[arg(
@@ -87,7 +87,7 @@ pub struct TopArgs {
 }
 
 #[must_use]
-pub fn run_top(args: &TopArgs) -> ExitCode {
+pub(crate) fn run_top(args: &TopArgs) -> ExitCode {
     let result = args
         .state
         .store()

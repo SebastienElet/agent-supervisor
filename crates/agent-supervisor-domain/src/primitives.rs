@@ -3,7 +3,7 @@ mod string_newtype;
 mod clock;
 pub use clock::{
     add_duration, civil_from_days, days_from_civil, elapsed_seconds, now_utc_timestamp,
-    now_utc_timestamp_precise, timestamp_from_unix, timestamp_from_unix_secs, timestamp_to_unix,
+    timestamp_from_unix, timestamp_from_unix_secs, timestamp_to_unix,
 };
 mod identifiers;
 pub use identifiers::{ActorId, ExternalId, TicketKey};

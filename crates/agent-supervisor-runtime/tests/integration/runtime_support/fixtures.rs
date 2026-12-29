@@ -8,7 +8,7 @@ use agent_supervisor_domain::{
 
 use super::sha;
 
-pub struct PrBuilder {
+pub(crate) struct PrBuilder {
     repository: String,
     number: u64,
     title: String,
@@ -25,7 +25,7 @@ pub struct PrBuilder {
 }
 
 impl PrBuilder {
-    pub fn open(number: u64, head: char, updated_at: Timestamp) -> Self {
+    pub(crate) fn open(number: u64, head: char, updated_at: Timestamp) -> Self {
         Self {
             repository: "acme/service".to_owned(),
             number,
@@ -43,57 +43,57 @@ impl PrBuilder {
         }
     }
 
-    pub fn repository(mut self, repository: &str) -> Self {
+    pub(crate) fn repository(mut self, repository: &str) -> Self {
         repository.clone_into(&mut self.repository);
         self
     }
 
-    pub fn title(mut self, title: &str) -> Self {
+    pub(crate) fn title(mut self, title: &str) -> Self {
         title.clone_into(&mut self.title);
         self
     }
 
-    pub fn author(mut self, author: &str) -> Self {
+    pub(crate) fn author(mut self, author: &str) -> Self {
         author.clone_into(&mut self.author);
         self
     }
 
-    pub const fn state(mut self, state: PullRequestState) -> Self {
+    pub(crate) const fn state(mut self, state: PullRequestState) -> Self {
         self.state = state;
         self
     }
 
-    pub const fn draft(mut self, is_draft: bool) -> Self {
+    pub(crate) const fn draft(mut self, is_draft: bool) -> Self {
         self.is_draft = is_draft;
         self
     }
 
-    pub fn ci(mut self, run: CiRun) -> Self {
+    pub(crate) fn ci(mut self, run: CiRun) -> Self {
         self.ci_runs.push(run);
         self
     }
 
-    pub fn review(mut self, review: Review) -> Self {
+    pub(crate) fn review(mut self, review: Review) -> Self {
         self.reviews.push(review);
         self
     }
 
-    pub fn comment(mut self, comment: Comment) -> Self {
+    pub(crate) fn comment(mut self, comment: Comment) -> Self {
         self.comments.push(comment);
         self
     }
 
-    pub fn thread(mut self, thread: CommentThread) -> Self {
+    pub(crate) fn thread(mut self, thread: CommentThread) -> Self {
         self.threads.push(thread);
         self
     }
 
-    pub fn task(mut self, task: PullRequestTask) -> Self {
+    pub(crate) fn task(mut self, task: PullRequestTask) -> Self {
         self.tasks.push(task);
         self
     }
 
-    pub fn build(self) -> Result<PullRequest, Box<dyn Error>> {
+    pub(crate) fn build(self) -> Result<PullRequest, Box<dyn Error>> {
         Ok(PullRequest::new(PullRequestInput {
             forge: Forge::Github,
             repository: RepositoryId::parse(self.repository)?,
@@ -118,7 +118,7 @@ impl PrBuilder {
     }
 }
 
-pub fn ci_run(
+pub(crate) fn ci_run(
     id: &str,
     name: &str,
     attempt: u32,
@@ -136,7 +136,7 @@ pub fn ci_run(
     )?)
 }
 
-pub fn comment(id: &str, author: &str, at: &Timestamp) -> Result<Comment, Box<dyn Error>> {
+pub(crate) fn comment(id: &str, author: &str, at: &Timestamp) -> Result<Comment, Box<dyn Error>> {
     Ok(Comment::new(
         ExternalId::parse(id)?,
         ActorId::parse(author)?,
@@ -145,7 +145,7 @@ pub fn comment(id: &str, author: &str, at: &Timestamp) -> Result<Comment, Box<dy
     )?)
 }
 
-pub fn review(
+pub(crate) fn review(
     id: &str,
     author: &str,
     decision: ReviewDecision,
@@ -159,7 +159,7 @@ pub fn review(
     )?)
 }
 
-pub fn make_pr(
+pub(crate) fn make_pr(
     repo: &str,
     number: u64,
     at: &Timestamp,

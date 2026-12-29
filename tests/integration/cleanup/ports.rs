@@ -18,15 +18,15 @@ use agent_supervisor_process::{
 };
 use agent_supervisor_runtime::run::{AdapterSource, RunError};
 
-pub type TestResult<T = ()> = Result<T, Box<dyn Error>>;
-pub const REPO: &str = "example/service";
-pub const BRANCH: &str = "issue-1-feature";
-pub const ACTOR: &str = "work-bot";
-pub const NOW: &str = "2026-01-02T03:04:05Z";
-pub const LEGACY_NAME: &str = "work-bot-11fab5852416ab7d60efcf";
-pub const LEGACY_LABEL: &str = "service#1";
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+pub(super) const REPO: &str = "example/service";
+pub(super) const BRANCH: &str = "issue-1-feature";
+pub(super) const ACTOR: &str = "work-bot";
+pub(super) const NOW: &str = "2026-01-02T03:04:05Z";
+pub(super) const LEGACY_NAME: &str = "work-bot-11fab5852416ab7d60efcf";
+pub(super) const LEGACY_LABEL: &str = "service#1";
 
-pub struct Git {
+pub(super) struct Git {
     pub root: PathBuf,
     pub tree: PathBuf,
     pub forge: Forge,
@@ -77,14 +77,14 @@ impl GitRepositoryPort for Git {
     }
 }
 
-pub struct Herdr {
+pub(super) struct Herdr {
     pub workspaces: RefCell<Vec<WorkspaceSummary>>,
     pub closed: RefCell<Vec<HerdrId>>,
     pub fail: Cell<bool>,
 }
 
 impl Herdr {
-    pub fn new(workspace: HerdrId, terminal: HerdrId, tree: PathBuf) -> TestResult<Self> {
+    pub(super) fn new(workspace: HerdrId, terminal: HerdrId, tree: PathBuf) -> TestResult<Self> {
         Ok(Self {
             workspaces: RefCell::new(vec![WorkspaceSummary {
                 id: workspace,
@@ -124,7 +124,7 @@ impl HerdrWorkspacePort for Herdr {
     }
 }
 
-pub struct Github(pub Vec<CleanupPullRequestSummary>);
+pub(super) struct Github(pub Vec<CleanupPullRequestSummary>);
 
 impl CleanupForgePort for Github {
     fn authenticated_actor(&self) -> Result<ActorId, String> {
@@ -161,7 +161,7 @@ impl CleanupForgePort for Github {
     }
 }
 
-pub struct Linear(pub Ticket);
+pub(super) struct Linear(pub Ticket);
 
 impl AdapterSource for Linear {
     fn adapter_id(&self) -> AdapterId {
@@ -181,7 +181,7 @@ impl AdapterSource for Linear {
     }
 }
 
-pub struct Bitbucket;
+pub(super) struct Bitbucket;
 
 impl AdapterSource for Bitbucket {
     fn adapter_id(&self) -> AdapterId {
@@ -203,7 +203,7 @@ impl AdapterSource for Bitbucket {
     }
 }
 
-pub fn adapter(
+pub(super) fn adapter(
     id: AdapterId,
     at: Timestamp,
     pull_requests: Vec<PullRequest>,
@@ -220,7 +220,7 @@ pub fn adapter(
     })
 }
 
-pub struct PrFixtureSpec<'a> {
+pub(super) struct PrFixtureSpec<'a> {
     pub forge: Forge,
     pub number: u64,
     pub title: &'a str,
@@ -234,7 +234,7 @@ pub struct PrFixtureSpec<'a> {
     pub review_viewer: Option<&'a str>,
 }
 
-pub fn make_pull_request(spec: PrFixtureSpec<'_>) -> TestResult<PullRequest> {
+pub(super) fn make_pull_request(spec: PrFixtureSpec<'_>) -> TestResult<PullRequest> {
     Ok(PullRequest::new(PullRequestInput {
         forge: spec.forge,
         repository: RepositoryId::parse(REPO)?,

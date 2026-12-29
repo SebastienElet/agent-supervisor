@@ -8,7 +8,7 @@ use agent_supervisor_store::store::{
 
 use super::DecisionRetryPolicy;
 
-pub const DEFAULT_SENT_ACK_TIMEOUT_SECS: u64 = 30 * 60;
+const DEFAULT_SENT_ACK_TIMEOUT_SECS: u64 = 30 * 60;
 pub const DEFAULT_SENT_ACK_TIMEOUT: Duration = Duration::from_secs(DEFAULT_SENT_ACK_TIMEOUT_SECS);
 
 const REQUEUE_REASON_UNACKNOWLEDGED: &str =
@@ -106,7 +106,7 @@ pub fn reconcile_unacknowledged_sent(
     )
 }
 
-pub fn is_direct_delivery(decision: &DecisionRecord, state: &MachineState) -> bool {
+pub(crate) fn is_direct_delivery(decision: &DecisionRecord, state: &MachineState) -> bool {
     match decision.delivery_channel() {
         Some(DeliveryChannel::Direct) => true,
         Some(DeliveryChannel::Webhook) => false,

@@ -5,7 +5,7 @@ use agent_supervisor_runtime::run::{AdapterSource, WakeupOutcome};
 use agent_supervisor_store::store::RunLockAcquisition;
 use serde_json::{Value, json};
 
-pub use crate::plan_run_support::{Dispatcher, Harness, Source};
+pub(crate) use crate::plan_run_support::{Dispatcher, Harness, Source};
 
 mod capacity;
 mod delivery;

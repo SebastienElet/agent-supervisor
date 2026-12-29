@@ -18,7 +18,7 @@ use crate::{
 
 use super::{assert_no_secret_leaks, dispatch_stubs::write_dispatch_stubs};
 
-pub struct RoutingCliEnv {
+pub(super) struct RoutingCliEnv {
     tmp: TempDir,
     config_dir: PathBuf,
     state_root: PathBuf,
@@ -87,7 +87,7 @@ user = "work-bot"
         Ok(())
     }
 
-    pub fn new(label: &str, webhooks_toml: &str) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn new(label: &str, webhooks_toml: &str) -> Result<Self, Box<dyn Error>> {
         let tmp = TempDir::new(&format!("webhook-{label}"))?;
         let root = tmp.path();
         let bin_dir = root.join("bin");
@@ -142,7 +142,11 @@ user = "work-bot"
         })
     }
 
-    pub fn append_comment(&self, repo_alias: &str, comment_id: &str) -> Result<(), Box<dyn Error>> {
+    pub(super) fn append_comment(
+        &self,
+        repo_alias: &str,
+        comment_id: &str,
+    ) -> Result<(), Box<dyn Error>> {
         let file = if repo_alias == "r1" {
             &self.gh_docs_file
         } else {
@@ -163,7 +167,7 @@ user = "work-bot"
         Ok(())
     }
 
-    pub fn run_cli(
+    pub(super) fn run_cli(
         &self,
         extra_args: &[&str],
         envs: &[(&str, &str)],
@@ -184,7 +188,7 @@ user = "work-bot"
         Ok(cmd.output()?)
     }
 
-    pub fn inspect_cli(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    pub(super) fn inspect_cli(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
         Ok(bin_command()
             .args(args)
             .arg("--state-dir")
@@ -195,7 +199,7 @@ user = "work-bot"
             .output()?)
     }
 
-    pub fn assert_no_leaks(
+    pub(super) fn assert_no_leaks(
         &self,
         extra_outputs: &[&str],
         forbidden: &[&str],
@@ -204,7 +208,7 @@ user = "work-bot"
     }
 }
 
-pub fn assert_two_context_requests(
+pub(super) fn assert_two_context_requests(
     work_server: &LocalWebhookServer,
     personal_server: &LocalWebhookServer,
     work_secret: &str,

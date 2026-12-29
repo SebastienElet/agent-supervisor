@@ -44,7 +44,7 @@ pub(super) enum Action {
 }
 
 impl Action {
-    pub fn key(key: KeyEvent) -> Option<Self> {
+    pub(super) fn key(key: KeyEvent) -> Option<Self> {
         if key.kind != KeyEventKind::Press
             || key
                 .modifiers

@@ -40,7 +40,7 @@ pub struct CapacityCounters {
     pub provider_pools: BTreeMap<String, ProviderPoolStatus>,
 }
 
-pub fn counters(
+pub(crate) fn counters(
     capacity: &Capacity,
     policy: &PlanPolicy,
     state: &PlanState,
@@ -139,7 +139,7 @@ pub fn counters(
     }
 }
 
-pub fn explanation<P>(
+pub(crate) fn explanation<P>(
     item: &PlannedItem<P>,
     snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy,

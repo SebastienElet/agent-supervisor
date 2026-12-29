@@ -24,7 +24,7 @@ fn quota_route() -> RouteDecision {
     agent_supervisor_process::route::route_with_runner(&StubCodexbar::codex_eligible())
 }
 
-pub fn explain_text(state_dir: &Path, at: &Timestamp) -> Result<String, Box<dyn Error>> {
+pub(crate) fn explain_text(state_dir: &Path, at: &Timestamp) -> Result<String, Box<dyn Error>> {
     let out = bin_command()
         .args(["explain", "--at", at.as_str(), "--state-dir"])
         .arg(state_dir)
@@ -32,7 +32,7 @@ pub fn explain_text(state_dir: &Path, at: &Timestamp) -> Result<String, Box<dyn 
     assert_success_utf8(&out, "explain")
 }
 
-pub fn explain_json(state_dir: &Path, at: &Timestamp) -> Result<Value, Box<dyn Error>> {
+pub(crate) fn explain_json(state_dir: &Path, at: &Timestamp) -> Result<Value, Box<dyn Error>> {
     let out = bin_command()
         .args(["explain", "--json", "--at", at.as_str(), "--state-dir"])
         .arg(state_dir)
@@ -40,7 +40,11 @@ pub fn explain_json(state_dir: &Path, at: &Timestamp) -> Result<Value, Box<dyn E
     assert_success_json(&out, "explain --json")
 }
 
-pub fn top_view(state_dir: &Path, view: &str, at: &Timestamp) -> Result<String, Box<dyn Error>> {
+pub(crate) fn top_view(
+    state_dir: &Path,
+    view: &str,
+    at: &Timestamp,
+) -> Result<String, Box<dyn Error>> {
     let out = bin_command()
         .args([
             "top",

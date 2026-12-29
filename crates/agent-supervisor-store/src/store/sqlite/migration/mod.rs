@@ -1,7 +1,7 @@
 mod backup;
 mod rollback;
 
-pub use rollback::rollback_json_import;
+pub(in crate::store) use rollback::rollback_json_import;
 
 use std::{
     path::{Path, PathBuf},
@@ -79,7 +79,9 @@ pub struct JsonRollbackReport {
 /// Fails closed without creating the SQLite database or modifying legacy files if any legacy JSON
 /// file is corrupt, mismatches the store mode, fails backup verification, or fails post-import
 /// round-trip verification.
-pub fn import_legacy_json(paths: &StatePaths) -> Result<Option<JsonImportReport>, StoreError> {
+pub(in crate::store) fn import_legacy_json(
+    paths: &StatePaths,
+) -> Result<Option<JsonImportReport>, StoreError> {
     if database_exists(paths.database_file())? {
         return Ok(None);
     }

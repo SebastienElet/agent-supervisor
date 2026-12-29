@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-pub fn write_executable(path: &Path, contents: &str) -> io::Result<()> {
+pub(crate) fn write_executable(path: &Path, contents: &str) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
     let staging = path.with_added_extension(format!("stub-{}-{sequence}", std::process::id()));

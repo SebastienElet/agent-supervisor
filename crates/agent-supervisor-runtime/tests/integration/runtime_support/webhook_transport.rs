@@ -17,19 +17,22 @@ use agent_supervisor_webhook::{
 };
 
 #[derive(Debug, Clone)]
-pub struct RecordedWebhookCall {
+pub(crate) struct RecordedWebhookCall {
     pub url: String,
     pub secret: String,
     pub payload: WebhookPayload,
 }
 
-pub struct RecordingWebhookTransport {
+pub(crate) struct RecordingWebhookTransport {
     status: Arc<AtomicU16>,
     calls: Arc<Mutex<Vec<RecordedWebhookCall>>>,
 }
 
 impl RecordingWebhookTransport {
-    pub fn new(status: Arc<AtomicU16>, calls: &Arc<Mutex<Vec<RecordedWebhookCall>>>) -> Self {
+    pub(crate) fn new(
+        status: Arc<AtomicU16>,
+        calls: &Arc<Mutex<Vec<RecordedWebhookCall>>>,
+    ) -> Self {
         Self {
             status,
             calls: Arc::clone(calls),
@@ -57,7 +60,7 @@ impl WebhookTransport for RecordingWebhookTransport {
     }
 }
 
-pub fn recording_webhook_dispatcher(
+pub(crate) fn recording_webhook_dispatcher(
     url: &str,
     secret: &str,
     status: Arc<AtomicU16>,
@@ -69,11 +72,11 @@ pub fn recording_webhook_dispatcher(
     ))
 }
 
-pub fn ok_status() -> Arc<AtomicU16> {
+pub(crate) fn ok_status() -> Arc<AtomicU16> {
     Arc::new(AtomicU16::new(200))
 }
 
-pub fn env_dest(url_env: &str, secret_env: &str) -> WebhookDestinationConfig {
+pub(crate) fn env_dest(url_env: &str, secret_env: &str) -> WebhookDestinationConfig {
     WebhookDestinationConfig {
         url_env: Some(url_env.to_owned()),
         secret_env: Some(secret_env.to_owned()),
@@ -81,7 +84,7 @@ pub fn env_dest(url_env: &str, secret_env: &str) -> WebhookDestinationConfig {
     }
 }
 
-pub fn github_scope(repo: &str) -> BTreeMap<WorkflowForge, SourceScope> {
+pub(crate) fn github_scope(repo: &str) -> BTreeMap<WorkflowForge, SourceScope> {
     BTreeMap::from([(
         WorkflowForge::Github,
         SourceScope {
@@ -92,7 +95,7 @@ pub fn github_scope(repo: &str) -> BTreeMap<WorkflowForge, SourceScope> {
     )])
 }
 
-pub fn trusted_repos_policy(
+pub(crate) fn trusted_repos_policy(
     repos: &[&str],
     new_starts_per_pass: usize,
 ) -> Result<PlanPolicy, Box<dyn Error>> {

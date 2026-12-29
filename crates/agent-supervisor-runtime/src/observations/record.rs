@@ -163,7 +163,7 @@ pub(super) fn apply_report_observations(
 }
 
 #[must_use]
-pub fn partial_error_code(error: &PartialError) -> String {
+fn partial_error_code(error: &PartialError) -> String {
     error
         .code()
         .map_or_else(|| "partial_adapter_error".to_owned(), ToString::to_string)

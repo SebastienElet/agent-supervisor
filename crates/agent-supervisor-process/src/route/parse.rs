@@ -24,7 +24,7 @@ const CURSOR_WINDOWS: &[(&str, WindowSource)] = &[
     ("third_party", WindowSource::Named("tertiary")),
 ];
 
-pub fn parse_usage(provider: Provider, stdout: &str) -> Result<Vec<WindowUsage>, String> {
+pub(super) fn parse_usage(provider: Provider, stdout: &str) -> Result<Vec<WindowUsage>, String> {
     let root = parse_json_stdout(stdout, "usage")?;
     let Some(entries) = root.as_array() else {
         return Err("codexbar usage output must be a JSON array".to_owned());
@@ -72,7 +72,7 @@ pub fn parse_usage(provider: Provider, stdout: &str) -> Result<Vec<WindowUsage>,
         .collect()
 }
 
-pub fn parse_guard_ok(
+pub(super) fn parse_guard_ok(
     provider: Provider,
     window: GuardWindow,
     stdout: &str,
@@ -177,7 +177,7 @@ fn extract_window(usage: &Map<String, Value>, source: &WindowSource) -> Result<f
     }
 }
 
-pub fn find_extra_rate_window<'a>(
+pub(crate) fn find_extra_rate_window<'a>(
     usage: &'a Map<String, Value>,
     target_id: &str,
 ) -> Result<&'a Map<String, Value>, String> {
@@ -211,7 +211,7 @@ pub fn find_extra_rate_window<'a>(
     Ok(window)
 }
 
-pub fn parse_percent_field(
+pub(crate) fn parse_percent_field(
     obj: &Map<String, Value>,
     field: &str,
     context: &str,

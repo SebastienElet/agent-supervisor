@@ -13,13 +13,14 @@ use agent_supervisor_process::herdr::{
 };
 use agent_supervisor_runtime::run::HerdrSource;
 
-pub const HERDR_EMPTY_FIXTURE: &str = include_str!("../fixtures/herdr/snapshot_no_agents.json");
+pub(crate) const HERDR_EMPTY_FIXTURE: &str =
+    include_str!("../fixtures/herdr/snapshot_no_agents.json");
 
-pub fn empty_herdr() -> Result<HerdrSnapshot, Box<dyn Error>> {
+pub(crate) fn empty_herdr() -> Result<HerdrSnapshot, Box<dyn Error>> {
     Ok(parse_snapshot_str(HERDR_EMPTY_FIXTURE)?)
 }
 
-pub fn herdr_snapshot(agents: Vec<AgentSnapshot>) -> Result<HerdrSnapshot, Box<dyn Error>> {
+pub(crate) fn herdr_snapshot(agents: Vec<AgentSnapshot>) -> Result<HerdrSnapshot, Box<dyn Error>> {
     let mut counts = [0_u64; 5];
     let mut workspaces = BTreeSet::new();
     let mut tabs = BTreeSet::new();
@@ -61,7 +62,7 @@ pub fn herdr_snapshot(agents: Vec<AgentSnapshot>) -> Result<HerdrSnapshot, Box<d
     })?)
 }
 
-pub fn blocked_agent(
+pub(crate) fn blocked_agent(
     terminal_id: &str,
     workspace_id: &str,
     repo: Option<&str>,
@@ -83,18 +84,18 @@ pub fn blocked_agent(
     }))
 }
 
-pub struct StaticHerdr {
+pub(crate) struct StaticHerdr {
     snapshot: Result<HerdrSnapshot, String>,
     worktrees: Vec<ActiveWorktree>,
     recent_output: BTreeMap<String, String>,
 }
 
 impl StaticHerdr {
-    pub fn ok() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn ok() -> Result<Self, Box<dyn Error>> {
         Ok(Self::from_snapshot(empty_herdr()?))
     }
 
-    pub const fn from_snapshot(snapshot: HerdrSnapshot) -> Self {
+    pub(crate) const fn from_snapshot(snapshot: HerdrSnapshot) -> Self {
         Self {
             snapshot: Ok(snapshot),
             worktrees: Vec::new(),
@@ -102,7 +103,7 @@ impl StaticHerdr {
         }
     }
 
-    pub fn failing(message: &str) -> Self {
+    pub(crate) fn failing(message: &str) -> Self {
         Self {
             snapshot: Err(message.to_owned()),
             worktrees: Vec::new(),
@@ -110,12 +111,12 @@ impl StaticHerdr {
         }
     }
 
-    pub fn with_worktrees(mut self, worktrees: Vec<ActiveWorktree>) -> Self {
+    pub(crate) fn with_worktrees(mut self, worktrees: Vec<ActiveWorktree>) -> Self {
         self.worktrees = worktrees;
         self
     }
 
-    pub fn with_recent_output(mut self, terminal_id: &str, output: &str) -> Self {
+    pub(crate) fn with_recent_output(mut self, terminal_id: &str, output: &str) -> Self {
         self.recent_output
             .insert(terminal_id.to_owned(), output.to_owned());
         self

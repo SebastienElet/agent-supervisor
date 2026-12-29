@@ -4,7 +4,7 @@ mod retained;
 mod steps;
 mod submissions;
 
-pub use finishes::has_confirmed_missing_pr;
+pub(in crate::run) use finishes::has_confirmed_missing_pr;
 use finishes::observe_finishes;
 pub(in crate::run) use prune::prune_bindings;
 pub(super) use prune::{prune, prune_dispatch_snapshot};

@@ -11,7 +11,7 @@ pub enum ReviewVerdict {
     UnscopedCommitComment,
 }
 
-pub fn verdict_marker(number: u64, head: &CommitSha) -> String {
+pub(crate) fn verdict_marker(number: u64, head: &CommitSha) -> String {
     format!("<!-- pr-verdict:{number}:{} -->", &head.as_str()[..12])
 }
 

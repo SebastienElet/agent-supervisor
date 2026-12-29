@@ -13,14 +13,14 @@ use agent_supervisor_domain::{
 
 const BASE_UNIX_SECS: u64 = 1_798_452_000;
 
-pub struct Rng(u64);
+pub(super) struct Rng(u64);
 
 impl Rng {
-    pub const fn new(seed: u64) -> Self {
+    pub(super) const fn new(seed: u64) -> Self {
         Self(seed ^ 0x9e37_79b9_7f4a_7c15)
     }
 
-    pub const fn next_u64(&mut self) -> u64 {
+    pub(super) const fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -28,32 +28,32 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    pub const fn next_mod(&mut self, bound: u64) -> u64 {
+    pub(super) const fn next_mod(&mut self, bound: u64) -> u64 {
         self.next_u64() % bound
     }
 
-    pub fn next_usize(&mut self, bound: usize) -> usize {
+    pub(super) fn next_usize(&mut self, bound: usize) -> usize {
         usize::try_from(self.next_mod(u64::try_from(bound).unwrap_or(1))).unwrap_or(0)
     }
 
-    pub const fn chance(&mut self, num: u64, den: u64) -> bool {
+    pub(super) const fn chance(&mut self, num: u64, den: u64) -> bool {
         self.next_mod(den) < num
     }
 }
 
-pub fn ts(offset_secs: u64) -> Result<Timestamp, Box<dyn Error>> {
+pub(super) fn ts(offset_secs: u64) -> Result<Timestamp, Box<dyn Error>> {
     Ok(timestamp_from_unix_secs(BASE_UNIX_SECS + offset_secs)?)
 }
 
-pub fn sha(ch: char) -> Result<CommitSha, Box<dyn Error>> {
+pub(super) fn sha(ch: char) -> Result<CommitSha, Box<dyn Error>> {
     Ok(CommitSha::parse(ch.to_string().repeat(40))?)
 }
 
-pub fn text(raw: &str) -> Result<NonEmptyText, Box<dyn Error>> {
+pub(super) fn text(raw: &str) -> Result<NonEmptyText, Box<dyn Error>> {
     Ok(NonEmptyText::parse(raw)?)
 }
 
-pub const fn other_forge(forge: Forge) -> Forge {
+pub(super) const fn other_forge(forge: Forge) -> Forge {
     match forge {
         Forge::Github => Forge::Bitbucket,
         Forge::Bitbucket => Forge::Gitlab,
@@ -61,7 +61,7 @@ pub const fn other_forge(forge: Forge) -> Forge {
     }
 }
 
-pub fn work_item(
+pub(super) fn work_item(
     forge: Forge,
     repo: &str,
     ticket: &str,
@@ -74,7 +74,7 @@ pub fn work_item(
     ))
 }
 
-pub fn make_intention(
+pub(super) fn make_intention(
     id: &WorkItemId,
     kind: IntentionKind,
     attempt: u64,
@@ -96,7 +96,7 @@ pub fn make_intention(
     ))
 }
 
-pub fn open_pr(
+pub(super) fn open_pr(
     forge: Forge,
     repo: &str,
     number: u64,

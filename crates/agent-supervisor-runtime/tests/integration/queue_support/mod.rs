@@ -9,11 +9,11 @@ use agent_supervisor_runtime::plan::{PlanPolicy, PlanSnapshot};
 
 use crate::runtime_support::ts;
 
-pub fn now() -> Result<Timestamp, Box<dyn Error>> {
+pub(crate) fn now() -> Result<Timestamp, Box<dyn Error>> {
     ts("2026-12-15T14:00:00Z")
 }
 
-pub fn policy() -> Result<PlanPolicy, Box<dyn Error>> {
+pub(crate) fn policy() -> Result<PlanPolicy, Box<dyn Error>> {
     Ok(PlanPolicy {
         repositories: BTreeMap::from([(
             RepositoryId::parse("acme-corp/service")?,
@@ -27,7 +27,7 @@ pub fn policy() -> Result<PlanPolicy, Box<dyn Error>> {
     })
 }
 
-pub fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
+pub(crate) fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
     Ok(Candidate {
         id: id.into(),
         work_id: format!("acme-corp/service#{id}"),
@@ -53,7 +53,7 @@ pub fn candidate(id: &str) -> Result<Candidate, Box<dyn Error>> {
     })
 }
 
-pub const fn snapshot(candidates: Vec<Candidate>) -> PlanSnapshot {
+pub(crate) const fn snapshot(candidates: Vec<Candidate>) -> PlanSnapshot {
     PlanSnapshot {
         profile_routes: BTreeMap::new(),
         unresolved_workflow_events: BTreeMap::new(),
@@ -66,7 +66,7 @@ pub const fn snapshot(candidates: Vec<Candidate>) -> PlanSnapshot {
     }
 }
 
-pub fn review(id: &str) -> Result<Candidate, Box<dyn Error>> {
+pub(crate) fn review(id: &str) -> Result<Candidate, Box<dyn Error>> {
     let mut item = candidate(id)?;
     item.kind = CandidateKind::Review;
     item.issue = false;

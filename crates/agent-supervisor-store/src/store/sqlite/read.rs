@@ -11,7 +11,7 @@ use crate::{
 
 use super::{decode_json, exec_batch, open_readonly, parse_mode, sqlite_err};
 
-pub fn load_state_sqlite(
+pub(crate) fn load_state_sqlite(
     db_path: &Path,
     expected_mode: RunMode,
 ) -> Result<Option<MachineState>, StoreError> {
@@ -21,7 +21,7 @@ pub fn load_state_sqlite(
     read_machine_state_snapshot(&conn, expected_mode, db_path)
 }
 
-pub fn read_machine_state_snapshot(
+pub(super) fn read_machine_state_snapshot(
     conn: &Connection,
     expected_mode: RunMode,
     db_path: &Path,
@@ -32,7 +32,7 @@ pub fn read_machine_state_snapshot(
     result
 }
 
-pub fn read_machine_state_rows(
+pub(super) fn read_machine_state_rows(
     conn: &Connection,
     expected_mode: RunMode,
     db_path: &Path,

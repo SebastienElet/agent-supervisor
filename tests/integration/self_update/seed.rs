@@ -4,10 +4,10 @@ use std::{
     sync::OnceLock,
 };
 
-pub use crate::self_update_support::write_crate;
+pub(super) use crate::self_update_support::write_crate;
 use crate::{self_update_support::install_cached_binary, temp::run_git};
 
-pub fn init_git_repos(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+pub(super) fn init_git_repos(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     let remote = root.join("origin.git");
     let checkout = root.join("checkout");
     let writer = root.join("writer");
@@ -34,7 +34,7 @@ pub fn init_git_repos(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>>
     Ok((checkout, writer))
 }
 
-pub fn install_cached_initial_binary(
+pub(super) fn install_cached_initial_binary(
     cargo_bin: &Path,
     checkout: &Path,
 ) -> Result<(), Box<dyn Error>> {

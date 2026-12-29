@@ -9,12 +9,12 @@ use std::{
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub struct TempDir {
+pub(crate) struct TempDir {
     path: PathBuf,
 }
 
 impl TempDir {
-    pub fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!(
             "agent-supervisor-{prefix}-{}-{seq}",
@@ -24,11 +24,11 @@ impl TempDir {
         Ok(Self { path })
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    pub fn join(&self, rel: impl AsRef<Path>) -> PathBuf {
+    pub(crate) fn join(&self, rel: impl AsRef<Path>) -> PathBuf {
         self.path.join(rel)
     }
 }
@@ -53,7 +53,7 @@ impl Drop for TempDir {
     }
 }
 
-pub fn scrub_git_env(command: &mut Command) -> &mut Command {
+pub(crate) fn scrub_git_env(command: &mut Command) -> &mut Command {
     for (key, _) in env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);
@@ -65,7 +65,7 @@ pub fn scrub_git_env(command: &mut Command) -> &mut Command {
         .env("GIT_TERMINAL_PROMPT", "0")
 }
 
-pub fn scrub_supervisor_and_git_env(command: &mut Command) -> &mut Command {
+pub(crate) fn scrub_supervisor_and_git_env(command: &mut Command) -> &mut Command {
     for (key, _) in env::vars_os() {
         let name = key.to_string_lossy();
         if name.starts_with("AGENT_SUPERVISOR_") || name.starts_with("GIT_") {
@@ -78,14 +78,14 @@ pub fn scrub_supervisor_and_git_env(command: &mut Command) -> &mut Command {
         .env("GIT_TERMINAL_PROMPT", "0")
 }
 
-pub fn git_command(dir: &Path, args: &[&str]) -> Command {
+pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     scrub_git_env(&mut command);
     command.current_dir(dir).args(args);
     command
 }
 
-pub fn run_git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
+pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
     let output = git_command(dir, args).output()?;
     if !output.status.success() {
         return Err(format!(
@@ -99,7 +99,7 @@ pub fn run_git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
 }
 
 #[cfg(unix)]
-pub fn set_mode(path: &Path, mode: u32) -> Result<(), Box<dyn Error>> {
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), Box<dyn Error>> {
     use std::os::unix::fs::PermissionsExt as _;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     Ok(())

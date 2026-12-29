@@ -14,14 +14,14 @@ use super::{
     repo_template::{clean_repo_template, init_service_repo},
 };
 
-pub type TestResult = Result<(), Box<dyn Error>>;
+pub(super) type TestResult = Result<(), Box<dyn Error>>;
 
-pub struct Harness {
+pub(super) struct Harness {
     pub root: TempDir,
     pub git: String,
 }
 
-pub fn checked(command: &mut Command) -> Result<String, Box<dyn Error>> {
+pub(super) fn checked(command: &mut Command) -> Result<String, Box<dyn Error>> {
     let output = command.output()?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
@@ -30,7 +30,7 @@ pub fn checked(command: &mut Command) -> Result<String, Box<dyn Error>> {
 }
 
 impl Harness {
-    pub fn new(needs_fix: bool) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn new(needs_fix: bool) -> Result<Self, Box<dyn Error>> {
         let root = TempDir::new("review-cli")?;
         for dir in ["bin", "checkout", "agent", "engine", "trusted", "remote"] {
             fs::create_dir_all(root.join(dir))?;
@@ -63,7 +63,7 @@ impl Harness {
         Ok(harness)
     }
 
-    pub fn git(&self, args: &[&str]) -> Result<String, Box<dyn Error>> {
+    pub(super) fn git(&self, args: &[&str]) -> Result<String, Box<dyn Error>> {
         checked(
             Command::new(&self.git)
                 .arg("-C")
@@ -72,7 +72,7 @@ impl Harness {
         )
     }
 
-    pub fn review_command(
+    pub(super) fn review_command(
         &self,
         config_flag: &str,
         config_rel: &str,
@@ -100,7 +100,7 @@ impl Harness {
         Ok(cmd)
     }
 
-    pub fn run(&self) -> Result<Output, Box<dyn Error>> {
+    pub(super) fn run(&self) -> Result<Output, Box<dyn Error>> {
         let mut cmd = self.review_command("--config-dir", "trusted")?;
         Ok(cmd
             .env("GH_TOKEN", "neutral-engine-token")
@@ -110,7 +110,7 @@ impl Harness {
     }
 }
 
-pub fn assert_review_status(output: &Output, expected: &str) -> TestResult {
+pub(super) fn assert_review_status(output: &Output, expected: &str) -> TestResult {
     assert!(
         output.status.success(),
         "{}",

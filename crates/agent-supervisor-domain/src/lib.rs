@@ -7,7 +7,7 @@ mod herdr;
 pub mod lifecycle;
 mod primitives;
 pub mod profile;
-pub mod provider_pool;
+mod provider_pool;
 mod scheduling;
 mod session_event;
 mod sha256;
@@ -17,10 +17,7 @@ pub use adapter::{
     AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, POLL_INTERVAL_CODE,
     PartialError, PartialErrorScope, SCHEMA_VERSION,
 };
-pub use build_id::{
-    BuildIdentity, CLI_VERSION, PACKAGE_VERSION, UNKNOWN_BUILD_ID, build_id_label, current_build,
-    current_build_id, is_valid_build_id, normalize_build_id,
-};
+pub use build_id::{BuildIdentity, CLI_VERSION, PACKAGE_VERSION, build_id_label, current_build};
 pub use entities::{
     CiConclusion, CiRun, CiStatus, Comment, CommentThread, PullRequest, PullRequestInput,
     PullRequestState, PullRequestTask, Review, ReviewDecision, ReviewerAssignment, TaskState,
@@ -33,12 +30,11 @@ pub use primitives::{
     ActorId, AdapterId, Agent, CommitSha, CoordinatorId, ErrorCode, ExternalId, Forge,
     NonEmptyText, Permission, PullRequestKey, PullRequestNumber, RepositoryId, TicketKey,
     TicketState, Timestamp, Tracker, UtcInstant, add_duration, civil_from_days, days_from_civil,
-    elapsed_seconds, now_utc_timestamp, now_utc_timestamp_precise, timestamp_from_unix,
-    timestamp_from_unix_secs, timestamp_to_unix, validate_lowercase_token,
+    elapsed_seconds, now_utc_timestamp, timestamp_from_unix, timestamp_from_unix_secs,
+    timestamp_to_unix, validate_lowercase_token,
 };
 pub use provider_pool::{
-    CircuitStatus, MAX_COOLDOWN_SECS, MEASURED_PROVIDER_POOLS, ProviderCircuit, ProviderPoolPolicy,
-    ProviderPoolQuota, is_measured_provider_pool, validate_pool_policy,
+    CircuitStatus, ProviderCircuit, ProviderPoolPolicy, ProviderPoolQuota, validate_pool_policy,
 };
 pub use scheduling::{
     Dependency, DependencyResolution, ForgePullRequestEvidence, Priority, SchedulingMetadata,

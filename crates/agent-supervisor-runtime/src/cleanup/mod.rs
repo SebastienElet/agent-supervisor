@@ -43,7 +43,7 @@ pub struct CleanupInputs<'a> {
 ///
 /// # Errors
 /// Returns an error if the cleanup state or operator controls cannot be read or saved.
-pub fn run(
+pub(crate) fn run(
     lock: &RunLock,
     state: &mut MachineState,
     config: &CleanupConfig,

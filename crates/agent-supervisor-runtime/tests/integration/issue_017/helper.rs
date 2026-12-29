@@ -15,13 +15,13 @@ use super::{PHASE_ENV, ROOT_ENV};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-pub struct Helper {
+pub(super) struct Helper {
     pub child: Child,
     messages: Receiver<String>,
 }
 
 impl Helper {
-    pub fn spawn(root: &Path, phase: &str) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn spawn(root: &Path, phase: &str) -> Result<Self, Box<dyn Error>> {
         let mut child = Command::new(env::current_exe()?)
             .args([
                 "--ignored",
@@ -50,11 +50,11 @@ impl Helper {
         Ok(Self { child, messages })
     }
 
-    pub fn message(&self) -> Result<String, Box<dyn Error>> {
+    pub(super) fn message(&self) -> Result<String, Box<dyn Error>> {
         Ok(self.messages.recv_timeout(TIMEOUT)?)
     }
 
-    pub fn report(&mut self) -> Result<RunReport, Box<dyn Error>> {
+    pub(super) fn report(&mut self) -> Result<RunReport, Box<dyn Error>> {
         let message = self.message()?;
         let report = serde_json::from_str(
             message
@@ -65,7 +65,7 @@ impl Helper {
         Ok(report)
     }
 
-    pub fn wait(&mut self) -> Result<ExitStatus, Box<dyn Error>> {
+    pub(super) fn wait(&mut self) -> Result<ExitStatus, Box<dyn Error>> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Some(status) = self.child.try_wait()? {

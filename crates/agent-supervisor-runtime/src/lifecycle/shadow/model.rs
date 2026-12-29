@@ -26,7 +26,7 @@ impl ShadowAction {
     }
 
     #[must_use]
-    pub const fn has_external_effect(self) -> bool {
+    pub(super) const fn has_external_effect(self) -> bool {
         matches!(self, Self::Launch | Self::Cleanup)
     }
 }
@@ -97,7 +97,7 @@ pub struct GithubLifecycleShadowHistory {
 }
 
 impl GithubLifecycleShadowHistory {
-    pub fn record_pass(&mut self, at: &Timestamp, report: &GithubLifecycleShadowReport) {
+    pub(crate) fn record_pass(&mut self, at: &Timestamp, report: &GithubLifecycleShadowReport) {
         self.total_passes = self.total_passes.saturating_add(1);
         self.total_items_evaluated = self
             .total_items_evaluated

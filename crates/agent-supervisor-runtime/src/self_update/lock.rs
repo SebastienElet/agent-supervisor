@@ -6,10 +6,10 @@ use std::{
 
 use agent_supervisor_store::store::StatePaths;
 
-pub const SELF_UPDATE_LOCK_FILE_NAME: &str = "self-update.lock";
+const SELF_UPDATE_LOCK_FILE_NAME: &str = "self-update.lock";
 
 #[must_use]
-pub fn self_update_lock_path(paths: &StatePaths) -> PathBuf {
+fn self_update_lock_path(paths: &StatePaths) -> PathBuf {
     paths.state_dir().join(SELF_UPDATE_LOCK_FILE_NAME)
 }
 

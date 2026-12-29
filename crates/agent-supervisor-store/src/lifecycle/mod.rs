@@ -2,10 +2,9 @@ mod compaction;
 mod model;
 
 pub use model::{
-    CompactionStats, DEFAULT_INTENTION_LEASE_TTL_SECS, DEFAULT_MAX_LIFECYCLE_ITEMS,
-    DEFAULT_MAX_OUTBOX_ENTRIES, DEFAULT_OBSERVATION_STALE_BUDGET_SECS,
-    DEFAULT_TERMINAL_RETENTION_SECS, IntentionOutboxEntry, IntentionTarget, LifecycleEntry,
-    LifecycleRetentionPolicy, LifecycleStoreError, RetainedDimension, RetainedWorkItemObservations,
+    CompactionStats, DEFAULT_INTENTION_LEASE_TTL_SECS, IntentionOutboxEntry, IntentionTarget,
+    LifecycleEntry, LifecycleRetentionPolicy, LifecycleStoreError, RetainedDimension,
+    RetainedWorkItemObservations,
 };
 
 use std::{collections::BTreeMap, time::Duration};

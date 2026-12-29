@@ -20,7 +20,7 @@ mod retry_limits;
 mod routing;
 mod routing_tests;
 
-pub fn ci_run(
+pub(crate) fn ci_run(
     id: &str,
     attempt: u32,
     status: CiStatus,
@@ -37,7 +37,7 @@ pub fn ci_run(
     )?)
 }
 
-pub fn pr_snapshot(
+pub(crate) fn pr_snapshot(
     at: &Timestamp,
     ci_runs: Vec<CiRun>,
     comments: Vec<Comment>,
@@ -81,7 +81,7 @@ pub fn pr_snapshot(
     })?)
 }
 
-pub fn dispatcher_for_server(
+pub(crate) fn dispatcher_for_server(
     url: &str,
     secret: &str,
     timeout: Duration,
@@ -96,7 +96,7 @@ pub fn dispatcher_for_server(
     )))
 }
 
-pub fn assert_no_secret_leaks(
+pub(crate) fn assert_no_secret_leaks(
     state_root: &Path,
     extra_outputs: &[&str],
     forbidden: &[&str],

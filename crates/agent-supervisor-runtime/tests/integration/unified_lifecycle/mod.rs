@@ -42,7 +42,7 @@ use agent_supervisor_runtime::{
 use agent_supervisor_store::store::{RunLock, RunLockAcquisition, RunMode, StateStore};
 use serde_json::{Value, json};
 
-pub use crate::runtime_support::{
+pub(crate) use crate::runtime_support::{
     TestResult,
     adapter::{RecordingDispatcher, StaticAdapter},
     codexbar::StubCodexbar,
@@ -52,24 +52,28 @@ pub use crate::runtime_support::{
     ts,
 };
 
-pub const REPO: &str = "acme-corp/service";
+pub(crate) const REPO: &str = "acme-corp/service";
 
-pub fn temp_root(label: &str) -> Result<TempRoot, Box<dyn Error>> {
+pub(crate) fn temp_root(label: &str) -> Result<TempRoot, Box<dyn Error>> {
     TempRoot::new("unified-lifecycle", label)
 }
 
-pub fn live_store(root: &TempRoot) -> StateStore {
+pub(crate) fn live_store(root: &TempRoot) -> StateStore {
     StateStore::new(root.join("state"), RunMode::Live)
 }
 
-pub fn acquire_lock(store: &StateStore) -> Result<RunLock, Box<dyn Error>> {
+pub(crate) fn acquire_lock(store: &StateStore) -> Result<RunLock, Box<dyn Error>> {
     match store.try_acquire_run_lock()? {
         RunLockAcquisition::Acquired(lock) => Ok(lock),
         RunLockAcquisition::Busy => Err("expected run lock".into()),
     }
 }
 
-pub fn work_item(repo: &str, number: &str, epoch: u64) -> Result<WorkItemId, Box<dyn Error>> {
+pub(crate) fn work_item(
+    repo: &str,
+    number: &str,
+    epoch: u64,
+) -> Result<WorkItemId, Box<dyn Error>> {
     Ok(WorkItemId::new(
         Repository::new(Forge::Github, RepositoryId::parse(repo)?),
         TicketIdentity::new(Tracker::GithubIssues, ExternalId::parse(number)?),
@@ -77,7 +81,7 @@ pub fn work_item(repo: &str, number: &str, epoch: u64) -> Result<WorkItemId, Box
     ))
 }
 
-pub fn ready_observations(now: &Timestamp) -> Result<WorkItemObservations, Box<dyn Error>> {
+pub(crate) fn ready_observations(now: &Timestamp) -> Result<WorkItemObservations, Box<dyn Error>> {
     Ok(WorkItemObservations {
         ticket: Observation::fresh(
             ObservedTicket {
@@ -92,7 +96,7 @@ pub fn ready_observations(now: &Timestamp) -> Result<WorkItemObservations, Box<d
     })
 }
 
-pub fn trusted_policy(repo: &str) -> Result<PlanPolicy, Box<dyn Error>> {
+pub(crate) fn trusted_policy(repo: &str) -> Result<PlanPolicy, Box<dyn Error>> {
     Ok(PlanPolicy {
         repositories: BTreeMap::from([(
             RepositoryId::parse(repo)?,
@@ -106,7 +110,7 @@ pub fn trusted_policy(repo: &str) -> Result<PlanPolicy, Box<dyn Error>> {
     })
 }
 
-pub fn pass_config(
+pub(crate) fn pass_config(
     active_limit: usize,
     new_starts_per_pass: usize,
 ) -> Result<LifecyclePassConfig, Box<dyn Error>> {
@@ -118,13 +122,13 @@ pub fn pass_config(
     )?)
 }
 
-pub struct MapCheckoutInspector {
+pub(crate) struct MapCheckoutInspector {
     pub inspections: BTreeMap<WorkItemId, CheckoutInspection>,
     pub default: CheckoutInspection,
 }
 
 impl MapCheckoutInspector {
-    pub const fn absent() -> Self {
+    pub(crate) const fn absent() -> Self {
         Self {
             inspections: BTreeMap::new(),
             default: CheckoutInspection::Complete(ObservedCheckout::Absent),
@@ -147,7 +151,7 @@ impl CheckoutInspector for MapCheckoutInspector {
 }
 
 #[derive(Default)]
-pub struct RecordingPort {
+pub(crate) struct RecordingPort {
     pub probe_results: RefCell<VecDeque<ExternalProbeResult>>,
     pub launch_results: RefCell<VecDeque<LaunchEffectOutcome>>,
     pub cleanup_results: RefCell<VecDeque<CleanupEffectOutcome>>,
@@ -213,14 +217,14 @@ fn unreachable_text() -> NonEmptyText {
     panic!("static non-empty text failed")
 }
 
-pub struct LinkedPrFixture<'a> {
+pub(crate) struct LinkedPrFixture<'a> {
     pub issue_number: u64,
     pub pr_number: u64,
     pub head_sha: &'a str,
     pub state: &'a str,
 }
 
-pub fn github_issues_adapter(
+pub(crate) fn github_issues_adapter(
     repo: &str,
     numbers: &[u64],
     collected_at: Timestamp,
@@ -228,7 +232,7 @@ pub fn github_issues_adapter(
     github_issues_adapter_with_pr(repo, numbers, None, collected_at)
 }
 
-pub fn github_issues_adapter_with_pr(
+pub(crate) fn github_issues_adapter_with_pr(
     repo: &str,
     numbers: &[u64],
     pr: Option<&LinkedPrFixture<'_>>,
@@ -321,7 +325,7 @@ pub fn github_issues_adapter_with_pr(
     )?)
 }
 
-pub fn init_git_repo_with_worktree(
+pub(crate) fn init_git_repo_with_worktree(
     root: &Path,
     branch: &str,
     worktree_dir: &Path,

@@ -8,7 +8,7 @@ use super::{
 const MAX_QUOTA_USED_EXCLUSIVE: f64 = 85.0;
 
 #[derive(Debug, Clone)]
-pub struct ProviderEvaluation<P> {
+pub(crate) struct ProviderEvaluation<P> {
     pub profile: Option<P>,
     pub selected_name: Option<String>,
     pub provider_pool: Option<String>,
@@ -53,7 +53,7 @@ struct PoolGateContext<'a> {
     capacity: &'a Capacity,
 }
 
-pub fn evaluate_candidate_provider<P: Clone>(
+pub(crate) fn evaluate_candidate_provider<P: Clone>(
     candidate: &Candidate,
     snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy<'_>,

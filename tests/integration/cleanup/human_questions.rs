@@ -10,7 +10,7 @@ use super::{
     ports::{ACTOR, LEGACY_LABEL, LEGACY_NAME, NOW, REPO, TestResult},
 };
 
-pub fn attach_pr_decision(
+pub(super) fn attach_pr_decision(
     fixture: &mut Fixture,
     id: &DecisionId,
     kind: &str,

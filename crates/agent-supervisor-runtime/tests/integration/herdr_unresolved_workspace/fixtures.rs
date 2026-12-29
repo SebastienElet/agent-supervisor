@@ -9,7 +9,7 @@ use agent_supervisor_process::herdr::{
     HerdrSnapshotInput, SnapshotCounters,
 };
 
-pub fn build_snapshot(
+pub(super) fn build_snapshot(
     w2_status: AgentStatus,
     w2_unresolved: bool,
 ) -> Result<(HerdrSnapshot, Vec<ActiveWorktree>), Box<dyn Error>> {

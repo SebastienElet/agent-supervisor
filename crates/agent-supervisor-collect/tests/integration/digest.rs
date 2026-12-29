@@ -14,20 +14,20 @@ use agent_supervisor_domain::{
 
 use crate::github;
 
-pub const COMPLETE_FIXTURE: &str =
+pub(crate) const COMPLETE_FIXTURE: &str =
     include_str!("../../../../tests/fixtures/github_graphql_complete.json");
-pub const PARTIAL_ERRORS_FIXTURE: &str =
+pub(crate) const PARTIAL_ERRORS_FIXTURE: &str =
     include_str!("../../../../tests/fixtures/github_graphql_partial_errors.json");
-pub const PARTIAL_NO_ERRORS_FIXTURE: &str =
+pub(crate) const PARTIAL_NO_ERRORS_FIXTURE: &str =
     include_str!("../../../../tests/fixtures/github_graphql_partial_no_errors.json");
 
-pub struct RecordingTransport {
+pub(crate) struct RecordingTransport {
     response: RawGraphqlResponse,
     calls: RefCell<Vec<GraphqlRequest>>,
 }
 
 impl RecordingTransport {
-    pub const fn ok_json(body: String) -> Self {
+    pub(crate) const fn ok_json(body: String) -> Self {
         Self {
             response: RawGraphqlResponse {
                 status_code: 200,
@@ -37,7 +37,7 @@ impl RecordingTransport {
         }
     }
 
-    pub fn call_count(&self) -> usize {
+    pub(crate) fn call_count(&self) -> usize {
         self.calls.borrow().len()
     }
 }
@@ -56,14 +56,14 @@ impl GraphqlTransport for RecordingTransport {
     }
 }
 
-pub fn two_repos() -> Result<Vec<GithubRepo>, Box<dyn Error>> {
+pub(crate) fn two_repos() -> Result<Vec<GithubRepo>, Box<dyn Error>> {
     Ok(vec![
         GithubRepo::parse("acme/service")?,
         GithubRepo::parse("acme/docs")?,
     ])
 }
 
-pub fn assert_pr_partial_error(
+pub(crate) fn assert_pr_partial_error(
     result: &AdapterResult,
     repo: &str,
     number: u64,

@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use super::BudgetError;
 
-pub const MICRO_PERCENT_SCALE: u32 = 1_000_000;
-pub const MAX_PERCENT_MICROS: u32 = 100 * MICRO_PERCENT_SCALE;
-pub const WEEKLY_BUDGET_LIMIT_MICROS: u32 = 2 * MICRO_PERCENT_SCALE;
+const MICRO_PERCENT_SCALE: u32 = 1_000_000;
+const MAX_PERCENT_MICROS: u32 = 100 * MICRO_PERCENT_SCALE;
+pub(super) const WEEKLY_BUDGET_LIMIT_MICROS: u32 = 2 * MICRO_PERCENT_SCALE;
 pub const WEEKLY_BUDGET_LIMIT_PERCENT: f64 = 2.0;
 pub const PLAN_WAKEUP_COST_LOW_PERCENT: f64 = 0.04;
 pub const PLAN_WAKEUP_COST_NOMINAL_PERCENT: f64 = 0.06;
@@ -24,7 +24,7 @@ impl Percent {
     ///
     /// # Errors
     /// Returns [`BudgetError::InvalidConfig`] if `value` is non-finite or outside `0.0..=100.0`.
-    pub fn from_f64(value: f64) -> Result<Self, BudgetError> {
+    pub(super) fn from_f64(value: f64) -> Result<Self, BudgetError> {
         if !value.is_finite() || value < 0.0 || value > 100.0 {
             return Err(BudgetError::InvalidConfig {
                 reason: "percentage must be finite and within 0.0..=100.0",
@@ -74,7 +74,7 @@ impl Percent {
     }
 
     #[must_use]
-    pub const fn as_micro_percent(self) -> u32 {
+    pub(super) const fn as_micro_percent(self) -> u32 {
         self.0
     }
 
@@ -109,7 +109,7 @@ impl WakeupCostAssumption {
     }
 
     #[must_use]
-    pub const fn as_percent(self) -> Percent {
+    pub(super) const fn as_percent(self) -> Percent {
         match self {
             Self::Low => Percent(LOW_ASSUMPTION_MICROS),
             Self::Nominal => Percent(NOMINAL_ASSUMPTION_MICROS),

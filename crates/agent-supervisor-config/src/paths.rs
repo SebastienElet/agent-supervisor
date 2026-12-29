@@ -8,7 +8,7 @@ use super::{ConfigError, ContextDefinition, fail};
 
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 
-pub struct TrustedDirectory {
+pub(crate) struct TrustedDirectory {
     root: PathBuf,
     worktrees: Vec<PathBuf>,
 }
@@ -18,7 +18,7 @@ pub struct TrustedDirectory {
 /// # Errors
 /// Returns a [`ConfigError`] if `path` cannot be canonicalized, is not a directory, or lies
 /// inside a Git worktree.
-pub fn validate_trusted_dir(path: &Path) -> Result<PathBuf, ConfigError> {
+fn validate_trusted_dir(path: &Path) -> Result<PathBuf, ConfigError> {
     let root = path.canonicalize().map_err(|error| {
         ConfigError(format!(
             "cannot read config directory {}: {error}",
@@ -131,7 +131,7 @@ pub fn resolve_secret_file_path(
 }
 
 impl TrustedDirectory {
-    pub fn open(path: &Path) -> Result<Self, ConfigError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, ConfigError> {
         let root = validate_trusted_dir(path)?;
         Ok(Self {
             root,
@@ -140,21 +140,21 @@ impl TrustedDirectory {
     }
 
     #[must_use]
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
     #[must_use]
-    pub fn worktrees(&self) -> &[PathBuf] {
+    pub(crate) fn worktrees(&self) -> &[PathBuf] {
         &self.worktrees
     }
 
     #[must_use]
-    pub fn exists_in_root(&self, name: &str) -> bool {
+    pub(crate) fn exists_in_root(&self, name: &str) -> bool {
         fs::symlink_metadata(self.root.join(name)).is_ok()
     }
 
-    pub fn exclude_worktrees(
+    pub(crate) fn exclude_worktrees(
         &mut self,
         contexts: &BTreeMap<String, ContextDefinition>,
     ) -> Result<(), ConfigError> {
@@ -178,7 +178,7 @@ impl TrustedDirectory {
         Ok(())
     }
 
-    pub fn canonical_external_file(&self, path: &Path) -> Result<PathBuf, ConfigError> {
+    pub(crate) fn canonical_external_file(&self, path: &Path) -> Result<PathBuf, ConfigError> {
         if !path.is_absolute() {
             return fail("profile settings path must be absolute");
         }
@@ -198,7 +198,7 @@ impl TrustedDirectory {
         Ok(canonical)
     }
 
-    pub fn read(&self, name: &str) -> Result<String, ConfigError> {
+    pub(crate) fn read(&self, name: &str) -> Result<String, ConfigError> {
         let relative = Path::new(name);
         if relative.as_os_str().is_empty()
             || relative

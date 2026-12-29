@@ -78,7 +78,7 @@ impl Candidate {
     }
 }
 
-pub fn compare(a: &Candidate, b: &Candidate, scores: &StepScores) -> Ordering {
+pub(crate) fn compare(a: &Candidate, b: &Candidate, scores: &StepScores) -> Ordering {
     let key = |candidate: &Candidate| {
         (
             candidate.human_request.is_none(),
