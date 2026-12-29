@@ -1,7 +1,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use agent_supervisor_domain::{AdapterId, AdapterResult, RepositoryId};
@@ -10,32 +9,7 @@ use serde_json::{Value, json};
 
 use crate::dispatch::dispatch_support::{Harness, REPO, TestResult};
 
-pub(in super::super) fn run_git(
-    dir: &Path,
-    args: &[&str],
-) -> Result<String, Box<dyn std::error::Error>> {
-    let mut command = Command::new("git");
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(key);
-        }
-    }
-    let output = command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["-C"])
-        .arg(dir)
-        .args(args)
-        .output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-}
+pub(in super::super) use crate::temp::run_git;
 
 pub(in super::super) fn init_repo(
     dir: &Path,

@@ -6,12 +6,7 @@ use super::*;
 
 #[test]
 fn late_assignment_during_running_review_surfaces_overlap_and_blocks_retries() -> TestResult {
-    let mut h = Harness::new(false)?;
-    configure_yield(&mut h, Some("defer"))?;
-    let sole_source = github_source_with_reviewers(&h, Some(&["work-bot"]), None)?;
-    h.save_state()?;
-    let disp = h.dispatcher()?;
-    disp.commands.has_agent.set(false);
+    let (h, sole_source, disp) = setup_review_yield(Some("defer"), Some(&["work-bot"]), None)?;
 
     let first = run_review_pass(&h, &sole_source, &disp, 12)?;
     assert_eq!(first.sent_decisions.len(), 1);
@@ -82,17 +77,15 @@ fn late_assignment_during_running_review_surfaces_overlap_and_blocks_retries() -
 
 #[test]
 fn github_withdraw_removes_only_configured_account_and_frees_capacity() -> TestResult {
-    let mut h = Harness::new(false)?;
-    configure_yield(&mut h, Some("withdraw"))?;
     let assignments = json!([
         {"aliases": ["work-bot", "1001"], "login": "work-bot"},
         {"aliases": ["casey", "2002"], "login": "casey"}
     ]);
-    let source =
-        github_source_with_reviewers(&h, Some(&["work-bot", "casey"]), Some(&assignments))?;
-    h.save_state()?;
-    let disp = h.dispatcher()?;
-    disp.commands.has_agent.set(false);
+    let (h, source, disp) = setup_review_yield(
+        Some("withdraw"),
+        Some(&["work-bot", "casey"]),
+        Some(&assignments),
+    )?;
     disp.commands
         .reviewer_recheck_responses
         .borrow_mut()

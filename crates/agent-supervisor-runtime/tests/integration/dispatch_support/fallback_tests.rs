@@ -1,66 +1,16 @@
-#[path = "fallback_tests/quota.rs"]
-mod quota;
-
-use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::Reason;
 use agent_supervisor_process::route::Agent;
-use agent_supervisor_runtime::run::{RunPolicies, RunReport, preview_pass, run_pass_with_planning};
+use agent_supervisor_runtime::run::{RunPolicies, preview_pass};
+
+use crate::quota_support::{ConfigurableQuota, PoolQuota};
 
 use super::{
-    dispatch_support::{harness::EmptyHerdr, minute_ts},
+    dispatch_support::{
+        harness::EmptyHerdr,
+        scenario_fixtures::{STANDARD_PROFILES_TOML, configure_profiles, run_two_passes},
+    },
     *,
 };
-use quota::{ConfigurableQuota, PoolQuota};
-
-fn configure_profiles(harness: &mut Harness, profiles: &[&str], section: &str) -> TestResult {
-    let path = harness.root.join("config.toml");
-    let original = fs::read_to_string(&path)?;
-    let list = profiles
-        .iter()
-        .map(|name| format!("{name:?}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let body = original.replace(
-        "[workflows.ticket.steps.start]",
-        &format!("[workflows.ticket.steps.start]\nprofiles = [{list}]"),
-    );
-    fs::write(path, format!("{body}\n{section}"))?;
-    harness.config()?.configure_policy(&mut harness.policy)?;
-    Ok(())
-}
-
-fn run_two_passes(
-    h: &Harness,
-    quota: &dyn CodexbarRunner,
-    dispatcher: &WorkflowDispatcher<Commands>,
-) -> Result<(RunReport, Timestamp), Box<dyn std::error::Error>> {
-    let source = h.github_source()?;
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
-    let t0 = minute_ts(14, 0)?;
-    let t1 = minute_ts(14, 2)?;
-    run_pass_with_planning(
-        &h.store,
-        t0,
-        &EmptyHerdr,
-        &[&source],
-        quota,
-        dispatcher,
-        &policies,
-    )?;
-    let report = run_pass_with_planning(
-        &h.store,
-        t1.clone(),
-        &EmptyHerdr,
-        &[&source],
-        quota,
-        dispatcher,
-        &policies,
-    )?;
-    Ok((report, t1))
-}
 
 fn assert_start_call(
     commands: &Commands,
@@ -91,26 +41,6 @@ fn assert_start_call(
 
 #[test]
 fn configured_profile_order_overrides_legacy_default_and_launches_first_eligible() -> TestResult {
-    let section = r#"[profiles.agy]
-harness = "agy"
-model = "gemini-4-neon-high"
-provider_pool = "antigravity"
-
-[profiles.codex]
-harness = "codex"
-model = "gpt-5"
-provider_pool = "codex"
-
-[profiles.cursor]
-harness = "cursor"
-model = "grok-4.7"
-provider_pool = "cursor"
-
-[profiles.local_qwen]
-harness = "claude"
-model = "qwen3-coder"
-provider_pool = "local"
-"#;
     for (order, expected_name, expected_kind, expected_model) in [
         (
             vec!["agy", "codex", "cursor"],
@@ -126,7 +56,7 @@ provider_pool = "local"
         ),
     ] {
         let mut h = Harness::new(false)?;
-        configure_profiles(&mut h, &order, section)?;
+        configure_profiles(&mut h, &order, STANDARD_PROFILES_TOML)?;
         let dispatcher = h.dispatcher()?;
         dispatcher.commands.exists.set(false);
         dispatcher.commands.has_agent.set(false);

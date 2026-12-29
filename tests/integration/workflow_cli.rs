@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::{
     cli_support::{assert_success_json, bin_command},
     temp::TempDir,
-    workflow_fixtures::BASE_WORKFLOW_TOML,
+    workflow_fixtures::write_base_workflow_dir,
 };
 
 mod explain;
@@ -16,15 +16,8 @@ pub struct CliHarness(pub TempDir);
 impl CliHarness {
     pub fn new() -> Result<Self, Box<dyn Error>> {
         let root = TempDir::new("workflow-cli")?;
-        fs::create_dir_all(root.join("prompts"))?;
-        let harness = Self(root);
-        harness.write(BASE_WORKFLOW_TOML)?;
-        fs::write(
-            harness.0.join("prompts/start.md"),
-            "Implement {{ticket.id}} in {{repo}}.",
-        )?;
-        fs::write(harness.0.join("prompts/api.md"), "Review {{repo}}.")?;
-        Ok(harness)
+        write_base_workflow_dir(root.path())?;
+        Ok(Self(root))
     }
 
     pub fn path(&self) -> &Path {

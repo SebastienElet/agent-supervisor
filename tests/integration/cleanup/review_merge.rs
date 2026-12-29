@@ -145,3 +145,43 @@ pub fn run_reconcile_only_pass(
     fixture.state = fixture.store.load_state()?.ok_or("reloaded state")?;
     Ok(())
 }
+
+pub fn seed_and_reconcile_merged_review(
+    fixture: &mut Fixture,
+    reviewer: &str,
+    status: AgentStatus,
+    completion_seq: Option<u64>,
+) -> TestResult<(DecisionId, AdapterResult)> {
+    let head = fixture.git.head.clone();
+    let (decision_id, _) = seed_direct_review(
+        fixture,
+        Forge::Github,
+        1,
+        reviewer,
+        head.clone(),
+        DecisionStatus::Sent,
+    )?;
+    fixture.save_and_release()?;
+
+    let merged_adapter = github_adapter_with_pr(
+        "2026-01-02T03:05:00Z",
+        PullRequestState::Merged,
+        head,
+        PR_AUTHOR,
+    )?;
+    run_reconcile_only_pass(
+        fixture,
+        "2026-01-02T03:05:00Z",
+        status,
+        completion_seq,
+        merged_adapter.clone(),
+    )?;
+    assert_eq!(
+        fixture
+            .state
+            .find_decision(&decision_id)
+            .map(DecisionRecord::status),
+        Some(DecisionStatus::Obsolete)
+    );
+    Ok((decision_id, merged_adapter))
+}

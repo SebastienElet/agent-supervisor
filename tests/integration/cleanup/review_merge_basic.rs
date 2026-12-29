@@ -1,13 +1,11 @@
-use agent_supervisor_domain::{Forge, HerdrId, PullRequestState};
+use agent_supervisor_domain::{Forge, HerdrId};
 use agent_supervisor_process::herdr::AgentStatus;
-use agent_supervisor_store::store::{DecisionRecord, DecisionStatus, RunMode};
+use agent_supervisor_store::store::{DecisionStatus, RunMode};
 
 use super::{
     fixture::Fixture,
     ports::{ACTOR, TestResult},
-    review_merge::{
-        PR_AUTHOR, github_adapter_with_pr, run_reconcile_only_pass, seed_direct_review,
-    },
+    review_merge::{PR_AUTHOR, seed_and_reconcile_merged_review, seed_direct_review},
 };
 
 #[test]
@@ -38,38 +36,8 @@ fn verified_review_workspace_closes_when_someone_elses_pr_merges() -> TestResult
 #[test]
 fn merged_pr_reconciliation_preserves_review_cleanup_across_state_reload() -> TestResult {
     let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
-    let head = fixture.git.head.clone();
-    let (decision_id, _) = seed_direct_review(
-        &mut fixture,
-        Forge::Github,
-        1,
-        ACTOR,
-        head.clone(),
-        DecisionStatus::Sent,
-    )?;
-    fixture.save_and_release()?;
-
-    let merged_adapter = github_adapter_with_pr(
-        "2026-01-02T03:05:00Z",
-        PullRequestState::Merged,
-        head,
-        PR_AUTHOR,
-    )?;
-    run_reconcile_only_pass(
-        &mut fixture,
-        "2026-01-02T03:05:00Z",
-        AgentStatus::Done,
-        Some(1),
-        merged_adapter.clone(),
-    )?;
-
-    assert_eq!(
-        fixture
-            .state
-            .find_decision(&decision_id)
-            .map(DecisionRecord::status),
-        Some(DecisionStatus::Obsolete)
-    );
+    let (decision_id, merged_adapter) =
+        seed_and_reconcile_merged_review(&mut fixture, ACTOR, AgentStatus::Done, Some(1))?;
     assert!(fixture.state.active_decision(&decision_id).is_none());
     assert!(fixture.state.planning().executions.is_empty());
 

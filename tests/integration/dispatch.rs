@@ -19,7 +19,6 @@ use crate::{
 mod caps_and_resume;
 mod fallback;
 mod non_launching;
-mod quota;
 
 fn quota_route() -> RouteDecision {
     agent_supervisor_process::route::route_with_runner(&StubCodexbar::codex_eligible())

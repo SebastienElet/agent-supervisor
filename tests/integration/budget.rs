@@ -1,13 +1,11 @@
 use std::{error::Error, fs};
 
 use agent_supervisor_planning::wakeup::WakeupPolicy;
-use agent_supervisor_process::usage::GROK_BOT_WINDOW_ID;
 use agent_supervisor_runtime::run::RunReport;
-use serde_json::Value;
 
+pub use crate::fakes::cursor_fixture_with_grok_bot;
 use crate::{
     cli_support::{assert_success_json, bin_command},
-    fakes::CURSOR_USAGE_OK,
     temp::TempDir,
     tools::write_standard_fake_tools,
 };
@@ -20,27 +18,6 @@ pub fn assert_approx(actual: f64, expected: f64) {
         (actual - expected).abs() < 1e-6,
         "expected {expected}, got {actual}"
     );
-}
-
-pub fn cursor_fixture_with_grok_bot(used_percent: &Value) -> Result<String, Box<dyn Error>> {
-    let mut parsed: Value = serde_json::from_str(CURSOR_USAGE_OK)?;
-    let extras = parsed
-        .as_array_mut()
-        .and_then(|arr| arr.first_mut())
-        .and_then(|entry| entry.get_mut("usage"))
-        .and_then(|usage| usage.get_mut("extraRateWindows"))
-        .and_then(Value::as_array_mut)
-        .ok_or("cursor fixture missing extraRateWindows")?;
-    for item in extras {
-        if item.get("id").and_then(Value::as_str) == Some(GROK_BOT_WINDOW_ID) {
-            let window = item
-                .get_mut("window")
-                .and_then(Value::as_object_mut)
-                .ok_or("cursor-grok-bot missing window object")?;
-            window.insert("usedPercent".to_owned(), used_percent.clone());
-        }
-    }
-    Ok(serde_json::to_string(&parsed)?)
 }
 
 #[test]

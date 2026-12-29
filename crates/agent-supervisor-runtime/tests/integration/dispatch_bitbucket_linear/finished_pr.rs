@@ -72,17 +72,40 @@ impl CompletionHarness {
         )?)
     }
 
-    fn start_then_stop(&self, forge: &AdapterResult) -> TestResult {
+    fn start_and_finish(&self) -> TestResult {
         self.pass(0, None)?;
         assert_eq!(self.pass(2, None)?.sent_decisions.len(), 1);
         let commands = &self.dispatcher.commands;
         commands.completion.set(Some(1));
         commands.seq.set(3);
         "done".clone_into(&mut commands.status.borrow_mut());
+        Ok(())
+    }
+
+    fn start_then_stop(&self, forge: &AdapterResult) -> TestResult {
+        self.start_and_finish()?;
         self.pass(12, Some(forge))?;
         self.pass(13, Some(forge))?;
         Ok(())
     }
+}
+
+fn merge_lookup_fixture(
+    repository: RepositoryId,
+    title: &str,
+    branch: &str,
+) -> Result<MergeLookup, Box<dyn Error>> {
+    let mut merged = serde_json::to_value(collected_pr(title, branch)?)?;
+    *merged
+        .pointer_mut("/pull_requests/0/state")
+        .ok_or("PR state")? = json!("merged");
+    let mut empty = merged.clone();
+    *empty.get_mut("pull_requests").ok_or("pull requests")? = json!([]);
+    Ok(MergeLookup {
+        repository,
+        empty: serde_json::from_value(empty)?,
+        merged: serde_json::from_value(merged)?,
+    })
 }
 
 struct MergeLookup {
@@ -123,27 +146,12 @@ impl AdapterSource for MergeLookup {
 fn completed_linear_ticket_looks_up_merged_pr_by_ticket_on_a_different_branch() -> TestResult {
     for (key, expected_alert) in [("ACME-42", false), ("ACME-421", true)] {
         let h = CompletionHarness::new()?;
-        h.pass(0, None)?;
-        assert_eq!(h.pass(2, None)?.sent_decisions.len(), 1);
-        let commands = &h.dispatcher.commands;
-        commands.completion.set(Some(1));
-        commands.seq.set(3);
-        "done".clone_into(&mut commands.status.borrow_mut());
-
-        let mut merged = serde_json::to_value(collected_pr(
+        h.start_and_finish()?;
+        let forge = merge_lookup_fixture(
+            RepositoryId::parse(REPO)?,
             &format!("Implement example ({key})"),
             &format!("feature/{}", key.to_ascii_lowercase()),
-        )?)?;
-        *merged
-            .pointer_mut("/pull_requests/0/state")
-            .ok_or("PR state")? = json!("merged");
-        let mut empty = merged.clone();
-        *empty.get_mut("pull_requests").ok_or("pull requests")? = json!([]);
-        let forge = MergeLookup {
-            repository: RepositoryId::parse(REPO)?,
-            empty: serde_json::from_value(empty)?,
-            merged: serde_json::from_value(merged)?,
-        };
+        )?;
         h.pass_with_source(12, Some(&forge))?;
         let report = h.pass_with_source(13, Some(&forge))?;
         let state = h.store.load_state()?.ok_or("state")?;
@@ -154,22 +162,11 @@ fn completed_linear_ticket_looks_up_merged_pr_by_ticket_on_a_different_branch() 
         );
         if !expected_alert {
             assert!(report.sent_decisions.is_empty());
-            assert!(report.plan.ok_or("plan")?.items.iter().any(|item| {
-                item.candidate.work_id == "ACME-42" && item.reason == Reason::Handled
-            }));
-            commands.has_agent.set(false);
+            assert_eq!(plan_reason(&report, "ACME-42")?, Some(Reason::Handled));
+            h.dispatcher.commands.has_agent.set(false);
             let report = h.pass_with_source(24, Some(&forge))?;
             assert!(report.sent_decisions.is_empty());
-            assert!(
-                report
-                    .plan
-                    .ok_or("plan after terminal loss")?
-                    .items
-                    .iter()
-                    .any(|item| {
-                        item.candidate.work_id == "ACME-42" && item.reason == Reason::Handled
-                    })
-            );
+            assert_eq!(plan_reason(&report, "ACME-42")?, Some(Reason::Handled));
         }
     }
     Ok(())
@@ -718,31 +715,16 @@ fn delivered_revision_blocks_duplicate_execution_across_reload_until_follow_up_u
         .planning
         .linear_targets
         .insert("ACME-43".to_owned(), vec![repo.clone()]);
-    h.pass(0, None)?;
-    assert_eq!(h.pass(2, None)?.sent_decisions.len(), 1);
-    let commands = &h.dispatcher.commands;
-    commands.completion.set(Some(1));
-    commands.seq.set(3);
-    "done".clone_into(&mut commands.status.borrow_mut());
-
-    let mut merged = serde_json::to_value(collected_pr(
+    h.start_and_finish()?;
+    let forge = merge_lookup_fixture(
+        repo,
         "Deliver prerequisite (ACME-42)",
         "feature/acme-42-delivered",
-    )?)?;
-    *merged
-        .pointer_mut("/pull_requests/0/state")
-        .ok_or("PR state")? = json!("merged");
-    let mut empty = merged.clone();
-    *empty.get_mut("pull_requests").ok_or("pull requests")? = json!([]);
-    let forge = MergeLookup {
-        repository: repo,
-        empty: serde_json::from_value(empty)?,
-        merged: serde_json::from_value(merged)?,
-    };
+    )?;
     h.pass_with_source(12, Some(&forge))?;
     h.pass_with_source(13, Some(&forge))?;
 
-    commands.has_agent.set(false);
+    h.dispatcher.commands.has_agent.set(false);
     let now = ts("2026-12-16T11:24:00Z")?;
     let mut linear_json = dependent_linear_tickets(now.clone())?;
     let linear_same_revision = StaticAdapter {

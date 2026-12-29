@@ -1,3 +1,8 @@
+use crate::quota_support::{ConfigurableQuota, PoolQuota};
+
+use super::dispatch_support::scenario_fixtures::{
+    NON_LAUNCH_WORK, NonLaunchingSetup, two_repo_non_launching_setup,
+};
 use super::*;
 
 #[test]
@@ -71,12 +76,17 @@ fn preview_resolves_the_selected_profile_and_checks_its_own_pool() -> TestResult
             planning: h.policy.clone(),
             ..RunPolicies::default()
         };
+        let quota = ConfigurableQuota {
+            codex: PoolQuota::Ok,
+            antigravity: PoolQuota::Unavailable,
+            cursor: PoolQuota::Ok,
+        };
         let report = agent_supervisor_runtime::run::preview_pass(
             &h.store,
             now()?,
             &Herdr,
             &[&source],
-            &ProfileQuota,
+            &quota,
             &policies,
         )?;
         assert!(report.preview);
@@ -107,108 +117,9 @@ fn preview_resolves_the_selected_profile_and_checks_its_own_pool() -> TestResult
     Ok(())
 }
 
-const NON_LAUNCH_WORK: &str = "acme-corp/alpha#2";
-
-struct NonLaunchingSetup {
-    h: Harness,
-    source: Source,
-    dispatcher: WorkflowDispatcher<Commands>,
-    policies: RunPolicies,
-}
-
-fn two_repo_non_launching_setup(
-    action: &str,
-) -> Result<NonLaunchingSetup, Box<dyn std::error::Error>> {
-    let mut h = Harness::new(false)?;
-    let non_launch_repo = agent_supervisor_domain::RepositoryId::parse("acme-corp/alpha")?;
-    fs::write(
-        h.root.join("config.toml"),
-        format!(
-            r#"version = 1
-skills = ["implement", "tdd"]
-[defaults]
-workflows = ["ticket"]
-[workflows.ticket.steps.start]
-on = ["ticket_ready", "ci_failed", "resume"]
-priority = 60
-action = "agent"
-prompt = "prompts/start.md"
-skills = ["implement", "tdd"]
-variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
-next = {{pr_opened = "non_launch"}}
-[workflows.ticket.steps.non_launch]
-on = ["ci_passed"]
-priority = 0
-action = "{action}"
-[contexts.work]
-bots = ["work-bot"]
-[contexts.work.repositories."{}"]
-forge = "github"
-[contexts.work.repositories."{}"]
-forge = "github"
-[contexts.work.repositories."acme-corp/alpha".steps.ticket.start]
-on = ["ci_failed"]
-[contexts.work.repositories."acme-corp/alpha".steps.ticket.non_launch]
-on = ["ticket_ready"]
-priority = 999
-"#,
-            non_launch_repo.as_str(),
-            crate::dispatch::dispatch_support::REPO
-        ),
-    )?;
-    let mut config = h.config()?;
-    config.repositories.insert(
-        non_launch_repo.clone(),
-        agent_supervisor_runtime::run::dispatch::DispatchRepository {
-            context: "work".to_owned(),
-            forge: agent_supervisor_config::WorkflowForge::Github,
-            bot: Some("work-bot".to_owned()),
-            user: Some("work-bot".to_owned()),
-            checkout: std::path::PathBuf::from("/tmp/acme-corp/alpha"),
-        },
-    );
-    h.policy.repositories.insert(
-        non_launch_repo,
-        agent_supervisor_planning::RepositoryRule {
-            policy: agent_supervisor_planning::RepositoryPolicy::Trusted,
-            user: Some("work-bot".to_owned()),
-            active_cap: None,
-        },
-    );
-    config.configure_policy(&mut h.policy)?;
-    let mut adapter_value =
-        serde_json::to_value(h.state.adapter(AdapterId::Github).ok_or("adapter")?)?;
-    let mut second_ticket = adapter_value.pointer("/tickets/0").ok_or("ticket")?.clone();
-    *second_ticket.get_mut("id").ok_or("id")? = serde_json::json!("non-launch-item");
-    *second_ticket.get_mut("key").ok_or("key")? = serde_json::json!(NON_LAUNCH_WORK);
-    adapter_value
-        .pointer_mut("/tickets")
-        .and_then(serde_json::Value::as_array_mut)
-        .ok_or("tickets")?
-        .push(second_ticket);
-    let source = Source(serde_json::from_value(adapter_value)?);
-    let dispatcher = WorkflowDispatcher {
-        config,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    dispatcher.commands.exists.set(false);
-    dispatcher.commands.has_agent.set(false);
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
-    Ok(NonLaunchingSetup {
-        h,
-        source,
-        dispatcher,
-        policies,
-    })
-}
-
 fn assert_non_launching_preview(
     h: &Harness,
-    source: &Source,
+    source: &dyn AdapterSource,
     dispatcher: &WorkflowDispatcher<Commands>,
     policies: &RunPolicies,
     expected_reason: agent_supervisor_planning::Reason,
@@ -362,47 +273,4 @@ fn high_priority_wait_and_human_steps_preview_and_dispatch_second_repository() -
         );
     }
     Ok(())
-}
-
-struct ProfileQuota;
-impl CodexbarRunner for ProfileQuota {
-    fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
-        if provider == Provider::Cursor {
-            return Ok(CommandOutput {
-                exit_code: Some(0),
-                stdout: include_str!(
-                    "../../../../../../tests/fixtures/codexbar/cursor_usage_ok.json"
-                )
-                .to_owned(),
-                stderr: String::new(),
-            });
-        }
-        Quota.run_usage(provider)
-    }
-    fn run_guard(
-        &self,
-        provider: Provider,
-        window: GuardWindow,
-    ) -> Result<CommandOutput, RunnerError> {
-        if provider == Provider::Cursor {
-            return Ok(CommandOutput {
-                exit_code: Some(0),
-                stdout: match window {
-                    GuardWindow::Session => {
-                        include_str!(
-                            "../../../../../../tests/fixtures/codexbar/cursor_guard_session_ok.json"
-                        )
-                    }
-                    GuardWindow::Weekly => {
-                        include_str!(
-                            "../../../../../../tests/fixtures/codexbar/cursor_guard_weekly_ok.json"
-                        )
-                    }
-                }
-                .to_owned(),
-                stderr: String::new(),
-            });
-        }
-        Quota.run_guard(provider, window)
-    }
 }

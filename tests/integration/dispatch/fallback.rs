@@ -1,97 +1,21 @@
-use std::{error::Error, fs, path::Path};
+use std::path::Path;
 
-use agent_supervisor_domain::{AdapterId, Timestamp};
+use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::Reason;
-use agent_supervisor_process::route::CodexbarRunner;
-use agent_supervisor_runtime::run::{
-    DisabledWakeupDispatcher, RunPolicies, RunReport, dispatch::WorkflowDispatcher,
-    run_pass_with_planning,
-};
+use agent_supervisor_runtime::run::{DisabledWakeupDispatcher, dispatch::WorkflowDispatcher};
 
-use crate::fakes::{StaticHerdr, StubAdapter};
+use crate::quota_support::{ConfigurableQuota, PoolQuota};
 
 use super::{
-    dispatch_support::{Commands, Harness, TestResult, WORK},
-    explain_json, explain_text,
-    quota::{ConfigurableQuota, PoolQuota},
-    top_view,
+    dispatch_support::{
+        Commands, Harness, TestResult, WORK,
+        scenario_fixtures::{STANDARD_PROFILES_TOML, configure_profiles, run_two_passes},
+    },
+    explain_json, explain_text, top_view,
 };
 
 fn configure_profile_list(harness: &mut Harness, profiles: &[&str]) -> TestResult {
-    let path = harness.root.join("config.toml");
-    let original = fs::read_to_string(&path)?;
-    let list = profiles
-        .iter()
-        .map(|name| format!("{name:?}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let body = original.replace(
-        "[workflows.ticket.steps.start]",
-        &format!("[workflows.ticket.steps.start]\nprofiles = [{list}]"),
-    );
-    fs::write(
-        path,
-        format!(
-            r#"{body}
-[profiles.agy]
-harness = "agy"
-model = "gemini-4-neon-high"
-provider_pool = "antigravity"
-
-[profiles.codex]
-harness = "codex"
-model = "gpt-5"
-provider_pool = "codex"
-
-[profiles.cursor]
-harness = "cursor"
-model = "grok-4.7"
-provider_pool = "cursor"
-
-[profiles.local_qwen]
-harness = "claude"
-model = "qwen3-coder"
-provider_pool = "local"
-"#
-        ),
-    )?;
-    harness.config()?.configure_policy(&mut harness.policy)?;
-    Ok(())
-}
-
-fn run_two_passes(
-    h: &Harness,
-    quota: &dyn CodexbarRunner,
-    dispatcher: &WorkflowDispatcher<Commands>,
-) -> Result<(RunReport, Timestamp), Box<dyn Error>> {
-    let adapter = h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone();
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
-    let herdr = StaticHerdr::ok()?;
-    let source = StubAdapter::ok(adapter);
-    let t0 = Timestamp::parse("2026-12-15T14:00:00Z")?;
-    let t1 = Timestamp::parse("2026-12-15T14:02:00Z")?;
-    run_pass_with_planning(
-        &h.store,
-        t0,
-        &herdr,
-        &[&source],
-        quota,
-        dispatcher,
-        &policies,
-    )?;
-    let report = run_pass_with_planning(
-        &h.store,
-        t1.clone(),
-        &herdr,
-        &[&source],
-        quota,
-        dispatcher,
-        &policies,
-    )?;
-    Ok((report, t1))
+    configure_profiles(harness, profiles, STANDARD_PROFILES_TOML)
 }
 
 fn assert_explain_and_top_report_fallback(state_dir: &Path, at: &Timestamp) -> TestResult {

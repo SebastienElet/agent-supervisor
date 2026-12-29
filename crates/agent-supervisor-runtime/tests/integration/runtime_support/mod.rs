@@ -1,10 +1,14 @@
-pub mod adapter;
-pub mod codexbar;
 pub mod fixtures;
-pub mod herdr;
 pub mod temp_root;
+#[path = "../../../../../tests/support/webhook_server.rs"]
+#[expect(
+    dead_code,
+    reason = "shared webhook server helpers are used selectively across workspace crates"
+)]
 pub mod webhook_server;
 pub mod webhook_transport;
+
+pub use crate::fakes::{adapter, codexbar, herdr};
 
 use std::error::Error;
 

@@ -1,5 +1,4 @@
 use agent_supervisor_domain::{AdapterId, ErrorCode};
-use agent_supervisor_runtime::run::run_pass_with_planning;
 
 use super::*;
 
@@ -17,13 +16,11 @@ fn direct_ci_fix_406_records_sanitized_diagnostic_dispatches_later_candidate_and
         "2026-12-16T11:00:00Z",
     )?;
     let empty_linear = empty_linear_adapter("2026-12-16T11:00:00Z")?;
-    run_pass_with_planning(
+    run_step_pass(
         &store,
-        ts("2026-12-16T11:00:00Z")?,
-        &dispatcher.commands,
-        &[&baseline_bb, &empty_linear],
-        &Quota,
+        "2026-12-16T11:00:00Z",
         &dispatcher,
+        &[&baseline_bb, &empty_linear],
         &policies,
     )?;
 
@@ -38,13 +35,11 @@ fn direct_ci_fix_406_records_sanitized_diagnostic_dispatches_later_candidate_and
         id: AdapterId::Linear,
         result: linear_snapshot(0, ts("2026-12-16T11:10:00Z")?)?,
     };
-    let pass1 = run_pass_with_planning(
+    let pass1 = run_step_pass(
         &store,
-        ts("2026-12-16T11:10:00Z")?,
-        &dispatcher.commands,
-        &[&failed_bb, &ready_linear],
-        &Quota,
+        "2026-12-16T11:10:00Z",
         &dispatcher,
+        &[&failed_bb, &ready_linear],
         &policies,
     )?;
 
@@ -96,13 +91,11 @@ fn direct_ci_fix_406_records_sanitized_diagnostic_dispatches_later_candidate_and
     }
 
     dispatcher.commands.clear_calls();
-    let pass2 = run_pass_with_planning(
+    let pass2 = run_step_pass(
         &store,
-        ts("2026-12-16T11:20:00Z")?,
-        &dispatcher.commands,
-        &[&failed_bb, &ready_linear],
-        &Quota,
+        "2026-12-16T11:20:00Z",
         &dispatcher,
+        &[&failed_bb, &ready_linear],
         &policies,
     )?;
     assert!(
@@ -134,13 +127,11 @@ fn direct_ci_fix_406_records_sanitized_diagnostic_dispatches_later_candidate_and
         "2026-12-16T11:25:00Z",
         "2026-12-16T11:30:00Z",
     )?;
-    let pass3 = run_pass_with_planning(
+    let pass3 = run_step_pass(
         &store,
-        ts("2026-12-16T11:30:00Z")?,
-        &dispatcher.commands,
-        &[&new_step_bb, &ready_linear],
-        &Quota,
+        "2026-12-16T11:30:00Z",
         &dispatcher,
+        &[&new_step_bb, &ready_linear],
         &policies,
     )?;
     assert_eq!(dispatcher.commands.log_calls().len(), 1);

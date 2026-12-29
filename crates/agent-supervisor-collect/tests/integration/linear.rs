@@ -3,7 +3,7 @@ use std::error::Error;
 use agent_supervisor_collect::linear::parse_response;
 use agent_supervisor_domain::{AdapterId, Timestamp, Tracker};
 
-const COMPLETE: &str = include_str!("../../../../tests/fixtures/linear/complete.json");
+use crate::linear_support::{COMPLETE, RecordingTransport};
 
 #[test]
 fn normalizes_tickets_and_excludes_dot() -> Result<(), Box<dyn Error>> {
@@ -58,46 +58,6 @@ use agent_supervisor_collect::linear::{
     LinearConfig, LinearError, LinearRequest, LinearResponse, LinearTransport, digest_linear,
 };
 use std::{cell::RefCell, collections::BTreeMap};
-
-struct RecordingTransport {
-    calls: RefCell<Vec<LinearRequest>>,
-    response: LinearResponse,
-}
-
-impl RecordingTransport {
-    fn complete() -> Self {
-        Self {
-            calls: RefCell::new(Vec::new()),
-            response: LinearResponse {
-                status_code: 200,
-                body: COMPLETE.to_owned(),
-                headers: BTreeMap::from([
-                    ("X-Complexity".to_owned(), "850".to_owned()),
-                    ("X-RateLimit-Requests-Limit".to_owned(), "2500".to_owned()),
-                    (
-                        "X-RateLimit-Requests-Remaining".to_owned(),
-                        "2499".to_owned(),
-                    ),
-                    (
-                        "X-RateLimit-Complexity-Limit".to_owned(),
-                        "3000000".to_owned(),
-                    ),
-                    (
-                        "X-RateLimit-Complexity-Remaining".to_owned(),
-                        "2999150".to_owned(),
-                    ),
-                ]),
-            },
-        }
-    }
-}
-
-impl LinearTransport for RecordingTransport {
-    fn execute(&self, request: &LinearRequest) -> Result<LinearResponse, LinearError> {
-        self.calls.borrow_mut().push(request.clone());
-        Ok(self.response.clone())
-    }
-}
 
 mod collection;
 

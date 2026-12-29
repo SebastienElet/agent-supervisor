@@ -4,6 +4,7 @@ mod commands_api;
 pub mod harness;
 pub mod multi_agent;
 mod multi_agent_herdr;
+pub mod scenario_fixtures;
 
 use std::error::Error;
 

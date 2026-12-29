@@ -6,9 +6,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::support::write_executable;
+
+pub fn bitbucket_cloud_discovery_responses() -> Result<Value, Box<dyn Error>> {
+    let original: Value = serde_json::from_str(
+        &include_str!("../fixtures/bitbucket_cloud.json").replace("acme/", "acme-corp/"),
+    )?;
+    let mut responses = original.as_object().ok_or("fixture object")?.clone();
+    for (path, response) in original.as_object().ok_or("fixture object")? {
+        responses.insert(path.replace("/service/", "/web/"), response.clone());
+    }
+    responses.insert("/user".into(), json!({"uuid":"{user-id}"}));
+    responses.insert(
+        "/user/workspaces?pagelen=100".into(),
+        json!({"values":[{"workspace":{"slug":"acme-corp"}}]}),
+    );
+    responses.insert(
+        "/workspaces/acme-corp/pullrequests/%7Buser-id%7D?state=OPEN&pagelen=50".into(),
+        json!({"values":[
+            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
+            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
+            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/web"}}}
+        ]}),
+    );
+    Ok(Value::Object(responses))
+}
 
 pub struct StandardFakeTools {
     pub gh_file: PathBuf,

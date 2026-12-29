@@ -222,6 +222,24 @@ fn empty_linear_adapter(at: &str) -> Result<StaticAdapter, Box<dyn Error>> {
     })
 }
 
+fn run_step_pass(
+    store: &StateStore,
+    at: &str,
+    dispatcher: &WorkflowDispatcher<StepLog406Commands>,
+    adapters: &[&dyn AdapterSource],
+    policies: &RunPolicies,
+) -> Result<agent_supervisor_runtime::run::RunReport, Box<dyn Error>> {
+    Ok(run_pass_with_planning(
+        store,
+        ts(at)?,
+        &dispatcher.commands,
+        adapters,
+        &Quota,
+        dispatcher,
+        policies,
+    )?)
+}
+
 fn insert_pending_step_intervention(
     store: &StateStore,
     adapter: &AdapterResult,

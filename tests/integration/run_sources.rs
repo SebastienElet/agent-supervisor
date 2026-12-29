@@ -1,14 +1,16 @@
 use std::{error::Error, fs, path::Path, process::Output};
 
 use agent_supervisor_runtime::run::RunReport;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     cli_support::{assert_success_json, bin_command, make_adapters_due},
     fakes::HERDR_EMPTY_FIXTURE,
     support,
     temp::TempDir,
-    tools::{write_fake_bkt, write_fake_herdr, write_fake_linear},
+    tools::{
+        bitbucket_cloud_discovery_responses, write_fake_bkt, write_fake_herdr, write_fake_linear,
+    },
 };
 
 mod blocked_scope;
@@ -29,24 +31,7 @@ impl Harness {
         harness.linear_response(&serde_json::from_str(include_str!(
             "../fixtures/linear/complete.json"
         ))?)?;
-        let original: Value = serde_json::from_str(
-            &include_str!("../fixtures/bitbucket_cloud.json").replace("acme/", "acme-corp/"),
-        )?;
-        let mut responses = original.as_object().ok_or("fixture object")?.clone();
-        for (path, response) in original.as_object().ok_or("fixture object")? {
-            responses.insert(path.replace("/service/", "/web/"), response.clone());
-        }
-        responses.insert("/user".into(), json!({"uuid":"{user-id}"}));
-        responses.insert(
-            "/user/workspaces?pagelen=100".into(),
-            json!({"values":[{"workspace":{"slug":"acme-corp"}}]}),
-        );
-        responses.insert("/workspaces/acme-corp/pullrequests/%7Buser-id%7D?state=OPEN&pagelen=50".into(), json!({"values":[
-            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
-            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/service"}}},
-            {"state":"OPEN","author":{"uuid":"{user-id}"},"destination":{"repository":{"full_name":"acme-corp/web"}}}
-        ]}));
-        harness.responses(&Value::Object(responses))?;
+        harness.responses(&bitbucket_cloud_discovery_responses()?)?;
         Ok(harness)
     }
 

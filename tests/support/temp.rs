@@ -39,6 +39,14 @@ impl AsRef<Path> for TempDir {
     }
 }
 
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
@@ -54,6 +62,7 @@ pub fn scrub_git_env(command: &mut Command) -> &mut Command {
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
 }
 
 pub fn scrub_supervisor_and_git_env(command: &mut Command) -> &mut Command {
@@ -66,6 +75,7 @@ pub fn scrub_supervisor_and_git_env(command: &mut Command) -> &mut Command {
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
 }
 
 pub fn git_command(dir: &Path, args: &[&str]) -> Command {

@@ -10,8 +10,6 @@ use agent_supervisor_runtime::run::{
 };
 use agent_supervisor_store::store::{DecisionId, RunLockAcquisition, StateStore};
 
-use super::ts;
-
 pub struct StaticAdapter {
     adapter: AdapterId,
     result: Result<AdapterResult, String>,
@@ -110,6 +108,10 @@ impl RecordingDispatcher {
         }
     }
 
+    pub fn failing(message: &str) -> Self {
+        Self::failing_dispatch(message)
+    }
+
     pub const fn without_planned_webhook(mut self) -> Self {
         self.uses_webhook_for_planned = false;
         self
@@ -167,11 +169,29 @@ pub fn github_adapter(
             25,
             Some(4800),
             Some(5000),
-            Some(ts("2026-12-31T23:59:59Z")?),
+            Some(Timestamp::parse("2026-12-31T23:59:59Z")?),
         )?,
         pull_requests,
         tickets,
         partial_errors,
+    })?)
+}
+
+pub fn empty_github_adapter(collected_at: Timestamp) -> Result<AdapterResult, Box<dyn Error>> {
+    Ok(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Github,
+        collected_at,
+        api_consumption: ApiConsumption::new(
+            ConsumptionUnit::Points,
+            0,
+            Some(5000),
+            Some(5000),
+            None,
+        )?,
+        pull_requests: Vec::new(),
+        tickets: Vec::new(),
+        partial_errors: Vec::new(),
     })?)
 }
 

@@ -24,7 +24,9 @@ use serde_json::{Value, json};
 use crate::runtime_support::adapter::{
     RecordingDispatcher, StaticAdapter, github_adapter, record_handled_decisions,
 };
-use crate::runtime_support::codexbar::{CURSOR_USAGE_OK, StubCodexbar, ok_output};
+use crate::runtime_support::codexbar::{
+    CURSOR_USAGE_OK, StubCodexbar, cursor_fixture_with_grok_bot, ok_output,
+};
 use crate::runtime_support::fixtures::{PrBuilder, comment};
 use crate::runtime_support::herdr::StaticHerdr;
 use crate::runtime_support::temp_root::TempRoot;
@@ -37,27 +39,6 @@ fn assert_approx(actual: f64, expected: f64) {
         (actual - expected).abs() < 1e-9,
         "expected {expected}, got {actual}"
     );
-}
-
-fn cursor_fixture_with_grok_bot(used_percent: &Value) -> Result<String, Box<dyn Error>> {
-    let mut parsed: Value = serde_json::from_str(CURSOR_USAGE_OK)?;
-    let extras = parsed
-        .as_array_mut()
-        .and_then(|arr| arr.first_mut())
-        .and_then(|entry| entry.get_mut("usage"))
-        .and_then(|usage| usage.get_mut("extraRateWindows"))
-        .and_then(Value::as_array_mut)
-        .ok_or("cursor fixture missing extraRateWindows")?;
-    for item in extras {
-        if item.get("id").and_then(Value::as_str) == Some(GROK_BOT_WINDOW_ID) {
-            let window = item
-                .get_mut("window")
-                .and_then(Value::as_object_mut)
-                .ok_or("cursor-grok-bot missing window object")?;
-            window.insert("usedPercent".to_owned(), used_percent.clone());
-        }
-    }
-    Ok(serde_json::to_string(&parsed)?)
 }
 
 fn available_probe(used_percent: f64) -> GrokBotUsageProbe {
