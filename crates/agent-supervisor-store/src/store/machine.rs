@@ -1,9 +1,7 @@
 mod decisions;
+mod validation;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -118,58 +116,7 @@ impl MachineState {
     /// Returns [`StoreError`] if `schema_version` is unsupported, an adapter key mismatches its
     /// payload, active/history buckets hold wrong decision statuses, or decision IDs collide.
     pub fn new(input: MachineStateInput) -> Result<Self, StoreError> {
-        if input.schema_version != STATE_SCHEMA_VERSION {
-            return Err(StoreError::UnsupportedSchemaVersion {
-                found: input.schema_version,
-                expected: STATE_SCHEMA_VERSION,
-            });
-        }
-        for (adapter_key, snapshot) in &input.adapters {
-            if *adapter_key != snapshot.adapter() {
-                return Err(StoreError::InvalidCombination {
-                    reason: "adapter map key must match adapter_result.adapter",
-                });
-            }
-        }
-
-        let mut seen_ids = BTreeSet::new();
-        for decision in &input.decisions {
-            if !decision.status().is_active() {
-                return Err(StoreError::InvalidCombination {
-                    reason: "active decisions list may only contain pending, sent, or claimed decisions",
-                });
-            }
-            if decision.updated_at() > &input.updated_at {
-                return Err(StoreError::InvalidCombination {
-                    reason: "decision updated_at cannot exceed machine state updated_at",
-                });
-            }
-            if !seen_ids.insert(decision.id()) {
-                return Err(StoreError::DuplicateDecision {
-                    id: decision.id().to_string(),
-                });
-            }
-        }
-        for decision in &input.history {
-            if !decision.status().is_terminal() {
-                return Err(StoreError::InvalidCombination {
-                    reason: "history may only contain handled or obsolete decisions",
-                });
-            }
-            if decision.updated_at() > &input.updated_at {
-                return Err(StoreError::InvalidCombination {
-                    reason: "historical decision updated_at cannot exceed machine state updated_at",
-                });
-            }
-            if !seen_ids.insert(decision.id()) {
-                return Err(StoreError::DuplicateDecision {
-                    id: decision.id().to_string(),
-                });
-            }
-        }
-
-        validate_planning(&input.planning, &input.updated_at)?;
-        input.lifecycles.validate(&input.updated_at)?;
+        validation::validate_machine_state_input(&input)?;
         let mut adapter_memory = input.adapter_memory;
         for (id, result) in &input.adapters {
             adapter_memory
@@ -350,67 +297,29 @@ impl TryFrom<MachineStateInput> for MachineState {
     }
 }
 
-fn validate_planning(
-    planning: &crate::planning::PlanState,
-    updated_at: &Timestamp,
-) -> Result<(), StoreError> {
-    if planning.ci_attempts.values().any(|attempts| *attempts > 2) {
-        return Err(StoreError::InvalidCombination {
-            reason: "CI fix attempts exceed the two-attempt limit",
-        });
-    }
-    for (work, execution) in &planning.executions {
-        if !execution.valid_binding(work, planning.profiled_work.contains(work), updated_at) {
-            return Err(StoreError::InvalidCombination {
-                reason: "invalid persisted workflow execution",
-            });
-        }
-    }
-    for record in planning.session_cleanups.values() {
-        if let Some(retained) = &record.retained
-            && !retained.valid_binding(&record.work_id, updated_at)
-        {
-            return Err(StoreError::InvalidCombination {
-                reason: "invalid persisted retained cleanup execution",
-            });
-        }
-    }
-    if planning.wakeups.iter().any(|at| at > updated_at) {
-        return Err(StoreError::InvalidCombination {
-            reason: "planning wake-up cannot exceed machine state timestamp",
-        });
-    }
-    for review in planning.direct_reviews.values() {
-        if let Some(continuation) = &review.continuation {
-            if &continuation.authorized_at > updated_at {
-                return Err(StoreError::InvalidCombination {
-                    reason: "direct review continuation timestamp cannot exceed machine state timestamp",
-                });
-            }
-            crate::control::validate_review_answer(&continuation.answer)?;
-        }
-    }
-    for (pool, circuit) in &planning.provider_circuits {
-        circuit
-            .validate(pool, updated_at)
-            .map_err(|_| StoreError::InvalidCombination {
-                reason: "invalid persisted provider circuit state",
-            })?;
-    }
-    Ok(())
-}
-
 impl PartialEq for MachineState {
     fn eq(&self, other: &Self) -> bool {
-        self.planning == other.planning
-            && self.lifecycles == other.lifecycles
-            && self.cleanups == other.cleanups
-            && self.schema_version == other.schema_version
-            && self.mode == other.mode
-            && self.updated_at == other.updated_at
-            && self.adapter_memory == other.adapter_memory
-            && self.decisions == other.decisions
-            && self.history == other.history
+        (
+            self.schema_version,
+            self.mode,
+            &self.updated_at,
+            &self.planning,
+            &self.lifecycles,
+            &self.cleanups,
+            &self.adapter_memory,
+            &self.decisions,
+            &self.history,
+        ) == (
+            other.schema_version,
+            other.mode,
+            &other.updated_at,
+            &other.planning,
+            &other.lifecycles,
+            &other.cleanups,
+            &other.adapter_memory,
+            &other.decisions,
+            &other.history,
+        )
     }
 }
 impl Eq for MachineState {}

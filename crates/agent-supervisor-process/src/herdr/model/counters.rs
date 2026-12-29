@@ -72,6 +72,23 @@ impl SnapshotCounters {
             AgentStatus::Unknown => self.unknown,
         }
     }
+
+    pub(super) const fn matches_statuses(self, total: u64, counts: AgentStatusCounts) -> bool {
+        self.agents == total
+            && self.idle == counts.idle
+            && self.working == counts.working
+            && self.blocked == counts.blocked
+            && self.done == counts.done
+            && self.unknown == counts.unknown
+    }
+
+    pub(super) const fn set_statuses(&mut self, counts: AgentStatusCounts) {
+        self.idle = counts.idle;
+        self.working = counts.working;
+        self.blocked = counts.blocked;
+        self.done = counts.done;
+        self.unknown = counts.unknown;
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

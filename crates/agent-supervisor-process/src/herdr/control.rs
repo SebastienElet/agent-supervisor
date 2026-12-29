@@ -1,4 +1,6 @@
+mod parse;
 mod workspaces;
+
 #[cfg(test)]
 use workspaces::workspace_summaries;
 pub use workspaces::{
@@ -11,6 +13,11 @@ use agent_supervisor_domain::HerdrId;
 use serde_json::Value;
 
 use crate::command::JsonCommandRunner;
+
+use parse::{
+    collision_checkout_path, is_worktree_collision, parse_dispatch_snapshot,
+    parse_prepared_worktree,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchWorkspace {
@@ -134,134 +141,17 @@ pub struct HerdrCliAdapter<'a> {
     pub commands: &'a dyn JsonCommandRunner,
 }
 
-fn is_worktree_collision(failure: &str) -> bool {
-    failure.contains("already exists")
-        || failure.contains("already checked out at")
-        || failure.contains("already used by worktree at")
-}
-
-fn collision_checkout_path(failure: &str) -> Option<PathBuf> {
-    let path = if let Some((_, rest)) = failure
-        .split_once("already checked out at '")
-        .or_else(|| failure.split_once("already used by worktree at '"))
-    {
-        rest.lines().next()?.rsplit_once('\'')?.0
-    } else {
-        let (before, _) = failure.split_once("' already exists")?;
-        before.rsplit_once("fatal: '")?.1
-    };
-    (!path.is_empty()).then(|| PathBuf::from(path))
-}
-
-fn parse_prepared_worktree(
-    response: &Value,
-    created_checkout: bool,
-) -> Result<PreparedWorktree, String> {
-    let expected = if created_checkout {
-        "worktree_created"
-    } else {
-        "worktree_opened"
-    };
-    if response.pointer("/result/type").and_then(Value::as_str) != Some(expected) {
-        return Err("missing confirmation of a new Herdr workspace".to_owned());
+impl HerdrCliAdapter<'_> {
+    fn run_herdr(&self, args: &[&str]) -> Result<Value, String> {
+        let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        self.commands.run("herdr", &owned)
     }
-    let workspace_id = response
-        .pointer("/result/workspace/workspace_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.starts_with('-'))
-        .and_then(|id| HerdrId::parse(id).ok())
-        .ok_or_else(|| "missing or invalid created workspace ID".to_owned())?;
-    let root_pane_id = response
-        .pointer("/result/root_pane/pane_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    Ok(PreparedWorktree {
-        workspace_id,
-        root_pane_id,
-        created_checkout,
-        already_open: response
-            .pointer("/result/already_open")
-            .and_then(Value::as_bool)
-            == Some(true),
-    })
 }
 
 impl HerdrControlPort for HerdrCliAdapter<'_> {
     fn snapshot(&self) -> Result<DispatchSnapshot, String> {
-        let value = self
-            .commands
-            .run("herdr", &["api".to_owned(), "snapshot".to_owned()])?;
-        let snapshot = value
-            .pointer("/result/snapshot")
-            .ok_or_else(|| "missing Herdr snapshot".to_owned())?;
-        let raw_workspaces = snapshot
-            .get("workspaces")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "incomplete Herdr snapshot".to_owned())?;
-        let raw_panes = snapshot
-            .get("panes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "incomplete Herdr snapshot".to_owned())?;
-        let raw_agents = snapshot
-            .get("agents")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "incomplete Herdr snapshot".to_owned())?;
-
-        let workspaces = raw_workspaces
-            .iter()
-            .map(|workspace| DispatchWorkspace {
-                workspace_id: workspace
-                    .get("workspace_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                checkout_path: workspace
-                    .pointer("/worktree/checkout_path")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            })
-            .collect();
-        let panes = raw_panes
-            .iter()
-            .map(|pane| DispatchPane {
-                workspace_id: pane
-                    .get("workspace_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                terminal_id: pane
-                    .get("terminal_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                pane_id: pane
-                    .get("pane_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            })
-            .collect();
-        let agents = raw_agents
-            .iter()
-            .filter_map(|agent| {
-                Some(DispatchSession {
-                    terminal_id: agent.get("terminal_id")?.as_str()?.to_owned(),
-                    pane_id: agent.get("pane_id")?.as_str()?.to_owned(),
-                    agent: agent
-                        .get("agent")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    status: agent.get("agent_status")?.as_str()?.to_owned(),
-                    state_change_seq: agent
-                        .get("state_change_seq")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                    completion_seq: agent.get("completion_seq").and_then(Value::as_u64),
-                })
-            })
-            .collect();
-
-        Ok(DispatchSnapshot {
-            workspaces,
-            panes,
-            agents,
-        })
+        let value = self.run_herdr(&["api", "snapshot"])?;
+        parse_dispatch_snapshot(&value)
     }
 
     fn create_worktree(
@@ -271,21 +161,22 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
         label: &str,
         base: Option<&str>,
     ) -> Result<WorktreeCreateOutcome, String> {
+        let cwd_str = cwd.to_string_lossy();
         let mut args = vec![
-            "worktree".to_owned(),
-            "create".to_owned(),
-            "--cwd".to_owned(),
-            cwd.to_string_lossy().into_owned(),
-            "--branch".to_owned(),
-            branch.to_owned(),
-            "--label".to_owned(),
-            label.to_owned(),
-            "--no-focus".to_owned(),
+            "worktree",
+            "create",
+            "--cwd",
+            &cwd_str,
+            "--branch",
+            branch,
+            "--label",
+            label,
+            "--no-focus",
         ];
         if let Some(base) = base {
-            args.extend(["--base".to_owned(), base.to_owned()]);
+            args.extend(["--base", base]);
         }
-        match self.commands.run("herdr", &args) {
+        match self.run_herdr(&args) {
             Ok(created) => Ok(WorktreeCreateOutcome::Created(parse_prepared_worktree(
                 &created, true,
             )?)),
@@ -305,35 +196,36 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
         target: WorktreeTarget<'_>,
         label: &str,
     ) -> Result<PreparedWorktree, String> {
-        let (flag, value) = match target {
-            WorktreeTarget::Branch(branch) => ("--branch", branch.to_owned()),
-            WorktreeTarget::Path(path) => ("--path", path.to_string_lossy().into_owned()),
+        let cwd_str = cwd.to_string_lossy();
+        let (flag, owned_path);
+        let value = match target {
+            WorktreeTarget::Branch(branch) => {
+                flag = "--branch";
+                branch
+            }
+            WorktreeTarget::Path(path) => {
+                flag = "--path";
+                owned_path = path.to_string_lossy();
+                &owned_path
+            }
         };
-        let args = vec![
-            "worktree".to_owned(),
-            "open".to_owned(),
-            "--cwd".to_owned(),
-            cwd.to_string_lossy().into_owned(),
-            flag.to_owned(),
+        let opened = self.run_herdr(&[
+            "worktree",
+            "open",
+            "--cwd",
+            &cwd_str,
+            flag,
             value,
-            "--label".to_owned(),
-            label.to_owned(),
-            "--no-focus".to_owned(),
-        ];
-        let opened = self.commands.run("herdr", &args)?;
+            "--label",
+            label,
+            "--no-focus",
+        ])?;
         parse_prepared_worktree(&opened, false)
     }
 
     fn remove_worktree(&self, workspace: &HerdrId) -> Result<(), String> {
-        let response = self.commands.run(
-            "herdr",
-            &[
-                "worktree".to_owned(),
-                "remove".to_owned(),
-                "--workspace".to_owned(),
-                workspace.as_str().to_owned(),
-            ],
-        )?;
+        let response =
+            self.run_herdr(&["worktree", "remove", "--workspace", workspace.as_str()])?;
         if response.pointer("/result/type").and_then(Value::as_str) != Some("worktree_removed")
             || response
                 .pointer("/result/workspace_id")
@@ -346,14 +238,7 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
     }
 
     fn close_workspace(&self, workspace: &HerdrId) -> Result<(), String> {
-        let response = self.commands.run(
-            "herdr",
-            &[
-                "workspace".to_owned(),
-                "close".to_owned(),
-                workspace.as_str().to_owned(),
-            ],
-        )?;
+        let response = self.run_herdr(&["workspace", "close", workspace.as_str()])?;
         if response.get("result").is_none_or(Value::is_null) {
             return Err("workspace close was not confirmed".to_owned());
         }
@@ -361,58 +246,50 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
     }
 
     fn start_agent(&self, request: &AgentStartRequest<'_>) -> Result<(), String> {
-        let mut arguments = vec![
-            "agent".to_owned(),
-            "start".to_owned(),
-            request.name.to_owned(),
-            "--kind".to_owned(),
-            request.kind.to_owned(),
-            "--pane".to_owned(),
-            request.pane_id.to_owned(),
-            "--timeout".to_owned(),
-            "10000".to_owned(),
+        let settings_owned = request.settings.map(|path| path.to_string_lossy());
+        let mut args = vec![
+            "agent",
+            "start",
+            request.name,
+            "--kind",
+            request.kind,
+            "--pane",
+            request.pane_id,
+            "--timeout",
+            "10000",
         ];
-        if request.model.is_some() || request.settings.is_some() {
-            arguments.push("--".to_owned());
+        if request.model.is_some() || settings_owned.is_some() {
+            args.push("--");
             if let Some(model) = request.model {
-                arguments.extend(["--model".to_owned(), model.to_owned()]);
+                args.extend(["--model", model]);
             }
-            if let Some(settings) = request.settings {
-                arguments.extend([
-                    "--settings".to_owned(),
-                    settings.to_string_lossy().into_owned(),
-                ]);
+            if let Some(settings) = settings_owned.as_deref() {
+                args.extend(["--settings", settings]);
             }
         }
-        self.commands.run("herdr", &arguments)?;
+        self.run_herdr(&args)?;
         Ok(())
     }
 
     fn prompt_agent(&self, pane_id: &str, prompt: &str) -> Result<(), String> {
-        self.commands.run(
-            "herdr",
-            &[
-                "agent".to_owned(),
-                "prompt".to_owned(),
-                pane_id.to_owned(),
-                prompt.to_owned(),
-                "--wait".to_owned(),
-                "--until".to_owned(),
-                "working".to_owned(),
-                "--until".to_owned(),
-                "blocked".to_owned(),
-                "--timeout".to_owned(),
-                "10000".to_owned(),
-            ],
-        )?;
+        self.run_herdr(&[
+            "agent",
+            "prompt",
+            pane_id,
+            prompt,
+            "--wait",
+            "--until",
+            "working",
+            "--until",
+            "blocked",
+            "--timeout",
+            "10000",
+        ])?;
         Ok(())
     }
 
     fn focus_pane(&self, pane_id: &str) -> Result<(), String> {
-        self.commands.run(
-            "herdr",
-            &["agent".to_owned(), "focus".to_owned(), pane_id.to_owned()],
-        )?;
+        self.run_herdr(&["agent", "focus", pane_id])?;
         Ok(())
     }
 }

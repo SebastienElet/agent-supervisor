@@ -7,6 +7,7 @@ use std::{
 };
 
 use agent_supervisor_domain::sha256;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
@@ -36,53 +37,46 @@ impl LegacySourceBundle {
 pub(super) fn read_and_validate_legacy_files(
     paths: &StatePaths,
 ) -> Result<LegacySourceBundle, StoreError> {
-    let state = read_optional_bytes(paths.state_file(), "read legacy state.json")?
-        .map(|bytes| {
-            let parsed: MachineState =
-                serde_json::from_slice(&bytes).map_err(|source| StoreError::InvalidJson {
-                    path: paths.state_file().display().to_string(),
-                    source,
-                })?;
-            if parsed.mode() != paths.mode() {
-                return Err(StoreError::ModeMismatch {
-                    expected: paths.mode(),
-                    found: parsed.mode(),
-                });
-            }
-            Ok((bytes, parsed))
-        })
-        .transpose()?;
+    let state: Option<(Vec<u8>, MachineState)> =
+        read_optional_json(paths.state_file(), "read legacy state.json")?;
+    if let Some((_, parsed)) = &state
+        && parsed.mode() != paths.mode()
+    {
+        return Err(StoreError::ModeMismatch {
+            expected: paths.mode(),
+            found: parsed.mode(),
+        });
+    }
 
     let blocked_path = paths.blocked_file();
-    let blocked = read_optional_bytes(&blocked_path, "read legacy blocked.json")?
-        .map(|bytes| {
-            let parsed: Value =
-                serde_json::from_slice(&bytes).map_err(|source| StoreError::InvalidJson {
-                    path: blocked_path.display().to_string(),
-                    source,
-                })?;
-            validate_blocked_mode(&parsed, paths.mode())?;
-            Ok::<_, StoreError>((bytes, parsed))
-        })
-        .transpose()?;
+    let blocked: Option<(Vec<u8>, Value)> =
+        read_optional_json(&blocked_path, "read legacy blocked.json")?;
+    if let Some((_, parsed)) = &blocked {
+        validate_blocked_mode(parsed, paths.mode())?;
+    }
 
     let obs_path = paths.observations_file();
-    let observations = read_optional_bytes(&obs_path, "read legacy observations.json")?
-        .map(|bytes| {
-            let parsed: Value =
-                serde_json::from_slice(&bytes).map_err(|source| StoreError::InvalidJson {
-                    path: obs_path.display().to_string(),
-                    source,
-                })?;
-            Ok::<_, StoreError>((bytes, parsed))
-        })
-        .transpose()?;
+    let observations = read_optional_json(&obs_path, "read legacy observations.json")?;
 
     Ok(LegacySourceBundle {
         state,
         blocked,
         observations,
     })
+}
+
+fn read_optional_json<T: DeserializeOwned>(
+    path: &Path,
+    operation: &'static str,
+) -> Result<Option<(Vec<u8>, T)>, StoreError> {
+    let Some(bytes) = read_optional_bytes(path, operation)? else {
+        return Ok(None);
+    };
+    let parsed: T = serde_json::from_slice(&bytes).map_err(|source| StoreError::InvalidJson {
+        path: path.display().to_string(),
+        source,
+    })?;
+    Ok(Some((bytes, parsed)))
 }
 
 fn validate_blocked_mode(parsed: &Value, expected: RunMode) -> Result<(), StoreError> {
@@ -249,18 +243,4 @@ fn sha256_hex(bytes: &[u8]) -> String {
             let _ = write!(out, "{byte:02x}");
             out
         })
-}
-
-pub(super) fn remove_wal_sidecars(db_path: &Path) -> Result<(), StoreError> {
-    let wal = PathBuf::from(format!("{}-wal", db_path.display()));
-    let shm = PathBuf::from(format!("{}-shm", db_path.display()));
-    atomic_fs::remove_file_if_present(&wal)?;
-    atomic_fs::remove_file_if_present(&shm)?;
-    Ok(())
-}
-
-pub(super) fn remove_sqlite_file_set(db_path: &Path) -> Result<(), StoreError> {
-    remove_wal_sidecars(db_path)?;
-    atomic_fs::remove_file_if_present(db_path)?;
-    Ok(())
 }

@@ -1,27 +1,17 @@
-use std::fmt::Write as _;
-
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use agent_supervisor_domain::RepositoryId;
 
-use super::DigestError;
+use super::{
+    DigestError,
+    selection::{
+        DETAIL_THREADS, ISSUE_CONTINUATION, ISSUE_PAGE, NODE_BUDGET, OVER_BUDGET, PR_PAGE,
+        Selection, THREADS, issue, pull_request,
+    },
+};
 
-const PR_PAGE: u32 = 5;
-pub(super) const PR_LIMIT: usize = 25;
-const ISSUE_PAGE: u32 = 20;
-const ISSUE_CONTINUATION: u32 = 60;
-pub(super) const ISSUE_CONTINUATIONS: usize = 100;
-const COMMITS: u32 = 1;
-const CONTEXTS: u32 = 50;
-const REVIEWS: u32 = 50;
-const PR_COMMENTS: u32 = 50;
-const THREADS: u32 = 10;
-const DETAIL_THREADS: u32 = 50;
-const THREAD_COMMENTS: u32 = 20;
-const ISSUE_METADATA: u32 = 100;
-const ISSUE_COMMENTS: u32 = 20;
-const NODE_BUDGET: u32 = 50_000;
+pub(super) use super::selection::{ISSUE_CONTINUATIONS, PR_LIMIT};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GithubRepo {
@@ -138,13 +128,14 @@ impl Page<'_> {
                 }
                 ""
             }
-            Self::PullRequests(cursor) | Self::Issues(cursor) => {
+            Self::PullRequests(cursor) => {
                 variables.insert("cursor".into(), Value::from(*cursor));
-                if matches!(self, Self::Issues(_)) {
-                    fields.open("issues", ISSUE_CONTINUATION, true, &issue()?)?;
-                } else {
-                    fields.open("pullRequests", PR_PAGE, true, &pull_request(THREADS)?)?;
-                }
+                fields.open("pullRequests", PR_PAGE, true, &pull_request(THREADS)?)?;
+                ", $cursor: String!"
+            }
+            Self::Issues(cursor) => {
+                variables.insert("cursor".into(), Value::from(*cursor));
+                fields.open("issues", ISSUE_CONTINUATION, true, &issue()?)?;
                 ", $cursor: String!"
             }
             Self::Detail(number) => {
@@ -182,221 +173,6 @@ impl Page<'_> {
     }
 }
 
-struct Selection {
-    text: String,
-    nodes: u32,
-}
-
-const OVER_BUDGET: DigestError = DigestError::InvalidConfig {
-    reason: "GitHub digest exceeds the GraphQL node budget",
-};
-
-impl Selection {
-    fn new(fields: &str) -> Self {
-        Self {
-            text: fields.to_owned(),
-            nodes: 0,
-        }
-    }
-
-    fn account(&mut self, nodes: u32) -> Result<(), DigestError> {
-        self.nodes = self.nodes.checked_add(nodes).ok_or(OVER_BUDGET)?;
-        Ok(())
-    }
-
-    fn nested(&mut self, name: &str, fields: &Self) -> Result<(), DigestError> {
-        self.account(fields.nodes)?;
-        let _ = write!(self.text, " {name} {{ {} }}", fields.text);
-        Ok(())
-    }
-
-    fn open(
-        &mut self,
-        name: &str,
-        size: u32,
-        after: bool,
-        fields: &Self,
-    ) -> Result<(), DigestError> {
-        let cursor = if after { ", after: $cursor" } else { "" };
-        self.connection(
-            name,
-            size,
-            &format!(", states: [OPEN], orderBy: {{ field: CREATED_AT, direction: ASC }}{cursor}"),
-            fields,
-        )
-    }
-
-    fn connection(
-        &mut self,
-        name: &str,
-        size: u32,
-        args: &str,
-        fields: &Self,
-    ) -> Result<(), DigestError> {
-        if !(1..=100).contains(&size) {
-            return Err(DigestError::InvalidConfig {
-                reason: "GraphQL page size must be between 1 and 100",
-            });
-        }
-        let nodes = fields
-            .nodes
-            .checked_add(1)
-            .and_then(|n| size.checked_mul(n))
-            .ok_or(OVER_BUDGET)?;
-        self.account(nodes)?;
-        let (bound, info) = if name == "commits" {
-            ("last", "")
-        } else if args.is_empty() {
-            ("first", "pageInfo { hasNextPage }")
-        } else {
-            ("first", "pageInfo { hasNextPage endCursor }")
-        };
-        let _ = write!(
-            self.text,
-            " {name}({bound}: {size}{args}) {{ {info} nodes {{ {} }} }}",
-            fields.text
-        );
-        Ok(())
-    }
-}
-
-fn comments() -> Selection {
-    Selection::new("id createdAt updatedAt author { login }")
-}
-
-fn pull_request(threads: u32) -> Result<Selection, DigestError> {
-    let mut pr = Selection::new(
-        "number title state isDraft headRefOid headRefName baseRefName updatedAt author { login }",
-    );
-    let mut rollup = Selection::new("");
-    rollup.connection(
-        "contexts",
-        CONTEXTS,
-        "",
-        &Selection::new(
-            "
-        __typename
-        ... on CheckRun {
-            id databaseId name status conclusion completedAt startedAt
-            checkSuite { workflowRun { runAttempt } }
-        }
-        ... on StatusContext { id context state createdAt updatedAt }
-    ",
-        ),
-    )?;
-    let mut commit = Selection::new("oid");
-    commit.nested("statusCheckRollup", &rollup)?;
-    let mut latest = Selection::new("");
-    latest.nested("commit", &commit)?;
-    pr.connection("commits", COMMITS, "", &latest)?;
-    pr.connection(
-        "reviews",
-        REVIEWS,
-        "",
-        &Selection::new("id state submittedAt author { login }"),
-    )?;
-    pr.connection(
-        "reviewRequests",
-        20,
-        "",
-        &Selection::new(
-            "requestedReviewer { __typename ... on User { login databaseId } ... on Team { slug } ... on Bot { login } ... on Mannequin { login } }",
-        ),
-    )?;
-    pr.connection("comments", PR_COMMENTS, "", &comments())?;
-    let mut thread = Selection::new("id isResolved isOutdated");
-    thread.connection("comments", THREAD_COMMENTS, "", &comments())?;
-    pr.connection("reviewThreads", threads, "", &thread)?;
-    Ok(pr)
-}
-
-fn issue() -> Result<Selection, DigestError> {
-    let mut issue =
-        Selection::new("id number title state updatedAt body createdAt author { login }");
-    for (field, selection) in [
-        ("assignees", "login"),
-        ("labels", "name"),
-        (
-            "projectItems",
-            r#"fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } }"#,
-        ),
-        (
-            "issueFieldValues",
-            "... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } }",
-        ),
-        (
-            "closedByPullRequestsReferences",
-            "state number repository { nameWithOwner }",
-        ),
-    ] {
-        issue.connection(field, ISSUE_METADATA, "", &Selection::new(selection))?;
-    }
-    let mut blocked_by = Selection::new(
-        "number state stateReason repository { nameWithOwner defaultBranchRef { name } }",
-    );
-    blocked_by.connection(
-        "closedByPullRequestsReferences",
-        5,
-        "",
-        &Selection::new("state baseRefName"),
-    )?;
-    issue.connection("blockedBy", 20, "", &blocked_by)?;
-    issue.connection("comments", ISSUE_COMMENTS, "", &comments())?;
-    Ok(issue)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_page_requires_its_full_node_budget() -> Result<(), DigestError> {
-        let repo = GithubRepo::parse("example/project")?;
-        for (page, expected) in [
-            (
-                Page::Initial {
-                    include_issues: true,
-                },
-                14_730,
-            ),
-            (
-                Page::Initial {
-                    include_issues: false,
-                },
-                1_910,
-            ),
-            (Page::Issues("after"), 38_460),
-            (Page::PullRequests("after"), 1_910),
-            (Page::Detail(42), 1_221),
-            (Page::MergedPullRequests, 25),
-        ] {
-            assert_eq!(page.build(&repo, expected)?, page.request(&repo)?);
-            assert_eq!(page.build(&repo, expected - 1), Err(OVER_BUDGET));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_bounds_and_arithmetic_overflow_are_rejected() -> Result<(), DigestError> {
-        for size in [0, 101, u32::MAX] {
-            assert!(
-                Selection::new("")
-                    .open("issues", size, false, &issue()?)
-                    .is_err()
-            );
-        }
-        let mut fields = Selection::new("");
-        fields.nodes = u32::MAX;
-        assert_eq!(fields.nested("issue", &issue()?), Err(OVER_BUDGET));
-        assert_eq!(
-            Selection::new("").open("issues", 1, true, &fields),
-            Err(OVER_BUDGET)
-        );
-        fields.nodes = u32::MAX - 1;
-        assert_eq!(
-            Selection::new("").open("issues", 2, true, &fields),
-            Err(OVER_BUDGET)
-        );
-        Ok(())
-    }
-}
+#[path = "query_tests.rs"]
+mod tests;

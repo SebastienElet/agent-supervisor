@@ -4,6 +4,8 @@ mod errors;
 use errors::classify_errors;
 mod pull_request;
 use pull_request::{parse_actor, parse_repo_pull_requests};
+mod reviewers;
+use reviewers::parse_requested_reviewers;
 mod ci;
 use ci::parse_ci_runs;
 mod discussion;

@@ -1,3 +1,4 @@
+mod agent;
 mod counters;
 
 use std::{
@@ -8,135 +9,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
-    AgentStatus, HerdrId, NonEmptyText, PartialError, SCHEMA_VERSION, ValidationError,
+    HerdrId, NonEmptyText, PartialError, SCHEMA_VERSION, TicketKey, ValidationError,
 };
 
+pub use agent::{AgentSnapshot, AgentSnapshotInput};
 use counters::AgentStatusCounts;
 pub use counters::SnapshotCounters;
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentSnapshotInput {
-    pub terminal_id: HerdrId,
-    pub workspace_id: HerdrId,
-    pub tab_id: HerdrId,
-    pub pane_id: HerdrId,
-    pub agent: Option<NonEmptyText>,
-    pub status: AgentStatus,
-    pub focused: bool,
-    pub revision: u64,
-    pub state_change_seq: u64,
-    pub completion_seq: Option<u64>,
-    #[serde(default)]
-    pub issue_key: Option<agent_supervisor_domain::TicketKey>,
-    #[serde(default)]
-    pub repository: Option<agent_supervisor_domain::RepositoryId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "AgentSnapshotInput")]
-pub struct AgentSnapshot {
-    terminal_id: HerdrId,
-    workspace_id: HerdrId,
-    tab_id: HerdrId,
-    pane_id: HerdrId,
-    agent: Option<NonEmptyText>,
-    status: AgentStatus,
-    focused: bool,
-    revision: u64,
-    state_change_seq: u64,
-    completion_seq: Option<u64>,
-    issue_key: Option<agent_supervisor_domain::TicketKey>,
-    repository: Option<agent_supervisor_domain::RepositoryId>,
-}
-
-impl AgentSnapshot {
-    #[must_use]
-    pub fn new(input: AgentSnapshotInput) -> Self {
-        Self {
-            terminal_id: input.terminal_id,
-            workspace_id: input.workspace_id,
-            tab_id: input.tab_id,
-            pane_id: input.pane_id,
-            agent: input.agent,
-            status: input.status,
-            focused: input.focused,
-            revision: input.revision,
-            state_change_seq: input.state_change_seq,
-            completion_seq: input.completion_seq,
-            issue_key: input.issue_key,
-            repository: input.repository,
-        }
-    }
-
-    #[must_use]
-    pub const fn terminal_id(&self) -> &HerdrId {
-        &self.terminal_id
-    }
-
-    #[must_use]
-    pub const fn workspace_id(&self) -> &HerdrId {
-        &self.workspace_id
-    }
-
-    #[must_use]
-    pub const fn tab_id(&self) -> &HerdrId {
-        &self.tab_id
-    }
-
-    #[must_use]
-    pub const fn pane_id(&self) -> &HerdrId {
-        &self.pane_id
-    }
-
-    #[must_use]
-    pub const fn agent(&self) -> Option<&NonEmptyText> {
-        self.agent.as_ref()
-    }
-
-    #[must_use]
-    pub const fn status(&self) -> AgentStatus {
-        self.status
-    }
-
-    #[must_use]
-    pub const fn focused(&self) -> bool {
-        self.focused
-    }
-
-    #[must_use]
-    pub const fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    #[must_use]
-    pub const fn state_change_seq(&self) -> u64 {
-        self.state_change_seq
-    }
-
-    #[must_use]
-    pub const fn completion_seq(&self) -> Option<u64> {
-        self.completion_seq
-    }
-
-    #[must_use]
-    pub const fn repository(&self) -> Option<&agent_supervisor_domain::RepositoryId> {
-        self.repository.as_ref()
-    }
-
-    #[must_use]
-    pub const fn issue_key(&self) -> Option<&agent_supervisor_domain::TicketKey> {
-        self.issue_key.as_ref()
-    }
-}
-
-impl TryFrom<AgentSnapshotInput> for AgentSnapshot {
-    type Error = ValidationError;
-
-    fn try_from(input: AgentSnapshotInput) -> Result<Self, Self::Error> {
-        Ok(Self::new(input))
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,7 +25,7 @@ pub struct HerdrSnapshotInput {
     pub counters: SnapshotCounters,
     pub agents: Vec<AgentSnapshot>,
     #[serde(default)]
-    pub active_issue_sessions: Vec<agent_supervisor_domain::TicketKey>,
+    pub active_issue_sessions: Vec<TicketKey>,
 }
 
 #[derive(Deserialize)]
@@ -159,7 +37,7 @@ struct DeserializedHerdrSnapshot {
     counters: SnapshotCounters,
     agents: Vec<AgentSnapshot>,
     #[serde(default)]
-    active_issue_sessions: Vec<agent_supervisor_domain::TicketKey>,
+    active_issue_sessions: Vec<TicketKey>,
     #[serde(default)]
     unresolved_workspaces: Vec<HerdrId>,
     #[serde(default)]
@@ -174,7 +52,7 @@ pub struct HerdrSnapshot {
     protocol: NonZeroU32,
     counters: SnapshotCounters,
     agents: Vec<AgentSnapshot>,
-    active_issue_sessions: Vec<agent_supervisor_domain::TicketKey>,
+    active_issue_sessions: Vec<TicketKey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unresolved_workspaces: Vec<HerdrId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -219,29 +97,12 @@ impl HerdrSnapshot {
             status_counts.record(agent.status());
         }
 
-        let total_agents =
-            u64::try_from(input.agents.len()).map_err(|_| ValidationError::InvalidCombination {
-                reason: "agent count overflows u64",
-            })?;
-        let min_workspaces = u64::try_from(distinct_workspaces.len()).map_err(|_| {
-            ValidationError::InvalidCombination {
-                reason: "workspace count overflows u64",
-            }
-        })?;
-        let min_tabs = u64::try_from(distinct_tabs.len()).map_err(|_| {
-            ValidationError::InvalidCombination {
-                reason: "tab count overflows u64",
-            }
-        })?;
+        let total_agents = count_u64(input.agents.len(), "agent count overflows u64")?;
+        let min_workspaces = count_u64(distinct_workspaces.len(), "workspace count overflows u64")?;
+        let min_tabs = count_u64(distinct_tabs.len(), "tab count overflows u64")?;
 
         let counters = input.counters;
-        if counters.agents != total_agents
-            || counters.idle != status_counts.idle
-            || counters.working != status_counts.working
-            || counters.blocked != status_counts.blocked
-            || counters.done != status_counts.done
-            || counters.unknown != status_counts.unknown
-        {
+        if !counters.matches_statuses(total_agents, status_counts) {
             return Err(ValidationError::InvalidCombination {
                 reason: "snapshot agent counters do not match agent statuses",
             });
@@ -273,7 +134,7 @@ impl HerdrSnapshot {
     }
 
     #[must_use]
-    pub fn active_issue_sessions(&self) -> &[agent_supervisor_domain::TicketKey] {
+    pub fn active_issue_sessions(&self) -> &[TicketKey] {
         &self.active_issue_sessions
     }
 
@@ -316,24 +177,16 @@ impl HerdrSnapshot {
         partial_errors: Vec<PartialError>,
     ) {
         for agent in &mut self.agents {
-            if let Some(identity) = identities.get(&agent.workspace_id) {
-                agent.issue_key.clone_from(&identity.issue);
-                agent.repository = Some(identity.repository.clone());
+            if let Some(identity) = identities.get(agent.workspace_id()) {
+                agent.apply_identity(identity);
             }
         }
         self.mark_unresolved_workspaces(unresolved_workspaces, partial_errors);
         self.active_issue_sessions = self
             .agents
             .iter()
-            .filter(|agent| {
-                agent.agent.is_some()
-                    && match agent.status {
-                        AgentStatus::Done => false,
-                        AgentStatus::Idle => agent.completion_seq.is_none(),
-                        AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Unknown => true,
-                    }
-            })
-            .filter_map(|agent| agent.issue_key.clone())
+            .filter(|agent| agent.is_active_issue_session())
+            .filter_map(|agent| agent.issue_key().cloned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -346,24 +199,14 @@ impl HerdrSnapshot {
     ) {
         let unresolved: BTreeSet<HerdrId> = unresolved_workspaces.into_iter().collect();
         for agent in &mut self.agents {
-            if unresolved.contains(&agent.workspace_id) {
-                agent.status = AgentStatus::Unknown;
-                agent.issue_key = None;
-                agent.repository = None;
+            if unresolved.contains(agent.workspace_id()) {
+                agent.mark_unresolved();
             }
         }
-        self.recompute_agent_counters();
+        let counts = AgentStatusCounts::tally(self.agents.iter().map(AgentSnapshot::status));
+        self.counters.set_statuses(counts);
         self.unresolved_workspaces = unresolved.into_iter().collect();
         self.partial_errors = partial_errors;
-    }
-
-    fn recompute_agent_counters(&mut self) {
-        let counts = AgentStatusCounts::tally(self.agents.iter().map(AgentSnapshot::status));
-        self.counters.idle = counts.idle;
-        self.counters.working = counts.working;
-        self.counters.blocked = counts.blocked;
-        self.counters.done = counts.done;
-        self.counters.unknown = counts.unknown;
     }
 
     #[must_use]
@@ -395,6 +238,10 @@ impl HerdrSnapshot {
     pub fn agent_by_pane(&self, pane_id: &HerdrId) -> Option<&AgentSnapshot> {
         self.agents.iter().find(|a| a.pane_id() == pane_id)
     }
+}
+
+fn count_u64(len: usize, reason: &'static str) -> Result<u64, ValidationError> {
+    u64::try_from(len).map_err(|_| ValidationError::InvalidCombination { reason })
 }
 
 impl TryFrom<DeserializedHerdrSnapshot> for HerdrSnapshot {

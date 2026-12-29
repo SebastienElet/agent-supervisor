@@ -1,55 +1,30 @@
+mod dispatch;
+mod remote;
+
 use std::{
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
-use agent_supervisor_domain::{CommitSha, Forge};
+use agent_supervisor_domain::CommitSha;
+#[cfg(test)]
+use agent_supervisor_domain::Forge;
 
-use crate::command::{CommandOutput, RunnerError, TextCommandRunner, execute_command};
+#[cfg(test)]
+use crate::command::TextCommandRunner;
+use crate::command::{CommandOutput, RunnerError, execute_command};
+
+pub use dispatch::{GitDispatchPort, JsonGitAdapter};
+pub(crate) use remote::parse_forge_remote;
+use remote::parse_porcelain_worktree_entries;
+pub use remote::{bitbucket_repository, github_repository};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitWorktree {
     pub path: PathBuf,
     pub branch: Option<String>,
     pub locked: bool,
-}
-
-#[must_use]
-pub fn github_repository(remote: &str) -> Option<&str> {
-    let remote = remote.trim();
-    let repository = remote
-        .strip_prefix("git@github.com:")
-        .or_else(|| remote.strip_prefix("https://github.com/"))
-        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))?;
-    Some(repository.strip_suffix(".git").unwrap_or(repository))
-}
-
-#[must_use]
-pub fn bitbucket_repository(remote: &str) -> Option<&str> {
-    let remote = remote.trim();
-    let repository = remote
-        .strip_prefix("git@bitbucket.org:")
-        .or_else(|| remote.strip_prefix("ssh://git@bitbucket.org/"))
-        .or_else(|| strip_https_host(remote, "bitbucket.org"))?;
-    let repository = repository.trim_end_matches('/');
-    let repository = repository.strip_suffix(".git").unwrap_or(repository);
-    (repository.split('/').count() == 2 && repository.split('/').all(|segment| !segment.is_empty()))
-        .then_some(repository)
-}
-
-pub(crate) fn strip_https_host<'a>(remote: &'a str, host: &str) -> Option<&'a str> {
-    let rest = remote.strip_prefix("https://")?;
-    let (authority, path) = rest.split_once('/')?;
-    if authority == host {
-        return Some(path);
-    }
-    let (userinfo, actual_host) = authority.rsplit_once('@')?;
-    if !userinfo.is_empty() && actual_host == host {
-        Some(path)
-    } else {
-        None
-    }
 }
 
 pub trait GitRepositoryPort {
@@ -101,18 +76,6 @@ pub(crate) fn git_command_in(root: &Path, args: &[&str]) -> Command {
     let mut command = sanitized_git_command(Path::new("git"));
     command.arg("-C").arg(root).args(args);
     command
-}
-
-fn parse_porcelain_worktree_entries(
-    raw: &str,
-) -> impl Iterator<Item = Option<(&str, std::str::Split<'_, char>)>> {
-    raw.split("\0\0")
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let mut fields = entry.split('\0');
-            let path = fields.next()?.strip_prefix("worktree ")?;
-            Some((path, fields))
-        })
 }
 
 impl SystemGitAdapter {
@@ -234,233 +197,6 @@ impl GitDiffReadPort for SystemGitAdapter {
             return Err("git_command_failed");
         }
         Ok(output.stdout)
-    }
-}
-
-pub trait GitDispatchPort {
-    /// # Errors
-    /// Returns an error if listing worktrees fails or produces malformed output.
-    fn worktree_path(&self, cwd: &Path, branch: &str) -> Result<Option<PathBuf>, String>;
-
-    /// # Errors
-    /// Returns an error if listing worktrees fails or produces malformed output.
-    fn worktree_exists(&self, cwd: &Path, branch: &str) -> Result<bool, String>;
-
-    /// # Errors
-    /// Returns an error if reading the current branch fails.
-    fn current_branch(&self, path: &str) -> Result<String, String>;
-
-    /// # Errors
-    /// Returns an error if reading `remote.origin.url` fails.
-    fn repository_matches(
-        &self,
-        path: &str,
-        forge: Forge,
-        repository: &str,
-    ) -> Result<bool, String>;
-
-    /// # Errors
-    /// Returns an error if reading or validating the local `HEAD` commit fails.
-    fn head_commit(&self, path: &str) -> Result<CommitSha, String>;
-
-    /// # Errors
-    /// Returns an error if executing Git fails (as opposed to the commit being absent).
-    fn commit_exists(&self, cwd: &Path, commit: &CommitSha) -> Result<bool, String>;
-
-    /// # Errors
-    /// Returns an error if checking working tree status fails.
-    fn is_worktree_clean(&self, path: &str) -> Result<bool, String>;
-
-    /// Fetches `refspec` from `origin` and returns the resolved `FETCH_HEAD` commit.
-    ///
-    /// # Errors
-    /// Returns an error if fetching or resolving `FETCH_HEAD` fails.
-    fn fetch_ref(&self, cwd: &Path, refspec: &str) -> Result<CommitSha, String>;
-
-    /// # Errors
-    /// Returns an error if executing Git fails (as opposed to non-ancestry).
-    fn is_ancestor(&self, path: &str, ancestor: &str, descendant: &str) -> Result<bool, String>;
-
-    /// # Errors
-    /// Returns an error if fast-forwarding to `target` fails.
-    fn merge_ff_only(&self, path: &str, target: &str) -> Result<(), String>;
-}
-
-pub struct JsonGitAdapter<'a> {
-    pub commands: &'a dyn TextCommandRunner,
-}
-
-impl GitDispatchPort for JsonGitAdapter<'_> {
-    fn worktree_path(&self, cwd: &Path, branch: &str) -> Result<Option<PathBuf>, String> {
-        let listing = self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                cwd.to_string_lossy().into_owned(),
-                "worktree".to_owned(),
-                "list".to_owned(),
-                "--porcelain".to_owned(),
-                "-z".to_owned(),
-            ],
-        )?;
-        if !listing.starts_with("worktree ") || !listing.ends_with("\0\0") {
-            return Err("invalid Git worktree listing".to_owned());
-        }
-        let expected = format!("branch refs/heads/{branch}");
-        for parsed in parse_porcelain_worktree_entries(&listing) {
-            let (path, mut fields) = parsed.ok_or("invalid Git worktree entry")?;
-            if fields.any(|field| field == expected)
-                || (Path::new(path).is_dir()
-                    && self
-                        .current_branch(path)
-                        .is_ok_and(|current| current == branch))
-            {
-                return Ok(Some(PathBuf::from(path)));
-            }
-        }
-        Ok(None)
-    }
-
-    fn worktree_exists(&self, cwd: &Path, branch: &str) -> Result<bool, String> {
-        Ok(self.worktree_path(cwd, branch)?.is_some())
-    }
-
-    fn current_branch(&self, path: &str) -> Result<String, String> {
-        self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                path.to_owned(),
-                "branch".to_owned(),
-                "--show-current".to_owned(),
-            ],
-        )
-    }
-
-    fn repository_matches(
-        &self,
-        path: &str,
-        forge: Forge,
-        repository: &str,
-    ) -> Result<bool, String> {
-        let remote = self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                path.to_owned(),
-                "config".to_owned(),
-                "--local".to_owned(),
-                "--get".to_owned(),
-                "remote.origin.url".to_owned(),
-            ],
-        )?;
-        Ok(match forge {
-            Forge::Github => github_repository(&remote) == Some(repository),
-            Forge::Bitbucket => bitbucket_repository(&remote)
-                .is_some_and(|found| found.eq_ignore_ascii_case(repository)),
-            Forge::Gitlab => false,
-        })
-    }
-
-    fn head_commit(&self, path: &str) -> Result<CommitSha, String> {
-        let output = self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                path.to_owned(),
-                "rev-parse".to_owned(),
-                "--verify".to_owned(),
-                "HEAD^{commit}".to_owned(),
-            ],
-        )?;
-        CommitSha::parse(output.trim()).map_err(|err| format!("invalid local HEAD commit: {err}"))
-    }
-
-    fn commit_exists(&self, cwd: &Path, commit: &CommitSha) -> Result<bool, String> {
-        match self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                cwd.to_string_lossy().into_owned(),
-                "cat-file".to_owned(),
-                "-e".to_owned(),
-                format!("{commit}^{{commit}}"),
-            ],
-        ) {
-            Ok(_) => Ok(true),
-            Err(err) if err.starts_with("git execution failed:") => Err(err),
-            Err(_) => Ok(false),
-        }
-    }
-
-    fn is_worktree_clean(&self, path: &str) -> Result<bool, String> {
-        let output = self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                path.to_owned(),
-                "status".to_owned(),
-                "--porcelain".to_owned(),
-            ],
-        )?;
-        Ok(output.trim().is_empty())
-    }
-
-    fn fetch_ref(&self, cwd: &Path, refspec: &str) -> Result<CommitSha, String> {
-        let cwd_str = cwd.to_string_lossy().into_owned();
-        self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                cwd_str.clone(),
-                "fetch".to_owned(),
-                "origin".to_owned(),
-                refspec.to_owned(),
-            ],
-        )?;
-        let output = self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                cwd_str,
-                "rev-parse".to_owned(),
-                "--verify".to_owned(),
-                "FETCH_HEAD^{commit}".to_owned(),
-            ],
-        )?;
-        CommitSha::parse(output.trim()).map_err(|err| format!("invalid FETCH_HEAD commit: {err}"))
-    }
-
-    fn is_ancestor(&self, path: &str, ancestor: &str, descendant: &str) -> Result<bool, String> {
-        match self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                path.to_owned(),
-                "merge-base".to_owned(),
-                "--is-ancestor".to_owned(),
-                ancestor.to_owned(),
-                descendant.to_owned(),
-            ],
-        ) {
-            Ok(_) => Ok(true),
-            Err(err) if err.starts_with("git execution failed:") => Err(err),
-            Err(_) => Ok(false),
-        }
-    }
-
-    fn merge_ff_only(&self, path: &str, target: &str) -> Result<(), String> {
-        self.commands.run_text(
-            "git",
-            &[
-                "-C".to_owned(),
-                path.to_owned(),
-                "merge".to_owned(),
-                "--ff-only".to_owned(),
-                target.to_owned(),
-            ],
-        )?;
-        Ok(())
     }
 }
 

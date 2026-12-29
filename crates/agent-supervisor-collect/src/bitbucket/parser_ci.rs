@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use agent_supervisor_domain::{
@@ -6,21 +8,71 @@ use agent_supervisor_domain::{
 
 use super::{
     BitbucketEdition, BitbucketError,
-    parser::{encode, integer, invalid, nested, string, timestamp},
+    parser::{edition_fields, encode, integer, invalid, nested, nested_path, string, timestamp},
 };
 
+const CI_STATES: &[(&str, CiStatus, Option<CiConclusion>)] = &[
+    ("PENDING", CiStatus::Queued, None),
+    ("QUEUED", CiStatus::Queued, None),
+    ("INPROGRESS", CiStatus::InProgress, None),
+    ("IN_PROGRESS", CiStatus::InProgress, None),
+    ("RUNNING", CiStatus::InProgress, None),
+    (
+        "SUCCESSFUL",
+        CiStatus::Completed,
+        Some(CiConclusion::Success),
+    ),
+    ("SUCCESS", CiStatus::Completed, Some(CiConclusion::Success)),
+    ("FAILED", CiStatus::Completed, Some(CiConclusion::Failure)),
+    ("ERROR", CiStatus::Completed, Some(CiConclusion::Failure)),
+    (
+        "STOPPED",
+        CiStatus::Completed,
+        Some(CiConclusion::Cancelled),
+    ),
+    (
+        "CANCELLED",
+        CiStatus::Completed,
+        Some(CiConclusion::Cancelled),
+    ),
+    ("SKIPPED", CiStatus::Completed, Some(CiConclusion::Skipped)),
+    ("NOT_RUN", CiStatus::Completed, Some(CiConclusion::Skipped)),
+    (
+        "PAUSED",
+        CiStatus::Completed,
+        Some(CiConclusion::ActionRequired),
+    ),
+    (
+        "HALTED",
+        CiStatus::Completed,
+        Some(CiConclusion::ActionRequired),
+    ),
+];
+
 fn ci_state(state: &str) -> Result<(CiStatus, Option<CiConclusion>), BitbucketError> {
-    let conclusion = match state {
-        "PENDING" | "QUEUED" => return Ok((CiStatus::Queued, None)),
-        "INPROGRESS" | "IN_PROGRESS" | "RUNNING" => return Ok((CiStatus::InProgress, None)),
-        "SUCCESSFUL" | "SUCCESS" => CiConclusion::Success,
-        "FAILED" | "ERROR" => CiConclusion::Failure,
-        "STOPPED" | "CANCELLED" => CiConclusion::Cancelled,
-        "SKIPPED" | "NOT_RUN" => CiConclusion::Skipped,
-        "PAUSED" | "HALTED" => CiConclusion::ActionRequired,
-        _ => return Err(invalid(&format!("CI state {state}"))),
+    let Some(&(_, status, conclusion)) = CI_STATES.iter().find(|(raw, _, _)| *raw == state) else {
+        return Err(invalid(&format!("CI state {state}")));
     };
-    Ok((CiStatus::Completed, Some(conclusion)))
+    Ok((status, conclusion))
+}
+
+fn build_ci_run(
+    id: String,
+    name: impl Into<String>,
+    attempt: u32,
+    status: CiStatus,
+    conclusion: Option<CiConclusion>,
+    updated_at: Option<Timestamp>,
+) -> Result<CiRun, BitbucketError> {
+    CiRun::new(
+        ExternalId::parse(id)?,
+        NonEmptyText::parse(name.into())?,
+        attempt,
+        status,
+        conclusion,
+        updated_at,
+    )
+    .map_err(Into::into)
 }
 
 pub(super) fn commit_status(
@@ -31,31 +83,27 @@ pub(super) fn commit_status(
     let state = string(value, "state")?;
     let updated = timestamp(
         value,
-        match edition {
-            BitbucketEdition::Cloud => "updated_on",
-            BitbucketEdition::DataCenter => "dateAdded",
-        },
+        edition_fields(edition).commit_status_updated,
         edition,
     )?;
     let (status, conclusion) = ci_state(state)?;
-    CiRun::new(
-        ExternalId::parse(format!(
+    build_ci_run(
+        format!(
             "status/{}/{}/{}",
             encode(key),
             encode(state),
             encode(updated.as_str())
-        ))?,
-        NonEmptyText::parse(key)?,
+        ),
+        key,
         1,
         status,
         conclusion,
         Some(updated),
     )
-    .map_err(Into::into)
 }
 
 pub(super) fn check_pipeline_head(value: &Value, head: &CommitSha) -> Result<(), BitbucketError> {
-    let hash = string(nested(nested(value, "target")?, "commit")?, "hash")?;
+    let hash = string(nested_path(value, &["target", "commit"])?, "hash")?;
     if CommitSha::parse(hash)? != *head {
         return Err(invalid("pipeline target commit"));
     }
@@ -65,15 +113,14 @@ pub(super) fn check_pipeline_head(value: &Value, head: &CommitSha) -> Result<(),
 fn pipeline_state(value: &Value) -> Result<(CiStatus, Option<CiConclusion>), BitbucketError> {
     let state = nested(value, "state")?;
     let name = string(state, "name")?;
-    if name == "COMPLETED" {
-        let result = ci_state(string(nested(state, "result")?, "name")?)?;
-        if result.0 != CiStatus::Completed {
-            return Err(invalid("completed pipeline result"));
-        }
-        Ok(result)
-    } else {
-        ci_state(name)
+    if name != "COMPLETED" {
+        return ci_state(name);
     }
+    let result = ci_state(string(nested(state, "result")?, "name")?)?;
+    if result.0 != CiStatus::Completed {
+        return Err(invalid("completed pipeline result"));
+    }
+    Ok(result)
 }
 
 fn optional_cloud_timestamp(
@@ -87,90 +134,106 @@ fn optional_cloud_timestamp(
         .transpose()
 }
 
+fn resolve_updated_at(
+    value: &Value,
+    status: CiStatus,
+    conclusion: Option<CiConclusion>,
+    start: Option<&Timestamp>,
+    order_error: &str,
+) -> Result<Option<Timestamp>, BitbucketError> {
+    let fallback = start.cloned();
+    let updated = if status == CiStatus::Completed {
+        if conclusion == Some(CiConclusion::Skipped) {
+            optional_cloud_timestamp(value, "completed_on")?.or(fallback)
+        } else {
+            Some(timestamp(value, "completed_on", BitbucketEdition::Cloud)?)
+        }
+    } else {
+        fallback
+    };
+    if let (Some(start), Some(updated)) = (start, &updated)
+        && updated.instant() < start.instant()
+    {
+        return Err(invalid(order_error));
+    }
+    Ok(updated)
+}
+
+fn parse_step(pipeline_uuid: &str, step: &Value) -> Result<CiRun, BitbucketError> {
+    let step_uuid = string(step, "uuid")?;
+    let (status, conclusion) = pipeline_state(step)?;
+    let started = optional_cloud_timestamp(step, "started_on")?;
+    let attempt = step
+        .get("run_number")
+        .map(|_| {
+            integer(step, "run_number")
+                .and_then(|num| u32::try_from(num).map_err(|_| invalid("step run_number")))
+        })
+        .transpose()?
+        .unwrap_or(1);
+    let is_skipped = conclusion == Some(CiConclusion::Skipped);
+    if status != CiStatus::Queued && !is_skipped && started.is_none() {
+        return Err(invalid("step started_on"));
+    }
+    let updated_at = resolve_updated_at(
+        step,
+        status,
+        conclusion,
+        started.as_ref(),
+        "step completion before start",
+    )?;
+    let fallback = if is_skipped { "skipped" } else { "queued" };
+    let version = started.as_ref().map_or(Cow::Borrowed(fallback), |time| {
+        Cow::Owned(encode(time.as_str()))
+    });
+    let name = match step.get("name").filter(|entry| !entry.is_null()) {
+        None => format!("Step {step_uuid}"),
+        Some(entry) => {
+            let Some(name) = entry.as_str() else {
+                return Err(invalid("step name"));
+            };
+            name.to_owned()
+        }
+    };
+    build_ci_run(
+        format!(
+            "step/{}/{}/{version}",
+            encode(pipeline_uuid),
+            encode(step_uuid)
+        ),
+        name,
+        attempt,
+        status,
+        conclusion,
+        updated_at,
+    )
+}
+
 pub(super) fn pipeline(value: &Value, steps: &[Value]) -> Result<Vec<CiRun>, BitbucketError> {
     let uuid = string(value, "uuid")?;
     let build_number = integer(value, "build_number")?;
     let (status, conclusion) = pipeline_state(value)?;
     let created = timestamp(value, "created_on", BitbucketEdition::Cloud)?;
-    let version = if status == CiStatus::Completed {
-        let completed = if conclusion == Some(CiConclusion::Skipped) {
-            optional_cloud_timestamp(value, "completed_on")?
-        } else {
-            Some(timestamp(value, "completed_on", BitbucketEdition::Cloud)?)
-        };
-        if let Some(completed) = completed {
-            if completed.instant() < created.instant() {
-                return Err(invalid("pipeline completion before creation"));
-            }
-            completed
-        } else {
-            created
-        }
-    } else {
-        created
-    };
-    let mut runs = vec![CiRun::new(
-        ExternalId::parse(format!(
-            "pipeline/{}/{}",
-            encode(uuid),
-            encode(version.as_str())
-        ))?,
-        NonEmptyText::parse(format!("Pipeline #{build_number}"))?,
+    let version = resolve_updated_at(
+        value,
+        status,
+        conclusion,
+        Some(&created),
+        "pipeline completion before creation",
+    )?
+    .unwrap_or(created);
+    let mut runs = vec![build_ci_run(
+        format!("pipeline/{}/{}", encode(uuid), encode(version.as_str())),
+        format!("Pipeline #{build_number}"),
         1,
         status,
         conclusion,
         Some(version),
     )?];
-    for step in steps {
-        let step_uuid = string(step, "uuid")?;
-        let (status, conclusion) = pipeline_state(step)?;
-        let started = optional_cloud_timestamp(step, "started_on")?;
-        let attempt = match step.get("run_number") {
-            None => 1,
-            Some(_) => u32::try_from(integer(step, "run_number")?)
-                .map_err(|_| invalid("step run_number"))?,
-        };
-        let is_skipped = conclusion == Some(CiConclusion::Skipped);
-        if status != CiStatus::Queued && !is_skipped && started.is_none() {
-            return Err(invalid("step started_on"));
-        }
-        let updated_at = if status == CiStatus::Completed {
-            if is_skipped {
-                optional_cloud_timestamp(step, "completed_on")?.or_else(|| started.clone())
-            } else {
-                Some(timestamp(step, "completed_on", BitbucketEdition::Cloud)?)
-            }
-        } else {
-            started.clone()
-        };
-        if let (Some(started), Some(updated)) = (&started, &updated_at)
-            && updated.instant() < started.instant()
-        {
-            return Err(invalid("step completion before start"));
-        }
-        let version = started.as_ref().map_or_else(
-            || if is_skipped { "skipped" } else { "queued" }.to_owned(),
-            |time| encode(time.as_str()),
-        );
-        let name = match step.get("name") {
-            None | Some(Value::Null) => format!("Step {step_uuid}"),
-            Some(value) => value
-                .as_str()
-                .ok_or_else(|| invalid("step name"))?
-                .to_owned(),
-        };
-        runs.push(CiRun::new(
-            ExternalId::parse(format!(
-                "step/{}/{}/{version}",
-                encode(uuid),
-                encode(step_uuid)
-            ))?,
-            NonEmptyText::parse(name)?,
-            attempt,
-            status,
-            conclusion,
-            updated_at,
-        )?);
-    }
+    let step_runs = steps
+        .iter()
+        .map(|step| parse_step(uuid, step))
+        .collect::<Result<Vec<_>, _>>()?;
+    runs.extend(step_runs);
     Ok(runs)
 }
