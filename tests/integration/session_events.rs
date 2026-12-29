@@ -17,7 +17,7 @@ use crate::{cli_support::bin_command, temp::TempDir};
 
 mod pr_launches;
 
-pub fn run_events_cli(args: &[&str], stdin_bytes: &[u8]) -> Result<Output, Box<dyn Error>> {
+pub(crate) fn run_events_cli(args: &[&str], stdin_bytes: &[u8]) -> Result<Output, Box<dyn Error>> {
     let mut child = bin_command()
         .env_clear()
         .args(args)

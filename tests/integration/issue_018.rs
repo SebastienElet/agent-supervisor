@@ -7,7 +7,7 @@ use crate::{cli_support::bin_command, support, temp::TempDir};
 mod scenarios;
 mod windows;
 
-pub const USAGE_FIXTURES: [(&str, &str); 3] = [
+pub(crate) const USAGE_FIXTURES: [(&str, &str); 3] = [
     (
         "codex",
         include_str!("../fixtures/codexbar/codex_usage_ok.json"),
@@ -22,7 +22,7 @@ pub const USAGE_FIXTURES: [(&str, &str); 3] = [
     ),
 ];
 
-pub const GUARD_FIXTURES: [(&str, &str); 4] = [
+pub(crate) const GUARD_FIXTURES: [(&str, &str); 4] = [
     (
         "codex-weekly",
         include_str!("../fixtures/codexbar/codex_guard_ok.json"),
@@ -41,7 +41,7 @@ pub const GUARD_FIXTURES: [(&str, &str); 4] = [
     ),
 ];
 
-pub const CODEXBAR_RESPONSE: &str = r#"#!/bin/sh
+pub(crate) const CODEXBAR_RESPONSE: &str = r#"#!/bin/sh
 set -eu
 case "$1" in
   usage) /bin/cat "$QUOTA_FIXTURES/$3-usage.json"; exit "$USAGE_EXIT" ;;
@@ -50,12 +50,12 @@ case "$1" in
 esac
 "#;
 
-pub struct QuotaFixture {
+pub(crate) struct QuotaFixture {
     dir: TempDir,
 }
 
 impl QuotaFixture {
-    pub fn new() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
         let dir = TempDir::new("issue-018")?;
         let fixture = Self { dir };
         for (provider, payload) in USAGE_FIXTURES {
@@ -75,17 +75,17 @@ impl QuotaFixture {
         Ok(fixture)
     }
 
-    pub fn write(&self, name: &str, content: &str) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn write(&self, name: &str, content: &str) -> Result<(), Box<dyn Error>> {
         fs::write(self.dir.join(name), content)?;
         Ok(())
     }
 
-    pub fn executable(&self, name: &str, script: &str) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn executable(&self, name: &str, script: &str) -> Result<(), Box<dyn Error>> {
         support::write_executable(&self.dir.join(name), script)?;
         Ok(())
     }
 
-    pub fn command(&self, usage_exit: i32, guard_exit: i32) -> Command {
+    pub(crate) fn command(&self, usage_exit: i32, guard_exit: i32) -> Command {
         let mut command = bin_command();
         command
             .env_clear()
@@ -97,7 +97,11 @@ impl QuotaFixture {
         command
     }
 
-    pub fn route(&self, usage_exit: i32, guard_exit: i32) -> Result<RouteDecision, Box<dyn Error>> {
+    pub(crate) fn route(
+        &self,
+        usage_exit: i32,
+        guard_exit: i32,
+    ) -> Result<RouteDecision, Box<dyn Error>> {
         let output = self
             .command(usage_exit, guard_exit)
             .args(["route", "--json"])
@@ -107,7 +111,11 @@ impl QuotaFixture {
         Ok(serde_json::from_slice(&output.stdout)?)
     }
 
-    pub fn assert_refused(&self, usage_exit: i32, guard_exit: i32) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn assert_refused(
+        &self,
+        usage_exit: i32,
+        guard_exit: i32,
+    ) -> Result<(), Box<dyn Error>> {
         let decision = self.route(usage_exit, guard_exit)?;
         assert_eq!(decision.agent, Agent::None, "{decision:?}");
         assert_eq!(decision.provider, None);

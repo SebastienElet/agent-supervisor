@@ -4,7 +4,7 @@ use agent_supervisor_process::route::{CodexbarRunner, RouteDecision, route_with_
 use crate::plan::PlanPolicy;
 
 #[must_use]
-pub fn route_for_policy(runner: &dyn CodexbarRunner, policy: &PlanPolicy) -> RouteDecision {
+pub(crate) fn route_for_policy(runner: &dyn CodexbarRunner, policy: &PlanPolicy) -> RouteDecision {
     route_with_provider_pools(runner, |pool| {
         policy.workflow_resolutions.values().any(|resolution| {
             resolution

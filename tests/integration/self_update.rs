@@ -21,7 +21,7 @@ mod lifecycle;
 mod lifecycle_guards;
 mod seed;
 
-pub struct SelfUpdateCliEnv {
+pub(crate) struct SelfUpdateCliEnv {
     pub root: TempDir,
     pub config_dir: PathBuf,
     pub state_dir: PathBuf,
@@ -34,7 +34,7 @@ pub struct SelfUpdateCliEnv {
 }
 
 impl SelfUpdateCliEnv {
-    pub fn new(name: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(name: &str) -> Result<Self, Box<dyn Error>> {
         let root = TempDir::new(&format!("cli-self-update-{name}"))?;
         let bin_dir = root.join("bin");
         let config_dir = root.join("config");
@@ -76,7 +76,10 @@ impl SelfUpdateCliEnv {
         Ok(instance)
     }
 
-    pub fn write_config(&self, self_update_toml: Option<&str>) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn write_config(
+        &self,
+        self_update_toml: Option<&str>,
+    ) -> Result<(), Box<dyn Error>> {
         write_minimal_ticket_config(
             &self.config_dir,
             self_update_toml.unwrap_or_default(),
@@ -85,12 +88,12 @@ impl SelfUpdateCliEnv {
         )
     }
 
-    pub fn enable_self_update(&self) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn enable_self_update(&self) -> Result<(), Box<dyn Error>> {
         let checkout = self.checkout.to_str().ok_or("non-UTF-8 checkout path")?;
         self.write_config(Some(&format!("[self_update]\ncheckout = \"{checkout}\"\n")))
     }
 
-    pub fn push_main(&self, version: &str, body: &str) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn push_main(&self, version: &str, body: &str) -> Result<String, Box<dyn Error>> {
         seed::write_crate(&self.writer, version, body)?;
         run_git(&self.writer, &["add", "."])?;
         run_git(&self.writer, &["commit", "-m", &format!("feat: {version}")])?;
@@ -98,18 +101,22 @@ impl SelfUpdateCliEnv {
         run_git(&self.writer, &["rev-parse", "HEAD"])
     }
 
-    pub fn checkout_head(&self) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn checkout_head(&self) -> Result<String, Box<dyn Error>> {
         run_git(&self.checkout, &["rev-parse", "HEAD"])
     }
 
-    pub fn run_installed_binary(&self) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn run_installed_binary(&self) -> Result<String, Box<dyn Error>> {
         let output = Command::new(&self.symlink_bin).arg("--version").output()?;
         Ok(assert_success_utf8(&output, "installed binary")?
             .trim()
             .to_owned())
     }
 
-    pub fn cli_with_cargo(&self, cargo: &Path, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    pub(crate) fn cli_with_cargo(
+        &self,
+        cargo: &Path,
+        args: &[&str],
+    ) -> Result<Output, Box<dyn Error>> {
         let mut command = Command::new(&self.installed_bin);
         scrub_supervisor_and_git_env(&mut command);
         Ok(command
@@ -119,7 +126,7 @@ impl SelfUpdateCliEnv {
             .output()?)
     }
 
-    pub fn cli(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    pub(crate) fn cli(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
         self.cli_with_cargo(&self.cargo_bin, args)
     }
 
@@ -136,15 +143,15 @@ impl SelfUpdateCliEnv {
         self.cli(&args)
     }
 
-    pub fn run_pass_json(&self) -> Result<RunReport, Box<dyn Error>> {
+    pub(crate) fn run_pass_json(&self) -> Result<RunReport, Box<dyn Error>> {
         assert_success_json(&self.run_pass_raw(&["--json"])?, "run")
     }
 
-    pub fn run_pass_human(&self) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn run_pass_human(&self) -> Result<String, Box<dyn Error>> {
         assert_success_utf8(&self.run_pass_raw(&[])?, "run")
     }
 
-    pub fn status_json(&self) -> Result<Value, Box<dyn Error>> {
+    pub(crate) fn status_json(&self) -> Result<Value, Box<dyn Error>> {
         let output = self.cli(&[
             "status",
             "--json",
@@ -154,7 +161,7 @@ impl SelfUpdateCliEnv {
         assert_success_json(&output, "status")
     }
 
-    pub fn top_snapshot(&self, view: &str) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn top_snapshot(&self, view: &str) -> Result<String, Box<dyn Error>> {
         let output = self.cli(&[
             "top",
             "--snapshot",

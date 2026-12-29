@@ -6,7 +6,7 @@ use crate::store::StoreError;
 
 use super::{BUSY_TIMEOUT_MS, database_exists, exec_batch, open_rw, run_in_tx, sqlite_err};
 
-pub const SQLITE_SCHEMA_VERSION: u32 = 1;
+pub(super) const SQLITE_SCHEMA_VERSION: u32 = 1;
 
 const SCHEMA_DDL: &str = "
 CREATE TABLE IF NOT EXISTS store_meta (
@@ -100,7 +100,9 @@ fn query_scalar<T: FromSql>(
 ///
 /// # Errors
 /// Returns [`StoreError`] if checking, opening, or querying pragmas fails.
-pub fn inspect_pragmas(db_path: &Path) -> Result<Option<SqlitePragmas>, StoreError> {
+pub(in crate::store) fn inspect_pragmas(
+    db_path: &Path,
+) -> Result<Option<SqlitePragmas>, StoreError> {
     if !database_exists(db_path)? {
         return Ok(None);
     }

@@ -1,13 +1,6 @@
-use std::path::PathBuf;
-
 use agent_supervisor_store::store::{StatePaths, StoreError, load_blocked_file, read_blocked_file};
 
 use super::{BlockedTrackerState, RunError};
-
-#[must_use]
-pub fn blocked_state_path(paths: &StatePaths) -> PathBuf {
-    paths.blocked_file()
-}
 
 pub(in crate::run) fn load_blocked_state(
     paths: &StatePaths,

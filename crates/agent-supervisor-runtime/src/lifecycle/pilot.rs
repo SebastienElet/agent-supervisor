@@ -2,7 +2,10 @@ mod model;
 
 pub use model::{
     GithubLifecyclePilotHistory, GithubLifecyclePilotReport, GithubLifecycleRuntime,
-    PilotItemOutcome, legacy_cleanup_excluded_by_pilot, legacy_decision_excluded_by_pilot,
+    PilotItemOutcome,
+};
+pub(crate) use model::{
+    legacy_cleanup_excluded_by_pilot, legacy_decision_excluded_by_pilot,
     legacy_ticket_excluded_by_lifecycle,
 };
 
@@ -45,7 +48,7 @@ use super::{
     clippy::too_many_arguments,
     reason = "executes unified GitHub lifecycle exclusively for pilot repositories under RunLock"
 )]
-pub fn execute_github_pilot_pass(
+pub(crate) fn execute_github_pilot_pass(
     lock: &RunLock,
     state: &mut MachineState,
     github_adapter: Option<&AdapterResult>,

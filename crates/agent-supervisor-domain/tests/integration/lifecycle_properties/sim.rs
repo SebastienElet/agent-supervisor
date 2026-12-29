@@ -13,7 +13,7 @@ use super::{
     generators::{gen_checkout, gen_pr_obs, wrap_obs},
 };
 
-pub struct SimItem {
+pub(super) struct SimItem {
     pub lifecycle: WorkItemLifecycle,
     pub(super) next_token: u64,
     pub(super) attempt: u64,
@@ -24,7 +24,7 @@ pub struct SimItem {
 }
 
 impl SimItem {
-    pub const fn new(id: WorkItemId) -> Self {
+    pub(super) const fn new(id: WorkItemId) -> Self {
         Self {
             lifecycle: WorkItemLifecycle::new(id),
             next_token: 1,
@@ -36,7 +36,7 @@ impl SimItem {
         }
     }
 
-    pub fn gen_observations(
+    pub(super) fn gen_observations(
         &mut self,
         rng: &mut Rng,
         now_secs: u64,

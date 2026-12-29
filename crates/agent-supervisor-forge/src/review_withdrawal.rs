@@ -10,15 +10,15 @@ pub enum WithdrawReviewOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GithubReviewer {
+pub(crate) struct GithubReviewer {
     pub aliases: Vec<String>,
     pub login: Option<String>,
     pub database_id: Option<String>,
 }
 
-pub const GITHUB_REVIEW_REQUESTS_SELECTION: &str = "reviewRequests(first:100) { pageInfo { hasNextPage } nodes { requestedReviewer { __typename ... on User { login databaseId } ... on Team { slug } ... on Bot { login } ... on Mannequin { login } } } }";
+pub(crate) const GITHUB_REVIEW_REQUESTS_SELECTION: &str = "reviewRequests(first:100) { pageInfo { hasNextPage } nodes { requestedReviewer { __typename ... on User { login databaseId } ... on Team { slug } ... on Bot { login } ... on Mannequin { login } } } }";
 
-pub fn parse_github_review_requests(connection: &Value) -> Result<Vec<GithubReviewer>> {
+pub(crate) fn parse_github_review_requests(connection: &Value) -> Result<Vec<GithubReviewer>> {
     if connection
         .pointer("/pageInfo/hasNextPage")
         .and_then(Value::as_bool)
@@ -101,7 +101,7 @@ pub fn parse_github_review_requests(connection: &Value) -> Result<Vec<GithubRevi
     Ok(reviewers)
 }
 
-pub fn withdraw_github_review_request(
+pub(crate) fn withdraw_github_review_request(
     commands: &dyn JsonCommandRunner,
     repository: &str,
     number: u64,

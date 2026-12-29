@@ -1,3 +1,3 @@
 mod cli;
 
-pub use cli::{ReviewArgs, run_cli};
+pub(crate) use cli::{ReviewArgs, run_cli};

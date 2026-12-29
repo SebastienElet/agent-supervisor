@@ -10,17 +10,22 @@ use agent_supervisor_planning::{
     StepTrigger, wakeup::WakeupPolicy,
 };
 
-pub type TestResult = Result<(), Box<dyn Error>>;
+pub(super) type TestResult = Result<(), Box<dyn Error>>;
 
-pub fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
+pub(super) fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
     Ok(Timestamp::parse(raw)?)
 }
 
-pub fn repo(name: &str) -> Result<RepositoryId, Box<dyn Error>> {
+pub(super) fn repo(name: &str) -> Result<RepositoryId, Box<dyn Error>> {
     Ok(RepositoryId::parse(name)?)
 }
 
-pub fn test_candidate(id: &str, work_id: &str, repo: &RepositoryId, now: &Timestamp) -> Candidate {
+pub(super) fn test_candidate(
+    id: &str,
+    work_id: &str,
+    repo: &RepositoryId,
+    now: &Timestamp,
+) -> Candidate {
     Candidate {
         id: id.into(),
         work_id: work_id.into(),
@@ -46,7 +51,7 @@ pub fn test_candidate(id: &str, work_id: &str, repo: &RepositoryId, now: &Timest
     }
 }
 
-pub const fn base_snapshot<P>(candidates: Vec<Candidate>) -> PlanSnapshot<P> {
+pub(super) const fn base_snapshot<P>(candidates: Vec<Candidate>) -> PlanSnapshot<P> {
     PlanSnapshot {
         candidates,
         workload: Vec::new(),
@@ -59,7 +64,11 @@ pub const fn base_snapshot<P>(candidates: Vec<Candidate>) -> PlanSnapshot<P> {
     }
 }
 
-pub fn single_profile_route(name: &str, pool: &str, quota: Option<f64>) -> ProfileRoute<String> {
+pub(super) fn single_profile_route(
+    name: &str,
+    pool: &str,
+    quota: Option<f64>,
+) -> ProfileRoute<String> {
     ProfileRoute {
         profile: Some(name.to_owned()),
         selected_name: None,
@@ -77,7 +86,7 @@ pub fn single_profile_route(name: &str, pool: &str, quota: Option<f64>) -> Profi
     }
 }
 
-pub fn trusted_repos(
+pub(super) fn trusted_repos(
     names: &[&str],
 ) -> Result<BTreeMap<RepositoryId, RepositoryRule>, Box<dyn Error>> {
     let mut repositories = BTreeMap::new();
@@ -94,7 +103,7 @@ pub fn trusted_repos(
     Ok(repositories)
 }
 
-pub const fn wide_caps() -> CapacityCaps {
+pub(super) const fn wide_caps() -> CapacityCaps {
     CapacityCaps {
         active_agents: 5,
         open_tasks: 10,
@@ -103,7 +112,10 @@ pub const fn wide_caps() -> CapacityCaps {
     }
 }
 
-pub const fn local_pool_policy(active_agents: usize, failure_threshold: u32) -> ProviderPoolPolicy {
+pub(super) const fn local_pool_policy(
+    active_agents: usize,
+    failure_threshold: u32,
+) -> ProviderPoolPolicy {
     ProviderPoolPolicy {
         active_agents: Some(active_agents),
         failure_threshold: Some(failure_threshold),
@@ -112,7 +124,7 @@ pub const fn local_pool_policy(active_agents: usize, failure_threshold: u32) -> 
     }
 }
 
-pub struct PolicyFixture {
+pub(super) struct PolicyFixture {
     pub repositories: BTreeMap<RepositoryId, RepositoryRule>,
     pub caps: CapacityCaps,
     pub provider_pools: BTreeMap<String, ProviderPoolPolicy>,
@@ -123,7 +135,7 @@ pub struct PolicyFixture {
 }
 
 impl PolicyFixture {
-    pub fn trusted(names: &[&str]) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn trusted(names: &[&str]) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             repositories: trusted_repos(names)?,
             caps: CapacityCaps::default(),
@@ -135,17 +147,17 @@ impl PolicyFixture {
         })
     }
 
-    pub const fn with_caps(mut self, caps: CapacityCaps) -> Self {
+    pub(super) const fn with_caps(mut self, caps: CapacityCaps) -> Self {
         self.caps = caps;
         self
     }
 
-    pub fn with_pools(mut self, pools: BTreeMap<String, ProviderPoolPolicy>) -> Self {
+    pub(super) fn with_pools(mut self, pools: BTreeMap<String, ProviderPoolPolicy>) -> Self {
         self.provider_pools = pools;
         self
     }
 
-    pub fn as_policy(&self) -> PlanPolicy<'_> {
+    pub(super) fn as_policy(&self) -> PlanPolicy<'_> {
         PlanPolicy {
             only_work: None,
             repositories: &self.repositories,
@@ -161,7 +173,7 @@ impl PolicyFixture {
 }
 
 #[derive(Default)]
-pub struct StateFixture {
+pub(super) struct StateFixture {
     cooldowns: BTreeMap<String, Timestamp>,
     retry_after: BTreeMap<String, Timestamp>,
     pub provider_circuits: BTreeMap<String, ProviderCircuit>,
@@ -172,7 +184,7 @@ pub struct StateFixture {
 }
 
 impl StateFixture {
-    pub const fn as_state(&self) -> PlanState<'_> {
+    pub(super) const fn as_state(&self) -> PlanState<'_> {
         PlanState {
             cooldowns: &self.cooldowns,
             retry_after: &self.retry_after,

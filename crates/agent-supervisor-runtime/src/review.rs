@@ -12,10 +12,8 @@ use serde::Serialize;
 pub use agent_supervisor_forge::{CodingAgent, Evaluation, ForgePort, Result, Snapshot, Target};
 pub use agent_supervisor_store::planning::Progress;
 use lock::acquire_run_lock_briefly;
-pub use lock::{
-    ReviewLock, ReviewLockAcquisition, is_review_in_progress, review_key, review_lock_path,
-    try_acquire_review_lock,
-};
+pub(crate) use lock::is_review_in_progress;
+pub use lock::{ReviewLockAcquisition, review_key, try_acquire_review_lock};
 use prepare::{StepPreparation, prepare_step};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -238,41 +236,6 @@ fn publish_after_evaluation(
     locked.progress.evaluation = Some(evaluation.clone());
     locked.save_progress()?;
     locked.publish_and_release(target, forge, resolved, reviewer, evaluation)
-}
-
-/// Advances a configured review under the current supervisor lock.
-///
-/// # Errors
-/// Returns configuration, evidence or durable checkpoint failures before further effects.
-pub fn advance_locked(
-    config: &WorkflowConfig,
-    target: &Target,
-    forge: &dyn ForgePort,
-    coding: &dyn CodingAgent,
-    lock: &RunLock,
-    state: &mut MachineState,
-) -> Result<Outcome> {
-    let key = review_key(target);
-    let mut progress = state
-        .planning()
-        .reviews
-        .get(&key)
-        .cloned()
-        .unwrap_or_default();
-    for _ in 0..3 {
-        let outcome = advance(
-            config,
-            target,
-            forge,
-            coding,
-            &mut progress,
-            &mut |progress| save_review_progress(lock, state, &key, progress),
-        )?;
-        if outcome != Outcome::Reverify {
-            return Ok(outcome);
-        }
-    }
-    Ok(Outcome::Reverify)
 }
 
 /// # Errors

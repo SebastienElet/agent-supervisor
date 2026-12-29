@@ -7,14 +7,14 @@ use agent_supervisor_domain::{
     },
 };
 
-pub const fn has_incomplete(obs: &WorkItemObservations) -> bool {
+pub(super) const fn has_incomplete(obs: &WorkItemObservations) -> bool {
     !obs.ticket.has_complete_coverage()
         || !obs.pull_request.has_complete_coverage()
         || !obs.session.has_complete_coverage()
         || !obs.checkout.has_complete_coverage()
 }
 
-pub fn has_identity_mismatch(id: &WorkItemId, obs: &WorkItemObservations) -> bool {
+pub(super) fn has_identity_mismatch(id: &WorkItemId, obs: &WorkItemObservations) -> bool {
     match obs.pull_request.known_value() {
         Some(ObservedPullRequest::Present(pr)) => {
             !id.repository().matches_pull_request_key(pr.key()) || pr.epoch() > id.epoch()
@@ -23,7 +23,7 @@ pub fn has_identity_mismatch(id: &WorkItemId, obs: &WorkItemObservations) -> boo
     }
 }
 
-pub fn effective_pr(
+pub(super) fn effective_pr(
     lifecycle: &WorkItemLifecycle,
     obs: &WorkItemObservations,
 ) -> Option<PullRequestLifecycle> {
@@ -40,7 +40,7 @@ pub fn effective_pr(
     }
 }
 
-pub const fn is_bad_checkout(obs: &WorkItemObservations) -> bool {
+pub(super) const fn is_bad_checkout(obs: &WorkItemObservations) -> bool {
     matches!(
         obs.checkout.known_value(),
         Some(
@@ -51,7 +51,7 @@ pub const fn is_bad_checkout(obs: &WorkItemObservations) -> bool {
     )
 }
 
-pub const fn is_agent_unknown(obs: &WorkItemObservations) -> bool {
+pub(super) const fn is_agent_unknown(obs: &WorkItemObservations) -> bool {
     matches!(
         obs.session.known_value(),
         Some(ObservedSession::Live {
@@ -61,7 +61,7 @@ pub const fn is_agent_unknown(obs: &WorkItemObservations) -> bool {
     )
 }
 
-pub fn is_eligible_for_batch_start(
+pub(super) fn is_eligible_for_batch_start(
     lifecycle: &WorkItemLifecycle,
     obs: &WorkItemObservations,
 ) -> bool {
@@ -87,7 +87,7 @@ pub fn is_eligible_for_batch_start(
         && !is_bad_checkout(obs)
 }
 
-pub fn assert_step_invariants(
+pub(super) fn assert_step_invariants(
     seed: u64,
     step: usize,
     lifecycle: &WorkItemLifecycle,

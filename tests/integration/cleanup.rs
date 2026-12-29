@@ -23,7 +23,7 @@ mod review_merge_forges;
 mod review_merge_guards;
 mod stale_decisions;
 
-pub fn snapshot_with_seq(
+pub(crate) fn snapshot_with_seq(
     status: AgentStatus,
     unresolved: bool,
     completion_seq: Option<u64>,

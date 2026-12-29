@@ -4,7 +4,7 @@ use crate::temp::TempDir;
 #[cfg(unix)]
 use crate::temp::set_mode;
 
-pub fn write_crate(dir: &Path, version: &str, body: &str) -> Result<(), Box<dyn Error>> {
+pub(crate) fn write_crate(dir: &Path, version: &str, body: &str) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(dir.join("src"))?;
     fs::write(dir.join(".gitignore"), "/target\n")?;
     fs::write(
@@ -26,7 +26,7 @@ pub fn write_crate(dir: &Path, version: &str, body: &str) -> Result<(), Box<dyn 
     Ok(())
 }
 
-pub fn install_cached_binary(
+pub(crate) fn install_cached_binary(
     cache: &OnceLock<Result<Vec<u8>, String>>,
     cargo_bin: &OsStr,
     target_root: &Path,

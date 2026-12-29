@@ -178,7 +178,7 @@ fn has_unresolved_dependency(state: &MachineState, work: &str) -> bool {
     })
 }
 
-pub fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
+pub(in crate::run) fn has_confirmed_missing_pr(state: &MachineState, work: &str) -> bool {
     !crate::run::pr_links::work_is_published(state, work, &crate::plan::PlanPolicy::default())
         && state.adapters().values().any(|adapter| {
             let degraded = DegradedScopes::from_adapter_result(adapter);

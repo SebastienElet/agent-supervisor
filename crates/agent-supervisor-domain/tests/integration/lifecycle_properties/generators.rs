@@ -11,7 +11,7 @@ use agent_supervisor_domain::{
 
 use super::fixtures::{Rng, open_pr, other_forge, sha, text, ts};
 
-pub fn ready_obs(now_secs: u64) -> Result<WorkItemObservations, Box<dyn Error>> {
+pub(super) fn ready_obs(now_secs: u64) -> Result<WorkItemObservations, Box<dyn Error>> {
     let now = ts(now_secs)?;
     Ok(WorkItemObservations {
         ticket: Observation::fresh(
@@ -27,7 +27,7 @@ pub fn ready_obs(now_secs: u64) -> Result<WorkItemObservations, Box<dyn Error>> 
     })
 }
 
-pub fn wrap_obs<T>(
+pub(super) fn wrap_obs<T>(
     rng: &mut Rng,
     value: T,
     now_secs: u64,
@@ -55,7 +55,7 @@ pub fn wrap_obs<T>(
     }
 }
 
-pub fn gen_checkout(rng: &mut Rng) -> Result<ObservedCheckout, Box<dyn Error>> {
+pub(super) fn gen_checkout(rng: &mut Rng) -> Result<ObservedCheckout, Box<dyn Error>> {
     match rng.next_mod(6) {
         0 => Ok(ObservedCheckout::Absent),
         1..=2 => Ok(ObservedCheckout::CleanOnExpectedBranch {
@@ -77,7 +77,7 @@ pub fn gen_checkout(rng: &mut Rng) -> Result<ObservedCheckout, Box<dyn Error>> {
     }
 }
 
-pub fn gen_pr_obs(
+pub(super) fn gen_pr_obs(
     rng: &mut Rng,
     id: &WorkItemId,
     now_secs: u64,

@@ -7,7 +7,7 @@ use crate::{journal::PassJournalEntry, retention::StoreRetentionPolicy, store::S
 
 use super::{decode_json, encode_json, open_readonly, sqlite_err, usize_to_i64};
 
-pub fn load_pass_journal_sqlite(
+pub(crate) fn load_pass_journal_sqlite(
     db_path: &Path,
     limit: Option<usize>,
 ) -> Result<Vec<PassJournalEntry>, StoreError> {

@@ -69,7 +69,7 @@ pub(super) fn asks_for_input(message: &str) -> bool {
         .any(|phrase| message.to_lowercase().contains(phrase))
 }
 
-pub fn redact_question(question: &str) -> String {
+pub(crate) fn redact_question(question: &str) -> String {
     redact::message(&question.lines().collect::<Vec<_>>())
 }
 

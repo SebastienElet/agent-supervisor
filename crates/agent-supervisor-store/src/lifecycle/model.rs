@@ -10,10 +10,10 @@ use agent_supervisor_domain::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_MAX_LIFECYCLE_ITEMS: usize = 512;
-pub const DEFAULT_MAX_OUTBOX_ENTRIES: usize = 256;
-pub const DEFAULT_TERMINAL_RETENTION_SECS: u64 = 7 * 86_400;
-pub const DEFAULT_OBSERVATION_STALE_BUDGET_SECS: u64 = 3_600;
+const DEFAULT_MAX_LIFECYCLE_ITEMS: usize = 512;
+const DEFAULT_MAX_OUTBOX_ENTRIES: usize = 256;
+const DEFAULT_TERMINAL_RETENTION_SECS: u64 = 7 * 86_400;
+const DEFAULT_OBSERVATION_STALE_BUDGET_SECS: u64 = 3_600;
 pub const DEFAULT_INTENTION_LEASE_TTL_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +101,7 @@ impl IntentionTarget {
             && self.pane_id.is_none()
     }
 
-    pub fn merge_from(&mut self, update: Self) {
+    pub(super) fn merge_from(&mut self, update: Self) {
         if update.decision_id.is_some() {
             self.decision_id = update.decision_id;
         }

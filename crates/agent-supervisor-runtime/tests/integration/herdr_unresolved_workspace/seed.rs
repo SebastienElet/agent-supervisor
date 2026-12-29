@@ -23,7 +23,7 @@ use agent_supervisor_store::{
 
 use crate::runtime_support::ts;
 
-pub fn open_issue(id: &str, key: &str, title: &str) -> Result<Ticket, Box<dyn Error>> {
+pub(super) fn open_issue(id: &str, key: &str, title: &str) -> Result<Ticket, Box<dyn Error>> {
     Ok(Ticket::new(TicketInput {
         tracker: Tracker::GithubIssues,
         id: ExternalId::parse(id)?,
@@ -43,7 +43,7 @@ pub fn open_issue(id: &str, key: &str, title: &str) -> Result<Ticket, Box<dyn Er
     })?)
 }
 
-pub fn trusted_policy() -> Result<PlanPolicy, Box<dyn Error>> {
+pub(super) fn trusted_policy() -> Result<PlanPolicy, Box<dyn Error>> {
     let mut policy = PlanPolicy::default();
     policy.repositories.insert(
         RepositoryId::parse("acme-corp/service")?,
@@ -56,7 +56,7 @@ pub fn trusted_policy() -> Result<PlanPolicy, Box<dyn Error>> {
     Ok(policy)
 }
 
-pub fn pass_options<'a>(
+pub(super) fn pass_options<'a>(
     policy: &'a PlanPolicy,
     wakeup_policy: &'a WakeupPolicy,
     scope: &'a BlockedScope,
@@ -72,7 +72,7 @@ pub fn pass_options<'a>(
     }
 }
 
-pub fn seed_active_w2_work(
+pub(super) fn seed_active_w2_work(
     store: &StateStore,
     issue_22: &Ticket,
 ) -> Result<(DecisionId, DecisionId), Box<dyn Error>> {

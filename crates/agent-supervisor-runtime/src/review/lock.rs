@@ -43,7 +43,7 @@ pub fn review_key(target: &Target) -> String {
 }
 
 #[must_use]
-pub fn review_lock_path(paths: &StatePaths, target: &Target) -> PathBuf {
+pub(super) fn review_lock_path(paths: &StatePaths, target: &Target) -> PathBuf {
     let digest = sha256(review_key(target).as_bytes());
     let mut hex = String::with_capacity(LOCK_KEY_DIGEST_BYTES * 2);
     for byte in digest.iter().take(LOCK_KEY_DIGEST_BYTES) {
@@ -138,7 +138,7 @@ pub fn try_acquire_review_lock(
 ///
 /// # Errors
 /// Returns an error if the lock file cannot be opened or probed.
-pub fn is_review_in_progress(paths: &StatePaths, target: &Target) -> Result<bool> {
+pub(crate) fn is_review_in_progress(paths: &StatePaths, target: &Target) -> Result<bool> {
     match try_acquire_review_lock(paths, target)? {
         ReviewLockAcquisition::Acquired(lock) => {
             lock.release()?;

@@ -8,7 +8,7 @@ use agent_supervisor_runtime::run::{
 };
 use agent_supervisor_store::store::StateStore;
 
-pub fn policy() -> PlanPolicy {
+pub(crate) fn policy() -> PlanPolicy {
     PlanPolicy {
         repositories: [
             "acme/service",
@@ -39,7 +39,7 @@ pub fn policy() -> PlanPolicy {
     }
 }
 
-pub fn run_pass(
+pub(crate) fn run_pass(
     store: &StateStore,
     now: Timestamp,
     herdr: &dyn HerdrSource,
@@ -61,7 +61,7 @@ pub fn run_pass(
     )
 }
 
-pub fn run_pass_with_policy(
+pub(crate) fn run_pass_with_policy(
     store: &StateStore,
     now: Timestamp,
     herdr: &dyn HerdrSource,
@@ -85,7 +85,7 @@ pub fn run_pass_with_policy(
     )
 }
 
-pub fn run_pass_with_blocked_config(
+pub(crate) fn run_pass_with_blocked_config(
     store: &StateStore,
     now: Timestamp,
     herdr: &dyn HerdrSource,
@@ -109,7 +109,7 @@ pub fn run_pass_with_blocked_config(
     )
 }
 
-pub fn run_pass_with_budget(
+pub(crate) fn run_pass_with_budget(
     store: &StateStore,
     now: Timestamp,
     herdr: &dyn HerdrSource,
@@ -132,7 +132,7 @@ pub fn run_pass_with_budget(
     )
 }
 
-pub struct PlannedDispatcher<D>(pub D);
+pub(crate) struct PlannedDispatcher<D>(pub D);
 
 impl<D: std::ops::Deref> std::ops::Deref for PlannedDispatcher<D> {
     type Target = D::Target;

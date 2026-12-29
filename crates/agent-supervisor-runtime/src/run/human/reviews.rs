@@ -13,7 +13,7 @@ use crate::{
 
 use super::text;
 
-pub const REVIEW_REQUESTED: &str = "review_requested";
+pub(crate) const REVIEW_REQUESTED: &str = "review_requested";
 
 pub(in crate::run) fn review_account<'a>(
     pr: &'a PullRequest,

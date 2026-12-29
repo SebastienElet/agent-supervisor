@@ -3,16 +3,10 @@ use serde_json::{Value, json};
 
 use super::LinearError;
 
-/// Maximum issues requested per GraphQL page.
-///
-/// Kept at 25 because Linear enforces a 10,000 single-query complexity cap and nested
-/// `labels(first: 20)` plus `comments(first: 100)` evaluate to ~270 points per issue.
-pub const ISSUE_PAGE_SIZE: usize = 25;
-
 /// Maximum number of cursor-paginated issue pages fetched in a single pass (up to 500 active issues).
 pub const MAX_ISSUE_PAGES: usize = 20;
 
-pub const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!, $after: String) {\n  issues(first: 25, after: $after, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type name }\n      attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } }\n      inverseRelations(first: 5) { nodes { type issue { id identifier state { type } attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } } } } pageInfo { hasNextPage endCursor } }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage endCursor }\n  }\n}";
+pub(super) const QUERY: &str = "query SupervisorLinear($filter: IssueFilter!, $after: String) {\n  issues(first: 25, after: $after, filter: $filter, orderBy: updatedAt) {\n    nodes {\n      id identifier title updatedAt createdAt description priority creator { id } assignee { id } state { type name }\n      attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } }\n      inverseRelations(first: 5) { nodes { type issue { id identifier state { type } attachments(first: 5) { nodes { url metadata } pageInfo { hasNextPage endCursor } } } } pageInfo { hasNextPage endCursor } }\n      labels(first: 20) { nodes { name } pageInfo { hasNextPage } }\n      comments(first: 100) {\n        nodes { id user { id } createdAt updatedAt }\n        pageInfo { hasNextPage }\n      }\n    }\n    pageInfo { hasNextPage endCursor }\n  }\n}";
 
 #[derive(Debug, Clone)]
 pub struct LinearConfig {

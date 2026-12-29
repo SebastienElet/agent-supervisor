@@ -16,15 +16,15 @@ use agent_supervisor_store::{
     },
 };
 
-pub use crate::store_support::{
+pub(crate) use crate::store_support::{
     TempTestDir as TempDir, acquire_lock, assert_store_entities, github_item, ts,
 };
 
-pub fn sample_event(suffix: &str) -> Result<EventId, Box<dyn Error>> {
+pub(crate) fn sample_event(suffix: &str) -> Result<EventId, Box<dyn Error>> {
     Ok(format!("github:acme-corp/service#42:comment={suffix}").parse()?)
 }
 
-pub fn pending_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
+pub(crate) fn pending_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
     Ok(DecisionRecord::new_pending(
         DecisionId::parse(id)?,
         DecisionKind::parse("handle_pr")?,
@@ -34,7 +34,7 @@ pub fn pending_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Er
     )?)
 }
 
-pub fn handled_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
+pub(crate) fn handled_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
     let mut record = pending_decision(id, at)?;
     let timestamp = ts(at)?;
     record.mark_sent(timestamp.clone())?;
@@ -42,7 +42,7 @@ pub fn handled_decision(id: &str, at: &str) -> Result<DecisionRecord, Box<dyn Er
     Ok(record)
 }
 
-pub fn build_state_with_intention(
+pub(crate) fn build_state_with_intention(
     mode: RunMode,
     at: &str,
     ticket: &str,
@@ -71,7 +71,7 @@ pub fn build_state_with_intention(
     Ok(state)
 }
 
-pub fn sample_journal_entry(
+pub(crate) fn sample_journal_entry(
     pass_id: &str,
     mode: RunMode,
     at: &str,

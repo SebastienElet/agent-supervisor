@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{Harness, REPO, TestResult};
 
-pub fn flag_value<'a>(words: &[&'a str], flag: &str) -> Option<&'a str> {
+pub(crate) fn flag_value<'a>(words: &[&'a str], flag: &str) -> Option<&'a str> {
     words
         .windows(2)
         .find(|pair| pair.first() == Some(&flag))
@@ -12,7 +12,7 @@ pub fn flag_value<'a>(words: &[&'a str], flag: &str) -> Option<&'a str> {
         .copied()
 }
 
-pub fn configure_profile(harness: &mut Harness, model: &str, pool: &str) -> TestResult {
+pub(crate) fn configure_profile(harness: &mut Harness, model: &str, pool: &str) -> TestResult {
     let path = harness.root.join("config.toml");
     let original = fs::read_to_string(&path)?;
     let settings = harness.root.join("claude.json");
@@ -40,7 +40,7 @@ pub fn configure_profile(harness: &mut Harness, model: &str, pool: &str) -> Test
     Ok(())
 }
 
-pub fn ci_pr_json(head_sha: &str, status: &str, conclusion: Option<&str>) -> Value {
+pub(crate) fn ci_pr_json(head_sha: &str, status: &str, conclusion: Option<&str>) -> Value {
     json!({
         "forge": "github",
         "repository": REPO,
@@ -66,7 +66,7 @@ pub fn ci_pr_json(head_sha: &str, status: &str, conclusion: Option<&str>) -> Val
     })
 }
 
-pub fn review_pr_json(head_sha: &str, title: &str) -> Value {
+pub(crate) fn review_pr_json(head_sha: &str, title: &str) -> Value {
     json!({
         "forge": "github",
         "repository": REPO,

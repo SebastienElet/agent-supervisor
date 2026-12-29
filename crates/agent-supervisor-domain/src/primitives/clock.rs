@@ -27,20 +27,6 @@ pub fn now_utc_timestamp() -> Result<Timestamp, ValidationError> {
     timestamp_from_unix_secs(elapsed.as_secs())
 }
 
-/// Returns the current system UTC time as a canonical RFC 3339 [`Timestamp`] with subsecond
-/// precision when non-zero.
-///
-/// # Errors
-/// Returns [`ValidationError`] if the system clock precedes the Unix epoch or overflows.
-pub fn now_utc_timestamp_precise() -> Result<Timestamp, ValidationError> {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| clock_error("system clock is before Unix epoch"))?;
-    let secs = i64::try_from(elapsed.as_secs())
-        .map_err(|_| clock_error("system clock seconds overflow i64"))?;
-    timestamp_from_unix(secs, elapsed.subsec_nanos())
-}
-
 /// Converts Unix epoch seconds into a canonical UTC RFC 3339 [`Timestamp`].
 ///
 /// # Errors

@@ -3,7 +3,7 @@ mod questions;
 mod reconcile;
 mod reviews;
 
-pub use agent_output::redact_question;
+pub(crate) use agent_output::redact_question;
 pub(super) use agent_output::{
     backfill_questions, can_resume_stopped_agent, linked_agent, observe_questions,
 };
@@ -12,7 +12,7 @@ pub(super) use questions::{
     is_prerequisite_wait_question, should_auto_resolve_wait_question, surface_questions,
 };
 pub(super) use reconcile::{is_inactive_pr_decision, reconcile, terminal_linear_stall};
-pub use reviews::REVIEW_REQUESTED;
+pub(crate) use reviews::REVIEW_REQUESTED;
 pub(super) use reviews::{
     awaits_review, requested_reviews, resume_parked_reviews, review_account, review_is_justified,
 };

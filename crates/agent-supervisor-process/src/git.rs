@@ -13,7 +13,7 @@ use agent_supervisor_domain::Forge;
 
 #[cfg(test)]
 use crate::command::TextCommandRunner;
-use crate::command::{CommandOutput, RunnerError, execute_command};
+use crate::command::{CommandOutput, execute_command};
 
 pub use dispatch::{GitDispatchPort, JsonGitAdapter};
 pub(crate) use remote::parse_forge_remote;
@@ -159,44 +159,6 @@ impl GitRepositoryPort for SystemGitAdapter {
             ],
         )?;
         Ok(status.is_empty())
-    }
-}
-
-pub trait GitDiffReadPort {
-    /// Executes a read-only Git diff/inspection command in `root` with canonical diff settings.
-    ///
-    /// # Errors
-    /// Returns a machine-readable reason if spawning, execution, timeout, or stderr check fails.
-    fn read(&self, root: &Path, args: &[&str]) -> Result<String, &'static str>;
-}
-
-impl GitDiffReadPort for SystemGitAdapter {
-    fn read(&self, root: &Path, args: &[&str]) -> Result<String, &'static str> {
-        let mut command = sanitized_git_command(Path::new("git"));
-        command
-            .args([
-                "-c",
-                "core.quotepath=false",
-                "-c",
-                "diff.mnemonicPrefix=false",
-                "-c",
-                "diff.noprefix=false",
-                "-c",
-                "diff.renames=true",
-                "-C",
-            ])
-            .arg(root)
-            .args(args);
-        let output = execute_command(&mut command, self.timeout).map_err(|error| match error {
-            RunnerError::TimedOut { .. } => "git_timeout",
-            RunnerError::OutputTooLarge { .. } => "git_output_too_large",
-            RunnerError::InvalidUtf8 => "git_invalid_utf8",
-            RunnerError::SpawnFailed(_) | RunnerError::Io(_) => "git_unavailable",
-        })?;
-        if output.exit_code != Some(0) || !output.stderr.is_empty() {
-            return Err("git_command_failed");
-        }
-        Ok(output.stdout)
     }
 }
 

@@ -182,14 +182,14 @@ impl ForgePort for Github<'_> {
     }
 }
 
-pub fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str> {
+pub(crate) fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str> {
     value
         .pointer(path)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("Missing or invalid forge field {path}"))
 }
 
-pub fn verdict_body(verdict: &Evaluation) -> String {
+pub(crate) fn verdict_body(verdict: &Evaluation) -> String {
     format!(
         "Evaluated commit: {}\n\n## Changes\n{}\n\n## Tests\n{}\n\n## Caveats\n{}",
         verdict.head, verdict.changes, verdict.tests, verdict.caveats

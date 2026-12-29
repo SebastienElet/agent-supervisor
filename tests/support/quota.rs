@@ -14,7 +14,7 @@ const ANTIGRAVITY_USAGE_OK: &str = include_str!("../fixtures/codexbar/antigravit
 const ANTIGRAVITY_GUARD_OK: &str = include_str!("../fixtures/codexbar/antigravity_guard_ok.json");
 
 #[derive(Clone, Copy)]
-pub enum PoolQuota {
+pub(crate) enum PoolQuota {
     Ok,
     ExceededUsage,
     ExceededPlanningCeiling,
@@ -22,7 +22,7 @@ pub enum PoolQuota {
     Unavailable,
 }
 
-pub struct ConfigurableQuota {
+pub(crate) struct ConfigurableQuota {
     pub codex: PoolQuota,
     pub antigravity: PoolQuota,
     pub cursor: PoolQuota,

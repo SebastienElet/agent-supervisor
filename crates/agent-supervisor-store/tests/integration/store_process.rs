@@ -10,18 +10,18 @@ use std::{
 
 use agent_supervisor_store::store::RunMode;
 
-pub const HELPER_ROLE_ENV: &str = "AGENT_SUPERVISOR_STORE_TEST_ROLE";
-pub const HELPER_ROOT_ENV: &str = "AGENT_SUPERVISOR_STORE_TEST_ROOT";
-pub const HELPER_MODE_ENV: &str = "AGENT_SUPERVISOR_STORE_TEST_MODE";
+pub(crate) const HELPER_ROLE_ENV: &str = "AGENT_SUPERVISOR_STORE_TEST_ROLE";
+pub(crate) const HELPER_ROOT_ENV: &str = "AGENT_SUPERVISOR_STORE_TEST_ROOT";
+pub(crate) const HELPER_MODE_ENV: &str = "AGENT_SUPERVISOR_STORE_TEST_MODE";
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub struct TempTestDir {
+pub(crate) struct TempTestDir {
     path: PathBuf,
 }
 
 impl TempTestDir {
-    pub fn new(label: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(label: &str) -> Result<Self, Box<dyn Error>> {
         let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let path = env::temp_dir().join(format!("agent-supervisor-store-{label}-{pid}-{seq}"));
@@ -32,7 +32,7 @@ impl TempTestDir {
         Ok(Self { path })
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -43,22 +43,22 @@ impl Drop for TempTestDir {
     }
 }
 
-pub struct ChildGuard {
+pub(crate) struct ChildGuard {
     child: Option<Child>,
 }
 
 impl ChildGuard {
-    pub const fn new(child: Child) -> Self {
+    pub(crate) const fn new(child: Child) -> Self {
         Self { child: Some(child) }
     }
 
-    pub fn as_mut(&mut self) -> Result<&mut Child, Box<dyn Error>> {
+    pub(crate) fn as_mut(&mut self) -> Result<&mut Child, Box<dyn Error>> {
         self.child
             .as_mut()
             .ok_or_else(|| "child already consumed".into())
     }
 
-    pub fn take(&mut self) -> Result<Child, Box<dyn Error>> {
+    pub(crate) fn take(&mut self) -> Result<Child, Box<dyn Error>> {
         self.child
             .take()
             .ok_or_else(|| "child already consumed".into())
@@ -74,7 +74,7 @@ impl Drop for ChildGuard {
     }
 }
 
-pub fn parse_mode_env() -> Result<RunMode, Box<dyn Error>> {
+pub(crate) fn parse_mode_env() -> Result<RunMode, Box<dyn Error>> {
     match env::var(HELPER_MODE_ENV)?.as_str() {
         "live" => Ok(RunMode::Live),
         "dry_run" => Ok(RunMode::DryRun),
@@ -82,14 +82,14 @@ pub fn parse_mode_env() -> Result<RunMode, Box<dyn Error>> {
     }
 }
 
-pub fn emit_marker(marker: &str) -> Result<(), Box<dyn Error>> {
+pub(crate) fn emit_marker(marker: &str) -> Result<(), Box<dyn Error>> {
     let mut out = io::stdout().lock();
     writeln!(out, "MARKER:{marker}")?;
     out.flush()?;
     Ok(())
 }
 
-pub fn spawn_helper(
+pub(crate) fn spawn_helper(
     test_fn_name: &str,
     role: &str,
     root: &Path,
@@ -110,7 +110,7 @@ pub fn spawn_helper(
     Ok(ChildGuard::new(child))
 }
 
-pub fn wait_for_marker(
+pub(crate) fn wait_for_marker(
     reader: &mut BufReader<impl Read>,
     prefix: &str,
 ) -> Result<String, Box<dyn Error>> {

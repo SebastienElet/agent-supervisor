@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn run_pr_pass(
+pub(super) fn run_pr_pass(
     store: &StateStore,
     at: &Timestamp,
     ci_runs: Vec<CiRun>,
@@ -51,7 +51,7 @@ fn assert_valid_authenticated_request(
     Ok(payload)
 }
 
-pub fn assert_single_decision_status(
+pub(super) fn assert_single_decision_status(
     store: &StateStore,
     expected: DecisionStatus,
 ) -> Result<(), Box<dyn Error>> {

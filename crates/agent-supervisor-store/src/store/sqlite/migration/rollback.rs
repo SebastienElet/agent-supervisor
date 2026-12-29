@@ -19,7 +19,7 @@ use super::{
 /// # Errors
 /// Fails closed without modifying the SQLite database if the backup manifest or any backed-up
 /// file is missing, mismatched in mode, unexpected in filename, or fails SHA-256 verification.
-pub fn rollback_json_import(
+pub(in crate::store) fn rollback_json_import(
     paths: &StatePaths,
     backup_dir: &Path,
 ) -> Result<JsonRollbackReport, StoreError> {

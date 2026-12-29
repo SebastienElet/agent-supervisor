@@ -1,3 +1,3 @@
 mod cli;
 
-pub use cli::{ValidateArgs, run_validate};
+pub(crate) use cli::{ValidateArgs, run_validate};

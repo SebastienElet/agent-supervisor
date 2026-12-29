@@ -83,16 +83,6 @@ impl CurlWebhookTransport {
         })
     }
 
-    #[must_use]
-    pub fn binary(&self) -> &Path {
-        &self.binary
-    }
-
-    #[must_use]
-    pub const fn timeout(&self) -> Duration {
-        self.timeout
-    }
-
     fn build_curl_command(&self, config_path: &Path, timeout_arg: &str) -> Command {
         // `-q` must be the first argument to disable ~/.curlrc overrides such as `--location`.
         let mut command = Command::new(&self.binary);

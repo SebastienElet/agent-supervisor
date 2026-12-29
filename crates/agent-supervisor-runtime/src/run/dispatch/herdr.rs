@@ -61,7 +61,7 @@ fn short_work_label(work_id: &str) -> Option<&str> {
         })
 }
 
-pub fn workspace_label(work_id: &str) -> &str {
+pub(crate) fn workspace_label(work_id: &str) -> &str {
     let Some(short) = short_work_label(work_id) else {
         return "work";
     };
@@ -79,11 +79,11 @@ pub fn workspace_label(work_id: &str) -> &str {
     short
 }
 
-pub fn legacy_workspace_label(work_id: &str) -> &str {
+pub(crate) fn legacy_workspace_label(work_id: &str) -> &str {
     short_work_label(work_id).unwrap_or("work")
 }
 
-pub fn agent_name(decision_id: &str) -> String {
+pub(crate) fn agent_name(decision_id: &str) -> String {
     use std::fmt::Write as _;
 
     let mut name = String::from("work-bot-");

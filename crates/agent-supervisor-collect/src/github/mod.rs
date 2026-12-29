@@ -18,9 +18,10 @@ use agent_supervisor_domain::{
     PartialErrorScope, RepositoryId, SCHEMA_VERSION, Timestamp, ValidationError,
 };
 
+use crate::polling::should_skip_for_rate_limit;
 pub use crate::polling::{
-    DegradedScopes, DigestSnapshot, POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, RateLimitSkip,
-    ReconciledDigest, is_rate_limit_skipped, reconcile_snapshot, should_skip_for_rate_limit,
+    DegradedScopes, DigestSnapshot, POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, ReconciledDigest,
+    is_rate_limit_skipped, reconcile_snapshot,
 };
 pub use agent_supervisor_domain::{GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE};
 pub use parser::parse_graphql_response;

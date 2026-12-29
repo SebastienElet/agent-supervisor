@@ -1,3 +1,3 @@
 mod cli;
 
-pub use cli::{RunArgs, run_cli, run_tick};
+pub(crate) use cli::{RunArgs, run_cli, run_tick};

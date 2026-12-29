@@ -15,7 +15,7 @@ use std::num::NonZeroU64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DecisionRecordInput {
+pub(super) struct DecisionRecordInput {
     pub id: DecisionId,
     pub kind: DecisionKind,
     pub event_ids: Vec<EventId>,
@@ -96,7 +96,7 @@ impl DecisionRecord {
     /// # Errors
     /// Returns [`StoreError`] if event IDs, timestamps, claim numbers, or the transition chain are
     /// inconsistent.
-    pub fn from_input(input: DecisionRecordInput) -> Result<Self, StoreError> {
+    fn from_input(input: DecisionRecordInput) -> Result<Self, StoreError> {
         if input.event_ids.is_empty() {
             return Err(StoreError::InvalidCombination {
                 reason: "decision must reference at least one event_id",

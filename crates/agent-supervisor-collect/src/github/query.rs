@@ -37,7 +37,7 @@ impl GithubRepo {
     ///
     /// # Errors
     /// Returns [`DigestError::InvalidRepository`] if `repo` has more than two `/`-separated segments.
-    pub fn from_repository_id(repo: &RepositoryId) -> Result<Self, DigestError> {
+    fn from_repository_id(repo: &RepositoryId) -> Result<Self, DigestError> {
         let raw = repo.as_str();
         let (owner, name) = raw
             .split_once('/')
@@ -81,7 +81,7 @@ pub struct GraphqlRequest {
 }
 
 #[must_use]
-pub fn repo_alias(index: usize) -> String {
+pub(super) fn repo_alias(index: usize) -> String {
     format!("r{index}")
 }
 

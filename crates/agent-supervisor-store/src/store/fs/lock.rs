@@ -239,11 +239,6 @@ impl StagedPassCommit<'_> {
         self.inner.database_path()
     }
 
-    #[must_use]
-    pub const fn stats(&self) -> StoreCompactionStats {
-        self.inner.stats()
-    }
-
     /// Commits all staged pass entities atomically in one SQLite transaction.
     ///
     /// # Errors

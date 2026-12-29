@@ -59,7 +59,7 @@ impl WorkItemLifecycle {
     /// # Errors
     /// Returns [`LifecycleError`] if `pull_request` belongs to a different repository or epoch,
     /// or if `active_intention` has a fencing token newer than `last_fencing_token`.
-    pub fn reconstruct(
+    fn reconstruct(
         id: WorkItemId,
         session: SessionLifecycle,
         pull_request: PullRequestLifecycle,

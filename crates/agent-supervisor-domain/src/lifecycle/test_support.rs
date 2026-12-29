@@ -12,17 +12,17 @@ use super::{
     TicketIdentity, WorkItemEpoch, WorkItemId, WorkItemLifecycle, WorkItemObservations,
 };
 
-pub fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
+pub(super) fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
     Ok(Timestamp::parse(raw)?)
 }
 
-pub fn sha(byte: char) -> Result<CommitSha, Box<dyn Error>> {
+pub(super) fn sha(byte: char) -> Result<CommitSha, Box<dyn Error>> {
     Ok(CommitSha::parse(
         std::iter::repeat_n(byte, 40).collect::<String>(),
     )?)
 }
 
-pub fn work_item(
+pub(super) fn work_item(
     repo_slug: &str,
     ticket_id: &str,
     epoch: u64,
@@ -34,7 +34,7 @@ pub fn work_item(
     ))
 }
 
-pub fn ready_observations(now: &Timestamp) -> Result<WorkItemObservations, Box<dyn Error>> {
+pub(super) fn ready_observations(now: &Timestamp) -> Result<WorkItemObservations, Box<dyn Error>> {
     Ok(WorkItemObservations {
         ticket: Observation::fresh(
             ObservedTicket {
@@ -49,7 +49,7 @@ pub fn ready_observations(now: &Timestamp) -> Result<WorkItemObservations, Box<d
     })
 }
 
-pub fn lease(
+pub(super) fn lease(
     owner: &str,
     token: u64,
     acquired: &str,
@@ -63,7 +63,7 @@ pub fn lease(
     )?)
 }
 
-pub const fn reconcile_ctx(now: Timestamp) -> ReconcileContext {
+pub(super) const fn reconcile_ctx(now: Timestamp) -> ReconcileContext {
     ReconcileContext {
         now,
         has_capacity: true,
@@ -71,7 +71,7 @@ pub const fn reconcile_ctx(now: Timestamp) -> ReconcileContext {
     }
 }
 
-pub fn pending_start_intention(
+pub(super) fn pending_start_intention(
     id: &WorkItemId,
     owner: &str,
     attempt: u64,
@@ -94,7 +94,7 @@ pub fn pending_start_intention(
     Ok((token, key, intention))
 }
 
-pub fn build_published_pr_observations(
+pub(super) fn build_published_pr_observations(
     id: &WorkItemId,
     terminal_id: &HerdrId,
     now: &Timestamp,
@@ -141,7 +141,7 @@ pub fn build_published_pr_observations(
     Ok((pr, obs))
 }
 
-pub fn clean_branch_checkout(
+pub(super) fn clean_branch_checkout(
     branch: &str,
     sha_char: char,
 ) -> Result<ObservedCheckout, Box<dyn Error>> {
@@ -151,7 +151,7 @@ pub fn clean_branch_checkout(
     })
 }
 
-pub fn setup_pending_completion(
+pub(super) fn setup_pending_completion(
     id: &WorkItemId,
     terminal_id: &HerdrId,
     observed_at: Timestamp,

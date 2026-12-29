@@ -1,12 +1,12 @@
 use super::{ConfigError, Step, WorkflowConfig, fail};
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Part<'a> {
+pub(crate) enum Part<'a> {
     Markdown(&'a str),
     Variable(&'a str),
 }
 
-pub fn parse(mut text: &str) -> Result<Vec<Part<'_>>, ConfigError> {
+pub(crate) fn parse(mut text: &str) -> Result<Vec<Part<'_>>, ConfigError> {
     let mut parts = Vec::new();
     while let Some((before, after)) = text.split_once("{{") {
         if before.contains("}}") {
@@ -30,7 +30,7 @@ pub fn parse(mut text: &str) -> Result<Vec<Part<'_>>, ConfigError> {
     Ok(parts)
 }
 
-pub fn known_variable(config: &WorkflowConfig, variable: &str) -> bool {
+pub(crate) fn known_variable(config: &WorkflowConfig, variable: &str) -> bool {
     if [
         "repo",
         "ticket.id",
@@ -55,7 +55,7 @@ pub fn known_variable(config: &WorkflowConfig, variable: &str) -> bool {
         if config.document.workflows.get(*workflow).is_some_and(|value| value.steps.contains_key(*step)))
 }
 
-pub fn validate_variable(
+pub(crate) fn validate_variable(
     config: &WorkflowConfig,
     step: &Step,
     variable: &str,
@@ -75,7 +75,7 @@ pub fn validate_variable(
     Ok(())
 }
 
-pub fn validate<'a>(
+pub(crate) fn validate<'a>(
     config: &WorkflowConfig,
     step: &Step,
     text: &'a str,

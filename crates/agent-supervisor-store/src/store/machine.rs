@@ -36,22 +36,22 @@ impl fmt::Display for RunMode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MachineStateInput {
+pub(crate) struct MachineStateInput {
     #[serde(default)]
-    pub planning: crate::planning::PlanState,
+    pub(crate) planning: crate::planning::PlanState,
     #[serde(default)]
-    pub lifecycles: crate::lifecycle::LifecycleState,
+    pub(crate) lifecycles: crate::lifecycle::LifecycleState,
     #[serde(default)]
-    pub cleanups: Vec<crate::cleanup::CleanupRecord>,
-    pub schema_version: u32,
-    pub mode: RunMode,
-    pub updated_at: Timestamp,
+    pub(crate) cleanups: Vec<crate::cleanup::CleanupRecord>,
+    pub(crate) schema_version: u32,
+    pub(crate) mode: RunMode,
+    pub(crate) updated_at: Timestamp,
     #[serde(default)]
-    pub adapters: BTreeMap<AdapterId, AdapterResult>,
+    pub(crate) adapters: BTreeMap<AdapterId, AdapterResult>,
     #[serde(default)]
-    pub adapter_memory: BTreeMap<AdapterId, super::AdapterMemory>,
-    pub decisions: Vec<DecisionRecord>,
-    pub history: Vec<DecisionRecord>,
+    pub(crate) adapter_memory: BTreeMap<AdapterId, super::AdapterMemory>,
+    pub(crate) decisions: Vec<DecisionRecord>,
+    pub(crate) history: Vec<DecisionRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,7 +115,7 @@ impl MachineState {
     /// # Errors
     /// Returns [`StoreError`] if `schema_version` is unsupported, an adapter key mismatches its
     /// payload, active/history buckets hold wrong decision statuses, or decision IDs collide.
-    pub fn new(input: MachineStateInput) -> Result<Self, StoreError> {
+    pub(crate) fn new(input: MachineStateInput) -> Result<Self, StoreError> {
         validation::validate_machine_state_input(&input)?;
         let mut adapter_memory = input.adapter_memory;
         for (id, result) in &input.adapters {

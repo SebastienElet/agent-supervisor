@@ -63,7 +63,7 @@ pub fn load_blocked_file<T: DeserializeOwned>(paths: &StatePaths) -> Result<Opti
 ///
 /// # Errors
 /// Returns [`StoreError`] if reading or decoding pass journal rows fails.
-pub fn load_pass_journal(
+fn load_pass_journal(
     paths: &StatePaths,
     limit: Option<usize>,
 ) -> Result<Vec<PassJournalEntry>, StoreError> {

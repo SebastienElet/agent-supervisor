@@ -19,7 +19,7 @@ pub(super) enum TargetResolution {
 /// # Errors
 /// Returns [`StoreError::InvalidField`] if the answer exceeds the byte bound or contains raw
 /// control characters.
-pub fn validate_review_answer(answer: &NonEmptyText) -> Result<(), StoreError> {
+pub(crate) fn validate_review_answer(answer: &NonEmptyText) -> Result<(), StoreError> {
     let raw = answer.as_str();
     if raw.len() > MAX_REVIEW_ANSWER_BYTES {
         return Err(StoreError::InvalidField {

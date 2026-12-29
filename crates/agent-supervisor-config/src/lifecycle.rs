@@ -50,7 +50,7 @@ impl FromStr for GithubLifecycleMode {
     }
 }
 
-pub fn extract_github_lifecycle_modes(
+pub(crate) fn extract_github_lifecycle_modes(
     table: &mut toml::Table,
     file_name: &str,
 ) -> Result<BTreeMap<String, GithubLifecycleMode>, ConfigError> {

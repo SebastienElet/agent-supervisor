@@ -8,11 +8,11 @@ use agent_supervisor_store::store::{MachineState, RunLockAcquisition, RunMode, S
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-pub fn bin_command() -> Command {
+pub(crate) fn bin_command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
 }
 
-pub fn run_clean(
+pub(crate) fn run_clean(
     args: &[&str],
     home: &Path,
     path_env: Option<&str>,
@@ -25,7 +25,7 @@ pub fn run_clean(
     Ok(cmd.output()?)
 }
 
-pub fn assert_success_utf8(output: &Output, label: &str) -> Result<String, Box<dyn Error>> {
+pub(crate) fn assert_success_utf8(output: &Output, label: &str) -> Result<String, Box<dyn Error>> {
     assert!(
         output.status.success(),
         "{label} failed: {}",
@@ -34,7 +34,7 @@ pub fn assert_success_utf8(output: &Output, label: &str) -> Result<String, Box<d
     Ok(String::from_utf8(output.stdout.clone())?)
 }
 
-pub fn assert_success_json<T: DeserializeOwned>(
+pub(crate) fn assert_success_json<T: DeserializeOwned>(
     output: &Output,
     label: &str,
 ) -> Result<T, Box<dyn Error>> {
@@ -46,7 +46,10 @@ pub fn assert_success_json<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-pub fn make_adapters_due(state_dir: &Path, reset_next_poll_at: bool) -> Result<(), Box<dyn Error>> {
+pub(crate) fn make_adapters_due(
+    state_dir: &Path,
+    reset_next_poll_at: bool,
+) -> Result<(), Box<dyn Error>> {
     let store = StateStore::new(state_dir, RunMode::DryRun);
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("busy".into());

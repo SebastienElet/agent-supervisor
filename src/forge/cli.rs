@@ -26,7 +26,7 @@ fn parse_forge(value: &str) -> Result<WorkflowForge> {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct ReviewArgs {
+pub(crate) struct ReviewArgs {
     #[arg(long, required_unless_present = "config", conflicts_with = "config")]
     pub config_dir: Option<PathBuf>,
     #[arg(
@@ -107,7 +107,7 @@ fn run(args: &ReviewArgs) -> Result<Outcome> {
 }
 
 #[must_use]
-pub fn run_cli(args: &ReviewArgs) -> ExitCode {
+pub(crate) fn run_cli(args: &ReviewArgs) -> ExitCode {
     match run(args) {
         Ok(outcome) => match serde_json::to_writer(io::stdout().lock(), &outcome) {
             Ok(()) => ExitCode::SUCCESS,

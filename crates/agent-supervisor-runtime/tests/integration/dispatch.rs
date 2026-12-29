@@ -1,5 +1,5 @@
 #[path = "dispatch_support/mod.rs"]
-pub mod dispatch_support;
+pub(crate) mod dispatch_support;
 
 use std::fs;
 

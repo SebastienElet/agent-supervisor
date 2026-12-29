@@ -42,7 +42,7 @@ impl WebhookSecret {
     }
 
     #[must_use]
-    pub fn redact_text(&self, text: &str) -> String {
+    pub(crate) fn redact_text(&self, text: &str) -> String {
         let Ok(secret_str) = std::str::from_utf8(&self.0) else {
             return sanitize_diagnostic(text);
         };

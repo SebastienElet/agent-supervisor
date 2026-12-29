@@ -13,13 +13,13 @@ pub(crate) use commit::{
     stage_pass_commit, stage_state_commit,
 };
 pub(crate) use journal::load_pass_journal_sqlite;
-pub use migration::{
-    JsonBackupEntry, JsonBackupManifest, JsonImportReport, JsonRollbackReport, import_legacy_json,
-    rollback_json_import,
-};
+pub use migration::{JsonBackupEntry, JsonBackupManifest, JsonImportReport, JsonRollbackReport};
+pub(super) use migration::{import_legacy_json, rollback_json_import};
 pub use pass_commit::PassCommit;
 pub(crate) use read::load_state_sqlite;
-pub use schema::{SQLITE_SCHEMA_VERSION, SqlitePragmas, inspect_pragmas};
+use schema::SQLITE_SCHEMA_VERSION;
+pub use schema::SqlitePragmas;
+pub(super) use schema::inspect_pragmas;
 
 use std::{
     path::{Path, PathBuf},

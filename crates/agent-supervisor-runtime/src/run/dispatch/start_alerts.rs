@@ -59,7 +59,7 @@ fn start_unverified_alert_id(
     )
 }
 
-pub fn matches_start_unverified_alert(
+pub(crate) fn matches_start_unverified_alert(
     state: &MachineState,
     work: &str,
     execution: &Execution,

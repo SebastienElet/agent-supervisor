@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::run::RunError;
 
-pub use model::{Plan, PlanPolicy, ResolvedCap, resolve_new_starts_per_pass};
+pub(crate) use model::resolve_new_starts_per_pass;
+pub use model::{Plan, PlanPolicy, ResolvedCap};
 
 pub type PlanSnapshot = agent_supervisor_planning::PlanSnapshot<ResolvedProfile>;
 pub type ProfileOption = agent_supervisor_planning::ProfileOption<ResolvedProfile>;

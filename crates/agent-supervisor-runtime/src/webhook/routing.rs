@@ -91,7 +91,7 @@ impl WebhookRoutingConfig {
     }
 
     #[must_use]
-    pub fn is_declared_context(&self, context: &str) -> bool {
+    pub(super) fn is_declared_context(&self, context: &str) -> bool {
         self.contexts.contains_key(context)
             || self.context_destinations.contains_key(context)
             || self.context_worktrees.contains_key(context)
@@ -100,7 +100,7 @@ impl WebhookRoutingConfig {
     /// Resolves a single unambiguous declared context for `decision` from live and persisted
     /// state, returning `None` when the origin is absent, unknown, or ambiguous.
     #[must_use]
-    pub fn resolve_unique_context(
+    pub(crate) fn resolve_unique_context(
         &self,
         decision: &DecisionRecord,
         state: &MachineState,

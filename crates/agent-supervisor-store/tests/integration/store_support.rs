@@ -11,24 +11,28 @@ use agent_supervisor_store::store::{
 };
 use serde_json::Value;
 
-pub use crate::store_process::{
+pub(crate) use crate::store_process::{
     ChildGuard, HELPER_ROLE_ENV, HELPER_ROOT_ENV, TempTestDir, emit_marker, parse_mode_env,
     spawn_helper, wait_for_marker,
 };
 
-pub fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
+pub(crate) fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
     Ok(Timestamp::parse(raw)?)
 }
 
-pub fn text(raw: &str) -> Result<NonEmptyText, Box<dyn Error>> {
+pub(crate) fn text(raw: &str) -> Result<NonEmptyText, Box<dyn Error>> {
     Ok(NonEmptyText::parse(raw)?)
 }
 
-pub fn nz(v: u64) -> Result<NonZeroU64, Box<dyn Error>> {
+pub(crate) fn nz(v: u64) -> Result<NonZeroU64, Box<dyn Error>> {
     NonZeroU64::new(v).ok_or_else(|| "expected non-zero u64".into())
 }
 
-pub fn github_item(repo: &str, number: &str, epoch: u64) -> Result<WorkItemId, Box<dyn Error>> {
+pub(crate) fn github_item(
+    repo: &str,
+    number: &str,
+    epoch: u64,
+) -> Result<WorkItemId, Box<dyn Error>> {
     Ok(WorkItemId::new(
         Repository::new(Forge::Github, RepositoryId::parse(repo)?),
         TicketIdentity::new(Tracker::GithubIssues, ExternalId::parse(number)?),
@@ -36,11 +40,14 @@ pub fn github_item(repo: &str, number: &str, epoch: u64) -> Result<WorkItemId, B
     ))
 }
 
-pub fn sample_event(suffix: &str) -> Result<EventId, Box<dyn Error>> {
+pub(crate) fn sample_event(suffix: &str) -> Result<EventId, Box<dyn Error>> {
     Ok(format!("github:SebastienElet/agent-supervisor#7:comment={suffix}").parse()?)
 }
 
-pub fn sample_decision(id: &str, created_at: &str) -> Result<DecisionRecord, Box<dyn Error>> {
+pub(crate) fn sample_decision(
+    id: &str,
+    created_at: &str,
+) -> Result<DecisionRecord, Box<dyn Error>> {
     Ok(DecisionRecord::new_pending(
         DecisionId::parse(id)?,
         DecisionKind::parse("handle_pr")?,
@@ -50,7 +57,7 @@ pub fn sample_decision(id: &str, created_at: &str) -> Result<DecisionRecord, Box
     )?)
 }
 
-pub fn sample_adapter_result(collected_at: &str) -> Result<AdapterResult, Box<dyn Error>> {
+pub(crate) fn sample_adapter_result(collected_at: &str) -> Result<AdapterResult, Box<dyn Error>> {
     Ok(AdapterResult::new(AdapterResultInput {
         schema_version: 1,
         adapter: AdapterId::Github,
@@ -68,7 +75,7 @@ pub fn sample_adapter_result(collected_at: &str) -> Result<AdapterResult, Box<dy
     })?)
 }
 
-pub fn sample_large_state(
+pub(crate) fn sample_large_state(
     mode: RunMode,
     updated_at: &str,
     prefix: &str,
@@ -91,7 +98,7 @@ pub fn sample_large_state(
     Ok(state)
 }
 
-pub fn set_json_field(
+pub(crate) fn set_json_field(
     value: &mut Value,
     key: &str,
     field_value: Value,
@@ -103,14 +110,14 @@ pub fn set_json_field(
     Ok(())
 }
 
-pub fn acquire_lock(store: &StateStore) -> Result<RunLock, Box<dyn Error>> {
+pub(crate) fn acquire_lock(store: &StateStore) -> Result<RunLock, Box<dyn Error>> {
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("expected lock acquisition".into());
     };
     Ok(lock)
 }
 
-pub fn save_state_with_lock(
+pub(crate) fn save_state_with_lock(
     store: &StateStore,
     state: &MachineState,
 ) -> Result<(), Box<dyn Error>> {
@@ -120,7 +127,7 @@ pub fn save_state_with_lock(
     Ok(())
 }
 
-pub fn assert_store_entities(
+pub(crate) fn assert_store_entities(
     store: &StateStore,
     state: &MachineState,
     blocked: &Value,

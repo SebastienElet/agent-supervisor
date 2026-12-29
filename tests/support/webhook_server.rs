@@ -12,7 +12,7 @@ use std::{
 };
 
 #[derive(Debug, Clone)]
-pub struct RecordedHttpRequest {
+pub(crate) struct RecordedHttpRequest {
     pub method: String,
     pub target: String,
     pub headers: HashMap<String, String>,
@@ -21,7 +21,7 @@ pub struct RecordedHttpRequest {
 }
 
 #[derive(Debug, Clone)]
-pub struct PlannedHttpResponse {
+pub(crate) struct PlannedHttpResponse {
     pub status_line: String,
     pub extra_headers: Vec<String>,
     pub body: String,
@@ -29,7 +29,7 @@ pub struct PlannedHttpResponse {
 }
 
 impl PlannedHttpResponse {
-    pub fn status(code: u16, reason: &str, body: &str) -> Self {
+    pub(crate) fn status(code: u16, reason: &str, body: &str) -> Self {
         Self {
             status_line: format!("HTTP/1.1 {code} {reason}"),
             extra_headers: Vec::new(),
@@ -38,7 +38,7 @@ impl PlannedHttpResponse {
         }
     }
 
-    pub fn redirect(location: &str) -> Self {
+    pub(crate) fn redirect(location: &str) -> Self {
         Self {
             status_line: "HTTP/1.1 302 Found".to_owned(),
             extra_headers: vec![format!("Location: {location}")],
@@ -47,13 +47,13 @@ impl PlannedHttpResponse {
         }
     }
 
-    pub const fn with_delay(mut self, delay: Duration) -> Self {
+    pub(crate) const fn with_delay(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
     }
 }
 
-pub struct LocalWebhookServer {
+pub(crate) struct LocalWebhookServer {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<RecordedHttpRequest>>>,
     shutdown: Arc<AtomicBool>,
@@ -61,14 +61,14 @@ pub struct LocalWebhookServer {
 }
 
 impl LocalWebhookServer {
-    pub fn start(planned: Vec<PlannedHttpResponse>) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn start(planned: Vec<PlannedHttpResponse>) -> Result<Self, Box<dyn Error>> {
         Self::start_with_default(
             planned,
             PlannedHttpResponse::status(200, "OK", "{\"accepted\":true}"),
         )
     }
 
-    pub fn start_static(status_line: &str, body: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn start_static(status_line: &str, body: &str) -> Result<Self, Box<dyn Error>> {
         Self::start_with_default(
             Vec::new(),
             PlannedHttpResponse {
@@ -122,11 +122,11 @@ impl LocalWebhookServer {
         })
     }
 
-    pub fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.addr)
     }
 
-    pub fn requests(&self) -> Vec<RecordedHttpRequest> {
+    pub(crate) fn requests(&self) -> Vec<RecordedHttpRequest> {
         self.requests
             .lock()
             .map(|guard| guard.clone())

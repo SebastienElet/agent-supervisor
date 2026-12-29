@@ -4,7 +4,7 @@ mod redact;
 mod tests;
 
 pub(in crate::run) use extract::can_resume_stopped_agent;
-pub use extract::redact_question;
+pub(crate) use extract::redact_question;
 
 use std::collections::BTreeMap;
 

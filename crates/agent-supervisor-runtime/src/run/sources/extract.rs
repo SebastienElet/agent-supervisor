@@ -91,7 +91,7 @@ pub(super) fn extract_context_repositories(
     })
 }
 
-pub fn merge_provider_pools(
+pub(crate) fn merge_provider_pools(
     target: &mut BTreeMap<String, ProviderPoolPolicy>,
     source: &BTreeMap<String, ProviderPoolPolicy>,
 ) {

@@ -24,7 +24,7 @@ use super::{
     ports::{ACTOR, REPO, TestResult},
 };
 
-pub struct SnapshotCommand {
+pub(super) struct SnapshotCommand {
     status: RefCell<&'static str>,
     seq: Cell<u64>,
     completion_seq: Cell<Option<u64>>,
@@ -84,7 +84,7 @@ impl DispatchCommand for SnapshotCommand {
     }
 }
 
-pub fn recovery_dispatcher(
+pub(super) fn recovery_dispatcher(
     fixture: &Fixture,
     confirm_secs: u32,
 ) -> TestResult<WorkflowDispatcher<SnapshotCommand>> {
@@ -125,7 +125,7 @@ fn seed_launch_decision(fixture: &mut Fixture, at: &str) -> TestResult<DecisionI
     Ok(id)
 }
 
-pub fn unconfirmed_fixture_with_launch(draft: bool) -> TestResult<(Fixture, DecisionId)> {
+pub(super) fn unconfirmed_fixture_with_launch(draft: bool) -> TestResult<(Fixture, DecisionId)> {
     let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
     fixture.github_pr("OPEN", draft, ACTOR)?;
     fixture
@@ -139,7 +139,7 @@ pub fn unconfirmed_fixture_with_launch(draft: bool) -> TestResult<(Fixture, Deci
     Ok((fixture, launch_id))
 }
 
-pub fn run_recovery_and_cleanup_pass(
+pub(super) fn run_recovery_and_cleanup_pass(
     fixture: &mut Fixture,
     dispatcher: &WorkflowDispatcher<SnapshotCommand>,
     at: &str,

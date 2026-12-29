@@ -120,7 +120,7 @@ impl ActiveIntention {
     }
 
     #[must_use]
-    pub const fn requires_probe(&self) -> bool {
+    pub(super) const fn requires_probe(&self) -> bool {
         matches!(self.state, IntentionState::Uncertain { .. })
     }
 
@@ -130,7 +130,7 @@ impl ActiveIntention {
     }
 
     #[must_use]
-    pub const fn is_confirmed(&self) -> bool {
+    pub(super) const fn is_confirmed(&self) -> bool {
         matches!(self.state, IntentionState::Confirmed { .. })
     }
 
@@ -139,7 +139,7 @@ impl ActiveIntention {
     /// # Errors
     /// Returns [`LifecycleError`] if `token` does not match the lease or the intention is not
     /// `Pending`.
-    pub fn mark_dispatched(
+    pub(super) fn mark_dispatched(
         &mut self,
         token: FencingToken,
         dispatched_at: Timestamp,
@@ -162,7 +162,7 @@ impl ActiveIntention {
     ///
     /// # Errors
     /// Returns [`LifecycleError`] if `token` is stale or the intention is already `Confirmed`.
-    pub fn mark_uncertain(
+    pub(super) fn mark_uncertain(
         &mut self,
         token: FencingToken,
         uncertain_since: Timestamp,

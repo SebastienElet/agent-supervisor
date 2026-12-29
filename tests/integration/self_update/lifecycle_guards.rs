@@ -7,7 +7,7 @@ use crate::temp::run_git;
 
 use super::SelfUpdateCliEnv;
 
-pub fn verify_dirty_and_non_main_skips(
+pub(super) fn verify_dirty_and_non_main_skips(
     env: &SelfUpdateCliEnv,
     after_v2: &str,
 ) -> Result<(), Box<dyn Error>> {
@@ -67,7 +67,7 @@ pub fn verify_dirty_and_non_main_skips(
     Ok(())
 }
 
-pub fn verify_failed_rebuild_keeps_current_binary(
+pub(super) fn verify_failed_rebuild_keeps_current_binary(
     env: &SelfUpdateCliEnv,
     after_v2: &str,
 ) -> Result<(), Box<dyn Error>> {

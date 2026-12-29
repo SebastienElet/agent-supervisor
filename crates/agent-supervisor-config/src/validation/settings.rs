@@ -114,7 +114,7 @@ fn validate_workflow_references(
     Ok(())
 }
 
-pub fn validate_resolved(
+pub(crate) fn validate_resolved(
     config: &WorkflowConfig,
     resolved: &ResolvedWorkflowConfig,
 ) -> Result<(), ConfigError> {

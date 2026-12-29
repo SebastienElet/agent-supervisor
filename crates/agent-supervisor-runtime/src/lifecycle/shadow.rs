@@ -36,7 +36,7 @@ use super::{
     clippy::too_many_arguments,
     reason = "evaluates unified GitHub lifecycle purely alongside legacy pass outputs"
 )]
-pub fn evaluate_github_shadow_pass(
+pub(crate) fn evaluate_github_shadow_pass(
     state: &MachineState,
     github_adapter: Option<&AdapterResult>,
     herdr: &HerdrSnapshot,

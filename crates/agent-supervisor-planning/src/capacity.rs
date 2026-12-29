@@ -3,7 +3,7 @@ use agent_supervisor_domain::RepositoryId;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
-pub struct Capacity {
+pub(crate) struct Capacity {
     pub active: usize,
     pub manual: usize,
     pub tasks: BTreeSet<String>,
@@ -24,7 +24,7 @@ struct WorkEntry {
 }
 
 impl Capacity {
-    pub fn read<P>(snapshot: &PlanSnapshot<P>, policy: &PlanPolicy) -> Self {
+    pub(crate) fn read<P>(snapshot: &PlanSnapshot<P>, policy: &PlanPolicy) -> Self {
         let mut capacity = Self::default();
         let mut work: BTreeMap<String, WorkEntry> = BTreeMap::new();
         for item in &snapshot.workload {
@@ -74,7 +74,12 @@ impl Capacity {
         capacity
     }
 
-    pub fn select(&mut self, candidate: &Candidate, provider_pool: Option<&str>, is_probe: bool) {
+    pub(crate) fn select(
+        &mut self,
+        candidate: &Candidate,
+        provider_pool: Option<&str>,
+        is_probe: bool,
+    ) {
         if candidate.kind == CandidateKind::Cleanup {
             return;
         }
@@ -111,7 +116,7 @@ impl Capacity {
     }
 }
 
-pub fn repo_cap(policy: &PlanPolicy, repo: &RepositoryId) -> usize {
+pub(crate) fn repo_cap(policy: &PlanPolicy, repo: &RepositoryId) -> usize {
     policy
         .repositories
         .get(repo)

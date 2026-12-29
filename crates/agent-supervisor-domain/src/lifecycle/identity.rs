@@ -163,22 +163,12 @@ impl WorkItemId {
     ///
     /// # Errors
     /// Returns [`ValidationError`] if the epoch counter overflows.
-    pub fn next_epoch(&self) -> Result<Self, ValidationError> {
+    pub(super) fn next_epoch(&self) -> Result<Self, ValidationError> {
         Ok(Self {
             repository: self.repository.clone(),
             ticket: self.ticket.clone(),
             epoch: self.epoch.next()?,
         })
-    }
-
-    #[must_use]
-    pub fn same_ticket_in_repo(&self, other: &Self) -> bool {
-        self.repository == other.repository && self.ticket == other.ticket
-    }
-
-    #[must_use]
-    pub fn belongs_to_repository(&self, repository: &Repository) -> bool {
-        &self.repository == repository
     }
 }
 

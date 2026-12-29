@@ -11,10 +11,10 @@ use agent_supervisor_domain::{
 };
 use serde_json::{Value, json};
 
-pub const SHA1: &str = "4ab8c7c0123456789abcdef0123456789abcdef0";
-pub const SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(crate) const SHA1: &str = "4ab8c7c0123456789abcdef0123456789abcdef0";
+pub(crate) const SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-pub fn assert_json_rejected(
+pub(crate) fn assert_json_rejected(
     payload: Value,
     expected_substring: &str,
 ) -> Result<(), Box<dyn Error>> {
@@ -34,7 +34,7 @@ pub fn assert_json_rejected(
     }
 }
 
-pub fn sample_github_pr_json(number: u64) -> Value {
+pub(crate) fn sample_github_pr_json(number: u64) -> Value {
     json!({
         "forge": "github",
         "repository": "SebastienElet/agent-supervisor",
@@ -105,7 +105,7 @@ pub fn sample_github_pr_json(number: u64) -> Value {
     })
 }
 
-pub fn sample_github_adapter_result_json() -> Value {
+pub(crate) fn sample_github_adapter_result_json() -> Value {
     json!({
         "schema_version": 1,
         "adapter": "github",
@@ -141,7 +141,7 @@ pub fn sample_github_adapter_result_json() -> Value {
     })
 }
 
-pub fn base_pr_input() -> Result<PullRequestInput, Box<dyn Error>> {
+pub(crate) fn base_pr_input() -> Result<PullRequestInput, Box<dyn Error>> {
     Ok(PullRequestInput {
         forge: Forge::Github,
         repository: RepositoryId::parse("SebastienElet/agent-supervisor")?,

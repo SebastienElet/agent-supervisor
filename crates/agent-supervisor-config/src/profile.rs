@@ -77,7 +77,11 @@ impl WorkflowResolution {
     }
 }
 
-pub fn validate(config: &WorkflowConfig, name: &str, profile: &Profile) -> Result<(), ConfigError> {
+pub(crate) fn validate(
+    config: &WorkflowConfig,
+    name: &str,
+    profile: &Profile,
+) -> Result<(), ConfigError> {
     validate_definition(name, profile)?;
     if let Some(settings) = &profile.settings {
         config.directory.canonical_external_file(settings)?;
@@ -85,6 +89,6 @@ pub fn validate(config: &WorkflowConfig, name: &str, profile: &Profile) -> Resul
     Ok(())
 }
 
-pub fn validate_definition(name: &str, profile: &Profile) -> Result<(), ConfigError> {
+pub(crate) fn validate_definition(name: &str, profile: &Profile) -> Result<(), ConfigError> {
     agent_supervisor_domain::profile::validate_definition(name, profile).map_err(ConfigError)
 }

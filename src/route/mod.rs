@@ -6,7 +6,7 @@ use std::{
 use agent_supervisor_process::route::route_default;
 
 #[must_use]
-pub fn run_cli(json: bool) -> ExitCode {
+pub(crate) fn run_cli(json: bool) -> ExitCode {
     let decision = route_default();
     let mut stdout = io::stdout().lock();
     let write_result = if json {

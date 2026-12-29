@@ -1,7 +1,7 @@
 use agent_supervisor_collect::github::{DigestError, RawGraphqlResponse};
 use serde_json::{Value, json};
 
-pub fn response(body: &str, name: &str) -> Result<RawGraphqlResponse, DigestError> {
+pub(crate) fn response(body: &str, name: &str) -> Result<RawGraphqlResponse, DigestError> {
     let fixture: Value = serde_json::from_str(body).map_err(|error| DigestError::InvalidJson {
         message: error.to_string(),
     })?;

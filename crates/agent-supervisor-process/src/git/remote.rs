@@ -21,7 +21,7 @@ pub fn bitbucket_repository(remote: &str) -> Option<&str> {
         .then_some(repository)
 }
 
-pub fn parse_forge_remote(remote: &str) -> Option<(&str, bool)> {
+pub(crate) fn parse_forge_remote(remote: &str) -> Option<(&str, bool)> {
     let remote = remote.trim();
     let (path, is_github) = FORGE_HOSTS
         .into_iter()
