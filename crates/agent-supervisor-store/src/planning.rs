@@ -1,5 +1,6 @@
 use agent_supervisor_domain::{
-    CommitSha, EventId, HerdrId, NonEmptyText, ProviderCircuit, RepositoryId, Timestamp,
+    CommitSha, EventId, HerdrId, NonEmptyText, ProviderCircuit, PullRequestKey, RepositoryId,
+    Timestamp,
     profile::{ResolvedProfile, validate_definition},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
@@ -138,6 +139,19 @@ pub struct DirectReviewStop {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DirectReviewDisposition {
+    pub decision_id: DecisionId,
+    pub terminal_id: HerdrId,
+    pub checkout_head: CommitSha,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_pr: Option<PullRequestKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<NonEmptyText>,
+    pub disposed_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirectReview {
     pub reviewer: String,
     pub attempts: u8,
@@ -147,6 +161,8 @@ pub struct DirectReview {
     pub continuation: Option<DirectReviewContinuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<DirectReviewStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<DirectReviewDisposition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

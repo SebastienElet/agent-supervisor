@@ -17,6 +17,7 @@ mod legacy_recovery;
 mod ports;
 mod publication;
 mod recovery;
+mod review_followup;
 mod review_merge;
 mod review_merge_basic;
 mod review_merge_forges;

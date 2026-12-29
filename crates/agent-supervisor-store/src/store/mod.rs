@@ -17,7 +17,7 @@ pub use fs::{
     resolve_state_root,
 };
 pub(crate) use machine::MachineStateInput;
-pub use machine::{MachineState, RunMode, STATE_SCHEMA_VERSION};
+pub use machine::{DirectReviewDispositionInput, MachineState, RunMode, STATE_SCHEMA_VERSION};
 pub use sqlite::{
     JsonBackupEntry, JsonBackupManifest, JsonImportReport, JsonRollbackReport, PassCommit,
     SqlitePragmas,

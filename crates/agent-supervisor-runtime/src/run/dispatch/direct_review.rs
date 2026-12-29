@@ -193,6 +193,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 verdict_observed: false,
                 continuation: None,
                 stopped: None,
+                disposition: None,
             });
         match verdict {
             ReviewVerdict::Published => finish_review(

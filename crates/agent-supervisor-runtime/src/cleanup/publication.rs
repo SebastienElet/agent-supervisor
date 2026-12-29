@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use agent_supervisor_domain::{CommitSha, Forge, PullRequestKey, PullRequestState, Tracker};
 use agent_supervisor_forge::cleanup::CleanupForgePort;
@@ -11,9 +11,10 @@ use agent_supervisor_store::{
 
 pub(super) use super::ticket::forge_actor;
 use super::{
-    CleanupInputs, binding,
+    CleanupInputs, CleanupPorts, binding,
     decisions::CompletionDecisions,
     pull_requests::{Publication, github_open_pr_matches_branch, pull_requests},
+    review_followup::{self, ReviewFollowupOutcome},
     ticket::ticket_evidence,
 };
 
@@ -24,13 +25,15 @@ use super::{
 pub(super) fn completion(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
-    github: &dyn CleanupForgePort,
+    ports: &CleanupPorts<'_>,
     record: &SessionCleanup,
     agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
+    checkout: &Path,
     head: &CommitSha,
     explicit_review_stop: bool,
 ) -> Result<(CloseRequest, Vec<DecisionId>), String> {
+    let github = ports.github;
     let launch = record
         .launch
         .as_ref()
@@ -70,7 +73,18 @@ pub(super) fn completion(
         )?
     } else if let Some(review) = &review {
         review_publication(
-            inputs, github, launch, review, &decisions, ignored, head, &mut keys,
+            state,
+            inputs,
+            ports,
+            launch,
+            review,
+            bound.decision_id,
+            terminal,
+            &decisions,
+            ignored,
+            checkout,
+            head,
+            &mut keys,
         )?
     } else {
         authored_publication(
@@ -95,13 +109,16 @@ pub(super) fn completion(
 struct PublicationEvidence {
     published: Option<PullRequestKey>,
     merged: Option<PullRequestKey>,
+    followup_reason: Option<&'static str>,
     stopped_review: bool,
     ticket_completed: bool,
 }
 
 impl PublicationEvidence {
     const fn close_reason(&self) -> Option<&'static str> {
-        if self.merged.is_some() {
+        if let Some(reason) = self.followup_reason {
+            Some(reason)
+        } else if self.merged.is_some() {
             Some("pull_request_merged")
         } else if self.stopped_review {
             Some("review_stopped")
@@ -136,6 +153,7 @@ impl PublicationEvidence {
         Ok(Self {
             published,
             merged,
+            followup_reason: None,
             stopped_review: false,
             ticket_completed,
         })
@@ -188,6 +206,7 @@ fn stopped_review_publication(
         return Ok(PublicationEvidence {
             published: None,
             merged: None,
+            followup_reason: None,
             stopped_review: true,
             ticket_completed: false,
         });
@@ -209,15 +228,19 @@ fn stopped_review_publication(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "review publication joins forge lookup, workspace binding, exclusions and verified head"
+    reason = "review publication joins forge lookup, follow-up verification, workspace binding and exclusions"
 )]
 fn review_publication(
+    state: &MachineState,
     inputs: &CleanupInputs<'_>,
-    github: &dyn CleanupForgePort,
+    ports: &CleanupPorts<'_>,
     launch: &WorkspaceLaunch,
     review: &binding::VerifiedReview<'_>,
+    bound_decision_id: &str,
+    terminal: &str,
     decisions: &CompletionDecisions<'_>,
     ignored: &BTreeSet<String>,
+    checkout: &Path,
     head: &CommitSha,
     keys: &mut BTreeSet<String>,
 ) -> Result<PublicationEvidence, String> {
@@ -227,13 +250,46 @@ fn review_publication(
     decisions.check_exclusions(keys, ignored)?;
     let prs = pull_requests(
         inputs,
-        github,
+        ports.github,
         launch,
         Some(&key),
         head,
         Some(review.head_sha),
     )?;
-    PublicationEvidence::from_pull_requests(prs, None, false, keys)
+    let evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
+    if evidence.close_reason().is_some() {
+        return Ok(evidence);
+    }
+    match review_followup::resolve(
+        state,
+        inputs,
+        ports,
+        launch,
+        review,
+        bound_decision_id,
+        terminal,
+        checkout,
+        head,
+        decisions,
+        ignored,
+        keys,
+    )? {
+        ReviewFollowupOutcome::NotMerged => Ok(evidence),
+        ReviewFollowupOutcome::Delivered { merged_pr } => Ok(PublicationEvidence {
+            published: None,
+            merged: Some(merged_pr),
+            followup_reason: Some("review_followup_delivered"),
+            stopped_review: false,
+            ticket_completed: false,
+        }),
+        ReviewFollowupOutcome::Disposed { merged_pr } => Ok(PublicationEvidence {
+            published: None,
+            merged: Some(merged_pr),
+            followup_reason: Some("review_followup_disposed"),
+            stopped_review: false,
+            ticket_completed: false,
+        }),
+    }
 }
 
 #[expect(

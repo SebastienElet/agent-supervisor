@@ -15,6 +15,7 @@ pub(super) struct BoundExecution<'a> {
 }
 
 pub(super) struct VerifiedReview<'a> {
+    pub event: &'a EventId,
     pub pr: &'a PullRequestKey,
     pub head_sha: &'a CommitSha,
     pub recorded_reviewer: &'a str,
@@ -149,6 +150,7 @@ pub(super) fn verified_review<'a>(
         configured,
     )?;
     Ok(Some(VerifiedReview {
+        event,
         pr,
         head_sha,
         recorded_reviewer: &direct_review.reviewer,

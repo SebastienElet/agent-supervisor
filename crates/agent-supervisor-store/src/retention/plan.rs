@@ -131,7 +131,21 @@ fn compact_direct_reviews(
                     .get(stopped.terminal_id.as_str())
                     .is_some_and(|cleanup| !cleanup.closed || cleanup.retained.is_some())
             });
-            (review.verdict_observed || (review.stopped.is_some() && !open_stop_cleanup))
+            let open_disposition_cleanup = review.disposition.as_ref().is_some_and(|disposition| {
+                session_cleanups
+                    .get(disposition.terminal_id.as_str())
+                    .is_some_and(|cleanup| !cleanup.closed || cleanup.retained.is_some())
+            });
+            let open_work_cleanup = key.pull_request().is_some_and(|pr| {
+                let work_id = format!("pr:{pr}");
+                session_cleanups.values().any(|cleanup| {
+                    cleanup.work_id == work_id && (!cleanup.closed || cleanup.retained.is_some())
+                })
+            });
+            (review.verdict_observed || review.stopped.is_some() || review.disposition.is_some())
+                && !open_stop_cleanup
+                && !open_disposition_cleanup
+                && !open_work_cleanup
                 && !active_event_ids.contains(*key)
                 && review
                     .continuation

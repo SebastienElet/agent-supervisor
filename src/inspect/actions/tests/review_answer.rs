@@ -40,6 +40,7 @@ fn seed_parked_direct_review(h: &Harness) -> Result<(), Box<dyn Error>> {
             verdict_observed: false,
             continuation: None,
             stopped: None,
+            disposition: None,
         },
     );
     let RunLockAcquisition::Acquired(lock) = h.store.try_acquire_run_lock()? else {

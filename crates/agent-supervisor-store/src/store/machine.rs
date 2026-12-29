@@ -1,6 +1,9 @@
 mod decisions;
+mod review_disposition;
 mod review_stop;
 mod validation;
+
+pub use review_disposition::DirectReviewDispositionInput;
 
 use std::{collections::BTreeMap, fmt};
 

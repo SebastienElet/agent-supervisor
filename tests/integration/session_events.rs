@@ -183,6 +183,7 @@ fn seed_direct_review_for_stop_cli(
             verdict_observed: false,
             continuation: None,
             stopped: None,
+            disposition: None,
         },
     );
     state.planning_mut().executions.insert(
@@ -278,5 +279,129 @@ fn events_stop_review_cli_records_idempotent_stop_and_rejects_mismatches()
         .ok_or("recorded stop")?;
     assert_eq!(stopped.decision_id, id);
     assert_eq!(stopped.terminal_id, HerdrId::parse("terminal-1")?);
+    Ok(())
+}
+
+fn seed_obsoleted_review_for_dispose_cli(
+    store: &StateStore,
+    id: &DecisionId,
+) -> Result<EventId, Box<dyn Error>> {
+    use agent_supervisor_store::cleanup::{RetainedExecution, SessionCleanup};
+
+    let event = seed_direct_review_for_stop_cli(store, id)?;
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("busy".into());
+    };
+    let mut state = lock.load_state()?.ok_or("state")?;
+    state.mark_decision_obsolete(
+        id,
+        Timestamp::parse("2026-12-15T14:05:00Z")?,
+        NonEmptyText::parse("pull request merged")?,
+    )?;
+    state.planning_mut().executions.clear();
+    let mut cleanup = SessionCleanup::new("pr:bitbucket:example/service#2".to_owned(), None);
+    cleanup.retained = Some(RetainedExecution {
+        decision_id: id.to_string(),
+        before_completion: None,
+        completion: None,
+    });
+    state
+        .planning_mut()
+        .session_cleanups
+        .insert("terminal-1".to_owned(), cleanup);
+    lock.save_state(&state)?;
+    lock.release()?;
+    Ok(event)
+}
+
+#[test]
+fn events_dispose_review_followup_cli_records_disposition_and_rejects_mismatches()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{
+        CommitSha, Forge, HerdrId, PullRequestKey, PullRequestNumber, RepositoryId,
+    };
+
+    let root = TempDir::new("events-dispose-review-followup")?;
+    let store = StateStore::new(root.path(), RunMode::Live);
+    let id = DecisionId::parse("review-dispose-cli-1")?;
+    let event = seed_obsoleted_review_for_dispose_cli(&store, &id)?;
+
+    let dir_arg = root.path().to_str().ok_or("state dir")?;
+    let head = "b".repeat(40);
+    let run_dispose = |extra: &[&str]| {
+        let mut args = vec![
+            "events",
+            "dispose-review-followup",
+            "--decision",
+            id.as_str(),
+            "--head",
+            &head,
+            "--state-dir",
+            dir_arg,
+        ];
+        args.extend_from_slice(extra);
+        run_events_cli(&args, b"")
+    };
+    assert!(
+        !run_dispose(&[
+            "--terminal",
+            "terminal-1",
+            "--delivered-pr",
+            "bitbucket:example/service#2",
+        ])?
+        .status
+        .success()
+    );
+    assert!(
+        !run_dispose(&["--terminal", "terminal-other"])?
+            .status
+            .success()
+    );
+
+    let ok = run_dispose(&[
+        "--terminal",
+        "terminal-1",
+        "--delivered-pr",
+        "bitbucket:example/service#3",
+        "--reason",
+        "Delivered with review amendments in PR #3",
+    ])?;
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8(ok.stdout)?.contains("Direct review follow-up disposition recorded"));
+
+    let repeat = run_dispose(&[
+        "--delivered-pr",
+        "bitbucket:example/service#3",
+        "--reason",
+        "Delivered with review amendments in PR #3",
+    ])?;
+    assert!(
+        repeat.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repeat.stderr)
+    );
+
+    let persisted = store.load_state()?.ok_or("state")?;
+    let disposition = persisted
+        .planning()
+        .direct_reviews
+        .get(&event)
+        .and_then(|review| review.disposition.as_ref())
+        .ok_or("recorded disposition")?;
+    assert_eq!(disposition.decision_id, id);
+    assert_eq!(disposition.terminal_id, HerdrId::parse("terminal-1")?);
+    assert_eq!(disposition.checkout_head, CommitSha::parse(head)?);
+    assert_eq!(
+        disposition.delivered_pr,
+        Some(PullRequestKey::new(
+            Forge::Bitbucket,
+            RepositoryId::parse("example/service")?,
+            PullRequestNumber::new(3)?,
+        ))
+    );
     Ok(())
 }

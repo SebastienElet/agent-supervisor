@@ -126,6 +126,7 @@ fn deterministic_retention_compacts_history_plan_maps_lifecycles_and_pass_journa
                 verdict_observed: idx != 2,
                 continuation: None,
                 stopped: None,
+                disposition: None,
             },
         );
     }
@@ -399,6 +400,7 @@ fn direct_review_continuation_survives_sqlite_wal_and_compaction() -> Result<(),
             verdict_observed: false,
             continuation: None,
             stopped: None,
+            disposition: None,
         },
     );
 
@@ -483,6 +485,7 @@ fn direct_review_stop_is_protected_until_cleanup_closes_and_does_not_block_ticke
             verdict_observed: false,
             continuation: None,
             stopped: None,
+            disposition: None,
         },
     );
     state.planning_mut().executions.insert(
@@ -633,5 +636,105 @@ fn post_merge_validation_is_protected_while_active_and_evicted_when_inactive()
             .contains_key("ACME-42")
     );
     assert!(reloaded.historical_decision(&decision_id).is_none());
+    Ok(())
+}
+
+#[test]
+fn direct_review_disposition_is_protected_until_cleanup_closes() -> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{CommitSha, HerdrId, NonEmptyText, Timestamp};
+    use agent_supervisor_store::{
+        cleanup::CloseRequest,
+        store::{
+            DecisionId, DecisionKind, DecisionRecord, DeliveryChannel, DirectReviewDispositionInput,
+        },
+    };
+
+    let temp = TempDir::new("sqlite-wal-review-disposition-retention")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
+    let old = Timestamp::parse("2026-12-01T00:00:00Z")?;
+    let now = Timestamp::parse("2026-12-15T00:00:00Z")?;
+    let event: EventId =
+        "bitbucket:example/service#2:head=0123456789abcdef0123456789abcdef01234567".parse()?;
+    let review_id = DecisionId::parse("review-dispose-retain-1")?;
+
+    let mut state = MachineState::empty(RunMode::Live, old.clone());
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        review_id.clone(),
+        DecisionKind::parse("review_requested")?,
+        vec![event.clone()],
+        NonEmptyText::parse("Review requested")?,
+        old.clone(),
+    )?)?;
+    state.mark_decision_sent_via(&review_id, old.clone(), DeliveryChannel::Direct)?;
+    state.mark_decision_obsolete(
+        &review_id,
+        old.clone(),
+        NonEmptyText::parse("pull request merged")?,
+    )?;
+    state.planning_mut().direct_reviews.insert(
+        event.clone(),
+        DirectReview {
+            reviewer: "forge-bot".to_owned(),
+            attempts: 1,
+            step_result: "steps.review.review.result".to_owned(),
+            verdict_observed: false,
+            continuation: None,
+            stopped: None,
+            disposition: None,
+        },
+    );
+    let mut cleanup = SessionCleanup::new("pr:bitbucket:example/service#2".to_owned(), None);
+    cleanup.retained = Some(RetainedExecution {
+        decision_id: review_id.to_string(),
+        before_completion: None,
+        completion: None,
+    });
+    state
+        .planning_mut()
+        .session_cleanups
+        .insert("term-dispose".to_owned(), cleanup);
+    state.record_direct_review_disposition(DirectReviewDispositionInput {
+        decision_id: review_id.clone(),
+        terminal_id: Some(HerdrId::parse("term-dispose")?),
+        checkout_head: CommitSha::parse("b".repeat(40))?,
+        delivered_pr: None,
+        reason: Some(NonEmptyText::parse("Superseded")?),
+        disposed_at: old.clone(),
+    })?;
+    state.set_updated_at(now.clone())?;
+
+    let policy = StoreRetentionPolicy {
+        max_decision_history: 0,
+        decision_history_retention_secs: 60,
+        max_plan_entries: 0,
+        ..StoreRetentionPolicy::default()
+    };
+    let _ = state.compact(&now, &policy);
+    assert!(state.historical_decision(&review_id).is_some());
+    assert!(state.planning().direct_reviews.contains_key(&event));
+
+    let cleanup = state
+        .planning_mut()
+        .session_cleanups
+        .get_mut("term-dispose")
+        .ok_or("cleanup")?;
+    cleanup.closed = true;
+    cleanup.retained = None;
+    cleanup.request = Some(CloseRequest {
+        reason: "review_followup_disposed".to_owned(),
+        merged_pull_request: None,
+    });
+    cleanup.event(&old, "closed:review_followup_disposed".to_owned());
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("expected lock acquisition".into());
+    };
+    let _ = state.compact(&now, &policy);
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let reloaded = store.load_state()?.ok_or("reloaded")?;
+    assert!(!reloaded.planning().direct_reviews.contains_key(&event));
+    assert!(reloaded.historical_decision(&review_id).is_none());
     Ok(())
 }

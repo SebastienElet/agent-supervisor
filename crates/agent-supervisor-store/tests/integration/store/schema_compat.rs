@@ -731,3 +731,86 @@ fn post_merge_validation_state_round_trips_and_rejects_invalid_fields() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn direct_review_disposition_round_trips_and_rejects_invalid_combinations()
+-> Result<(), Box<dyn Error>> {
+    let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    let event_key = "github:acme-corp/service#42:head=0123456789abcdef0123456789abcdef01234567";
+    let head = "b".repeat(40);
+    raw.pointer_mut("/planning")
+        .and_then(Value::as_object_mut)
+        .ok_or("planning")?
+        .insert(
+            "direct_reviews".to_owned(),
+            json!({
+                event_key: {
+                    "reviewer": "work-bot",
+                    "attempts": 1,
+                    "step_result": "steps.review.review.result",
+                    "verdict_observed": false,
+                    "disposition": {
+                        "decision_id": "review-disp-1",
+                        "terminal_id": "term_rc_1",
+                        "checkout_head": head,
+                        "delivered_pr": {
+                            "forge": "github",
+                            "repository": "acme-corp/service",
+                            "number": 43
+                        },
+                        "reason": "Delivered in PR #43",
+                        "disposed_at": "2026-12-15T14:00:00Z"
+                    }
+                }
+            }),
+        );
+    let loaded: MachineState = serde_json::from_value(raw.clone())?;
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+
+    let mut future_ts = raw.clone();
+    *future_ts
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.get_mut(event_key))
+        .and_then(|value| value.pointer_mut("/disposition/disposed_at"))
+        .ok_or("disposed_at")? = json!("2027-01-01T00:00:00Z");
+    assert!(serde_json::from_value::<MachineState>(future_ts).is_err());
+
+    let mut same_pr = raw.clone();
+    *same_pr
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.get_mut(event_key))
+        .and_then(|value| value.pointer_mut("/disposition/delivered_pr/number"))
+        .ok_or("delivered_pr number")? = json!(42);
+    assert!(serde_json::from_value::<MachineState>(same_pr).is_err());
+
+    let mut other_repo = raw.clone();
+    *other_repo
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.get_mut(event_key))
+        .and_then(|value| value.pointer_mut("/disposition/delivered_pr/repository"))
+        .ok_or("delivered_pr repo")? = json!("other/repo");
+    assert!(serde_json::from_value::<MachineState>(other_repo).is_err());
+
+    let mut stop_and_disposition = raw;
+    stop_and_disposition
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.get_mut(event_key))
+        .and_then(Value::as_object_mut)
+        .ok_or("review object")?
+        .insert(
+            "stopped".to_owned(),
+            json!({
+                "decision_id": "review-disp-1",
+                "terminal_id": "term_rc_1",
+                "stopped_at": "2026-12-15T14:00:00Z"
+            }),
+        );
+    assert!(serde_json::from_value::<MachineState>(stop_and_disposition).is_err());
+    Ok(())
+}
