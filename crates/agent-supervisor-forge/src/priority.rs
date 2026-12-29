@@ -92,9 +92,11 @@ fn write_linear(
         variables,
         "--no-input".into(),
     ];
-    if let Some(workspace) = workspace {
-        arguments.extend(["--workspace".into(), workspace.to_owned()]);
-    }
+    arguments.extend(
+        workspace
+            .into_iter()
+            .flat_map(|value| ["--workspace".into(), value.to_owned()]),
+    );
     let response = commands.run("linear", &arguments).map_err(|error| {
         format!("Linear priority write uncertain; refresh before retry: {error}")
     })?;
@@ -245,10 +247,11 @@ fn verify_native(
                 .filter_map(|value| value.get("name").and_then(serde_json::Value::as_str)),
         )
         .collect::<Vec<_>>();
-    if values.len() != 1
-        || values
-            .iter()
-            .any(|name| Priority::from_name(name) != Some(priority))
+    if values
+        .first()
+        .filter(|_| values.len() == 1)
+        .and_then(|name| Priority::from_name(name))
+        != Some(priority)
     {
         return Err("Native Priority write unconfirmed; refresh before retry".to_owned());
     }
@@ -275,15 +278,11 @@ fn write_labels(
                 .get("name")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
-                .ok_or_else(|| "Invalid label".to_owned())
+                .ok_or("Invalid label")
+                .map_err(str::to_owned)
         })
         .collect::<Result<Vec<_>>>()?;
-    names.retain(|label| {
-        !matches!(
-            label.to_ascii_uppercase().as_str(),
-            "P0" | "P1" | "P2" | "P3" | "URGENT"
-        )
-    });
+    names.retain(|label| !is_priority_label(label));
     let name = format!("{priority:?}");
     names.push(name.clone());
     let mut arguments = vec!["api".into(), "--method".into(), "PATCH".into(), endpoint];
@@ -300,12 +299,7 @@ fn write_labels(
     let actual = written
         .iter()
         .filter_map(|label| label.get("name").and_then(serde_json::Value::as_str))
-        .filter(|label| {
-            matches!(
-                label.to_ascii_uppercase().as_str(),
-                "P0" | "P1" | "P2" | "P3" | "URGENT"
-            )
-        })
+        .filter(|label| is_priority_label(label))
         .collect::<Vec<_>>();
     if actual != [name.as_str()] {
         return Err("Priority write unconfirmed; refresh forge before retry".to_owned());
@@ -313,4 +307,10 @@ fn write_labels(
     Ok(format!(
         "Forge priority set to {name}; refresh with f to replan"
     ))
+}
+
+fn is_priority_label(label: &str) -> bool {
+    ["P0", "P1", "P2", "P3", "URGENT"]
+        .iter()
+        .any(|candidate| label.eq_ignore_ascii_case(candidate))
 }

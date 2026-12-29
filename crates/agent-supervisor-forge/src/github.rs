@@ -76,19 +76,16 @@ impl ForgePort for Github<'_> {
         let mut requested_reviewers = Vec::with_capacity(parsed_reviewers.len());
         let mut reviewer_logins = BTreeMap::new();
         for reviewer in parsed_reviewers {
-            if let Some(id) = reviewer.database_id {
-                if let Some(login) = reviewer.login {
-                    reviewer_logins.insert(id.clone(), login);
-                }
-                requested_reviewers.push(id);
-            } else if let Some(alias) = reviewer.aliases.into_iter().next() {
-                if let Some(login) = reviewer.login {
-                    reviewer_logins.insert(alias.clone(), login);
-                }
-                requested_reviewers.push(alias);
-            } else {
+            let Some(key) = reviewer
+                .database_id
+                .or_else(|| reviewer.aliases.into_iter().next())
+            else {
                 return Err("Incomplete review requests".into());
+            };
+            if let Some(login) = reviewer.login {
+                reviewer_logins.insert(key.clone(), login);
             }
+            requested_reviewers.push(key);
         }
         let head = CommitSha::parse(text(pr, "/headRefOid")?).map_err(|e| e.to_string())?;
         let commit = pr
@@ -109,10 +106,8 @@ impl ForgePort for Github<'_> {
             && text(pr, "/mergeable")? == "MERGEABLE"
             && pr.get("isDraft").and_then(Value::as_bool) == Some(false)
             && (review.is_null() || review.as_str() == Some("APPROVED"));
-        let can_write = matches!(
-            text(repository, "/viewerPermission")?,
-            "WRITE" | "MAINTAIN" | "ADMIN"
-        );
+        let can_write =
+            ["WRITE", "MAINTAIN", "ADMIN"].contains(&text(repository, "/viewerPermission")?);
         Ok(Snapshot {
             head,
             bot,
@@ -147,10 +142,10 @@ impl ForgePort for Github<'_> {
                 return Err("Merge was not confirmed".into());
             }
         } else {
-            let event = if permission == Permission::Publish {
-                "COMMENT"
+            let (event, expected) = if permission == Permission::Publish {
+                ("COMMENT", "COMMENTED")
             } else {
-                "APPROVE"
+                ("APPROVE", "APPROVED")
             };
             let result = self.api(&[
                 format!("{base}/reviews"),
@@ -163,11 +158,6 @@ impl ForgePort for Github<'_> {
                 "-f".into(),
                 format!("body={}", verdict_body(verdict)),
             ])?;
-            let expected = if permission == Permission::Publish {
-                "COMMENTED"
-            } else {
-                "APPROVED"
-            };
             if text(&result, "/commit_id")? != verdict.head.as_str()
                 || text(&result, "/state")? != expected
             {

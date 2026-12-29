@@ -1,5 +1,7 @@
 mod dispatcher;
+mod evidence;
 mod lookup;
+mod verify;
 mod worktrees;
 
 pub use dispatcher::RoutedWebhookDispatcher;
@@ -9,16 +11,12 @@ use std::{
     path::PathBuf,
 };
 
-use agent_supervisor_config::{
-    SourceContexts, WebhookDestinationConfig, WorkflowConfig, WorkflowForge,
-};
+use agent_supervisor_config::{SourceContexts, WebhookDestinationConfig, WorkflowConfig};
 use agent_supervisor_domain::RepositoryId;
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
 use agent_supervisor_store::store::{DecisionRecord, MachineState, PersistedWebhookRoute};
 
-use self::lookup::{
-    ContextLookup, RepoLookup, collect_decision_contexts, match_repository_contexts,
-};
+use self::lookup::collect_decision_contexts;
 use crate::run::RunError;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -258,7 +256,7 @@ impl WebhookRoutingConfig {
         }
     }
 
-    fn target_for_context(&self, context: &str) -> WebhookRouteTarget {
+    pub(super) fn target_for_context(&self, context: &str) -> WebhookRouteTarget {
         self.context_destinations
             .get(context)
             .map_or(WebhookRouteTarget::Legacy, |destination| {
@@ -268,158 +266,9 @@ impl WebhookRoutingConfig {
                 }
             })
     }
-
-    fn verify_batch_target(
-        &self,
-        target: &WebhookRouteTarget,
-        decisions: &[DecisionRecord],
-    ) -> Result<(), RunError> {
-        for decision in decisions {
-            if self.verify_persisted_route_for_target(decision, target)? {
-                continue;
-            }
-            if self.context_destinations.is_empty() {
-                continue;
-            }
-            self.verify_decision_context_for_target(decision, target)?;
-        }
-        Ok(())
-    }
-
-    fn verify_persisted_route_for_target(
-        &self,
-        decision: &DecisionRecord,
-        target: &WebhookRouteTarget,
-    ) -> Result<bool, RunError> {
-        let Some(route) = decision.webhook_route() else {
-            return Ok(false);
-        };
-        match route {
-            PersistedWebhookRoute::Named {
-                context,
-                destination,
-            } => {
-                let expected = WebhookRouteTarget::Named {
-                    context: context.as_str().to_owned(),
-                    destination: destination.as_str().to_owned(),
-                };
-                if target != &expected {
-                    return Err(RunError::WakeupDispatch {
-                        message: format!(
-                            "decision {} is pinned to {} and cannot be dispatched to {}",
-                            decision.id(),
-                            describe_target(&expected),
-                            describe_target(target)
-                        ),
-                    });
-                }
-                Ok(true)
-            }
-            PersistedWebhookRoute::Legacy { context } => {
-                if *target != WebhookRouteTarget::Legacy {
-                    return Err(RunError::WakeupDispatch {
-                        message: format!(
-                            "decision {} is pinned to default webhook and cannot be dispatched to {}",
-                            decision.id(),
-                            describe_target(target)
-                        ),
-                    });
-                }
-                if !self.context_destinations.is_empty()
-                    && let Some(ctx) = context
-                    && (!self.is_declared_context(ctx.as_str())
-                        || self.context_destinations.contains_key(ctx.as_str()))
-                {
-                    return Err(RunError::WakeupDispatch {
-                        message: format!(
-                            "decision {} default webhook route for context `{ctx}` conflicts with per-context routing",
-                            decision.id()
-                        ),
-                    });
-                }
-                Ok(false)
-            }
-        }
-    }
-
-    fn verify_decision_context_for_target(
-        &self,
-        decision: &DecisionRecord,
-        target: &WebhookRouteTarget,
-    ) -> Result<(), RunError> {
-        let mut verified = if let Some(origin) = decision.origin_context() {
-            if !self.is_declared_context(origin.as_str()) {
-                return Err(RunError::WakeupDispatch {
-                    message: format!(
-                        "decision {} references undeclared context `{origin}`",
-                        decision.id()
-                    ),
-                });
-            }
-            let expected = self.target_for_context(origin.as_str());
-            if target != &expected {
-                return Err(RunError::WakeupDispatch {
-                    message: format!(
-                        "decision {} belongs to {} and cannot be dispatched to {}",
-                        decision.id(),
-                        describe_target(&expected),
-                        describe_target(target)
-                    ),
-                });
-            }
-            true
-        } else {
-            false
-        };
-
-        let mut lookup = ContextLookup::default();
-        for event in decision.event_ids() {
-            if let Some(pr) = event.pull_request()
-                && let Ok(forge) = WorkflowForge::try_from(pr.forge())
-            {
-                match_repository_contexts(
-                    self,
-                    &RepoLookup::Forge(forge, pr.repository().to_string()),
-                    &mut lookup,
-                );
-            }
-        }
-        if !lookup.unmatched_repositories.is_empty() {
-            return Err(RunError::WakeupDispatch {
-                message: format!(
-                    "decision {} references repository outside declared webhook contexts",
-                    decision.id()
-                ),
-            });
-        }
-        for context in lookup.contexts {
-            let expected = self.target_for_context(&context);
-            if target != &expected {
-                return Err(RunError::WakeupDispatch {
-                    message: format!(
-                        "batch target mismatch for decision {}: belongs to {}, cannot send to {}",
-                        decision.id(),
-                        describe_target(&expected),
-                        describe_target(target)
-                    ),
-                });
-            }
-            verified = true;
-        }
-        if !verified {
-            return Err(RunError::WakeupDispatch {
-                message: format!(
-                    "decision {} lacks verified context for {}",
-                    decision.id(),
-                    describe_target(target)
-                ),
-            });
-        }
-        Ok(())
-    }
 }
 
-fn describe_target(target: &WebhookRouteTarget) -> String {
+pub(super) fn describe_target(target: &WebhookRouteTarget) -> String {
     match target {
         WebhookRouteTarget::Legacy => "default webhook".to_owned(),
         WebhookRouteTarget::Named {

@@ -129,9 +129,9 @@ fn looks_like_http_header(line: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && !name.eq_ignore_ascii_case("error")
-        && !name.eq_ignore_ascii_case("http")
-        && !name.eq_ignore_ascii_case("status")
+        && !["error", "http", "status"]
+            .iter()
+            .any(|word| name.eq_ignore_ascii_case(word))
 }
 
 fn extract_status_from_line(line: &str) -> Option<u16> {
@@ -167,20 +167,17 @@ fn extract_status_from_line(line: &str) -> Option<u16> {
 }
 
 fn strip_http_version_and_sep(rest: &str) -> Option<&str> {
-    let after_version = rest
-        .strip_prefix("/1.0")
-        .or_else(|| rest.strip_prefix("/1.1"))
-        .or_else(|| rest.strip_prefix("/2.0"))
-        .or_else(|| rest.strip_prefix("/2"))
-        .or_else(|| rest.strip_prefix("/3"))
+    let after_version = ["/1.0", "/1.1", "/2.0", "/2", "/3"]
+        .iter()
+        .find_map(|prefix| rest.strip_prefix(prefix))
         .unwrap_or(rest);
     strip_separator(after_version)
 }
 
 fn strip_status_label_and_sep(rest: &str) -> Option<&str> {
-    let after_label = rest
-        .strip_prefix("_code")
-        .or_else(|| rest.strip_prefix(" code"))
+    let after_label = ["_code", " code"]
+        .iter()
+        .find_map(|prefix| rest.strip_prefix(prefix))
         .unwrap_or(rest);
     strip_separator(after_label)
 }
@@ -195,7 +192,7 @@ fn strip_error_label_and_sep(rest: &str) -> Option<&str> {
 
 fn strip_separator(rest: &str) -> Option<&str> {
     let first = rest.as_bytes().first()?;
-    if !matches!(first, b' ' | b':' | b'=' | b'_') {
+    if !b" :=_".contains(first) {
         return None;
     }
     Some(rest.trim_start_matches([' ', ':', '=', '_']))
@@ -214,42 +211,4 @@ fn parse_http_error_code(rest: &str) -> Option<u16> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::format_log_unavailable_diagnostic;
-
-    #[test]
-    fn extracts_http_status_without_leaking_headers_credentials_or_logs() {
-        assert_eq!(
-            format_log_unavailable_diagnostic(
-                "bkt rejected operation: Error: 406 Not Acceptable\nAuthorization: Bearer secret-token\nAccept: application/json\nraw log output"
-            ),
-            "view_failed_check_logs: HTTP 406"
-        );
-        assert_eq!(
-            format_log_unavailable_diagnostic(
-                "gh rejected operation: HTTP 500: Internal Server Error"
-            ),
-            "view_failed_check_logs: HTTP 500"
-        );
-        assert_eq!(
-            format_log_unavailable_diagnostic("bkt rejected operation: HTTP/1.1 403 Forbidden"),
-            "view_failed_check_logs: HTTP 403"
-        );
-        assert_eq!(
-            format_log_unavailable_diagnostic("bkt rejected operation: status_code=429"),
-            "view_failed_check_logs: HTTP 429"
-        );
-        assert_eq!(
-            format_log_unavailable_diagnostic(
-                "Authorization: Bearer error 500\nAccept: application/json\nraw log: 406 bytes"
-            ),
-            "view_failed_check_logs: unavailable"
-        );
-        assert_eq!(
-            format_log_unavailable_diagnostic(
-                "bkt execution failed: TimedOut { timeout_ms: 30000 }"
-            ),
-            "view_failed_check_logs: unavailable"
-        );
-    }
-}
+mod tests;

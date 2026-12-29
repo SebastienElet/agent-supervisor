@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 
 use agent_supervisor_config::WorkflowForge;
-use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, EventSubject, HerdrId, RepositoryId, TicketKey, Tracker,
-};
+use agent_supervisor_domain::{EventId, EventSubject, HerdrId};
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
 use agent_supervisor_store::store::{DecisionId, DecisionRecord, MachineState};
 
-use super::{WebhookRoutingConfig, worktrees::matching_worktree_contexts};
+use super::{
+    WebhookRoutingConfig,
+    evidence::{collect_herdr_terminal_evidence, collect_ticket_lookups, collect_work_id_lookups},
+};
 
 #[derive(Debug, Default)]
 pub(super) struct ContextLookup {
@@ -127,141 +128,6 @@ fn record_context_name(routing: &WebhookRoutingConfig, name: &str, result: &mut 
     }
 }
 
-fn collect_ticket_lookups(
-    routing: &WebhookRoutingConfig,
-    tracker: Tracker,
-    ticket_id: &agent_supervisor_domain::ExternalId,
-    state: &MachineState,
-    repositories: &mut BTreeSet<RepoLookup>,
-) {
-    let live_ticket = state
-        .adapters()
-        .values()
-        .flat_map(AdapterResult::tickets)
-        .find(|ticket| ticket.tracker() == tracker && ticket.id() == ticket_id);
-
-    if let Some(ticket) = live_ticket {
-        for raw_pr in &ticket.scheduling().linked_pull_requests {
-            if let Some((forge, repo)) = parse_work_repository(raw_pr) {
-                repositories.insert(RepoLookup::Forge(forge, repo));
-            }
-        }
-        for pr in &ticket.scheduling().unresolved_pull_requests {
-            if let Ok(forge) = WorkflowForge::try_from(pr.forge()) {
-                repositories.insert(RepoLookup::Forge(forge, pr.repository().to_string()));
-            }
-        }
-    }
-
-    let ticket_key = live_ticket
-        .map(|ticket| ticket.key().clone())
-        .or_else(|| ticket_key_from_memory(tracker, ticket_id, state));
-
-    let Some(key) = ticket_key else {
-        return;
-    };
-
-    match tracker {
-        Tracker::GithubIssues => {
-            if let Some(repo) = parse_issue_repository(key.as_str()) {
-                repositories.insert(RepoLookup::Forge(WorkflowForge::Github, repo));
-            }
-        }
-        Tracker::Linear => {
-            collect_linear_key_lookups(routing, key.as_str(), repositories);
-        }
-        Tracker::GitlabIssues => {}
-    }
-}
-
-fn ticket_key_from_memory(
-    tracker: Tracker,
-    ticket_id: &agent_supervisor_domain::ExternalId,
-    state: &MachineState,
-) -> Option<TicketKey> {
-    let adapter_id = match tracker {
-        Tracker::GithubIssues => AdapterId::Github,
-        Tracker::Linear => AdapterId::Linear,
-        Tracker::GitlabIssues => AdapterId::Gitlab,
-    };
-    let memory = state.adapter_memory(adapter_id)?;
-    memory.events.iter().find_map(|(event, key)| {
-        event
-            .ticket()
-            .filter(|(mem_tracker, mem_id)| *mem_tracker == tracker && *mem_id == ticket_id)
-            .and_then(|_| key.clone())
-    })
-}
-
-fn collect_herdr_terminal_evidence(
-    routing: &WebhookRoutingConfig,
-    terminal_id: &HerdrId,
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-    worktrees: &[ActiveWorktree],
-    repositories: &mut BTreeSet<RepoLookup>,
-    result: &mut ContextLookup,
-) {
-    if let Some(agent) = herdr
-        .agents()
-        .iter()
-        .find(|agent| agent.terminal_id() == terminal_id)
-    {
-        let mut agent_found_repo = false;
-        if let Some(key) = agent.issue_key() {
-            let mut local = BTreeSet::new();
-            collect_work_id_lookups(routing, key.as_str(), &mut local);
-            if !local.is_empty() {
-                agent_found_repo = true;
-                repositories.extend(local);
-            }
-        }
-        if !agent_found_repo && let Some(repo) = agent.repository() {
-            repositories.insert(RepoLookup::AnyForge(repo.to_string()));
-            agent_found_repo = true;
-        }
-        if let Some(worktree) = worktrees
-            .iter()
-            .find(|entry| entry.workspace_id == *agent.workspace_id())
-        {
-            if !agent_found_repo {
-                if let Some(repo) = &worktree.repository {
-                    repositories.insert(RepoLookup::AnyForge(repo.to_string()));
-                    agent_found_repo = true;
-                } else if let Some(key) = &worktree.issue_key {
-                    let mut local = BTreeSet::new();
-                    collect_work_id_lookups(routing, key.as_str(), &mut local);
-                    if !local.is_empty() {
-                        agent_found_repo = true;
-                        repositories.extend(local);
-                    }
-                }
-            }
-            if !agent_found_repo {
-                for context in matching_worktree_contexts(routing, worktree) {
-                    result.contexts.insert(context);
-                }
-            }
-        }
-    }
-
-    for (work_id, execution) in &state.planning().executions {
-        if execution.terminal_id == terminal_id.as_str() {
-            record_execution_evidence(routing, work_id, execution, state, repositories, result);
-        }
-    }
-
-    if let Some(cleanup) = state.planning().session_cleanups.get(terminal_id.as_str()) {
-        if let Some(launch) = &cleanup.launch
-            && let Ok(forge) = WorkflowForge::try_from(launch.forge)
-        {
-            repositories.insert(RepoLookup::Forge(forge, launch.repository.to_string()));
-        } else {
-            collect_work_id_lookups(routing, &cleanup.work_id, repositories);
-        }
-    }
-}
-
 fn collect_execution_evidence(
     routing: &WebhookRoutingConfig,
     decision: &DecisionRecord,
@@ -283,7 +149,7 @@ fn collect_execution_evidence(
     }
 }
 
-fn record_execution_evidence(
+pub(super) fn record_execution_evidence(
     routing: &WebhookRoutingConfig,
     work_id: &str,
     execution: &agent_supervisor_store::planning::Execution,
@@ -333,64 +199,4 @@ fn collect_related_decision_evidence(
             collect_work_id_lookups(routing, human.work_id.as_str(), repositories);
         }
     }
-}
-
-fn collect_work_id_lookups(
-    routing: &WebhookRoutingConfig,
-    work_id: &str,
-    repositories: &mut BTreeSet<RepoLookup>,
-) {
-    if let Some((forge, repo)) = parse_work_repository(work_id) {
-        repositories.insert(RepoLookup::Forge(forge, repo));
-    } else {
-        collect_linear_key_lookups(routing, work_id, repositories);
-    }
-}
-
-fn collect_linear_key_lookups(
-    routing: &WebhookRoutingConfig,
-    key: &str,
-    repositories: &mut BTreeSet<RepoLookup>,
-) {
-    if let Some(targets) = routing.linear_targets.get(key) {
-        for repo in targets {
-            repositories.insert(RepoLookup::AnyForge(repo.as_str().to_owned()));
-        }
-        return;
-    }
-    if let Some(team) = linear_team_prefix(key)
-        && let Some(repo) = routing.linear_team_targets.get(team)
-    {
-        repositories.insert(RepoLookup::AnyForge(repo.as_str().to_owned()));
-    }
-}
-
-fn linear_team_prefix(work_id: &str) -> Option<&str> {
-    let (team, number) = work_id.rsplit_once('-')?;
-    if team.is_empty() || number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    Some(team)
-}
-
-fn parse_issue_repository(key: &str) -> Option<String> {
-    let (repo, _) = key.rsplit_once('#')?;
-    if repo.contains(':') || repo.split('/').count() != 2 {
-        return None;
-    }
-    RepositoryId::parse(repo).ok()?;
-    Some(repo.to_owned())
-}
-
-fn parse_work_repository(work_id: &str) -> Option<(WorkflowForge, String)> {
-    let normalized = work_id.strip_prefix("pr:").unwrap_or(work_id);
-    if let Some((prefix, rest)) = normalized.split_once(':') {
-        let forge = match prefix {
-            "github" | "github_issues" => WorkflowForge::Github,
-            "bitbucket" => WorkflowForge::Bitbucket,
-            _ => return None,
-        };
-        return parse_issue_repository(rest).map(|repo| (forge, repo));
-    }
-    parse_issue_repository(normalized).map(|repo| (WorkflowForge::Github, repo))
 }
