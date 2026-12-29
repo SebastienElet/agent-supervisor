@@ -1,151 +1,21 @@
-use super::*;
-use crate::dispatch::dispatch_support::{REPO, SHA};
+#[path = "replay_tests/harness.rs"]
+mod harness;
 
-use agent_supervisor_domain::{
-    ActorId, AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, Comment, CommitSha,
-    ConsumptionUnit, ExternalId, Forge, NonEmptyText, PullRequest, PullRequestInput,
-    PullRequestNumber, PullRequestState, RepositoryId, SCHEMA_VERSION, Timestamp,
+use agent_supervisor_store::store::{DecisionStatus, DeliveryChannel};
+
+use super::{
+    dispatch_support::{REPO, minute_ts},
+    *,
 };
-use agent_supervisor_runtime::run::{AdapterSource, RunError, RunPolicies, run_pass_with_sources};
-use agent_supervisor_store::store::{DecisionStatus, DeliveryChannel, RunMode, StateStore};
-use std::cell::RefCell;
-
-struct PrCommentsSource {
-    comments: RefCell<Vec<Comment>>,
-}
-
-impl AdapterSource for PrCommentsSource {
-    fn adapter_id(&self) -> AdapterId {
-        AdapterId::Github
-    }
-
-    fn collect(
-        &self,
-        _previous: Option<&ApiConsumption>,
-        collected_at: Timestamp,
-    ) -> Result<AdapterResult, RunError> {
-        let pr = PullRequest::new(PullRequestInput {
-            forge: Forge::Github,
-            repository: RepositoryId::parse(REPO).map_err(RunError::Validation)?,
-            number: PullRequestNumber::new(7).map_err(RunError::Validation)?,
-            title: NonEmptyText::parse("Implement result").map_err(RunError::Validation)?,
-            source_branch: None,
-            destination_branch: None,
-            state: PullRequestState::Open,
-            is_draft: false,
-            head_sha: CommitSha::parse(SHA).map_err(RunError::Validation)?,
-            author: ActorId::parse("work-bot").map_err(RunError::Validation)?,
-            updated_at: collected_at.clone(),
-            ci_runs: Vec::new(),
-            reviews: Vec::new(),
-            requested_reviewers: None,
-            reviewer_assignments: None,
-            review_viewer: None,
-            comments: self.comments.borrow().clone(),
-            threads: Vec::new(),
-            tasks: Vec::new(),
-        })
-        .map_err(RunError::Validation)?;
-        AdapterResult::new(AdapterResultInput {
-            schema_version: SCHEMA_VERSION,
-            adapter: AdapterId::Github,
-            collected_at,
-            api_consumption: ApiConsumption::new(
-                ConsumptionUnit::Points,
-                1,
-                Some(4999),
-                Some(5000),
-                None,
-            )
-            .map_err(RunError::Validation)?,
-            pull_requests: vec![pr],
-            tickets: Vec::new(),
-            partial_errors: Vec::new(),
-        })
-        .map_err(RunError::Validation)
-    }
-}
-
-fn comment(id: &str, at: &str) -> Result<Comment, Box<dyn std::error::Error>> {
-    let ts = Timestamp::parse(at)?;
-    Ok(Comment::new(
-        ExternalId::parse(id)?,
-        ActorId::parse("reviewer")?,
-        ts.clone(),
-        ts,
-    )?)
-}
-
-fn prompt_count(commands: &Commands) -> usize {
-    commands
-        .calls
-        .borrow()
-        .iter()
-        .filter(|(program, args)| {
-            program == "herdr" && args.get(1).is_some_and(|arg| arg == "prompt")
-        })
-        .count()
-}
+use harness::{PrCommentsSource, replay_comment_schedule, run_reloaded_pass};
 
 fn replay_two_comments(second_minute: u8, increment_completion: bool) -> TestResult {
-    let h = Harness::new(false)?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    let source = PrCommentsSource {
-        comments: RefCell::new(Vec::new()),
-    };
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
-
-    let mut sent_ids = Vec::new();
-    let mut completions = 0_u64;
-    let mut prompts_before = 0_usize;
-
-    for minute in (0_u8..=58).step_by(2) {
-        let now_str = format!("2026-12-15T14:{minute:02}:00Z");
-        if minute == 2 {
-            source
-                .comments
-                .borrow_mut()
-                .push(comment("comment-a", &now_str)?);
-        }
-        if minute == second_minute {
-            source
-                .comments
-                .borrow_mut()
-                .push(comment("comment-b", &now_str)?);
-        }
-
-        let current_prompts = prompt_count(&dispatcher.commands);
-        if current_prompts > prompts_before {
-            "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
-            if increment_completion {
-                completions += 1;
-                dispatcher.commands.completion.set(Some(completions));
-            }
-            prompts_before = current_prompts;
-        }
-
-        let reloaded_store = StateStore::new(h.root.join("state"), RunMode::Live);
-        let report = run_pass_with_sources(
-            &reloaded_store,
-            Timestamp::parse(&now_str)?,
-            &dispatcher.commands,
-            &[&source],
-            &Quota,
-            &dispatcher,
-            &policies,
-        )?;
-        sent_ids.extend(report.sent_decisions);
-    }
-
+    let (h, dispatcher, sent_ids) = replay_comment_schedule(
+        &[(2, "comment-a"), (second_minute, "comment-b")],
+        increment_completion,
+    )?;
     assert_eq!(
-        prompt_count(&dispatcher.commands),
+        dispatcher.commands.prompt_count(),
         2,
         "second_minute={second_minute}, increment_completion={increment_completion}, sent_ids={sent_ids:?}"
     );
@@ -195,50 +65,8 @@ fn replay_two_comments(second_minute: u8, increment_completion: bool) -> TestRes
 
 #[test]
 fn single_pr_comment_sends_once_and_persists_direct_completion() -> TestResult {
-    let h = Harness::new(false)?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    let source = PrCommentsSource {
-        comments: RefCell::new(Vec::new()),
-    };
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
-
-    let mut sent_ids = Vec::new();
-    let mut prompts_before = 0_usize;
-    for minute in (0_u8..=58).step_by(2) {
-        let now_str = format!("2026-12-15T14:{minute:02}:00Z");
-        if minute == 2 {
-            source
-                .comments
-                .borrow_mut()
-                .push(comment("comment-only", &now_str)?);
-        }
-        let current_prompts = prompt_count(&dispatcher.commands);
-        if current_prompts > prompts_before {
-            "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
-            dispatcher.commands.completion.set(Some(1));
-            prompts_before = current_prompts;
-        }
-        let reloaded_store = StateStore::new(h.root.join("state"), RunMode::Live);
-        let report = run_pass_with_sources(
-            &reloaded_store,
-            Timestamp::parse(&now_str)?,
-            &dispatcher.commands,
-            &[&source],
-            &Quota,
-            &dispatcher,
-            &policies,
-        )?;
-        sent_ids.extend(report.sent_decisions);
-    }
-
-    assert_eq!(prompt_count(&dispatcher.commands), 1);
+    let (h, dispatcher, sent_ids) = replay_comment_schedule(&[(2, "comment-only")], true)?;
+    assert_eq!(dispatcher.commands.prompt_count(), 1);
     assert_eq!(sent_ids.len(), 1);
     let final_state = h.store.load_state()?.ok_or("final state")?;
     let id = sent_ids.first().ok_or("decision id")?;
@@ -277,41 +105,14 @@ fn superseded_direct_decision_without_observed_completion_is_not_requeued_by_web
 fn uncertain_direct_submission_stays_protected_after_execution_replacement_and_reload() -> TestResult
 {
     let h = Harness::new(false)?;
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    let source = PrCommentsSource {
-        comments: RefCell::new(Vec::new()),
-    };
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
+    let dispatcher = h.dispatcher()?;
+    let source = PrCommentsSource::new();
 
-    let run = |minute: u8| {
-        let reloaded_store = StateStore::new(h.root.join("state"), RunMode::Live);
-        run_pass_with_sources(
-            &reloaded_store,
-            Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
-                .map_err(RunError::Validation)?,
-            &dispatcher.commands,
-            &[&source],
-            &Quota,
-            &dispatcher,
-            &policies,
-        )
-    };
-
-    run(0)?;
-    source
-        .comments
-        .borrow_mut()
-        .push(comment("comment-uncertain", "2026-12-15T14:02:00Z")?);
+    run_reloaded_pass(&h, minute_ts(14, 0)?, &source, &dispatcher)?;
+    source.push("comment-uncertain", minute_ts(14, 2)?)?;
     dispatcher.commands.start_effective.set(false);
-    assert!(run(2).is_err());
-    assert_eq!(prompt_count(&dispatcher.commands), 1);
+    assert!(run_reloaded_pass(&h, minute_ts(14, 2)?, &source, &dispatcher).is_err());
+    assert_eq!(dispatcher.commands.prompt_count(), 1);
 
     let lock = h.lock()?;
     let mut state = lock.load_state()?.ok_or("state")?;
@@ -328,7 +129,7 @@ fn uncertain_direct_submission_stays_protected_after_execution_replacement_and_r
 
     dispatcher.commands.start_effective.set(true);
     for minute in (4_u8..=40).step_by(2) {
-        let report = run(minute)?;
+        let report = run_reloaded_pass(&h, minute_ts(14, minute)?, &source, &dispatcher)?;
         assert!(
             report.sent_decisions.is_empty(),
             "minute {minute} replayed uncertain direct submission: {:?}",
@@ -343,6 +144,6 @@ fn uncertain_direct_submission_stays_protected_after_execution_replacement_and_r
         .ok_or("uncertain pr_comment decision")?;
     assert_eq!(uncertain.delivery_channel(), Some(DeliveryChannel::Direct));
     assert!(uncertain.has_unverified_direct_submission());
-    assert_eq!(prompt_count(&dispatcher.commands), 1);
+    assert_eq!(dispatcher.commands.prompt_count(), 1);
     Ok(())
 }

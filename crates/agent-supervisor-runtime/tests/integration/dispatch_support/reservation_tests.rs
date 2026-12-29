@@ -1,56 +1,82 @@
-use super::*;
-
-use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, NonEmptyText, Timestamp};
-use agent_supervisor_runtime::run::{
-    AdapterSource, RunError, RunPolicies, preview_pass, run_pass_with_planning,
-};
+use agent_supervisor_domain::{AdapterId, NonEmptyText, Timestamp};
+use agent_supervisor_planning::Reason;
+use agent_supervisor_runtime::run::{RunError, RunPolicies, RunReport, preview_pass};
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup},
-    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus},
+    derive_decision_id,
+    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState},
 };
-use std::cell::RefCell;
 
-struct Source(RefCell<AdapterResult>);
-impl AdapterSource for Source {
-    fn adapter_id(&self) -> AdapterId {
-        AdapterId::Github
-    }
-    fn collect(&self, _: Option<&ApiConsumption>, _: Timestamp) -> Result<AdapterResult, RunError> {
-        Ok(self.0.borrow().clone())
-    }
-}
+use super::{
+    dispatch_support::{
+        harness::{MutableAdapter, run_pass_at},
+        minute_ts,
+    },
+    *,
+};
 
 fn pass(
     h: &Harness,
-    source: &Source,
+    source: &MutableAdapter,
     dispatcher: &WorkflowDispatcher<Commands>,
     minute: u8,
-) -> Result<agent_supervisor_runtime::run::RunReport, RunError> {
-    run_pass_with_planning(
-        &h.store,
-        Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z")).map_err(RunError::Validation)?,
-        &dispatcher.commands,
-        &[source],
-        &Quota,
-        dispatcher,
-        &RunPolicies {
-            planning: h.policy.clone(),
-            ..RunPolicies::default()
-        },
-    )
+) -> Result<RunReport, RunError> {
+    let at =
+        Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z")).map_err(RunError::Validation)?;
+    run_pass_at(h, at, &dispatcher.commands, &[source], dispatcher)
+}
+
+fn mutable_harness()
+-> Result<(Harness, MutableAdapter, WorkflowDispatcher<Commands>), Box<dyn std::error::Error>> {
+    let h = Harness::new(false)?;
+    let source = MutableAdapter::new(h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone());
+    let dispatcher = h.dispatcher()?;
+    Ok((h, source, dispatcher))
+}
+
+fn unverified_start_harness()
+-> Result<(Harness, MutableAdapter, WorkflowDispatcher<Commands>), Box<dyn std::error::Error>> {
+    let (h, source, dispatcher) = mutable_harness()?;
+    dispatcher.commands.exists.set(false);
+    dispatcher.commands.has_agent.set(false);
+    dispatcher.commands.start_effective.set(false);
+    Ok((h, source, dispatcher))
+}
+
+fn assert_retired_verified_start(state: &MachineState) -> TestResult {
+    assert!(
+        state
+            .planning()
+            .executions
+            .get(WORK)
+            .is_some_and(|execution| execution.verified)
+    );
+    assert!(
+        !state
+            .decisions()
+            .iter()
+            .any(|decision| decision.kind().as_str() == "dispatch_start_unverified")
+    );
+    let retired = state
+        .history()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "dispatch_start_unverified")
+        .ok_or("retired start alert in history")?;
+    assert_eq!(retired.status(), DecisionStatus::Obsolete);
+    assert_eq!(
+        retired
+            .transitions()
+            .last()
+            .and_then(|transition| transition.reason())
+            .map(NonEmptyText::as_str),
+        Some("Agent start verified")
+    );
+    Ok(())
 }
 
 #[test]
 fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResult {
-    let h = Harness::new(false)?;
-    let source = Source(RefCell::new(
-        h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
-    ));
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
+    let (h, source, dispatcher) = mutable_harness()?;
     pass(&h, &source, &dispatcher, 0)?;
     assert_eq!(pass(&h, &source, &dispatcher, 2)?.sent_decisions.len(), 1);
     dispatcher.commands.completion.set(Some(1));
@@ -78,8 +104,7 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
             .ok_or("plan")?
             .items
             .iter()
-            .any(|item| item.candidate.work_id == WORK
-                && item.reason == agent_supervisor_planning::Reason::Blocked)
+            .any(|item| item.candidate.work_id == WORK && item.reason == Reason::Blocked)
     );
     assert!(report.sent_decisions.is_empty());
 
@@ -89,7 +114,7 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
     *updated
         .pointer_mut("/tickets/0/updated_at")
         .ok_or("timestamp")? = serde_json::json!("2026-12-15T14:17:00Z");
-    *source.0.borrow_mut() = serde_json::from_value(updated)?;
+    source.set(serde_json::from_value(updated)?);
     assert_eq!(pass(&h, &source, &dispatcher, 18)?.sent_decisions.len(), 1);
     dispatcher.commands.completion.set(Some(2));
     "done".clone_into(&mut dispatcher.commands.status.borrow_mut());
@@ -103,22 +128,13 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
             .sent_decisions
             .is_empty()
     );
-    assert_eq!(
-        dispatcher
-            .commands
-            .calls
-            .borrow()
-            .iter()
-            .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
-            .count(),
-        2
-    );
+    assert_eq!(dispatcher.commands.prompt_count(), 2);
     Ok(())
 }
 
 fn assert_completed_revision_stays_in_place(
     h: &Harness,
-    source: &Source,
+    source: &MutableAdapter,
     dispatcher: &WorkflowDispatcher<Commands>,
 ) -> TestResult {
     dispatcher.commands.pane_output.set(Some(
@@ -139,7 +155,7 @@ fn assert_completed_revision_stays_in_place(
         .insert("old-terminal".to_owned(), cleanup);
     lock.save_state(&state)?;
     lock.release()?;
-    let preview_at = Timestamp::parse("2026-12-15T14:15:00Z")?;
+    let preview_at = minute_ts(14, 15)?;
     let preview = preview_pass(
         &h.store,
         preview_at.clone(),
@@ -181,25 +197,16 @@ fn assert_completed_revision_stays_in_place(
     assert!(unchanged.sent_decisions.is_empty());
     let plan = unchanged.plan.ok_or("plan")?;
     assert!(
-        plan.items
-            .iter()
-            .any(|item| item.candidate.id == queued_start.as_str()
-                && item.reason == agent_supervisor_planning::Reason::Blocked)
+        plan.items.iter().any(
+            |item| item.candidate.id == queued_start.as_str() && item.reason == Reason::Blocked
+        )
     );
     Ok(())
 }
 
 #[test]
 fn closing_workspace_during_unverified_start_releases_issue_on_next_pass() -> TestResult {
-    let h = Harness::new(false)?;
-    let source = Source(RefCell::new(
-        h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
-    ));
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
+    let (h, source, dispatcher) = mutable_harness()?;
     dispatcher.commands.start_effective.set(false);
     pass(&h, &source, &dispatcher, 0)?;
     assert!(pass(&h, &source, &dispatcher, 2).is_err());
@@ -239,66 +246,6 @@ fn closing_workspace_during_unverified_start_releases_issue_on_next_pass() -> Te
     Ok(())
 }
 
-fn prompt_count(dispatcher: &WorkflowDispatcher<Commands>) -> usize {
-    dispatcher
-        .commands
-        .calls
-        .borrow()
-        .iter()
-        .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "prompt"))
-        .count()
-}
-
-fn unverified_start_harness()
--> Result<(Harness, Source, WorkflowDispatcher<Commands>), Box<dyn std::error::Error>> {
-    let h = Harness::new(false)?;
-    let source = Source(RefCell::new(
-        h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
-    ));
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    dispatcher.commands.exists.set(false);
-    dispatcher.commands.has_agent.set(false);
-    dispatcher.commands.start_effective.set(false);
-    Ok((h, source, dispatcher))
-}
-
-fn assert_retired_verified_start(
-    state: &agent_supervisor_store::store::MachineState,
-) -> TestResult {
-    assert!(
-        state
-            .planning()
-            .executions
-            .get(WORK)
-            .is_some_and(|execution| execution.verified)
-    );
-    assert!(
-        !state
-            .decisions()
-            .iter()
-            .any(|decision| decision.kind().as_str() == "dispatch_start_unverified")
-    );
-    let retired = state
-        .history()
-        .iter()
-        .find(|decision| decision.kind().as_str() == "dispatch_start_unverified")
-        .ok_or("retired start alert in history")?;
-    assert_eq!(retired.status(), DecisionStatus::Obsolete);
-    assert_eq!(
-        retired
-            .transitions()
-            .last()
-            .and_then(|transition| transition.reason())
-            .map(agent_supervisor_domain::NonEmptyText::as_str),
-        Some("Agent start verified")
-    );
-    Ok(())
-}
-
 #[test]
 fn late_start_retires_start_alert_and_keeps_verified_execution() -> TestResult {
     let (h, source, dispatcher) = unverified_start_harness()?;
@@ -334,7 +281,7 @@ fn late_start_retires_start_alert_and_keeps_verified_execution() -> TestResult {
         );
         let reloaded = h.store.load_state()?.ok_or("reloaded state")?;
         assert_retired_verified_start(&reloaded)?;
-        assert_eq!(prompt_count(&dispatcher), 1);
+        assert_eq!(dispatcher.commands.prompt_count(), 1);
     }
     Ok(())
 }
@@ -345,7 +292,6 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
     let (h, source, dispatcher) = unverified_start_harness()?;
     pass(&h, &source, &dispatcher, 0)?;
     assert!(pass(&h, &source, &dispatcher, 2).is_err());
-
     pass(&h, &source, &dispatcher, 4)?;
     pass(&h, &source, &dispatcher, 6)?;
     let still_unverified = h.store.load_state()?.ok_or("still unverified")?;
@@ -360,7 +306,6 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
     dispatcher.commands.exists.set(false);
     dispatcher.commands.has_agent.set(false);
     assert!(pass(&h, &source, &dispatcher, 8).is_err());
-
     pass(&h, &source, &dispatcher, 10)?;
     let second_unverified = h.store.load_state()?.ok_or("second unverified")?;
     let active_alerts: Vec<_> = second_unverified
@@ -389,31 +334,13 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
             .iter()
             .any(|decision| decision.kind().as_str() == "dispatch_start_unverified")
     );
-    assert_eq!(prompt_count(&dispatcher), 2);
+    assert_eq!(dispatcher.commands.prompt_count(), 2);
     Ok(())
 }
 
 #[test]
 fn late_start_retires_legacy_unverified_start_alert_without_duplicating() -> TestResult {
-    use agent_supervisor_domain::NonEmptyText;
-    use agent_supervisor_store::{
-        derive_decision_id,
-        store::{DecisionId, DecisionKind, DecisionRecord},
-    };
-
-    let h = Harness::new(false)?;
-    let source = Source(RefCell::new(
-        h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone(),
-    ));
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    dispatcher.commands.exists.set(false);
-    dispatcher.commands.has_agent.set(false);
-    dispatcher.commands.start_effective.set(false);
-
+    let (h, source, dispatcher) = unverified_start_harness()?;
     pass(&h, &source, &dispatcher, 0)?;
     assert!(pass(&h, &source, &dispatcher, 2).is_err());
 
@@ -437,7 +364,7 @@ fn late_start_retires_legacy_unverified_start_alert_without_duplicating() -> Tes
         kind,
         origin.event_ids().to_vec(),
         NonEmptyText::parse("Legacy unverified start alert")?,
-        Timestamp::parse("2026-12-15T14:03:00Z")?,
+        minute_ts(14, 3)?,
     )?)?;
     lock.save_state(&persisted)?;
     lock.release()?;
@@ -458,17 +385,6 @@ fn late_start_retires_legacy_unverified_start_alert_without_duplicating() -> Tes
     pass(&h, &source, &dispatcher, 6)?;
     let at_6 = h.store.load_state()?.ok_or("state at +6")?;
     assert!(at_6.active_decision(&legacy_alert_id).is_none());
-    let retired = at_6
-        .historical_decision(&legacy_alert_id)
-        .ok_or("retired legacy alert")?;
-    assert_eq!(retired.status(), DecisionStatus::Obsolete);
-    assert_eq!(
-        retired
-            .transitions()
-            .last()
-            .and_then(|transition| transition.reason())
-            .map(NonEmptyText::as_str),
-        Some("Agent start verified")
-    );
+    assert_retired_verified_start(&at_6)?;
     Ok(())
 }

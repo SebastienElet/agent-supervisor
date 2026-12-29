@@ -1,66 +1,30 @@
 use std::{
-    fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::Ordering,
 };
 
 use agent_supervisor_domain::{NonEmptyText, Timestamp};
 use agent_supervisor_planning::wakeup::WakeupPolicy;
 use agent_supervisor_runtime::{
     control,
-    run::{
-        DisabledWakeupDispatcher, RunPolicies, RunStatus, dispatch::WorkflowDispatcher,
-        execute_run_pass_with_self_update_runner, run_pass_with_planning,
-    },
+    run::{RunStatus, execute_run_pass_with_self_update_runner},
     self_update::SelfUpdateStatus,
 };
-use agent_supervisor_store::store::DecisionStatus;
 use serde_json::json;
 
 use super::{
+    dispatch_support::{
+        REPO,
+        harness::{dispatcher_with, run_pass_at},
+        minute_ts,
+    },
     worktree_prep_support::{
         RealGitHerdr, SimUpdater, dispatch_config_with_checkout,
         github_adapter_with_issues_and_prs, init_bare_remote_and_clone, issue_json, pass_options,
-        run_git, setup_self_update_fixture,
+        run_git, setup_self_update_fixture, write_worktree_workflow_config,
     },
     *,
 };
-use crate::dispatch::dispatch_support::{Harness, REPO, TestResult};
-
-fn write_two_ticket_config(h: &mut Harness, new_starts_per_pass: usize) -> TestResult {
-    fs::write(
-        h.root.join("config.toml"),
-        format!(
-            r#"version = 1
-skills = ["implement", "tdd"]
-[caps]
-active_agents = 3
-open_tasks = 6
-active_per_repo = 3
-new_starts_per_pass = {new_starts_per_pass}
-[defaults]
-workflows = ["ticket"]
-[workflows.ticket.steps.start]
-on = ["ticket_ready", "resume"]
-priority = 60
-action = "agent"
-prompt = "prompts/start.md"
-skills = ["implement", "tdd"]
-variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
-[contexts.work]
-bots = ["work-bot"]
-[contexts.work.repositories."{REPO}"]
-forge = "github"
-"#
-        ),
-    )?;
-    h.policy.caps.active_agents = 3;
-    h.policy.caps.open_tasks = 6;
-    h.policy.caps.active_per_repo = 3;
-    h.policy.caps.new_starts_per_pass = new_starts_per_pass;
-    h.config()?.configure_policy(&mut h.policy)?;
-    Ok(())
-}
 
 fn setup_conflicting_ticket_worktree(
     h: &Harness,
@@ -140,7 +104,7 @@ fn assert_first_parked_and_second_verified(h: &Harness) -> TestResult {
 
 fn assert_two_ticket_same_pass_case(reopen_in_herdr: bool) -> TestResult {
     let mut h = Harness::new(false)?;
-    write_two_ticket_config(&mut h, 2)?;
+    write_worktree_workflow_config(&mut h, 2, false, false)?;
     let (local_repo, conflicting_wt, head_before) = setup_conflicting_ticket_worktree(&h)?;
 
     let commands = RealGitHerdr::new(h.root.join("worktrees"), "issue-41-workflow", &head_before);
@@ -159,17 +123,8 @@ fn assert_two_ticket_same_pass_case(reopen_in_herdr: bool) -> TestResult {
     }
 
     let (self_update_cfg, after_head) = setup_self_update_fixture(&h.root)?;
-    let updater = SimUpdater {
-        store: h.store.clone(),
-        observed_run_lock_busy: AtomicBool::new(false),
-        observed_update_lock_busy: AtomicBool::new(false),
-        build_calls: AtomicUsize::new(0),
-    };
-    let dispatcher = WorkflowDispatcher {
-        config: dispatch_config_with_checkout(&h, local_repo)?,
-        commands,
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
+    let updater = SimUpdater::new(h.store.clone());
+    let dispatcher = dispatcher_with(dispatch_config_with_checkout(&h, local_repo)?, commands);
     let wakeup = WakeupPolicy::default();
 
     let baseline = Source(github_adapter_with_issues_and_prs(
@@ -179,7 +134,7 @@ fn assert_two_ticket_same_pass_case(reopen_in_herdr: bool) -> TestResult {
     )?);
     execute_run_pass_with_self_update_runner(
         &h.store,
-        Timestamp::parse("2026-12-15T14:00:00Z")?,
+        minute_ts(14, 0)?,
         &dispatcher.commands,
         &[&baseline],
         &Quota,
@@ -192,7 +147,7 @@ fn assert_two_ticket_same_pass_case(reopen_in_herdr: bool) -> TestResult {
     let two_tickets = two_ticket_source(&h)?;
     let outcome = execute_run_pass_with_self_update_runner(
         &h.store,
-        Timestamp::parse("2026-12-15T14:02:00Z")?,
+        minute_ts(14, 2)?,
         &dispatcher.commands,
         &[&two_tickets],
         &Quota,
@@ -252,12 +207,7 @@ fn assert_paused_and_locked_skip_updater(
     two_tickets: &Source,
 ) -> TestResult {
     let (self_update_cfg, _) = setup_self_update_fixture(&h.root)?;
-    let updater = SimUpdater {
-        store: h.store.clone(),
-        observed_run_lock_busy: AtomicBool::new(false),
-        observed_update_lock_busy: AtomicBool::new(false),
-        build_calls: AtomicUsize::new(0),
-    };
+    let updater = SimUpdater::new(h.store.clone());
     let wakeup = WakeupPolicy::default();
 
     control::set_paused(h.store.paths(), true)?;
@@ -297,7 +247,7 @@ fn assert_paused_and_locked_skip_updater(
 fn one_start_limit_conflict_does_not_monopolize_subsequent_pass_and_respects_pause_and_lock()
 -> TestResult {
     let mut h = Harness::new(false)?;
-    write_two_ticket_config(&mut h, 1)?;
+    write_worktree_workflow_config(&mut h, 1, false, false)?;
     let (local_repo, conflicting_wt, head) = setup_conflicting_ticket_worktree(&h)?;
 
     let commands = RealGitHerdr::new(h.root.join("worktrees"), "issue-41-workflow", &head);
@@ -308,53 +258,38 @@ fn one_start_limit_conflict_does_not_monopolize_subsequent_pass_and_respects_pau
             conflicting_wt.display()
         ),
     ));
-    let dispatcher = WorkflowDispatcher {
-        config: dispatch_config_with_checkout(&h, local_repo)?,
-        commands,
-        notifications: Box::new(DisabledWakeupDispatcher),
-    };
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        ..RunPolicies::default()
-    };
-
+    let dispatcher = dispatcher_with(dispatch_config_with_checkout(&h, local_repo)?, commands);
     let baseline = Source(github_adapter_with_issues_and_prs(
         &h,
         json!([]),
         json!([]),
     )?);
-    run_pass_with_planning(
-        &h.store,
-        Timestamp::parse("2026-12-15T14:00:00Z")?,
+    run_pass_at(
+        &h,
+        minute_ts(14, 0)?,
         &dispatcher.commands,
         &[&baseline],
-        &Quota,
         &dispatcher,
-        &policies,
     )?;
 
     let two_tickets = two_ticket_source(&h)?;
-    let pass1 = run_pass_with_planning(
-        &h.store,
-        Timestamp::parse("2026-12-15T14:02:00Z")?,
+    let pass1 = run_pass_at(
+        &h,
+        minute_ts(14, 2)?,
         &dispatcher.commands,
         &[&two_tickets],
-        &Quota,
         &dispatcher,
-        &policies,
     )?;
     assert!(pass1.sent_decisions.is_empty());
 
     assert_paused_and_locked_skip_updater(&h, &dispatcher, &two_tickets)?;
 
-    let pass2 = run_pass_with_planning(
-        &h.store,
-        Timestamp::parse("2026-12-15T14:04:00Z")?,
+    let pass2 = run_pass_at(
+        &h,
+        minute_ts(14, 4)?,
         &dispatcher.commands,
         &[&two_tickets],
-        &Quota,
         &dispatcher,
-        &policies,
     )?;
     assert_eq!(pass2.sent_decisions.len(), 1);
     let persisted = h.store.load_state()?.ok_or("state")?;

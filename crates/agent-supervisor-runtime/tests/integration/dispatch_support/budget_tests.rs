@@ -1,10 +1,14 @@
-use super::*;
-
-use agent_supervisor_domain::{AdapterId, Timestamp};
-use agent_supervisor_planning::budget::BudgetBlockReason;
-use agent_supervisor_runtime::run::{RunPolicies, WakeupBatch, run_pass_with_sources};
-use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
 use std::{cell::RefCell, rc::Rc};
+
+use agent_supervisor_domain::{NonEmptyText, Timestamp};
+use agent_supervisor_planning::budget::{BudgetBlockReason, BudgetPolicy};
+use agent_supervisor_runtime::run::{RunError, RunPolicies, RunReport, run_pass_with_sources};
+use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord};
+
+use super::{
+    dispatch_support::harness::{SpyNotifications, StaticAdapter},
+    *,
+};
 
 struct GrokQuota(Option<f64>);
 
@@ -48,15 +52,77 @@ impl CodexbarRunner for GrokQuota {
     }
 }
 
-struct Notifications(Rc<RefCell<Vec<WakeupBatch>>>);
+struct BudgetFixture {
+    h: Harness,
+    source: StaticAdapter,
+    notifications: Rc<RefCell<Vec<String>>>,
+    dispatcher: WorkflowDispatcher<Commands>,
+    policies: RunPolicies,
+}
 
-impl WakeupDispatcher for Notifications {
-    fn dispatch(
-        &self,
-        batch: &WakeupBatch,
-    ) -> Result<WakeupOutcome, agent_supervisor_runtime::run::RunError> {
-        self.0.borrow_mut().push(batch.clone());
-        Ok(WakeupOutcome::Sent)
+impl BudgetFixture {
+    fn new(limit: Option<f64>) -> Result<Self, Box<dyn std::error::Error>> {
+        let h = Harness::new(false)?;
+        let notifications = Rc::new(RefCell::new(Vec::new()));
+        let dispatcher = WorkflowDispatcher {
+            config: h.config()?,
+            commands: Commands::default(),
+            notifications: Box::new(SpyNotifications(Rc::clone(&notifications))),
+        };
+        dispatcher.commands.exists.set(false);
+        dispatcher.commands.has_agent.set(false);
+        let source = h.github_source()?;
+        let budget = match limit {
+            Some(pct) => BudgetPolicy::default().with_max_grok_bot_usage_percent(pct)?,
+            None => BudgetPolicy::default(),
+        };
+        let policies = RunPolicies {
+            planning: h.policy.clone(),
+            budget,
+            ..RunPolicies::default()
+        };
+        Ok(Self {
+            h,
+            source,
+            notifications,
+            dispatcher,
+            policies,
+        })
+    }
+
+    fn run(&self, minute: u8, usage: Option<f64>) -> Result<RunReport, RunError> {
+        run_pass_with_sources(
+            &self.h.store,
+            Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
+                .map_err(RunError::Validation)?,
+            &self.dispatcher.commands,
+            &[&self.source],
+            &GrokQuota(usage),
+            &self.dispatcher,
+            &self.policies,
+        )
+    }
+
+    fn insert_human_notification(&self) -> Result<DecisionId, Box<dyn std::error::Error>> {
+        let notification_id = DecisionId::parse("human-notification")?;
+        let lock = self.h.lock()?;
+        let mut state = lock.load_state()?.ok_or("baseline")?;
+        state.insert_pending_decision(DecisionRecord::new_pending(
+            notification_id.clone(),
+            DecisionKind::parse("workflow_human")?,
+            self.h
+                .batch
+                .decisions
+                .first()
+                .ok_or("decision")?
+                .event_ids()
+                .to_vec(),
+            NonEmptyText::parse("Human input required")?,
+            now()?,
+        )?)?;
+        lock.save_state(&state)?;
+        lock.release()?;
+        Ok(notification_id)
     }
 }
 
@@ -78,59 +144,17 @@ fn local_dispatch_succeeds_while_webhook_budget_defers_notifications() -> TestRe
 #[test]
 fn absent_grok_bot_limit_allows_local_dispatch_without_workflow_wait_webhooks() -> TestResult {
     for usage in [Some(94.7), Some(100.0), None] {
-        let h = Harness::new(false)?;
-        let notifications = Rc::new(RefCell::new(Vec::new()));
-        let dispatcher = WorkflowDispatcher {
-            config: h.config()?,
-            commands: Commands::default(),
-            notifications: Box::new(Notifications(Rc::clone(&notifications))),
-        };
-        dispatcher.commands.exists.set(false);
-        dispatcher.commands.has_agent.set(false);
-        let source =
-            run_tests::Source(h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone());
-        let policies = RunPolicies {
-            planning: h.policy.clone(),
-            ..RunPolicies::default()
-        };
-        let run = |minute| {
-            run_pass_with_sources(
-                &h.store,
-                Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
-                    .map_err(agent_supervisor_runtime::run::RunError::Validation)?,
-                &dispatcher.commands,
-                &[&source],
-                &GrokQuota(usage),
-                &dispatcher,
-                &policies,
-            )
-        };
-        run(0)?;
-        let notification_id = DecisionId::parse("human-notification")?;
-        let lock = h.lock()?;
-        let mut state = lock.load_state()?.ok_or("baseline")?;
-        state.insert_pending_decision(DecisionRecord::new_pending(
-            notification_id.clone(),
-            DecisionKind::parse("workflow_human")?,
-            h.batch
-                .decisions
-                .first()
-                .ok_or("decision")?
-                .event_ids()
-                .to_vec(),
-            agent_supervisor_domain::NonEmptyText::parse("Human input required")?,
-            now()?,
-        )?)?;
-        lock.save_state(&state)?;
-        lock.release()?;
-        let report = run(2)?;
+        let f = BudgetFixture::new(None)?;
+        f.run(0, usage)?;
+        let notification_id = f.insert_human_notification()?;
+        let report = f.run(2, usage)?;
         assert!(report.budget_deferral.is_none(), "{report:?}");
         assert_eq!(report.sent_decisions.len(), 1);
-        assert!(notifications.borrow().is_empty());
-        let next = run(14)?;
+        assert!(f.notifications.borrow().is_empty());
+        let next = f.run(14, usage)?;
         assert!(next.sent_decisions.is_empty());
         assert!(next.pending_decisions.contains(&notification_id));
-        let state = h.store.load_state()?.ok_or("state")?;
+        let state = f.h.store.load_state()?.ok_or("state")?;
         assert!(
             state
                 .planning()
@@ -148,68 +172,24 @@ fn assert_local_dispatch(
     reason: BudgetBlockReason,
     with_notification: bool,
 ) -> TestResult {
-    let h = Harness::new(false)?;
-    let notifications = Rc::new(RefCell::new(Vec::new()));
-    let dispatcher = WorkflowDispatcher {
-        config: h.config()?,
-        commands: Commands::default(),
-        notifications: Box::new(Notifications(Rc::clone(&notifications))),
+    let f = BudgetFixture::new(Some(limit))?;
+    f.run(0, usage)?;
+    let notification_id = if with_notification {
+        Some(f.insert_human_notification()?)
+    } else {
+        None
     };
-    dispatcher.commands.exists.set(false);
-    dispatcher.commands.has_agent.set(false);
-    let source = run_tests::Source(h.state.adapter(AdapterId::Github).ok_or("adapter")?.clone());
-    let policies = RunPolicies {
-        planning: h.policy.clone(),
-        budget: agent_supervisor_planning::budget::BudgetPolicy::default()
-            .with_max_grok_bot_usage_percent(limit)?,
-        ..RunPolicies::default()
-    };
-    let run = |minute, usage| {
-        run_pass_with_sources(
-            &h.store,
-            Timestamp::parse(format!("2026-12-15T14:{minute:02}:00Z"))
-                .map_err(agent_supervisor_runtime::run::RunError::Validation)?,
-            &dispatcher.commands,
-            &[&source],
-            &GrokQuota(usage),
-            &dispatcher,
-            &policies,
-        )
-    };
-    run(0, usage)?;
-    let notification_id = DecisionId::parse("human-notification")?;
-    if with_notification {
-        let lock = h.lock()?;
-        let mut state = lock.load_state()?.ok_or("baseline")?;
-        state.insert_pending_decision(DecisionRecord::new_pending(
-            notification_id.clone(),
-            DecisionKind::parse("workflow_human")?,
-            h.batch
-                .decisions
-                .first()
-                .ok_or("decision")?
-                .event_ids()
-                .to_vec(),
-            agent_supervisor_domain::NonEmptyText::parse("Human input required")?,
-            now()?,
-        )?)?;
-        lock.save_state(&state)?;
-        lock.release()?;
-    }
-    let report = run(2, usage)?;
+    let report = f.run(2, usage)?;
     assert_eq!(report.sent_decisions.len(), 1, "{report:?}");
     assert_eq!(
         report.budget_deferral.as_ref().map(|value| value.reason),
         Some(reason)
     );
-    assert!(notifications.borrow().is_empty());
-    let state = h.store.load_state()?.ok_or("state")?;
-    if with_notification {
+    assert!(f.notifications.borrow().is_empty());
+    let state = f.h.store.load_state()?.ok_or("state")?;
+    if let Some(id) = &notification_id {
         assert_eq!(
-            state
-                .find_decision(&notification_id)
-                .ok_or("notification")?
-                .status(),
+            state.find_decision(id).ok_or("notification")?.status(),
             DecisionStatus::Pending
         );
     }
@@ -221,20 +201,20 @@ fn assert_local_dispatch(
             .is_some_and(|run| run.verified)
     );
     assert!(
-        dispatcher
+        f.dispatcher
             .commands
             .calls
             .borrow()
             .iter()
             .any(|(_, args)| args.windows(2).any(|words| words == ["--kind", "codex"]))
     );
-    assert!(run(14, usage)?.sent_decisions.is_empty());
-    if with_notification {
-        let delivered = run(26, Some(42.0))?;
+    assert!(f.run(14, usage)?.sent_decisions.is_empty());
+    if let Some(id) = &notification_id {
+        let delivered = f.run(26, Some(42.0))?;
         assert!(delivered.budget_deferral.is_none());
         assert!(delivered.sent_decisions.is_empty());
-        assert!(delivered.pending_decisions.contains(&notification_id));
-        assert!(notifications.borrow().is_empty());
+        assert!(delivered.pending_decisions.contains(id));
+        assert!(f.notifications.borrow().is_empty());
     }
     Ok(())
 }
@@ -242,13 +222,13 @@ fn assert_local_dispatch(
 #[test]
 fn dispatch_config_configure_policies_applies_optional_toml_budget_limit() -> TestResult {
     let mut h = Harness::new(false)?;
-    let mut budget = agent_supervisor_planning::budget::BudgetPolicy::default();
+    let mut budget = BudgetPolicy::default();
     h.config()?.configure_policies(&mut h.policy, &mut budget)?;
     assert_eq!(budget.max_grok_bot_usage_percent(), None);
 
     let config_path = h.root.join("config.toml");
-    let body = std::fs::read_to_string(&config_path)?;
-    std::fs::write(
+    let body = fs::read_to_string(&config_path)?;
+    fs::write(
         &config_path,
         format!("{body}\n[budget]\nmax_grok_bot_usage_percent = 95.5\n"),
     )?;
