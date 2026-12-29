@@ -185,7 +185,11 @@ impl DecisionRecord {
     ///
     /// # Errors
     /// Returns [`StoreError`] if the decision is already terminal or `at` regresses.
-    pub fn mark_obsolete(&mut self, at: Timestamp, reason: NonEmptyText) -> Result<(), StoreError> {
+    pub(crate) fn mark_obsolete(
+        &mut self,
+        at: Timestamp,
+        reason: NonEmptyText,
+    ) -> Result<(), StoreError> {
         self.apply_transition(DecisionStatus::Obsolete, at, None, Some(reason))
     }
 }

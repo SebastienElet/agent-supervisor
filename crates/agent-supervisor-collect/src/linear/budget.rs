@@ -5,7 +5,7 @@ use agent_supervisor_domain::{
     PartialErrorScope, SCHEMA_VERSION, Ticket, Timestamp, add_duration,
 };
 
-use crate::polling::{RATE_LIMIT_LOW_CODE, is_rate_limit_skipped};
+use crate::polling::RATE_LIMIT_LOW_CODE;
 
 use super::{
     LinearError, LinearPass, LinearResponse,
@@ -190,24 +190,4 @@ impl PassBudget {
             endpoint_consumption,
         })
     }
-}
-
-/// Parses a Linear response and records request, complexity and endpoint budgets when supplied.
-///
-/// # Errors
-/// Returns [`LinearError`] for malformed headers, HTTP failures or invalid JSON/state.
-pub fn parse_pass(response: &LinearResponse, now: &Timestamp) -> Result<LinearPass, LinearError> {
-    check_status(response)?;
-    let mut pass_budget = PassBudget::new(now)?;
-    if response.status_code == 429 {
-        let _ = pass_budget.record(response, now, true)?;
-        return pass_budget.finish(now.clone(), Vec::new(), Vec::new());
-    }
-    let result = super::parse_response(&response.body, now.clone())?;
-    let _ = pass_budget.record(response, now, is_rate_limit_skipped(&result))?;
-    pass_budget.finish(
-        now.clone(),
-        result.tickets().to_vec(),
-        result.partial_errors().to_vec(),
-    )
 }

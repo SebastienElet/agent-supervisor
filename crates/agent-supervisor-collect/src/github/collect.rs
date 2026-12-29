@@ -35,7 +35,7 @@ impl From<DigestError> for Failure {
 }
 
 impl<T: GraphqlTransport> Session<'_, T> {
-    pub fn read(&mut self, repo: &GithubRepo, page: &Page<'_>) -> Result<Response, Failure> {
+    pub(super) fn read(&mut self, repo: &GithubRepo, page: &Page<'_>) -> Result<Response, Failure> {
         if self.result.api_consumption.next_poll_at().is_some()
             || should_skip_for_rate_limit(
                 &self.result.api_consumption,

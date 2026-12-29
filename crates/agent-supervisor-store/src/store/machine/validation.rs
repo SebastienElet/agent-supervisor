@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use agent_supervisor_domain::Timestamp;
 
-use crate::store::{DecisionRecord, MachineStateInput, StoreError};
+use crate::store::{DecisionRecord, StoreError, machine::MachineStateInput};
 
 pub(super) fn validate_machine_state_input(input: &MachineStateInput) -> Result<(), StoreError> {
     if input.schema_version != super::STATE_SCHEMA_VERSION {

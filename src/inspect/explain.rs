@@ -14,7 +14,7 @@ use super::{
 use agent_supervisor_config::{WorkflowConfig, WorkflowForge};
 
 #[derive(Debug, Clone, Args)]
-pub struct ExplainArgs {
+pub(crate) struct ExplainArgs {
     #[command(flatten)]
     pub state: StateArgs,
     #[arg(long)]
@@ -32,7 +32,7 @@ pub struct ExplainArgs {
 }
 
 #[must_use]
-pub fn run_explain(args: &ExplainArgs) -> ExitCode {
+pub(crate) fn run_explain(args: &ExplainArgs) -> ExitCode {
     let result = execute(args);
     match result {
         Ok(output) if writeln!(io::stdout().lock(), "{output}").is_ok() => ExitCode::SUCCESS,

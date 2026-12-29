@@ -7,7 +7,7 @@ use std::{
 
 use agent_supervisor_config::{ConfigError, ResolvedWorkflowConfig, WorkflowConfig, WorkflowForge};
 
-pub const BASE: &str = r#"
+pub(crate) const BASE: &str = r#"
 version = 1
 skills = ["implement", "review"]
 prohibited = ["merge"]
@@ -63,10 +63,10 @@ bots = ["work-bot"]
 forge = "github"
 "#;
 
-pub struct Harness(pub PathBuf);
+pub(crate) struct Harness(pub(crate) PathBuf);
 
 impl Harness {
-    pub fn new() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "supervisor-workflows-{}-{}",
@@ -84,16 +84,16 @@ impl Harness {
         Ok(harness)
     }
 
-    pub fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
         fs::write(self.0.join("config.toml"), body)?;
         Ok(())
     }
 
-    pub fn load(&self) -> Result<WorkflowConfig, ConfigError> {
+    pub(crate) fn load(&self) -> Result<WorkflowConfig, ConfigError> {
         WorkflowConfig::load(&self.0)
     }
 
-    pub fn resolve(&self) -> Result<ResolvedWorkflowConfig, ConfigError> {
+    pub(crate) fn resolve(&self) -> Result<ResolvedWorkflowConfig, ConfigError> {
         self.load()?.resolve(
             "work",
             WorkflowForge::Github,
@@ -102,7 +102,7 @@ impl Harness {
         )
     }
 
-    pub fn rejects(&self, diagnostic: &str) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn rejects(&self, diagnostic: &str) -> Result<(), Box<dyn Error>> {
         let result = self.resolve();
         assert!(result.is_err(), "resolver accepted invalid configuration");
         let message = result.err().ok_or("expected resolver error")?.to_string();

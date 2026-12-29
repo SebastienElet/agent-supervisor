@@ -97,7 +97,11 @@ pub struct GithubLifecycleShadowHistory {
 }
 
 impl GithubLifecycleShadowHistory {
-    pub fn record_pass(&mut self, at: &Timestamp, report: &GithubLifecycleShadowReport) {
+    pub(in crate::lifecycle) fn record_pass(
+        &mut self,
+        at: &Timestamp,
+        report: &GithubLifecycleShadowReport,
+    ) {
         self.total_passes = self.total_passes.saturating_add(1);
         self.total_items_evaluated = self
             .total_items_evaluated

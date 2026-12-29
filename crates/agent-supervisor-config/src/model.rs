@@ -158,17 +158,17 @@ pub struct Workflow {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Settings {
+pub(crate) struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub workflows: Option<Vec<String>>,
+    pub(crate) workflows: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<Vec<Permission>>,
+    pub(crate) permissions: Option<Vec<Permission>>,
     #[serde(default, skip_serializing_if = "CapOverrides::is_empty")]
-    pub caps: CapOverrides,
+    pub(crate) caps: CapOverrides,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub review: Option<ReviewConfig>,
+    pub(crate) review: Option<ReviewConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub steps: BTreeMap<String, BTreeMap<String, Step>>,
+    pub(crate) steps: BTreeMap<String, BTreeMap<String, Step>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -275,6 +275,6 @@ pub struct ResolvedWorkflowConfig {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde skip_serializing_if passes field references"
 )]
-pub const fn is_disabled_review_yield(policy: &ReviewYieldPolicy) -> bool {
+pub(crate) const fn is_disabled_review_yield(policy: &ReviewYieldPolicy) -> bool {
     policy.is_disabled()
 }

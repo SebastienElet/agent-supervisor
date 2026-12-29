@@ -33,7 +33,7 @@ fn lowered_limits_are_reconciled_to_awaiting_human_without_redelivery() -> Resul
     Ok(())
 }
 
-pub fn exhaust(
+pub(super) fn exhaust(
     state: &mut agent_supervisor_store::store::MachineState,
     store: &StateStore,
     at: &Timestamp,

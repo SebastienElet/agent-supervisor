@@ -28,7 +28,7 @@ pub use model::{
     ResolvedWorkflowConfig, ReviewConfig, ReviewYieldPolicy, SelfUpdateConfig, Step, Workflow,
     WorkflowForge,
 };
-pub use paths::{CONFIG_FILE_NAME, resolve_secret_file_path, validate_trusted_dir};
+pub use paths::{CONFIG_FILE_NAME, resolve_secret_file_path};
 pub use profile::{Harness, Profile, ResolvedProfile, StepProfileSelection};
 pub use prompt::{PromptPart, PromptRequest, RenderedPrompt, render_prompt};
 pub use provenance::{FieldResolution, WorkflowResolution};
@@ -36,7 +36,7 @@ pub use runtime_settings::{
     DEFAULT_MAX_DELIVERY_ATTEMPTS, DEFAULT_SENT_ACK_TIMEOUT_SECS, DecisionRetryPolicy,
     WorktreeOverlapConfig,
 };
-pub use sources::{SourceContexts, SourceScope, exact_repo, identifier, valid_bot_id};
+pub use sources::{SourceContexts, SourceScope, identifier};
 pub use webhook::WebhookDestinationConfig;
 
 use paths::TrustedDirectory;
@@ -79,8 +79,7 @@ impl WorkflowConfig {
     /// Loads and validates an explicit TOML configuration file (such as `--config PATH`),
     /// anchoring relative prompt and secret paths in its parent directory.
     ///
-    /// Does not inspect `secret_file` permissions on disk so dry-run previews remain usable;
-    /// call [`Self::validate_secrets`] when enforcing live or `validate` secret permissions.
+    /// Does not inspect `secret_file` permissions on disk so dry-run previews remain usable.
     ///
     /// # Errors
     /// Returns a diagnostic for untrusted paths, unreadable files, or invalid configuration.
@@ -148,13 +147,7 @@ impl WorkflowConfig {
         Ok(config)
     }
 
-    /// Validates `secret_file` permissions (`0600`/`0400`) and readability for `[webhook]` and
-    /// all `[webhooks.*]` entries without printing secret values.
-    ///
-    /// # Errors
-    /// Returns a diagnostic if any secret file is missing, symlinked, overly permissive, or
-    /// invalid.
-    pub fn validate_secrets(&self) -> Result<(), ConfigError> {
+    fn validate_secrets(&self) -> Result<(), ConfigError> {
         webhook::validate_secrets(self)
     }
 

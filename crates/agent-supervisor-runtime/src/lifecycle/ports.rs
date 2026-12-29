@@ -84,7 +84,7 @@ pub trait LifecycleExecutionPort {
     fn execute_cleanup(&self, request: &CleanupEffectRequest) -> CleanupEffectOutcome;
 }
 
-pub struct LiveGithubLifecyclePort<'a> {
+pub(super) struct LiveGithubLifecyclePort<'a> {
     pub herdr: &'a dyn HerdrControlPort,
     pub git: &'a dyn GitDispatchPort,
     pub github: &'a GithubDispatchAdapter<'a>,

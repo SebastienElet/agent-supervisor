@@ -47,11 +47,11 @@ mod unix {
         }
     }
 
-    pub fn configure_process_group(command: &mut Command) {
+    pub(crate) fn configure_process_group(command: &mut Command) {
         command.process_group(0);
     }
 
-    pub fn kill_and_reap(child: &mut Child) {
+    pub(crate) fn kill_and_reap(child: &mut Child) {
         let pgid = child.id();
         let term_sent = signal_process_group(pgid, Signal::Term);
         let mut reaped = false;
@@ -88,7 +88,7 @@ mod unix {
         }
     }
 
-    pub fn terminate_process_group(pgid: u32) {
+    pub(crate) fn terminate_process_group(pgid: u32) {
         if !process_group_exists(pgid) {
             return;
         }

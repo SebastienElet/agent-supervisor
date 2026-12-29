@@ -3,16 +3,16 @@ use agent_supervisor_domain::RepositoryId;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
-pub struct Capacity {
-    pub active: usize,
-    pub manual: usize,
-    pub tasks: BTreeSet<String>,
-    pub per_repo: BTreeMap<RepositoryId, usize>,
-    pub per_work: BTreeMap<String, usize>,
-    pub per_pool: BTreeMap<String, usize>,
-    pub work_pools: BTreeMap<String, String>,
-    pub probe_selected: BTreeSet<String>,
-    pub launches: BTreeSet<String>,
+pub(crate) struct Capacity {
+    pub(crate) active: usize,
+    pub(crate) manual: usize,
+    pub(crate) tasks: BTreeSet<String>,
+    pub(crate) per_repo: BTreeMap<RepositoryId, usize>,
+    pub(crate) per_work: BTreeMap<String, usize>,
+    pub(crate) per_pool: BTreeMap<String, usize>,
+    pub(crate) work_pools: BTreeMap<String, String>,
+    pub(crate) probe_selected: BTreeSet<String>,
+    pub(crate) launches: BTreeSet<String>,
 }
 
 struct WorkEntry {
@@ -24,7 +24,7 @@ struct WorkEntry {
 }
 
 impl Capacity {
-    pub fn read<P>(snapshot: &PlanSnapshot<P>, policy: &PlanPolicy) -> Self {
+    pub(crate) fn read<P>(snapshot: &PlanSnapshot<P>, policy: &PlanPolicy) -> Self {
         let mut capacity = Self::default();
         let mut work: BTreeMap<String, WorkEntry> = BTreeMap::new();
         for item in &snapshot.workload {
@@ -74,7 +74,12 @@ impl Capacity {
         capacity
     }
 
-    pub fn select(&mut self, candidate: &Candidate, provider_pool: Option<&str>, is_probe: bool) {
+    pub(crate) fn select(
+        &mut self,
+        candidate: &Candidate,
+        provider_pool: Option<&str>,
+        is_probe: bool,
+    ) {
         if candidate.kind == CandidateKind::Cleanup {
             return;
         }
@@ -111,7 +116,7 @@ impl Capacity {
     }
 }
 
-pub fn repo_cap(policy: &PlanPolicy, repo: &RepositoryId) -> usize {
+pub(crate) fn repo_cap(policy: &PlanPolicy, repo: &RepositoryId) -> usize {
     policy
         .repositories
         .get(repo)

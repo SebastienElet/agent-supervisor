@@ -15,14 +15,14 @@ use crate::{
 mod toml_cli;
 mod toml_cli_tests;
 
-pub fn assert_approx(actual: f64, expected: f64) {
+pub(crate) fn assert_approx(actual: f64, expected: f64) {
     assert!(
         (actual - expected).abs() < 1e-6,
         "expected {expected}, got {actual}"
     );
 }
 
-pub fn cursor_fixture_with_grok_bot(used_percent: &Value) -> Result<String, Box<dyn Error>> {
+pub(crate) fn cursor_fixture_with_grok_bot(used_percent: &Value) -> Result<String, Box<dyn Error>> {
     let mut parsed: Value = serde_json::from_str(CURSOR_USAGE_OK)?;
     let extras = parsed
         .as_array_mut()

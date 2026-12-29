@@ -4,7 +4,7 @@ use std::{
 };
 
 use agent_supervisor_domain::{AdapterResult, RepositoryId, Tracker};
-use agent_supervisor_process::herdr::{ActiveWorktree, AgentSnapshot, HerdrId};
+use agent_supervisor_process::herdr::{ActiveWorktree, AgentSnapshot};
 use agent_supervisor_store::planning::Execution;
 
 use crate::{
@@ -26,11 +26,6 @@ impl BlockedScope {
             repositories: repositories.into_iter().collect(),
             worktrees: BTreeSet::new(),
         }
-    }
-
-    pub fn extend_from(&mut self, other: &Self) {
-        self.repositories.extend(other.repositories.iter().cloned());
-        self.worktrees.extend(other.worktrees.iter().cloned());
     }
 
     pub(in crate::run) fn resolve(
@@ -97,22 +92,6 @@ impl BlockedScope {
         worktree.is_some_and(|entry| self.matches_worktree_paths(entry))
     }
 
-    #[must_use]
-    pub fn matching_terminals(
-        &self,
-        agents: &[AgentSnapshot],
-        worktrees: &[ActiveWorktree],
-        executions: &BTreeMap<String, Execution>,
-    ) -> BTreeSet<HerdrId> {
-        agents
-            .iter()
-            .filter(|agent| {
-                agent.agent().is_some() && self.matches_herdr_agent(agent, worktrees, executions)
-            })
-            .map(|agent| agent.terminal_id().clone())
-            .collect()
-    }
-
     fn matches_worktree_paths(&self, worktree: &ActiveWorktree) -> bool {
         if self.worktrees.is_empty() {
             return false;
@@ -130,7 +109,7 @@ impl BlockedScope {
     }
 }
 
-pub fn resolve_agent_repository(
+pub(crate) fn resolve_agent_repository(
     agent: &AgentSnapshot,
     worktree: Option<&ActiveWorktree>,
     executions: &BTreeMap<String, Execution>,
@@ -157,7 +136,7 @@ pub fn resolve_agent_repository(
         })
 }
 
-pub fn parse_issue_repository(key: &str) -> Option<RepositoryId> {
+fn parse_issue_repository(key: &str) -> Option<RepositoryId> {
     let (repo, _) = key.rsplit_once('#')?;
     if repo.split('/').count() != 2 {
         return None;
@@ -165,7 +144,7 @@ pub fn parse_issue_repository(key: &str) -> Option<RepositoryId> {
     RepositoryId::parse(repo).ok()
 }
 
-pub fn parse_work_repository(work_id: &str) -> Option<RepositoryId> {
+pub(crate) fn parse_work_repository(work_id: &str) -> Option<RepositoryId> {
     if let Some(rest) = work_id.strip_prefix("pr:") {
         let (_, repo_and_num) = rest.split_once(':')?;
         return parse_issue_repository(repo_and_num);

@@ -112,7 +112,7 @@ pub struct BatchExecutionReport {
 ///
 /// # Errors
 /// Returns [`RunError`] if updating timestamps or persisting state fails.
-pub fn recover_crashed_dispatched_intentions(
+fn recover_crashed_dispatched_intentions(
     lock: &RunLock,
     state: &mut MachineState,
     now: &Timestamp,

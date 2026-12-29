@@ -36,7 +36,7 @@ pub(super) struct Target {
 }
 
 impl Target {
-    pub fn from_item(item: &PlannedItem, decision_id: Option<String>) -> Self {
+    pub(super) fn from_item(item: &PlannedItem, decision_id: Option<String>) -> Self {
         Self {
             repository: item.candidate.repository.clone(),
             item: Some(item.clone()),
@@ -46,14 +46,14 @@ impl Target {
         }
     }
 
-    pub fn candidate(&self) -> Result<&Candidate, String> {
+    pub(super) fn candidate(&self) -> Result<&Candidate, String> {
         self.item
             .as_ref()
             .map(|item| &item.candidate)
             .ok_or_else(|| "Select a planned item first".to_owned())
     }
 
-    pub const fn is_empty(&self) -> bool {
+    pub(super) const fn is_empty(&self) -> bool {
         self.item.is_none()
             && self.decision_id.is_none()
             && self.terminal_id.is_none()
@@ -61,7 +61,7 @@ impl Target {
     }
 
     #[cfg(test)]
-    pub fn saved_writable(&self, snapshot: &Snapshot) -> bool {
+    pub(super) fn saved_writable(&self, snapshot: &Snapshot) -> bool {
         writable(&snapshot.operator_policy, self.repository.as_ref())
             || self.is_empty()
                 && snapshot
@@ -71,7 +71,7 @@ impl Target {
                     .any(|rule| rule.policy != RepositoryPolicy::Observe)
     }
 
-    pub fn is_explicitly_observe(&self, snapshot: &Snapshot) -> bool {
+    pub(super) fn is_explicitly_observe(&self, snapshot: &Snapshot) -> bool {
         if snapshot.operator_policy.repositories.is_empty() {
             return false;
         }

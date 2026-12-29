@@ -16,9 +16,9 @@ use super::{
 };
 
 pub const READ_ONLY_ARGS: [&str; 2] = ["api", "snapshot"];
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
-pub const DEFAULT_GIT_COMMAND_TIMEOUT: Duration = SESSIONS_GIT_COMMAND_TIMEOUT;
-pub const DEFAULT_GIT_DEADLINE: Duration = SESSIONS_GIT_DEADLINE;
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_GIT_COMMAND_TIMEOUT: Duration = SESSIONS_GIT_COMMAND_TIMEOUT;
+const DEFAULT_GIT_DEADLINE: Duration = SESSIONS_GIT_DEADLINE;
 
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -130,11 +130,6 @@ impl HerdrSnapshotReader {
     #[must_use]
     pub const fn max_output_bytes(&self) -> usize {
         self.max_output_bytes
-    }
-
-    #[must_use]
-    pub fn git_program(&self) -> &Path {
-        &self.git_program
     }
 
     #[must_use]

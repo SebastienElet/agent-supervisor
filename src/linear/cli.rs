@@ -12,7 +12,7 @@ use std::{
 };
 
 #[derive(Debug, Clone, Args)]
-pub struct LinearArgs {
+pub(crate) struct LinearArgs {
     #[arg(long, value_name = "KEY")]
     pub team: String,
     #[arg(long, value_name = "SLUG")]
@@ -55,7 +55,7 @@ fn execute(args: &LinearArgs) -> Result<LinearPass, LinearError> {
 }
 
 #[must_use]
-pub fn run_cli(args: &LinearArgs) -> ExitCode {
+pub(crate) fn run_cli(args: &LinearArgs) -> ExitCode {
     let result = execute(args).and_then(|pass| {
         let output = if args.json {
             serde_json::to_string(&pass)?

@@ -11,7 +11,7 @@ pub(crate) use parse::{find_extra_rate_window, parse_percent_field};
 pub use runner::{CodexbarRunner, CommandOutput, RunnerError, SystemCodexbarRunner};
 
 pub const MAX_USED_PERCENT_EXCLUSIVE: f64 = 90.0;
-pub const MIN_REMAINING_PERCENT_EXCLUSIVE: f64 = 10.0;
+const MIN_REMAINING_PERCENT_EXCLUSIVE: f64 = 10.0;
 
 const GUARD_EXIT_INSUFFICIENT_QUOTA: i32 = 1;
 const GUARD_EXIT_UNAVAILABLE: i32 = 69;

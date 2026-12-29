@@ -10,9 +10,9 @@ use agent_supervisor_planning::{CapacityCaps, budget::BudgetPolicy};
 
 use super::{ConfigError, WorkflowConfig, fail, sources::identifier};
 
-pub use settings::validate_resolved;
+pub(crate) use settings::validate_resolved;
 
-pub fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
+pub(crate) fn validate(config: &WorkflowConfig) -> Result<(), ConfigError> {
     let document = &config.document;
     if document.version != 1 {
         return fail(format!(
@@ -139,7 +139,10 @@ fn validate_caps(caps: CapacityCaps, hard: CapacityCaps) -> Result<(), ConfigErr
     Ok(())
 }
 
-pub fn unique<T: Ord + std::fmt::Debug>(values: &[T], kind: &str) -> Result<(), ConfigError> {
+pub(crate) fn unique<T: Ord + std::fmt::Debug>(
+    values: &[T],
+    kind: &str,
+) -> Result<(), ConfigError> {
     let mut seen = BTreeSet::new();
     for value in values {
         if !seen.insert(value) {

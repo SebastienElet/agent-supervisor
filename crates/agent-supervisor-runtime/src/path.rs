@@ -26,11 +26,11 @@ fn normalize_match_path(path: &Path) -> Option<PathBuf> {
     has_normal_component(&resolved).then_some(resolved)
 }
 
-pub fn normalized_paths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<PathBuf> {
+pub(crate) fn normalized_paths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<PathBuf> {
     paths.into_iter().filter_map(normalize_match_path).collect()
 }
 
-pub fn matches_any_root<'a>(
+pub(crate) fn matches_any_root<'a>(
     candidates: &[PathBuf],
     roots: impl IntoIterator<Item = &'a Path>,
 ) -> bool {

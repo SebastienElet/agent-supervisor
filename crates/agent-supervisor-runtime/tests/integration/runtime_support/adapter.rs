@@ -12,14 +12,14 @@ use agent_supervisor_store::store::{DecisionId, RunLockAcquisition, StateStore};
 
 use super::ts;
 
-pub struct StaticAdapter {
+pub(crate) struct StaticAdapter {
     adapter: AdapterId,
     result: Result<AdapterResult, String>,
     repositories: Vec<RepositoryId>,
 }
 
 impl StaticAdapter {
-    pub const fn ok(result: AdapterResult) -> Self {
+    pub(crate) const fn ok(result: AdapterResult) -> Self {
         Self {
             adapter: result.adapter(),
             result: Ok(result),
@@ -27,7 +27,7 @@ impl StaticAdapter {
         }
     }
 
-    pub fn failing(adapter: AdapterId, message: &str) -> Self {
+    pub(crate) fn failing(adapter: AdapterId, message: &str) -> Self {
         Self {
             adapter,
             result: Err(message.to_owned()),
@@ -35,7 +35,7 @@ impl StaticAdapter {
         }
     }
 
-    pub fn with_repositories(mut self, repositories: Vec<RepositoryId>) -> Self {
+    pub(crate) fn with_repositories(mut self, repositories: Vec<RepositoryId>) -> Self {
         self.repositories = repositories;
         self
     }
@@ -71,14 +71,14 @@ enum DispatchBehavior {
     DispatchError(String),
 }
 
-pub struct RecordingDispatcher {
+pub(crate) struct RecordingDispatcher {
     behavior: DispatchBehavior,
     uses_webhook_for_planned: bool,
     batches: Mutex<Vec<WakeupBatch>>,
 }
 
 impl RecordingDispatcher {
-    pub const fn accepting() -> Self {
+    pub(crate) const fn accepting() -> Self {
         Self {
             behavior: DispatchBehavior::Outcome(WakeupOutcome::Sent),
             uses_webhook_for_planned: true,
@@ -86,7 +86,7 @@ impl RecordingDispatcher {
         }
     }
 
-    pub const fn skipping() -> Self {
+    pub(crate) const fn skipping() -> Self {
         Self {
             behavior: DispatchBehavior::Outcome(WakeupOutcome::Skipped),
             uses_webhook_for_planned: true,
@@ -94,7 +94,7 @@ impl RecordingDispatcher {
         }
     }
 
-    pub const fn failing_webhook(status_code: u16) -> Self {
+    pub(crate) const fn failing_webhook(status_code: u16) -> Self {
         Self {
             behavior: DispatchBehavior::WebhookRejected(status_code),
             uses_webhook_for_planned: true,
@@ -102,7 +102,7 @@ impl RecordingDispatcher {
         }
     }
 
-    pub fn failing_dispatch(message: &str) -> Self {
+    pub(crate) fn failing_dispatch(message: &str) -> Self {
         Self {
             behavior: DispatchBehavior::DispatchError(message.to_owned()),
             uses_webhook_for_planned: true,
@@ -110,19 +110,19 @@ impl RecordingDispatcher {
         }
     }
 
-    pub const fn without_planned_webhook(mut self) -> Self {
+    pub(crate) const fn without_planned_webhook(mut self) -> Self {
         self.uses_webhook_for_planned = false;
         self
     }
 
-    pub fn batches(&self) -> Vec<WakeupBatch> {
+    pub(crate) fn batches(&self) -> Vec<WakeupBatch> {
         self.batches
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
     }
 
-    pub fn sent_ids(&self) -> Vec<String> {
+    pub(crate) fn sent_ids(&self) -> Vec<String> {
         self.batches()
             .into_iter()
             .flat_map(|batch| batch.decisions)
@@ -152,7 +152,7 @@ impl WakeupDispatcher for RecordingDispatcher {
     }
 }
 
-pub fn github_adapter(
+pub(crate) fn github_adapter(
     at: &Timestamp,
     pull_requests: Vec<PullRequest>,
     tickets: Vec<Ticket>,
@@ -175,7 +175,7 @@ pub fn github_adapter(
     })?)
 }
 
-pub fn linear_adapter(
+pub(crate) fn linear_adapter(
     at: &Timestamp,
     tickets: Vec<Ticket>,
 ) -> Result<AdapterResult, Box<dyn Error>> {
@@ -196,7 +196,7 @@ pub fn linear_adapter(
     })?)
 }
 
-pub fn record_handled_decisions(
+pub(crate) fn record_handled_decisions(
     store: &StateStore,
     ids: &[DecisionId],
     at: &Timestamp,

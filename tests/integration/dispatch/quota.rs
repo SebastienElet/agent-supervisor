@@ -5,7 +5,7 @@ use agent_supervisor_process::route::{
 use crate::fakes::{CODEX_GUARD_OK, CODEX_USAGE_OK, CURSOR_USAGE_OK};
 
 #[derive(Clone, Copy)]
-pub enum PoolQuota {
+pub(super) enum PoolQuota {
     Ok,
     ExceededUsage,
     ExceededPlanningCeiling,
@@ -13,7 +13,7 @@ pub enum PoolQuota {
     Unavailable,
 }
 
-pub struct ConfigurableQuota {
+pub(super) struct ConfigurableQuota {
     pub codex: PoolQuota,
     pub antigravity: PoolQuota,
     pub cursor: PoolQuota,

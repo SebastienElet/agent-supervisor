@@ -96,18 +96,6 @@ impl SessionLifecycle {
     }
 
     #[must_use]
-    pub const fn pending_completion_seq(&self) -> Option<u64> {
-        match self {
-            Self::CompletionPendingConfirmation { completion_seq, .. } => Some(*completion_seq),
-            Self::None
-            | Self::Starting { .. }
-            | Self::Active { .. }
-            | Self::CompletionConfirmed { .. }
-            | Self::Lost { .. } => None,
-        }
-    }
-
-    #[must_use]
     pub fn observe_live_turn(
         &self,
         terminal_id: HerdrId,

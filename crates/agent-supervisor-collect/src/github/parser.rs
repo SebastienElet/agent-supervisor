@@ -429,7 +429,7 @@ fn resolve_repository_id(repo_value: Option<&Value>, requested: &GithubRepo) -> 
         .unwrap_or_else(|| requested.repository_id().clone())
 }
 
-pub fn make_partial_error(
+pub(super) fn make_partial_error(
     scope: PartialErrorScope,
     code: &str,
     raw_message: &str,

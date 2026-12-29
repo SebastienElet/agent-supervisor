@@ -32,13 +32,13 @@ fn parse_bitbucket_edition(value: &str) -> Result<BitbucketEdition, String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum DigestForge {
+pub(crate) enum DigestForge {
     Github,
     Bitbucket,
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct DigestArgs {
+pub(crate) struct DigestArgs {
     #[arg(long, value_enum, default_value_t = DigestForge::Github)]
     pub forge: DigestForge,
 
@@ -96,7 +96,7 @@ pub struct DigestArgs {
 }
 
 #[must_use]
-pub fn run_cli(args: &DigestArgs) -> ExitCode {
+pub(crate) fn run_cli(args: &DigestArgs) -> ExitCode {
     match execute_cli(args) {
         Ok(output) => {
             if let Err(err) = writeln!(io::stdout().lock(), "{output}") {

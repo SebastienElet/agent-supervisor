@@ -109,7 +109,11 @@ pub struct GithubLifecyclePilotHistory {
 }
 
 impl GithubLifecyclePilotHistory {
-    pub fn record_pass(&mut self, at: &Timestamp, report: &GithubLifecyclePilotReport) {
+    pub(in crate::lifecycle) fn record_pass(
+        &mut self,
+        at: &Timestamp,
+        report: &GithubLifecyclePilotReport,
+    ) {
         self.total_passes = self.total_passes.saturating_add(1);
         self.total_reconciled_items = self
             .total_reconciled_items
@@ -159,7 +163,7 @@ fn lifecycle_blocks_herdr_rollback(state: &MachineState, terminal_id: &str) -> b
 }
 
 #[must_use]
-pub fn legacy_ticket_excluded_by_lifecycle(
+pub(crate) fn legacy_ticket_excluded_by_lifecycle(
     state: &MachineState,
     ticket: &Ticket,
     policy: &PlanPolicy,
@@ -175,7 +179,7 @@ pub fn legacy_ticket_excluded_by_lifecycle(
 }
 
 #[must_use]
-pub fn legacy_decision_excluded_by_pilot(
+pub(crate) fn legacy_decision_excluded_by_pilot(
     decision: &DecisionRecord,
     state: &MachineState,
     policy: &PlanPolicy,
@@ -241,7 +245,7 @@ pub fn legacy_decision_excluded_by_pilot(
 }
 
 #[must_use]
-pub fn legacy_cleanup_excluded_by_pilot(work_id: &str, policy: &PlanPolicy) -> bool {
+pub(crate) fn legacy_cleanup_excluded_by_pilot(work_id: &str, policy: &PlanPolicy) -> bool {
     if !policy.has_github_pilot_repos() || work_id.starts_with("pr:") {
         return false;
     }

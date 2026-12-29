@@ -8,8 +8,8 @@ use crate::profile::identifier;
 
 pub use circuit::{CircuitStatus, ProviderCircuit};
 
-pub const MAX_COOLDOWN_SECS: u64 = 7 * 24 * 60 * 60;
-pub const MEASURED_PROVIDER_POOLS: [&str; 3] = ["codex", "antigravity", "cursor"];
+const MAX_COOLDOWN_SECS: u64 = 7 * 24 * 60 * 60;
+const MEASURED_PROVIDER_POOLS: [&str; 3] = ["codex", "antigravity", "cursor"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,8 +73,7 @@ impl ProviderPoolPolicy {
     }
 }
 
-#[must_use]
-pub fn is_measured_provider_pool(pool: &str) -> bool {
+fn is_measured_provider_pool(pool: &str) -> bool {
     MEASURED_PROVIDER_POOLS.contains(&pool)
 }
 

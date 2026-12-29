@@ -1,6 +1,6 @@
 use std::{error::Error, fs, path::Path};
 
-pub const BASE_WORKFLOW_TOML: &str = r#"
+pub(crate) const BASE_WORKFLOW_TOML: &str = r#"
 version = 1
 skills = ["implement", "review"]
 prohibited = ["merge"]
@@ -53,7 +53,7 @@ bots = ["work-bot"]
 forge = "github"
 "#;
 
-pub const CONTEXT_OVERRIDE_TOML: &str = r#"
+pub(crate) const CONTEXT_OVERRIDE_TOML: &str = r#"
 [contexts.work.caps]
 active_agents = 2
 [contexts.work.steps.ticket.start]
@@ -63,13 +63,13 @@ priority = 70
 skills = ["review", "implement"]
 "#;
 
-pub const OWNER_OVERRIDE_TOML: &str = r#"
+pub(crate) const OWNER_OVERRIDE_TOML: &str = r#"
 [contexts.work.owners."acme-corp".steps.ticket.start]
 priority = 90
 skills = ["review"]
 "#;
 
-pub const EXACT_BOT_OVERRIDE_TOML: &str = r#"
+pub(crate) const EXACT_BOT_OVERRIDE_TOML: &str = r#"
 [contexts.work.repositories."acme-corp/api".bots."work-bot"]
 permissions = ["publish", "approve"]
 [contexts.work.repositories."acme-corp/api".bots."work-bot".steps.ticket.start]
@@ -80,7 +80,7 @@ skills = []
 next = { pr_opened = "human" }
 "#;
 
-pub fn write_minimal_ticket_config(
+pub(crate) fn write_minimal_ticket_config(
     config_dir: &Path,
     extra_toml: &str,
     repo_policy: &str,

@@ -8,7 +8,7 @@ use std::{
 
 use super::harness::{TestResult, checked};
 
-pub struct CleanRepoTemplate {
+pub(super) struct CleanRepoTemplate {
     pub git: String,
     pub origin_placeholder: String,
     pub files: Vec<(PathBuf, Vec<u8>)>,
@@ -28,7 +28,11 @@ fn collect_tree(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) -> T
     Ok(())
 }
 
-pub fn init_service_repo(git: &str, root: &Path, content: &str) -> Result<String, Box<dyn Error>> {
+pub(super) fn init_service_repo(
+    git: &str,
+    root: &Path,
+    content: &str,
+) -> Result<String, Box<dyn Error>> {
     let checkout = root.join("checkout");
     let run_git = |args: &[&str]| checked(Command::new(git).arg("-C").arg(&checkout).args(args));
     run_git(&["init", "-b", "service-fix"])?;
@@ -48,7 +52,7 @@ pub fn init_service_repo(git: &str, root: &Path, content: &str) -> Result<String
     Ok(remote_url)
 }
 
-pub fn clean_repo_template() -> Result<&'static CleanRepoTemplate, Box<dyn Error>> {
+pub(super) fn clean_repo_template() -> Result<&'static CleanRepoTemplate, Box<dyn Error>> {
     static TEMPLATE: OnceLock<Result<CleanRepoTemplate, String>> = OnceLock::new();
     let cached = TEMPLATE.get_or_init(|| {
         let build = || -> Result<CleanRepoTemplate, Box<dyn Error>> {

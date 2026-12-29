@@ -11,7 +11,7 @@ use crate::temp::run_git;
 #[cfg(unix)]
 use crate::temp::set_mode;
 
-pub fn init_git_repos(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+pub(super) fn init_git_repos(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     let remote = root.join("origin.git");
     let checkout = root.join("checkout");
     let writer = root.join("writer");
@@ -38,7 +38,7 @@ pub fn init_git_repos(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>>
     Ok((checkout, writer))
 }
 
-pub fn install_cached_initial_binary(
+pub(super) fn install_cached_initial_binary(
     cargo_bin: &Path,
     checkout: &Path,
 ) -> Result<(), Box<dyn Error>> {
@@ -90,7 +90,7 @@ pub fn install_cached_initial_binary(
     Ok(())
 }
 
-pub fn write_crate(dir: &Path, version: &str, body: &str) -> Result<(), Box<dyn Error>> {
+pub(super) fn write_crate(dir: &Path, version: &str, body: &str) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(dir.join("src"))?;
     fs::write(dir.join(".gitignore"), "/target\n")?;
     fs::write(

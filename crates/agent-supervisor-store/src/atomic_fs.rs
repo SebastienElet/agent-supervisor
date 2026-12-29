@@ -11,10 +11,10 @@ const MAX_TEMP_FILE_ATTEMPTS: usize = 64;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
-pub struct FsIoError {
-    pub operation: &'static str,
-    pub path: String,
-    pub source: io::Error,
+pub(crate) struct FsIoError {
+    operation: &'static str,
+    path: String,
+    source: io::Error,
 }
 
 impl From<FsIoError> for StoreError {
@@ -28,12 +28,12 @@ impl From<FsIoError> for StoreError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExclusivePublish {
+pub(crate) enum ExclusivePublish {
     Published,
     AlreadyExists,
 }
 
-pub fn io_err(operation: &'static str, path: &Path, source: io::Error) -> FsIoError {
+pub(crate) fn io_err(operation: &'static str, path: &Path, source: io::Error) -> FsIoError {
     FsIoError {
         operation,
         path: path.display().to_string(),
@@ -41,18 +41,18 @@ pub fn io_err(operation: &'static str, path: &Path, source: io::Error) -> FsIoEr
     }
 }
 
-pub fn create_dir_all(path: &Path) -> Result<(), FsIoError> {
+pub(crate) fn create_dir_all(path: &Path) -> Result<(), FsIoError> {
     fs::create_dir_all(path).map_err(|source| io_err("create directory", path, source))
 }
 
-pub fn sync_dir(dir: &Path) -> Result<(), FsIoError> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), FsIoError> {
     let handle = File::open(dir).map_err(|source| io_err("open directory", dir, source))?;
     handle
         .sync_all()
         .map_err(|source| io_err("sync directory", dir, source))
 }
 
-pub fn remove_file_if_present(path: &Path) -> Result<(), FsIoError> {
+pub(crate) fn remove_file_if_present(path: &Path) -> Result<(), FsIoError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -85,11 +85,7 @@ fn create_unique_temp_file(dir: &Path, prefix: &str) -> Result<(PathBuf, File), 
     ))
 }
 
-pub fn write_synced_temp_file(
-    dir: &Path,
-    prefix: &str,
-    payload: &[u8],
-) -> Result<PathBuf, FsIoError> {
+fn write_synced_temp_file(dir: &Path, prefix: &str, payload: &[u8]) -> Result<PathBuf, FsIoError> {
     let (temp_path, mut file) = create_unique_temp_file(dir, prefix)?;
     if let Err(source) = file.write_all(payload) {
         drop(file);
@@ -105,7 +101,7 @@ pub fn write_synced_temp_file(
     Ok(temp_path)
 }
 
-pub fn rename_and_sync_dir(temp_path: &Path, target_path: &Path) -> Result<(), FsIoError> {
+pub(crate) fn rename_and_sync_dir(temp_path: &Path, target_path: &Path) -> Result<(), FsIoError> {
     if let Err(source) = fs::rename(temp_path, target_path) {
         let _ = fs::remove_file(temp_path);
         return Err(io_err("rename temp file into place", target_path, source));
@@ -116,7 +112,7 @@ pub fn rename_and_sync_dir(temp_path: &Path, target_path: &Path) -> Result<(), F
     Ok(())
 }
 
-pub fn write_atomic(
+pub(crate) fn write_atomic(
     dir: &Path,
     prefix: &str,
     target_path: &Path,
@@ -127,7 +123,7 @@ pub fn write_atomic(
     rename_and_sync_dir(&temp_path, target_path)
 }
 
-pub fn publish_exclusive(
+pub(crate) fn publish_exclusive(
     dir: &Path,
     prefix: &str,
     target_path: &Path,
@@ -155,7 +151,7 @@ pub fn publish_exclusive(
     }
 }
 
-pub fn cleanup_temp_files_in_dir(dir: &Path, prefix: &str) -> Result<usize, FsIoError> {
+pub(crate) fn cleanup_temp_files_in_dir(dir: &Path, prefix: &str) -> Result<usize, FsIoError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),

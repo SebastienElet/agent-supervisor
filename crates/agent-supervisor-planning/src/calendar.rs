@@ -7,26 +7,26 @@ use agent_supervisor_domain::{
 
 use crate::{PlanningError, wakeup::WindowTimezone};
 
-pub const SECONDS_PER_DAY: i64 = 86_400;
-pub const SECONDS_PER_HOUR: i64 = 3_600;
-pub const SECONDS_PER_MINUTE: i64 = 60;
-pub const NANOS_PER_SECOND: u32 = 1_000_000_000;
-pub const CET_OFFSET_SECS: i64 = SECONDS_PER_HOUR;
+pub(crate) const SECONDS_PER_DAY: i64 = 86_400;
+pub(crate) const SECONDS_PER_HOUR: i64 = 3_600;
+pub(crate) const SECONDS_PER_MINUTE: i64 = 60;
+pub(crate) const NANOS_PER_SECOND: u32 = 1_000_000_000;
+pub(crate) const CET_OFFSET_SECS: i64 = SECONDS_PER_HOUR;
 const CEST_OFFSET_SECS: i64 = 2 * SECONDS_PER_HOUR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct InstantKey {
-    pub secs: i64,
-    pub nanos: u32,
+pub(crate) struct InstantKey {
+    pub(crate) secs: i64,
+    pub(crate) nanos: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LocalDayInfo {
-    pub local_days: i64,
-    pub week_start_days: i64,
+pub(crate) struct LocalDayInfo {
+    pub(crate) local_days: i64,
+    pub(crate) week_start_days: i64,
 }
 
-pub fn local_day_and_secs(
+pub(crate) fn local_day_and_secs(
     inst: InstantKey,
     timezone: WindowTimezone,
 ) -> Result<(i64, i64), &'static str> {
@@ -41,7 +41,7 @@ pub fn local_day_and_secs(
     ))
 }
 
-pub fn local_day_info(
+pub(crate) fn local_day_info(
     inst: InstantKey,
     timezone: WindowTimezone,
 ) -> Result<LocalDayInfo, &'static str> {
@@ -56,11 +56,11 @@ pub fn local_day_info(
     })
 }
 
-pub const fn weekday_from_unix_days(unix_days: i64) -> i64 {
+pub(crate) const fn weekday_from_unix_days(unix_days: i64) -> i64 {
     (unix_days + 3).rem_euclid(7)
 }
 
-pub fn europe_paris_offset_secs_at_utc(unix_secs: i64) -> i64 {
+pub(crate) fn europe_paris_offset_secs_at_utc(unix_secs: i64) -> i64 {
     // EU Directive 2000/84/EC: CEST (UTC+2) runs from last Sunday of March 01:00 UTC
     // to last Sunday of October 01:00 UTC; CET (UTC+1) otherwise.
     let unix_days = unix_secs.div_euclid(SECONDS_PER_DAY);
@@ -85,7 +85,7 @@ fn last_sunday_of_31_day_month(year: i64, month: u8) -> i64 {
     day_31 - days_since_sunday
 }
 
-pub fn add_duration(inst: InstantKey, delta: Duration) -> Result<InstantKey, &'static str> {
+pub(crate) fn add_duration(inst: InstantKey, delta: Duration) -> Result<InstantKey, &'static str> {
     let delta_secs = i64::try_from(delta.as_secs()).map_err(|_| "duration seconds overflow i64")?;
     let total_nanos = u64::from(inst.nanos) + u64::from(delta.subsec_nanos());
     let carry = i64::from(total_nanos >= u64::from(NANOS_PER_SECOND));
@@ -106,12 +106,12 @@ pub fn add_duration(inst: InstantKey, delta: Duration) -> Result<InstantKey, &'s
     })
 }
 
-pub fn parse_instant(timestamp: &Timestamp) -> Result<InstantKey, &'static str> {
+pub(crate) fn parse_instant(timestamp: &Timestamp) -> Result<InstantKey, &'static str> {
     let (secs, nanos) = timestamp_to_unix(timestamp).map_err(|_| "unix seconds overflow")?;
     Ok(InstantKey { secs, nanos })
 }
 
-pub fn format_instant(inst: InstantKey) -> Result<Timestamp, PlanningError> {
+pub(crate) fn format_instant(inst: InstantKey) -> Result<Timestamp, PlanningError> {
     timestamp_from_unix(inst.secs, inst.nanos).map_err(|err| {
         if let ValidationError::InvalidField { reason, .. } = err {
             PlanningError::InvalidConfig { reason }

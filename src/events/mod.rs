@@ -9,13 +9,13 @@ use agent_supervisor_store::store::{DecisionId, RunLockAcquisition, RunMode, Sta
 use clap::{Args, Subcommand};
 
 #[derive(Debug, Clone, Args)]
-pub struct EventsArgs {
+pub(crate) struct EventsArgs {
     #[command(subcommand)]
-    pub command: EventsCommand,
+    command: EventsCommand,
 }
 
 #[derive(Debug, Clone, Subcommand)]
-pub enum EventsCommand {
+enum EventsCommand {
     #[command(about = "Record a concrete question for the active workflow from stdin")]
     Question(DecisionEventArgs),
     #[command(about = "Reserve one read-write quota slot for a Linear ticket status update")]
@@ -23,16 +23,16 @@ pub enum EventsCommand {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct DecisionEventArgs {
+struct DecisionEventArgs {
     #[arg(long)]
-    pub decision: String,
+    decision: String,
 
     #[arg(long)]
-    pub state_dir: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
 }
 
 #[must_use]
-pub fn run_cli(args: &EventsArgs) -> ExitCode {
+pub(crate) fn run_cli(args: &EventsArgs) -> ExitCode {
     let result = match &args.command {
         EventsCommand::Question(question) => record_question(question),
         EventsCommand::ReserveLinearUpdate(update) => {

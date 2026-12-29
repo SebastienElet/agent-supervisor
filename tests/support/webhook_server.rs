@@ -12,14 +12,14 @@ use std::{
 };
 
 #[derive(Debug, Clone)]
-pub struct RecordedHttpRequest {
+pub(crate) struct RecordedHttpRequest {
     pub target: String,
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
-pub struct PlannedHttpResponse {
+pub(crate) struct PlannedHttpResponse {
     pub status_line: String,
     pub extra_headers: Vec<String>,
     pub body: String,
@@ -27,7 +27,7 @@ pub struct PlannedHttpResponse {
 }
 
 impl PlannedHttpResponse {
-    pub fn status(code: u16, reason: &str, body: &str) -> Self {
+    pub(crate) fn status(code: u16, reason: &str, body: &str) -> Self {
         Self {
             status_line: format!("HTTP/1.1 {code} {reason}"),
             extra_headers: Vec::new(),
@@ -37,7 +37,7 @@ impl PlannedHttpResponse {
     }
 }
 
-pub struct LocalWebhookServer {
+pub(crate) struct LocalWebhookServer {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<RecordedHttpRequest>>>,
     shutdown: Arc<AtomicBool>,
@@ -45,7 +45,7 @@ pub struct LocalWebhookServer {
 }
 
 impl LocalWebhookServer {
-    pub fn start(planned: Vec<PlannedHttpResponse>) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn start(planned: Vec<PlannedHttpResponse>) -> Result<Self, Box<dyn Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
@@ -79,11 +79,11 @@ impl LocalWebhookServer {
         })
     }
 
-    pub fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.addr)
     }
 
-    pub fn requests(&self) -> Vec<RecordedHttpRequest> {
+    pub(crate) fn requests(&self) -> Vec<RecordedHttpRequest> {
         self.requests
             .lock()
             .map(|guard| guard.clone())

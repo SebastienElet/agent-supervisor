@@ -31,7 +31,7 @@ use summary::{format_human_summary, format_self_update};
 use wiring::{build_adapters, build_dispatcher, self_update_config, source_overrides, state_store};
 
 #[derive(Debug, Clone, Args)]
-pub struct RunArgs {
+pub(crate) struct RunArgs {
     #[arg(long = "repo", value_name = "OWNER/NAME")]
     pub repos: Vec<String>,
 
@@ -50,7 +50,7 @@ pub struct RunArgs {
     pub only_work: Option<String>,
 
     #[command(flatten)]
-    pub bitbucket: RunBitbucketArgs,
+    bitbucket: RunBitbucketArgs,
 
     #[arg(long, value_name = "KEY")]
     pub linear_team: Option<String>,
@@ -68,7 +68,7 @@ pub struct RunArgs {
     pub dry_run: bool,
 
     #[command(flatten)]
-    pub delivery: RunDeliveryArgs,
+    delivery: RunDeliveryArgs,
 
     #[arg(long, help = "Emit the run report as JSON")]
     pub json: bool,
@@ -111,7 +111,7 @@ pub struct RunArgs {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct RunDeliveryArgs {
+struct RunDeliveryArgs {
     #[arg(
         long,
         help = "Collect and persist observations without sending wake-ups"
@@ -120,7 +120,7 @@ pub struct RunDeliveryArgs {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct RunBitbucketArgs {
+struct RunBitbucketArgs {
     #[arg(long = "bitbucket-repo", value_name = "WORKSPACE/REPO")]
     pub bitbucket_repos: Vec<String>,
 
@@ -170,7 +170,7 @@ impl From<RunError> for Box<CliError> {
 }
 
 #[must_use]
-pub fn run_cli(args: &RunArgs) -> ExitCode {
+pub(crate) fn run_cli(args: &RunArgs) -> ExitCode {
     match execute_cli(args, false) {
         Ok(output) => {
             if let Err(err) = writeln!(io::stdout().lock(), "{output}") {
@@ -194,7 +194,7 @@ pub fn run_cli(args: &RunArgs) -> ExitCode {
 }
 
 #[must_use]
-pub fn run_tick(args: &RunArgs) -> ExitCode {
+pub(crate) fn run_tick(args: &RunArgs) -> ExitCode {
     if !args.dry_run {
         let _ = writeln!(io::stderr().lock(), "tick: --dry-run is required");
         return ExitCode::FAILURE;

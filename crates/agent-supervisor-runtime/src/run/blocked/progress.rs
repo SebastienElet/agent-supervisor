@@ -94,8 +94,7 @@ pub struct HerdrProgress {
 }
 
 impl HerdrProgress {
-    #[must_use]
-    pub const fn from_agent(agent: &AgentSnapshot) -> Self {
+    const fn from_agent(agent: &AgentSnapshot) -> Self {
         Self {
             status: agent.status(),
             state_change_seq: agent.state_change_seq(),

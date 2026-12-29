@@ -11,28 +11,28 @@ mod step_log_resilience;
 mod transports;
 mod verification_errors;
 
-pub use std::{cell::Cell, error::Error, fs, rc::Rc};
+pub(crate) use std::{cell::Cell, error::Error, fs, rc::Rc};
 
-pub use agent_supervisor_collect::{
+pub(crate) use agent_supervisor_collect::{
     bitbucket::{BitbucketConfig, BktTransport, digest_bitbucket},
     linear::LinearConfig,
     polling::POLL_INTERVAL_CODE,
 };
-pub use agent_supervisor_domain::{
+pub(crate) use agent_supervisor_domain::{
     AdapterId, AdapterResult, ApiConsumption, ErrorCode, Forge, NonEmptyText, PartialError,
     PartialErrorScope, PullRequestKey, PullRequestNumber, RepositoryId, Timestamp,
 };
-pub use agent_supervisor_planning::Reason;
-pub use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot};
-pub use agent_supervisor_runtime::run::{
+pub(crate) use agent_supervisor_planning::Reason;
+pub(crate) use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot};
+pub(crate) use agent_supervisor_runtime::run::{
     AdapterSource, BitbucketAdapterSource, DisabledWakeupDispatcher, HerdrSource, RunError,
     RunPolicies, WakeupDispatcher, dispatch::WorkflowDispatcher, preview_pass,
     run_pass_with_planning,
 };
-pub use agent_supervisor_store::store::{
+pub(crate) use agent_supervisor_store::store::{
     DecisionId, DecisionRecord, DecisionStatus, RunMode, StateStore,
 };
-pub use serde_json::{Value, json};
+pub(crate) use serde_json::{Value, json};
 
 use crate::dispatch::dispatch_support::{
     TestResult,

@@ -1,13 +1,13 @@
 use std::{fmt, time::Duration};
 
-pub use super::secret::WebhookSecret;
-pub use super::url::WebhookUrl;
+use super::secret::WebhookSecret;
+use super::url::WebhookUrl;
 use super::{WebhookError, env::read_env_utf8};
 
 pub const WEBHOOK_URL_ENV: &str = "AGENT_SUPERVISOR_WEBHOOK_URL";
 pub const WEBHOOK_SECRET_ENV: &str = "AGENT_SUPERVISOR_WEBHOOK_SECRET";
-pub const DEFAULT_WEBHOOK_TIMEOUT_SECS: u64 = 15;
-pub const DEFAULT_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(DEFAULT_WEBHOOK_TIMEOUT_SECS);
+const DEFAULT_WEBHOOK_TIMEOUT_SECS: u64 = 15;
+const DEFAULT_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(DEFAULT_WEBHOOK_TIMEOUT_SECS);
 
 #[derive(Clone)]
 pub struct WebhookConfig {
@@ -25,35 +25,6 @@ impl WebhookConfig {
             secret,
             timeout: DEFAULT_WEBHOOK_TIMEOUT,
         }
-    }
-
-    /// Loads [`WebhookConfig`] from `AGENT_SUPERVISOR_WEBHOOK_URL` and
-    /// `AGENT_SUPERVISOR_WEBHOOK_SECRET`.
-    ///
-    /// # Errors
-    /// Returns [`WebhookError`] if either environment variable is missing, non-UTF-8, or invalid.
-    pub fn from_env() -> Result<Self, WebhookError> {
-        let raw_url = read_env_utf8(WEBHOOK_URL_ENV, "url")?.ok_or(WebhookError::MissingUrl)?;
-        let raw_secret =
-            read_env_utf8(WEBHOOK_SECRET_ENV, "secret")?.ok_or(WebhookError::MissingSecret)?;
-        let url = WebhookUrl::parse(raw_url)?;
-        let secret = WebhookSecret::parse(raw_secret)?;
-        Ok(Self::new(url, secret))
-    }
-
-    /// Loads [`WebhookConfig`] using an explicit environment reader.
-    ///
-    /// # Errors
-    /// Returns [`WebhookError`] if the URL or secret is missing or fails validation.
-    pub fn from_env_with<F>(mut lookup: F) -> Result<Self, WebhookError>
-    where
-        F: FnMut(&str) -> Option<String>,
-    {
-        let raw_url = lookup(WEBHOOK_URL_ENV).ok_or(WebhookError::MissingUrl)?;
-        let raw_secret = lookup(WEBHOOK_SECRET_ENV).ok_or(WebhookError::MissingSecret)?;
-        let url = WebhookUrl::parse(raw_url)?;
-        let secret = WebhookSecret::parse(raw_secret)?;
-        Ok(Self::new(url, secret))
     }
 
     /// Parses an optional `(url, secret)` pair, failing closed if only one side is present.
@@ -101,23 +72,6 @@ impl WebhookConfig {
         F: FnMut(&str) -> Option<String>,
     {
         Self::from_optional_pair(lookup(WEBHOOK_URL_ENV), lookup(WEBHOOK_SECRET_ENV))
-    }
-
-    /// Loads an optional named destination [`WebhookConfig`] from process environment variables.
-    ///
-    /// Returns `Ok(None)` only when neither `url_env` nor `secret_env` is set. Partial or invalid
-    /// configuration fails closed without exposing secret values.
-    ///
-    /// # Errors
-    /// Returns [`WebhookError`] if only one variable is set, is non-UTF-8, or fails validation.
-    pub fn optional_from_env_vars(
-        destination: &str,
-        url_env: &str,
-        secret_env: &str,
-    ) -> Result<Option<Self>, WebhookError> {
-        let raw_url = read_env_utf8(url_env, "url")?;
-        let raw_secret = read_env_utf8(secret_env, "secret")?;
-        Self::parse_optional_destination_pair(destination, url_env, secret_env, raw_url, raw_secret)
     }
 
     /// Loads an optional named destination [`WebhookConfig`] using an explicit environment reader.
@@ -220,7 +174,7 @@ impl fmt::Debug for WebhookConfig {
 }
 
 #[must_use]
-pub fn sanitize_diagnostic(raw: &str) -> String {
+pub(crate) fn sanitize_diagnostic(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(512));
     for ch in raw.chars() {
         if out.len() >= 512 {

@@ -29,8 +29,6 @@ mod worktree_collision;
 #[path = "run_tests/worktree_prep_support.rs"]
 mod worktree_prep_support;
 
-pub use agent_supervisor_domain::{AdapterId, AdapterResult, Timestamp};
-pub use agent_supervisor_runtime::run::{
-    AdapterSource, RunError, RunPolicies, run_pass_with_planning,
-};
-pub use dispatch_support::harness::{EmptyHerdr as Herdr, StaticAdapter as Source};
+pub(super) use agent_supervisor_domain::{AdapterId, AdapterResult, Timestamp};
+pub(super) use agent_supervisor_runtime::run::{RunError, RunPolicies, run_pass_with_planning};
+pub(super) use dispatch_support::harness::{EmptyHerdr as Herdr, StaticAdapter as Source};

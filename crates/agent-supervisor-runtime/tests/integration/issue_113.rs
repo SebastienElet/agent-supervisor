@@ -40,7 +40,7 @@ mod rechecks;
 mod retry;
 mod uncertain_delivery;
 
-pub struct Harness {
+pub(crate) struct Harness {
     _root: TempRoot,
     pub store: StateStore,
     pub policies: RunPolicies,
@@ -49,7 +49,7 @@ pub struct Harness {
 }
 
 impl Harness {
-    pub fn new() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
         let root = TempRoot::new("issue-113", "harness")?;
         let store = root.store(RunMode::Live);
         let planning = PlanPolicy {
@@ -83,7 +83,7 @@ impl Harness {
         })
     }
 
-    pub fn pass(
+    pub(crate) fn pass(
         &self,
         at: &str,
         herdr: &dyn HerdrSource,
@@ -92,7 +92,7 @@ impl Harness {
         self.pass_with_dispatcher(at, herdr, tickets, &self.dispatcher)
     }
 
-    pub fn pass_with_dispatcher(
+    pub(crate) fn pass_with_dispatcher(
         &self,
         at: &str,
         herdr: &dyn HerdrSource,
@@ -114,7 +114,7 @@ impl Harness {
         )?)
     }
 
-    pub fn deliveries(&self) -> Vec<WebhookPayload> {
+    pub(crate) fn deliveries(&self) -> Vec<WebhookPayload> {
         self.calls
             .lock()
             .map(|guard| guard.iter().map(|call| call.payload.clone()).collect())
@@ -122,7 +122,7 @@ impl Harness {
     }
 }
 
-pub fn herdr_with_active_issue(key: &str) -> Result<StaticHerdr, Box<dyn Error>> {
+pub(crate) fn herdr_with_active_issue(key: &str) -> Result<StaticHerdr, Box<dyn Error>> {
     let mut raw = serde_json::to_value(empty_herdr()?)?;
     raw.as_object_mut()
         .ok_or("herdr object")?
@@ -130,7 +130,7 @@ pub fn herdr_with_active_issue(key: &str) -> Result<StaticHerdr, Box<dyn Error>>
     Ok(StaticHerdr::from_snapshot(serde_json::from_value(raw)?))
 }
 
-pub fn herdr_with_agent(
+pub(crate) fn herdr_with_agent(
     workspace_id: &str,
     status: AgentStatus,
     issue_key: Option<&str>,
@@ -175,11 +175,15 @@ pub fn herdr_with_agent(
     Ok(StaticHerdr::from_snapshot(snapshot))
 }
 
-pub fn eligible_issue(at: &str, state: &str, linked_pr: bool) -> Result<Ticket, Box<dyn Error>> {
+pub(crate) fn eligible_issue(
+    at: &str,
+    state: &str,
+    linked_pr: bool,
+) -> Result<Ticket, Box<dyn Error>> {
     issue_with_labels(at, state, linked_pr, Vec::new())
 }
 
-pub fn issue_with_labels(
+pub(crate) fn issue_with_labels(
     at: &str,
     state: &str,
     linked_pr: bool,

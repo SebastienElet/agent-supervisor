@@ -6,19 +6,19 @@ use agent_supervisor_forge::{Evaluation, ForgePort, Target};
 use agent_supervisor_process::command::{JsonCommandRunner, TextCommandRunner};
 use serde_json::Value;
 
-pub type TestResult = Result<(), Box<dyn Error>>;
+pub(crate) type TestResult = Result<(), Box<dyn Error>>;
 
-pub const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-pub const FULL_SHA: &str = "a1b2c3d4e5f60123456789abcdef0123456789ab";
-pub const SHORT_SHA: &str = "a1b2c3d4e5f6";
+pub(crate) const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(crate) const FULL_SHA: &str = "a1b2c3d4e5f60123456789abcdef0123456789ab";
+pub(crate) const SHORT_SHA: &str = "a1b2c3d4e5f6";
 
-pub struct StubCommands {
+pub(crate) struct StubCommands {
     responses: RefCell<VecDeque<Value>>,
     pub calls: RefCell<Vec<Vec<String>>>,
 }
 
 impl StubCommands {
-    pub fn new(responses: Vec<Value>) -> Self {
+    pub(crate) fn new(responses: Vec<Value>) -> Self {
         Self {
             responses: RefCell::new(responses.into()),
             calls: RefCell::new(Vec::new()),
@@ -39,14 +39,14 @@ impl JsonCommandRunner for StubCommands {
 type JsonHandler = Box<dyn Fn(&str, &[String]) -> Result<Value, String>>;
 type TextHandler = Box<dyn Fn(&str, &[String]) -> Result<String, String>>;
 
-pub struct StubRunner {
+pub(crate) struct StubRunner {
     pub calls: RefCell<Vec<(String, Vec<String>)>>,
     json: JsonHandler,
     text: TextHandler,
 }
 
 impl StubRunner {
-    pub fn with_handlers(json: JsonHandler, text: TextHandler) -> Self {
+    pub(crate) fn with_handlers(json: JsonHandler, text: TextHandler) -> Self {
         Self {
             calls: RefCell::new(Vec::new()),
             json,
@@ -54,21 +54,21 @@ impl StubRunner {
         }
     }
 
-    pub fn json_only(json: JsonHandler) -> Self {
+    pub(crate) fn json_only(json: JsonHandler) -> Self {
         Self::with_handlers(
             json,
             Box::new(|_, _| Err("unexpected text call".to_owned())),
         )
     }
 
-    pub fn text_only(text: TextHandler) -> Self {
+    pub(crate) fn text_only(text: TextHandler) -> Self {
         Self::with_handlers(
             Box::new(|_, _| Err("unexpected json call".to_owned())),
             text,
         )
     }
 
-    pub fn all_calls_have_flag(&self, flag: &str, value: &str) -> bool {
+    pub(crate) fn all_calls_have_flag(&self, flag: &str, value: &str) -> bool {
         self.calls
             .borrow()
             .iter()
@@ -94,11 +94,11 @@ impl TextCommandRunner for StubRunner {
     }
 }
 
-pub fn repo() -> Result<RepositoryId, Box<dyn Error>> {
+pub(crate) fn repo() -> Result<RepositoryId, Box<dyn Error>> {
     Ok(RepositoryId::parse("acme-corp/service")?)
 }
 
-pub fn target() -> Target {
+pub(crate) fn target() -> Target {
     Target {
         context: "work".into(),
         forge: WorkflowForge::Github,
@@ -108,7 +108,7 @@ pub fn target() -> Target {
     }
 }
 
-pub fn verdict() -> Result<Evaluation, Box<dyn Error>> {
+pub(crate) fn verdict() -> Result<Evaluation, Box<dyn Error>> {
     Ok(Evaluation {
         head: CommitSha::parse(SHA)?,
         needs_fix: false,
@@ -118,7 +118,7 @@ pub fn verdict() -> Result<Evaluation, Box<dyn Error>> {
     })
 }
 
-pub fn assert_publish_succeeds_and_privileged_writes_fail<F: ForgePort>(
+pub(crate) fn assert_publish_succeeds_and_privileged_writes_fail<F: ForgePort>(
     forge: &F,
     evaluation: &Evaluation,
 ) -> TestResult {

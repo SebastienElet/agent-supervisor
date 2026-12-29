@@ -3,12 +3,11 @@ use serde::{Deserialize, Serialize};
 use crate::wakeup::WindowTimezone;
 
 use super::{
-    BudgetError, Percent, WEEKLY_BUDGET_LIMIT_MICROS, WakeupCostAssumption,
+    BudgetError, Percent, WakeupCostAssumption, percent::WEEKLY_BUDGET_LIMIT_MICROS,
     percent::micro_percent_u64_to_f64,
 };
 
-pub const DEFAULT_WORKING_DAYS_PER_WEEK: usize = 5;
-pub const DEFAULT_DAILY_MORNING_REPORT_COST_PERCENT: f64 = 0.09;
+const DEFAULT_WORKING_DAYS_PER_WEEK: usize = 5;
 pub const DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT: f64 = 0.45;
 
 const DEFAULT_WEEKLY_REPORTS_MICROS: u32 = 450_000;
@@ -92,7 +91,7 @@ impl BudgetPolicy {
     ///
     /// # Errors
     /// Returns [`BudgetError::InvalidConfig`] if `cost` is zero.
-    pub const fn with_average_wakeup_cost(mut self, cost: Percent) -> Result<Self, BudgetError> {
+    const fn with_average_wakeup_cost(mut self, cost: Percent) -> Result<Self, BudgetError> {
         if cost.as_micro_percent() == 0 {
             return Err(BudgetError::InvalidConfig {
                 reason: "average_wakeup_cost must be strictly positive (>= 0.000001%)",
@@ -118,16 +117,9 @@ impl BudgetPolicy {
         self
     }
 
-    /// Returns a copy with a validated weekly cost for the 08:00 health reports.
-    ///
-    /// # Errors
-    /// Returns [`BudgetError::InvalidConfig`] if validation fails.
-    pub const fn with_weekly_morning_reports_cost(
-        mut self,
-        cost: Percent,
-    ) -> Result<Self, BudgetError> {
+    const fn with_weekly_morning_reports_cost(mut self, cost: Percent) -> Self {
         self.weekly_morning_reports_cost = cost;
-        Ok(self)
+        self
     }
 
     /// Returns a copy with a validated weekly cost for the 08:00 health reports given as a
@@ -140,7 +132,7 @@ impl BudgetPolicy {
         percent: f64,
     ) -> Result<Self, BudgetError> {
         let cost = Percent::from_f64(percent)?;
-        self.with_weekly_morning_reports_cost(cost)
+        Ok(self.with_weekly_morning_reports_cost(cost))
     }
 
     /// Sets the weekly 08:00 reports cost from a single daily report cost multiplied by
@@ -166,7 +158,7 @@ impl BudgetPolicy {
                     reason: "weekly morning reports cost overflow",
                 })?;
         let weekly = Percent::from_micro_percent(weekly_micros)?;
-        self.with_weekly_morning_reports_cost(weekly)
+        Ok(self.with_weekly_morning_reports_cost(weekly))
     }
 
     /// Returns a copy with a validated number of working days per week (`1..=5`).
@@ -254,26 +246,6 @@ impl BudgetPolicy {
         let count_u64 = u64::try_from(wakeups).unwrap_or(u64::MAX);
         let total_micros = reports_micros.saturating_add(count_u64.saturating_mul(wakeup_micros));
         micro_percent_u64_to_f64(total_micros)
-    }
-
-    #[must_use]
-    pub const fn weekly_budget_limit(&self) -> Percent {
-        self.weekly_budget_limit
-    }
-
-    #[must_use]
-    pub const fn weekly_morning_reports_cost(&self) -> Percent {
-        self.weekly_morning_reports_cost
-    }
-
-    #[must_use]
-    pub const fn average_wakeup_cost(&self) -> Percent {
-        self.average_wakeup_cost
-    }
-
-    #[must_use]
-    pub const fn working_days_per_week(&self) -> usize {
-        self.working_days_per_week
     }
 
     #[must_use]

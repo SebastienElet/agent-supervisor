@@ -106,7 +106,7 @@ pub fn reconcile_unacknowledged_sent(
     )
 }
 
-pub fn is_direct_delivery(decision: &DecisionRecord, state: &MachineState) -> bool {
+pub(crate) fn is_direct_delivery(decision: &DecisionRecord, state: &MachineState) -> bool {
     match decision.delivery_channel() {
         Some(DeliveryChannel::Direct) => true,
         Some(DeliveryChannel::Webhook) => false,

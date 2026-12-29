@@ -1,6 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 
-use agent_supervisor_domain::{Timestamp, ValidationError, now_utc_timestamp_precise};
+use agent_supervisor_domain::{Timestamp, ValidationError};
 
 pub use agent_supervisor_domain::{add_duration, elapsed_seconds};
 
@@ -10,15 +10,6 @@ pub trait Clock {
     /// # Errors
     /// Returns [`ValidationError`] if the clock cannot produce a valid RFC 3339 UTC timestamp.
     fn now(&self) -> Result<Timestamp, ValidationError>;
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Result<Timestamp, ValidationError> {
-        now_utc_timestamp_precise()
-    }
 }
 
 #[derive(Debug)]

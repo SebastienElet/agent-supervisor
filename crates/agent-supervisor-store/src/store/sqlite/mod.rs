@@ -19,7 +19,9 @@ pub use migration::{
 };
 pub use pass_commit::PassCommit;
 pub(crate) use read::load_state_sqlite;
-pub use schema::{SQLITE_SCHEMA_VERSION, SqlitePragmas, inspect_pragmas};
+use schema::SQLITE_SCHEMA_VERSION;
+pub use schema::SqlitePragmas;
+pub(crate) use schema::inspect_pragmas;
 
 use std::{
     path::{Path, PathBuf},

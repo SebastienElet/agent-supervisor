@@ -21,7 +21,7 @@ use super::{
 };
 
 #[derive(Debug)]
-pub struct StagedSqliteCommit {
+pub(crate) struct StagedSqliteCommit {
     conn: Connection,
     db_path: PathBuf,
     stats: StoreCompactionStats,
@@ -30,20 +30,15 @@ pub struct StagedSqliteCommit {
 
 impl StagedSqliteCommit {
     #[must_use]
-    pub fn database_path(&self) -> &Path {
+    pub(crate) fn database_path(&self) -> &Path {
         &self.db_path
-    }
-
-    #[must_use]
-    pub const fn stats(&self) -> StoreCompactionStats {
-        self.stats
     }
 
     /// Commits the staged SQLite transaction durably.
     ///
     /// # Errors
     /// Returns [`StoreError::Sqlite`] if `COMMIT` fails.
-    pub fn commit(mut self) -> Result<StoreCompactionStats, StoreError> {
+    pub(crate) fn commit(mut self) -> Result<StoreCompactionStats, StoreError> {
         self.finished = true;
         exec_batch(
             &self.conn,
@@ -58,7 +53,7 @@ impl StagedSqliteCommit {
     ///
     /// # Errors
     /// Returns [`StoreError::Sqlite`] if `ROLLBACK` fails.
-    pub fn abort(mut self) -> Result<(), StoreError> {
+    pub(crate) fn abort(mut self) -> Result<(), StoreError> {
         self.finished = true;
         exec_batch(
             &self.conn,
@@ -77,7 +72,7 @@ impl Drop for StagedSqliteCommit {
     }
 }
 
-pub fn stage_state_commit(
+pub(crate) fn stage_state_commit(
     db_path: &Path,
     expected_mode: RunMode,
     state: &MachineState,
@@ -85,7 +80,7 @@ pub fn stage_state_commit(
     stage_pass_commit(db_path, expected_mode, PassCommit::new().with_state(state))
 }
 
-pub fn save_blocked_sqlite<T: Serialize>(
+pub(crate) fn save_blocked_sqlite<T: Serialize>(
     db_path: &Path,
     expected_mode: RunMode,
     mode: RunMode,
@@ -96,7 +91,7 @@ pub fn save_blocked_sqlite<T: Serialize>(
     Ok(())
 }
 
-pub fn save_observations_sqlite<T: Serialize>(
+pub(crate) fn save_observations_sqlite<T: Serialize>(
     db_path: &Path,
     expected_mode: RunMode,
     value: &T,
@@ -106,7 +101,7 @@ pub fn save_observations_sqlite<T: Serialize>(
     Ok(())
 }
 
-pub fn commit_pass(
+fn commit_pass(
     db_path: &Path,
     expected_mode: RunMode,
     commit: PassCommit<'_>,
@@ -114,7 +109,7 @@ pub fn commit_pass(
     stage_pass_commit(db_path, expected_mode, commit)?.commit()
 }
 
-pub fn stage_pass_commit(
+pub(crate) fn stage_pass_commit(
     db_path: &Path,
     expected_mode: RunMode,
     commit: PassCommit<'_>,
@@ -185,7 +180,7 @@ fn write_pass_in_tx(
     Ok(())
 }
 
-pub fn compact_sqlite_store(
+pub(crate) fn compact_sqlite_store(
     db_path: &Path,
     expected_mode: RunMode,
     now: &Timestamp,

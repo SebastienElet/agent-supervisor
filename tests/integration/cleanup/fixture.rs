@@ -26,7 +26,7 @@ use crate::temp::TempDir;
 
 use super::ports::{ACTOR, BRANCH, Git, Github, Herdr, NOW, REPO, TestResult, adapter};
 
-pub struct Fixture {
+pub(super) struct Fixture {
     pub dir: TempDir,
     pub store: StateStore,
     pub state: MachineState,
@@ -39,7 +39,7 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    pub fn new(mode: RunMode, forge: Forge, work: &str) -> TestResult<Self> {
+    pub(super) fn new(mode: RunMode, forge: Forge, work: &str) -> TestResult<Self> {
         let dir = TempDir::new("session-close-test")?;
         let root = dir.join("primary");
         let tree = dir.join("checkout");
@@ -126,7 +126,7 @@ impl Fixture {
         })
     }
 
-    pub fn github_pr(&mut self, state: &str, draft: bool, author: &str) -> TestResult {
+    pub(super) fn github_pr(&mut self, state: &str, draft: bool, author: &str) -> TestResult {
         self.github.0 = vec![CleanupPullRequestSummary {
             number: PullRequestNumber::new(1)?,
             pull_request: CleanupPullRequest {
@@ -143,7 +143,7 @@ impl Fixture {
         Ok(())
     }
 
-    pub fn linear_ticket(&self, state: &str) -> TestResult<Ticket> {
+    pub(super) fn linear_ticket(&self, state: &str) -> TestResult<Ticket> {
         Ok(Ticket::new(TicketInput {
             scheduling: SchedulingMetadata {
                 assignees: vec![ACTOR.to_owned()],
@@ -162,7 +162,7 @@ impl Fixture {
         })?)
     }
 
-    pub fn make_legacy(&mut self, agent_name: &str, label: &str) -> TestResult {
+    pub(super) fn make_legacy(&mut self, agent_name: &str, label: &str) -> TestResult {
         self.state.planning_mut().session_cleanups.clear();
         let workspace = self
             .herdr
@@ -175,11 +175,11 @@ impl Fixture {
         Ok(())
     }
 
-    pub fn snapshot(status: AgentStatus, unresolved: bool) -> TestResult<HerdrSnapshot> {
+    pub(super) fn snapshot(status: AgentStatus, unresolved: bool) -> TestResult<HerdrSnapshot> {
         super::snapshot_with_seq(status, unresolved, Some(1))
     }
 
-    pub fn snapshot_with_seq(
+    pub(super) fn snapshot_with_seq(
         status: AgentStatus,
         unresolved: bool,
         completion_seq: Option<u64>,
@@ -187,21 +187,21 @@ impl Fixture {
         super::snapshot_with_seq(status, unresolved, completion_seq)
     }
 
-    pub fn lock(&self) -> TestResult<RunLock> {
+    pub(super) fn lock(&self) -> TestResult<RunLock> {
         let RunLockAcquisition::Acquired(lock) = self.store.try_acquire_run_lock()? else {
             return Err("unexpected busy run lock".into());
         };
         Ok(lock)
     }
 
-    pub fn save_and_release(&self) -> TestResult {
+    pub(super) fn save_and_release(&self) -> TestResult {
         let lock = self.lock()?;
         lock.save_state(&self.state)?;
         lock.release()?;
         Ok(())
     }
 
-    pub fn pass(
+    pub(super) fn pass(
         &mut self,
         status: AgentStatus,
         unresolved: bool,
@@ -210,7 +210,7 @@ impl Fixture {
         self.pass_with_seq(status, unresolved, Some(1), sources)
     }
 
-    pub fn pass_with_seq(
+    pub(super) fn pass_with_seq(
         &mut self,
         status: AgentStatus,
         unresolved: bool,
@@ -238,11 +238,11 @@ impl Fixture {
         Ok(())
     }
 
-    pub fn pass_done(&mut self) -> TestResult {
+    pub(super) fn pass_done(&mut self) -> TestResult {
         self.pass(AgentStatus::Done, false, &[])
     }
 
-    pub fn outcomes(&self) -> TestResult<Vec<String>> {
+    pub(super) fn outcomes(&self) -> TestResult<Vec<String>> {
         let status = read_snapshot_at(&self.store, Some(NOW))?.status;
         status
             .get("cleanup_events")

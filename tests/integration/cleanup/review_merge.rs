@@ -19,9 +19,9 @@ use super::{
     ports::{PrFixtureSpec, REPO, TestResult, adapter, make_pull_request},
 };
 
-pub const PR_AUTHOR: &str = "contributor";
+pub(super) const PR_AUTHOR: &str = "contributor";
 
-pub fn seed_direct_review(
+pub(super) fn seed_direct_review(
     fixture: &mut Fixture,
     forge: Forge,
     pr_number: u64,
@@ -92,7 +92,7 @@ pub fn seed_direct_review(
     Ok((decision_id, event))
 }
 
-pub fn github_adapter_with_pr(
+pub(super) fn github_adapter_with_pr(
     at: &str,
     state: PullRequestState,
     head: CommitSha,
@@ -115,7 +115,7 @@ pub fn github_adapter_with_pr(
     Ok(adapter(AdapterId::Github, time, vec![pr], Vec::new())?)
 }
 
-pub fn run_reconcile_only_pass(
+pub(super) fn run_reconcile_only_pass(
     fixture: &mut Fixture,
     at: &str,
     status: AgentStatus,

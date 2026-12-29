@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{SHA, builders::flag_value};
 
-pub struct Commands {
+pub(crate) struct Commands {
     pub pane_output: Cell<Option<&'static str>>,
     pub calls: RefCell<Vec<(String, Vec<String>)>>,
     pub detached_calls: RefCell<Vec<(String, Vec<String>)>>,
@@ -89,7 +89,7 @@ impl Default for Commands {
 }
 
 impl Commands {
-    pub fn prompt_count(&self) -> usize {
+    pub(crate) fn prompt_count(&self) -> usize {
         self.calls
             .borrow()
             .iter()
@@ -97,7 +97,7 @@ impl Commands {
             .count()
     }
 
-    pub fn start_count(&self) -> usize {
+    pub(crate) fn start_count(&self) -> usize {
         self.calls
             .borrow()
             .iter()
@@ -105,7 +105,7 @@ impl Commands {
             .count()
     }
 
-    pub fn last_prompt(&self) -> Option<String> {
+    pub(crate) fn last_prompt(&self) -> Option<String> {
         self.calls
             .borrow()
             .iter()

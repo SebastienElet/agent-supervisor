@@ -1,8 +1,9 @@
 mod target;
 
+pub(crate) use target::validate_review_answer;
 pub use target::{
     MAX_REVIEW_ANSWER_BYTES, REVIEWER_QUESTION_WAIT_REASON,
-    validate_direct_review_continuation_target, validate_review_answer,
+    validate_direct_review_continuation_target,
 };
 
 use std::fs;

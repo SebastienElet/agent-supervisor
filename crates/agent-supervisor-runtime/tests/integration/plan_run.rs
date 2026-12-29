@@ -31,14 +31,14 @@ mod reservations;
 mod resilience;
 mod upgrade;
 
-pub struct Harness {
+pub(crate) struct Harness {
     pub root: TempRoot,
     pub store: StateStore,
     pub policies: RunPolicies,
 }
 
 impl Harness {
-    pub fn new() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
         let root = TempRoot::new("plan-run", "harness")?;
         let store = root.store(RunMode::Live);
         let planning = PlanPolicy {
@@ -62,7 +62,7 @@ impl Harness {
         })
     }
 
-    pub fn pass(
+    pub(crate) fn pass(
         &self,
         minute: u8,
         source: &dyn AdapterSource,
@@ -85,7 +85,7 @@ impl Harness {
     }
 }
 
-pub struct Source {
+pub(crate) struct Source {
     pub scope: Vec<GithubRepo>,
     pub include_issues: bool,
     pub body: RefCell<Value>,
@@ -94,7 +94,7 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let connection = |nodes| json!({"nodes":nodes,"pageInfo":{"hasNextPage":false}});
         Self {
             scope: Vec::new(),
@@ -107,7 +107,7 @@ impl Source {
         }
     }
 
-    pub fn with_second_issue() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn with_second_issue() -> Result<Self, Box<dyn Error>> {
         let source = Self::new();
         {
             let mut body = source.body.borrow_mut();
@@ -123,7 +123,7 @@ impl Source {
         Ok(source)
     }
 
-    pub fn edit(&self, field: &str, value: Value) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn edit(&self, field: &str, value: Value) -> Result<(), Box<dyn Error>> {
         let mut body = self.body.borrow_mut();
         let issue = body
             .pointer_mut("/data/r0/issues/nodes/0")
@@ -170,7 +170,7 @@ impl AdapterSource for Source {
     }
 }
 
-pub struct Dispatcher<'a> {
+pub(crate) struct Dispatcher<'a> {
     pub store: &'a StateStore,
     pub calls: Cell<usize>,
     pub outcome: Option<WakeupOutcome>,

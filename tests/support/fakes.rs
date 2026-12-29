@@ -13,30 +13,32 @@ use agent_supervisor_runtime::run::{
     AdapterSource, HerdrSource, RunError, WakeupBatch, WakeupDispatcher, WakeupOutcome,
 };
 
-pub const HERDR_EMPTY_FIXTURE: &str = include_str!("../fixtures/herdr/snapshot_no_agents.json");
-pub const GITHUB_COMPLETE_FIXTURE: &str = include_str!("../fixtures/github_graphql_complete.json");
-pub const CODEX_USAGE_OK: &str = include_str!("../fixtures/codexbar/codex_usage_ok.json");
-pub const CODEX_GUARD_OK: &str = include_str!("../fixtures/codexbar/codex_guard_ok.json");
-pub const CURSOR_USAGE_OK: &str = include_str!("../fixtures/codexbar/cursor_usage_ok.json");
+pub(crate) const HERDR_EMPTY_FIXTURE: &str =
+    include_str!("../fixtures/herdr/snapshot_no_agents.json");
+pub(crate) const GITHUB_COMPLETE_FIXTURE: &str =
+    include_str!("../fixtures/github_graphql_complete.json");
+pub(crate) const CODEX_USAGE_OK: &str = include_str!("../fixtures/codexbar/codex_usage_ok.json");
+pub(crate) const CODEX_GUARD_OK: &str = include_str!("../fixtures/codexbar/codex_guard_ok.json");
+pub(crate) const CURSOR_USAGE_OK: &str = include_str!("../fixtures/codexbar/cursor_usage_ok.json");
 
-pub struct StaticHerdr {
+pub(crate) struct StaticHerdr {
     snapshot: Result<HerdrSnapshot, String>,
 }
 
 impl StaticHerdr {
-    pub fn ok() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn ok() -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             snapshot: Ok(parse_snapshot_str(HERDR_EMPTY_FIXTURE)?),
         })
     }
 
-    pub const fn from_snapshot(snapshot: HerdrSnapshot) -> Self {
+    pub(crate) const fn from_snapshot(snapshot: HerdrSnapshot) -> Self {
         Self {
             snapshot: Ok(snapshot),
         }
     }
 
-    pub fn failing(message: &str) -> Self {
+    pub(crate) fn failing(message: &str) -> Self {
         Self {
             snapshot: Err(message.to_owned()),
         }
@@ -55,20 +57,20 @@ impl HerdrSource for StaticHerdr {
     }
 }
 
-pub struct StubCodexbar {
+pub(crate) struct StubCodexbar {
     usage: HashMap<Provider, Result<CommandOutput, RunnerError>>,
     guard: HashMap<(Provider, GuardWindow), Result<CommandOutput, RunnerError>>,
 }
 
 impl StubCodexbar {
-    pub fn all_unavailable() -> Self {
+    pub(crate) fn all_unavailable() -> Self {
         Self {
             usage: HashMap::new(),
             guard: HashMap::new(),
         }
     }
 
-    pub fn codex_eligible() -> Self {
+    pub(crate) fn codex_eligible() -> Self {
         let mut usage = HashMap::new();
         usage.insert(
             Provider::Codex,
@@ -111,20 +113,20 @@ impl CodexbarRunner for StubCodexbar {
     }
 }
 
-pub struct StubAdapter {
+pub(crate) struct StubAdapter {
     adapter: AdapterId,
     result: Result<AdapterResult, String>,
 }
 
 impl StubAdapter {
-    pub const fn ok(result: AdapterResult) -> Self {
+    pub(crate) const fn ok(result: AdapterResult) -> Self {
         Self {
             adapter: result.adapter(),
             result: Ok(result),
         }
     }
 
-    pub fn failing(adapter: AdapterId, message: &str) -> Self {
+    pub(crate) fn failing(adapter: AdapterId, message: &str) -> Self {
         Self {
             adapter,
             result: Err(message.to_owned()),
@@ -152,20 +154,20 @@ impl AdapterSource for StubAdapter {
     }
 }
 
-pub struct RecordingDispatcher {
+pub(crate) struct RecordingDispatcher {
     outcome: Result<WakeupOutcome, String>,
     batches: Mutex<Vec<WakeupBatch>>,
 }
 
 impl RecordingDispatcher {
-    pub const fn accepting() -> Self {
+    pub(crate) const fn accepting() -> Self {
         Self {
             outcome: Ok(WakeupOutcome::Sent),
             batches: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn failing(message: &str) -> Self {
+    pub(crate) fn failing(message: &str) -> Self {
         Self {
             outcome: Err(message.to_owned()),
             batches: Mutex::new(Vec::new()),
@@ -187,15 +189,17 @@ impl WakeupDispatcher for RecordingDispatcher {
     }
 }
 
-pub fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
+pub(crate) fn ts(raw: &str) -> Result<Timestamp, Box<dyn Error>> {
     Ok(Timestamp::parse(raw)?)
 }
 
-pub fn ephemeral_test_key(label: &str) -> String {
+pub(crate) fn ephemeral_test_key(label: &str) -> String {
     format!("unit-test-key-{label}-{}", std::process::id())
 }
 
-pub fn empty_github_adapter(collected_at: Timestamp) -> Result<AdapterResult, Box<dyn Error>> {
+pub(crate) fn empty_github_adapter(
+    collected_at: Timestamp,
+) -> Result<AdapterResult, Box<dyn Error>> {
     Ok(AdapterResult::new(AdapterResultInput {
         schema_version: SCHEMA_VERSION,
         adapter: AdapterId::Github,

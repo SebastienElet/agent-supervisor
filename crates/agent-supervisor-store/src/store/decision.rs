@@ -1,9 +1,7 @@
 mod record;
 mod transition;
 
-pub use record::{
-    DecisionRecord, DecisionRecordInput, HumanDecisionContext, PersistedWebhookRoute,
-};
+pub use record::{DecisionRecord, HumanDecisionContext, PersistedWebhookRoute};
 pub use transition::DecisionTransition;
 
 use std::{fmt, str::FromStr};
@@ -211,7 +209,7 @@ impl DecisionStatus {
     }
 
     #[must_use]
-    pub const fn can_transition_to(self, next: Self) -> bool {
+    const fn can_transition_to(self, next: Self) -> bool {
         matches!(
             (self, next),
             (

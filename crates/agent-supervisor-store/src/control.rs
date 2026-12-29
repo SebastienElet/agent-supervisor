@@ -14,9 +14,10 @@ use crate::{
 use markers::{acknowledge_markers, clear_ignored_marker, publish_request, request_files};
 
 pub use apply::apply;
+pub(crate) use review::validate_review_answer;
 pub use review::{
     MAX_REVIEW_ANSWER_BYTES, REVIEWER_QUESTION_WAIT_REASON, continue_direct_review,
-    validate_direct_review_continuation_target, validate_review_answer,
+    validate_direct_review_continuation_target,
 };
 
 const PAUSED_TEMP_PREFIX: &str = ".paused.tmp.";

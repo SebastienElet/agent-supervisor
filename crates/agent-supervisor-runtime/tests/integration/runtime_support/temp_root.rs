@@ -10,12 +10,12 @@ use agent_supervisor_store::store::{RunMode, StateStore};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub struct TempRoot {
+pub(crate) struct TempRoot {
     path: PathBuf,
 }
 
 impl TempRoot {
-    pub fn new(suite: &str, label: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(suite: &str, label: &str) -> Result<Self, Box<dyn Error>> {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!(
             "agent-supervisor-{suite}-{label}-{}-{seq}",
@@ -25,15 +25,15 @@ impl TempRoot {
         Ok(Self { path })
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    pub fn join(&self, segment: impl AsRef<Path>) -> PathBuf {
+    pub(crate) fn join(&self, segment: impl AsRef<Path>) -> PathBuf {
         self.path.join(segment)
     }
 
-    pub fn store(&self, mode: RunMode) -> StateStore {
+    pub(crate) fn store(&self, mode: RunMode) -> StateStore {
         StateStore::new(&self.path, mode)
     }
 }

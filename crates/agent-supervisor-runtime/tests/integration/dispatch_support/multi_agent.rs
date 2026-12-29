@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{REPO, SHA, builders::flag_value};
 
-pub struct MultiSession {
+pub(crate) struct MultiSession {
     pub workspace_id: String,
     pub terminal_id: String,
     pub pane_id: String,
@@ -21,7 +21,7 @@ pub struct MultiSession {
     pub completion_seq: Option<u64>,
 }
 
-pub struct MultiAgentState {
+pub(crate) struct MultiAgentState {
     pub next_id: usize,
     pub sessions: Vec<MultiSession>,
     pub fail_start_for_branch: Option<String>,
@@ -47,7 +47,7 @@ impl Default for MultiAgentState {
     }
 }
 
-pub struct MultiAgentCommands {
+pub(crate) struct MultiAgentCommands {
     pub calls: RefCell<Vec<(String, Vec<String>)>>,
     pub state: RefCell<MultiAgentState>,
     pub repo_by_checkout: BTreeMap<String, String>,
@@ -72,7 +72,7 @@ impl Default for MultiAgentCommands {
 }
 
 impl MultiAgentCommands {
-    pub fn with_idle_issue_one() -> Self {
+    pub(crate) fn with_idle_issue_one() -> Self {
         let commands = Self {
             omit_null_agents_in_snapshot: true,
             ..Self::default()
@@ -95,7 +95,7 @@ impl MultiAgentCommands {
         commands
     }
 
-    pub fn with_checkouts(mappings: &[(&str, &str)], default_checkout: &str) -> Self {
+    pub(crate) fn with_checkouts(mappings: &[(&str, &str)], default_checkout: &str) -> Self {
         let default_repo = mappings
             .first()
             .map_or_else(|| REPO.to_owned(), |(_, repo)| (*repo).to_owned());
@@ -111,19 +111,19 @@ impl MultiAgentCommands {
         }
     }
 
-    pub fn prompts(&self) -> Vec<(String, String)> {
+    pub(crate) fn prompts(&self) -> Vec<(String, String)> {
         self.state.borrow().prompts.clone()
     }
 
-    pub fn prompt_count(&self) -> usize {
+    pub(crate) fn prompt_count(&self) -> usize {
         self.count_herdr_subcmd("prompt", None)
     }
 
-    pub fn prompts_for_pane(&self, pane_id: &str) -> usize {
+    pub(crate) fn prompts_for_pane(&self, pane_id: &str) -> usize {
         self.count_herdr_subcmd("prompt", Some(pane_id))
     }
 
-    pub fn start_count(&self) -> usize {
+    pub(crate) fn start_count(&self) -> usize {
         self.count_herdr_subcmd("start", None)
     }
 

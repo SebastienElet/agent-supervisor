@@ -141,7 +141,7 @@ fn record_review_yield(
     }
 }
 
-pub fn apply(
+pub(crate) fn apply(
     resolved: &mut ResolvedWorkflowConfig,
     selected: &mut Vec<String>,
     settings: &Settings,

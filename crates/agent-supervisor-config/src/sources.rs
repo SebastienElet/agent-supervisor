@@ -21,12 +21,12 @@ pub type SourceContexts = BTreeMap<String, BTreeMap<WorkflowForge, SourceScope>>
 pub use agent_supervisor_domain::profile::identifier;
 
 #[must_use]
-pub fn exact_repo(value: &str) -> bool {
+pub(crate) fn exact_repo(value: &str) -> bool {
     value.split('/').count() == 2 && RepositoryId::parse(value).is_ok()
 }
 
 #[must_use]
-pub fn valid_bot_id(bot: &str) -> bool {
+pub(crate) fn valid_bot_id(bot: &str) -> bool {
     !bot.is_empty()
         && bot.len() <= 255
         && bot
@@ -35,7 +35,9 @@ pub fn valid_bot_id(bot: &str) -> bool {
 }
 
 #[must_use]
-pub fn derive_source_contexts(contexts: &BTreeMap<String, ContextDefinition>) -> SourceContexts {
+pub(crate) fn derive_source_contexts(
+    contexts: &BTreeMap<String, ContextDefinition>,
+) -> SourceContexts {
     let mut out = SourceContexts::new();
     for (context_name, definition) in contexts {
         let mut by_forge: BTreeMap<WorkflowForge, SourceScope> = BTreeMap::new();

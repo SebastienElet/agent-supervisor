@@ -88,7 +88,7 @@ fn blocked_herdr_snapshot_json(work_checkout: &Path, personal_checkout: &Path) -
     .to_string()
 }
 
-pub fn write_dispatch_stubs(
+pub(super) fn write_dispatch_stubs(
     root: &Path,
     bin_dir: &Path,
     work_checkout: &Path,

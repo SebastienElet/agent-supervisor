@@ -11,10 +11,10 @@ use crate::{
 mod explain;
 mod validate;
 
-pub struct CliHarness(pub TempDir);
+pub(crate) struct CliHarness(pub TempDir);
 
 impl CliHarness {
-    pub fn new() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
         let root = TempDir::new("workflow-cli")?;
         fs::create_dir_all(root.join("prompts"))?;
         let harness = Self(root);
@@ -27,23 +27,23 @@ impl CliHarness {
         Ok(harness)
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.0.path()
     }
 
-    pub fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
         fs::write(self.0.join("config.toml"), body)?;
         Ok(())
     }
 
-    pub fn validate(&self) -> Result<Output, Box<dyn Error>> {
+    pub(crate) fn validate(&self) -> Result<Output, Box<dyn Error>> {
         Ok(bin_command()
             .args(["validate", "--config-dir"])
             .arg(self.path())
             .output()?)
     }
 
-    pub fn explain_json(&self, extra_args: &[&str]) -> Result<Value, Box<dyn Error>> {
+    pub(crate) fn explain_json(&self, extra_args: &[&str]) -> Result<Value, Box<dyn Error>> {
         let output = bin_command()
             .args(["explain", "--json", "--config-dir"])
             .arg(self.path())
@@ -54,7 +54,7 @@ impl CliHarness {
         assert_success_json(&output, "explain")
     }
 
-    pub fn assert_validate_rejects(&self, diagnostic: &str) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn assert_validate_rejects(&self, diagnostic: &str) -> Result<(), Box<dyn Error>> {
         let output = self.validate()?;
         assert!(
             !output.status.success(),

@@ -4,7 +4,7 @@ use agent_supervisor_config::{PromptRequest, WorkflowForge, render_prompt};
 
 use crate::workflow_support::Harness;
 
-pub const fn request<'a>(
+pub(crate) const fn request<'a>(
     repository: &'a str,
     workflow: &'a str,
     step: &'a str,
@@ -19,7 +19,7 @@ pub const fn request<'a>(
     }
 }
 
-pub fn assert_render_error(
+pub(crate) fn assert_render_error(
     harness: &Harness,
     selection: PromptRequest<'_>,
     values: &BTreeMap<String, String>,

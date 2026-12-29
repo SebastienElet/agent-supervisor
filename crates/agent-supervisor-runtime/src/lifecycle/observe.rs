@@ -34,7 +34,7 @@ pub struct GithubObservationContext<'a> {
 }
 
 #[must_use]
-pub fn default_github_branch(id: &WorkItemId) -> String {
+pub(super) fn default_github_branch(id: &WorkItemId) -> String {
     format!("issue-{}-workflow", id.ticket().id().as_str())
 }
 
@@ -110,12 +110,15 @@ pub(super) fn absorb_observed_pull_request(entry: &mut LifecycleEntry, pr: &Epoc
 }
 
 #[must_use]
-pub fn github_ticket_work_key(id: &WorkItemId) -> String {
+pub(super) fn github_ticket_work_key(id: &WorkItemId) -> String {
     format!("{}#{}", id.repository().id(), id.ticket().id())
 }
 
 #[must_use]
-pub fn github_work_item_id(ticket: &Ticket, lifecycles: &LifecycleState) -> Option<WorkItemId> {
+pub(super) fn github_work_item_id(
+    ticket: &Ticket,
+    lifecycles: &LifecycleState,
+) -> Option<WorkItemId> {
     if ticket.tracker() != Tracker::GithubIssues {
         return None;
     }

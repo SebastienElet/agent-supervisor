@@ -36,7 +36,7 @@ impl fmt::Display for RunMode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MachineStateInput {
+pub(super) struct MachineStateInput {
     #[serde(default)]
     pub planning: crate::planning::PlanState,
     #[serde(default)]
@@ -115,7 +115,7 @@ impl MachineState {
     /// # Errors
     /// Returns [`StoreError`] if `schema_version` is unsupported, an adapter key mismatches its
     /// payload, active/history buckets hold wrong decision statuses, or decision IDs collide.
-    pub fn new(input: MachineStateInput) -> Result<Self, StoreError> {
+    pub(super) fn new(input: MachineStateInput) -> Result<Self, StoreError> {
         validation::validate_machine_state_input(&input)?;
         let mut adapter_memory = input.adapter_memory;
         for (id, result) in &input.adapters {

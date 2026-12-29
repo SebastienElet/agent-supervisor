@@ -18,10 +18,10 @@ mod config_validation;
 mod discovery;
 mod polling;
 
-pub struct Harness(pub TempDir);
+pub(crate) struct Harness(pub TempDir);
 
 impl Harness {
-    pub fn new() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
         let root = TempDir::new("sources")?;
         let harness = Self(root);
         write_fake_herdr(harness.path(), harness.path(), HERDR_EMPTY_FIXTURE)?;
@@ -50,21 +50,21 @@ impl Harness {
         Ok(harness)
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.0.path()
     }
 
-    pub fn linear_response(&self, response: &Value) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn linear_response(&self, response: &Value) -> Result<(), Box<dyn Error>> {
         write_fake_linear(self.path(), self.path(), &response.to_string(), true)?;
         Ok(())
     }
 
-    pub fn responses(&self, responses: &Value) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn responses(&self, responses: &Value) -> Result<(), Box<dyn Error>> {
         fs::write(self.0.join("responses.json"), responses.to_string())?;
         write_fake_bkt(self.path(), self.path(), responses, "calls")
     }
 
-    pub fn run(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    pub(crate) fn run(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
         Ok(bin_command()
             .env_clear()
             .args(["run", "--dry-run", "--json", "--state-dir"])
@@ -75,15 +75,15 @@ impl Harness {
             .output()?)
     }
 
-    pub fn report(&self, args: &[&str]) -> Result<RunReport, Box<dyn Error>> {
+    pub(crate) fn report(&self, args: &[&str]) -> Result<RunReport, Box<dyn Error>> {
         assert_success_json(&self.run(args)?, "run")
     }
 
-    pub fn make_due(&self) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn make_due(&self) -> Result<(), Box<dyn Error>> {
         make_adapters_due(&self.0.join("state"), false)
     }
 
-    pub fn response_values(&self) -> Result<Value, Box<dyn Error>> {
+    pub(crate) fn response_values(&self) -> Result<Value, Box<dyn Error>> {
         Ok(serde_json::from_str(&fs::read_to_string(
             self.0.join("responses.json"),
         )?)?)

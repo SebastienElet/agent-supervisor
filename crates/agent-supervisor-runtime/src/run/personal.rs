@@ -4,7 +4,7 @@ pub(super) use policy::{
     completed_ticket_revision, delivered_ticket_revision, has_handled_ticket_revision,
     may_dispatch as may_dispatch_for_policy, preserve_uncertain_ticket_submissions,
 };
-pub use policy::{has_active_session, is_personal, may_dispatch};
+pub(crate) use policy::{has_active_session, is_personal, may_dispatch};
 
 use std::collections::BTreeMap;
 

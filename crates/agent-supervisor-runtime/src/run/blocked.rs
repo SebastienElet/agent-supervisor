@@ -7,12 +7,13 @@ mod scope;
 
 pub(super) use pass::{BlockedPassContext, baseline_state, evaluate_pass_and_apply_obsoletions};
 pub(super) use persistence::load_blocked_state;
-pub use persistence::{blocked_state_path, read_blocked_state};
+pub use persistence::read_blocked_state;
 pub use progress::{
     CiProgress, HerdrProgress, PrProgress, ProgressSnapshot, ReviewProgress, WorkKey,
     WorkObservation,
 };
-pub use scope::{BlockedScope, parse_work_repository, resolve_agent_repository};
+pub use scope::BlockedScope;
+pub(crate) use scope::{parse_work_repository, resolve_agent_repository};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,8 +35,7 @@ use decisions::index_observations;
 pub const DEFAULT_BLOCKED_THRESHOLD_SECS: u64 = 3 * 60 * 60;
 pub const DEFAULT_BLOCKED_THRESHOLD: Duration = Duration::from_secs(DEFAULT_BLOCKED_THRESHOLD_SECS);
 pub const KIND_DECLARED_BLOCKED: &str = "declared_blocked";
-pub const BLOCKED_STATE_SCHEMA_VERSION: u32 = 1;
-pub const BLOCKED_STATE_FILE_NAME: &str = "blocked.json";
+const BLOCKED_STATE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockedConfig {
@@ -88,7 +88,7 @@ pub struct TrackedWork {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BlockedTrackerStateInput {
+struct BlockedTrackerStateInput {
     pub schema_version: u32,
     pub mode: RunMode,
     pub updated_at: Timestamp,
@@ -120,7 +120,7 @@ impl BlockedTrackerState {
     /// # Errors
     /// Returns [`StoreError`] if `schema_version` is unsupported, any tracked work item has
     /// inconsistent signals or timestamps, or two work items reference the same decision ID.
-    pub fn new(input: BlockedTrackerStateInput) -> Result<Self, StoreError> {
+    fn new(input: BlockedTrackerStateInput) -> Result<Self, StoreError> {
         if input.schema_version != BLOCKED_STATE_SCHEMA_VERSION {
             return Err(StoreError::UnsupportedSchemaVersion {
                 found: input.schema_version,
@@ -272,10 +272,6 @@ impl BlockedTracker {
     #[must_use]
     pub const fn config(&self) -> BlockedConfig {
         self.config
-    }
-
-    pub const fn set_config(&mut self, config: BlockedConfig) {
-        self.config = config;
     }
 
     #[must_use]

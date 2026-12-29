@@ -14,20 +14,20 @@ use agent_supervisor_forge::{
 
 use crate::runtime_support::temp_root::TempRoot;
 
-pub use crate::runtime_support::TestResult;
-pub const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-pub const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(crate) use crate::runtime_support::TestResult;
+pub(crate) const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(crate) const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 const ALL_PERMISSIONS: &[&str] = &["publish", "approve", "merge"];
 const BOTS_LINE: &str =
     "bots = [\"1001\", \"1002\", \"work-bot\", \"{11111111-1111-1111-1111-111111111111}\"]";
 
-pub struct Harness {
+pub(crate) struct Harness {
     root: TempRoot,
 }
 
 impl Harness {
-    pub fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    pub(crate) fn new() -> std::result::Result<Self, Box<dyn Error>> {
         let root = TempRoot::new("forge", "review")?;
         fs::write(
             root.join("review.md"),
@@ -40,19 +40,19 @@ impl Harness {
         Ok(Self { root })
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.root.path()
     }
 
-    pub fn join(&self, segment: impl AsRef<Path>) -> PathBuf {
+    pub(crate) fn join(&self, segment: impl AsRef<Path>) -> PathBuf {
         self.root.join(segment)
     }
 
-    pub fn default_config(&self) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
+    pub(crate) fn default_config(&self) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
         self.config("work", "acme-corp/service", "1001", ALL_PERMISSIONS, true)
     }
 
-    pub fn enable_review_yield(
+    pub(crate) fn enable_review_yield(
         &self,
         mode: &str,
     ) -> std::result::Result<WorkflowConfig, Box<dyn Error>> {
@@ -65,7 +65,7 @@ impl Harness {
         Ok(WorkflowConfig::load(self.path())?)
     }
 
-    pub fn config(
+    pub(crate) fn config(
         &self,
         context: &str,
         selector: &str,
@@ -76,7 +76,7 @@ impl Harness {
         self.config_for_forge(context, "github", selector, bot, permissions, opt_in)
     }
 
-    pub fn config_for_forge(
+    pub(crate) fn config_for_forge(
         &self,
         context: &str,
         forge: &str,
@@ -142,7 +142,7 @@ variables = ["repo", "pr.head", "steps.review-loop.review.result"]
     }
 }
 
-pub fn target() -> Target {
+pub(crate) fn target() -> Target {
     Target {
         context: "work".into(),
         forge: WorkflowForge::Github,
@@ -152,7 +152,7 @@ pub fn target() -> Target {
     }
 }
 
-pub fn snapshot() -> std::result::Result<Snapshot, Box<dyn Error>> {
+pub(crate) fn snapshot() -> std::result::Result<Snapshot, Box<dyn Error>> {
     Ok(Snapshot {
         head: CommitSha::parse(SHA)?,
         bot: "1001".into(),
@@ -171,7 +171,7 @@ pub fn snapshot() -> std::result::Result<Snapshot, Box<dyn Error>> {
     })
 }
 
-pub struct ForgeStub {
+pub(crate) struct ForgeStub {
     pub current: RefCell<Snapshot>,
     pub writes: RefCell<Vec<(Permission, Evaluation)>>,
     pub withdrawals: RefCell<Vec<String>>,
@@ -184,7 +184,7 @@ pub struct ForgeStub {
 }
 
 impl ForgeStub {
-    pub fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    pub(crate) fn new() -> std::result::Result<Self, Box<dyn Error>> {
         Ok(Self {
             current: RefCell::new(snapshot()?),
             writes: RefCell::new(vec![]),
@@ -244,7 +244,7 @@ impl ForgePort for ForgeStub {
 }
 
 #[derive(Default)]
-pub struct AgentStub {
+pub(crate) struct AgentStub {
     pub calls: Cell<usize>,
     pub needs_fix: Cell<bool>,
 }

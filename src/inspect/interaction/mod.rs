@@ -37,7 +37,7 @@ pub(super) struct Interaction {
 }
 
 impl Interaction {
-    pub const fn new(view: View) -> Self {
+    pub(super) const fn new(view: View) -> Self {
         let previous = match view {
             View::Log => View::Attention,
             View::Attention | View::Observations | View::All | View::Queue | View::Webhooks => view,
@@ -62,7 +62,7 @@ impl Interaction {
         }
     }
 
-    pub fn poll_child(&mut self) -> io::Result<()> {
+    pub(super) fn poll_child(&mut self) -> io::Result<()> {
         if let Some(running) = self.child.as_mut()
             && let Some(status) = running.try_wait()?
         {
@@ -72,7 +72,7 @@ impl Interaction {
         Ok(())
     }
 
-    pub fn refresh(&mut self, snapshot: &Snapshot) {
+    pub(super) fn refresh(&mut self, snapshot: &Snapshot) {
         let len = self.view.len_filtered(snapshot, &self.filter);
         if let Some(identity) = &self.selection
             && let Some(index) = (0..len).find(|index| {
@@ -99,7 +99,7 @@ impl Interaction {
             .or_else(|| target.terminal_id.clone())
     }
 
-    pub fn render(&self, frame: &mut Frame<'_>, snapshot: &Snapshot) {
+    pub(super) fn render(&self, frame: &mut Frame<'_>, snapshot: &Snapshot) {
         let state = RenderState {
             view: self.view,
             selected: self.selected,
@@ -118,7 +118,7 @@ impl Interaction {
         render(frame, snapshot, &state);
     }
 
-    pub fn key(
+    pub(super) fn key(
         &mut self,
         key: KeyEvent,
         snapshot: Option<&Snapshot>,

@@ -23,8 +23,8 @@ mod timeline_advisories;
 mod timeline_collect;
 mod tui;
 
-pub use explain::{ExplainArgs, run_explain};
-pub use tui::{TopArgs, run_top};
+pub(crate) use explain::{ExplainArgs, run_explain};
+pub(crate) use tui::{TopArgs, run_top};
 
 use std::{
     io::{self, Write},
@@ -44,7 +44,7 @@ use clap::Args;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Args)]
-pub struct StateArgs {
+pub(super) struct StateArgs {
     #[arg(long, value_name = "PATH", help = "Override the state root directory")]
     pub state_dir: Option<PathBuf>,
     #[arg(long, help = "Use the isolated dry-run state")]
@@ -71,7 +71,7 @@ impl StateArgs {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct StatusArgs {
+pub(crate) struct StatusArgs {
     #[command(flatten)]
     pub state: StateArgs,
     #[arg(long, help = "Emit scriptable status as JSON")]
@@ -79,7 +79,7 @@ pub struct StatusArgs {
 }
 
 #[must_use]
-pub fn run_status(args: &StatusArgs) -> ExitCode {
+pub(crate) fn run_status(args: &StatusArgs) -> ExitCode {
     let result = args
         .state
         .store()

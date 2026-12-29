@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 
 use super::{Commands, REPO, SHA, TestResult, WORK, now};
 
-pub fn create_temp_dir(prefix: &str) -> Result<PathBuf, Box<dyn Error>> {
+pub(crate) fn create_temp_dir(prefix: &str) -> Result<PathBuf, Box<dyn Error>> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "{prefix}-{}-{}",
@@ -46,14 +46,14 @@ pub fn create_temp_dir(prefix: &str) -> Result<PathBuf, Box<dyn Error>> {
     Ok(dir)
 }
 
-pub struct TempRoot(pub PathBuf);
+pub(crate) struct TempRoot(pub PathBuf);
 
 impl TempRoot {
-    pub fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
         Ok(Self(create_temp_dir(prefix)?))
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -64,7 +64,7 @@ impl Drop for TempRoot {
     }
 }
 
-pub struct Quota;
+pub(crate) struct Quota;
 
 impl CodexbarRunner for Quota {
     fn run_usage(&self, provider: Provider) -> Result<CommandOutput, RunnerError> {
@@ -93,11 +93,11 @@ impl CodexbarRunner for Quota {
     }
 }
 
-pub fn quota_route() -> RouteDecision {
+pub(crate) fn quota_route() -> RouteDecision {
     agent_supervisor_process::route::route_with_runner(&Quota)
 }
 
-pub struct EmptyHerdr;
+pub(crate) struct EmptyHerdr;
 
 impl HerdrSource for EmptyHerdr {
     fn read_snapshot(&self) -> Result<HerdrSnapshot, HerdrError> {
@@ -107,7 +107,7 @@ impl HerdrSource for EmptyHerdr {
     }
 }
 
-pub struct StaticAdapter(pub AdapterResult);
+pub(crate) struct StaticAdapter(pub AdapterResult);
 
 impl AdapterSource for StaticAdapter {
     fn adapter_id(&self) -> AdapterId {
@@ -123,14 +123,14 @@ impl AdapterSource for StaticAdapter {
     }
 }
 
-pub struct MutableAdapter(pub RefCell<AdapterResult>);
+pub(crate) struct MutableAdapter(pub RefCell<AdapterResult>);
 
 impl MutableAdapter {
-    pub const fn new(result: AdapterResult) -> Self {
+    pub(crate) const fn new(result: AdapterResult) -> Self {
         Self(RefCell::new(result))
     }
 
-    pub fn set(&self, result: AdapterResult) {
+    pub(crate) fn set(&self, result: AdapterResult) {
         *self.0.borrow_mut() = result;
     }
 }
@@ -149,7 +149,7 @@ impl AdapterSource for MutableAdapter {
     }
 }
 
-pub struct SpyNotifications(pub Rc<RefCell<Vec<String>>>);
+pub(crate) struct SpyNotifications(pub Rc<RefCell<Vec<String>>>);
 
 impl WakeupDispatcher for SpyNotifications {
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
@@ -162,7 +162,7 @@ impl WakeupDispatcher for SpyNotifications {
     }
 }
 
-pub struct Harness {
+pub(crate) struct Harness {
     pub root: PathBuf,
     pub store: StateStore,
     pub state: MachineState,
@@ -172,7 +172,7 @@ pub struct Harness {
 }
 
 impl Harness {
-    pub fn new(ci: bool) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(ci: bool) -> Result<Self, Box<dyn Error>> {
         let root = create_temp_dir("workflow-dispatch")?;
         write_workflow(&root)?;
         let store = StateStore::new(root.join("state"), RunMode::Live);
@@ -243,7 +243,7 @@ impl Harness {
         })
     }
 
-    pub fn config(&self) -> Result<DispatchConfig, Box<dyn Error>> {
+    pub(crate) fn config(&self) -> Result<DispatchConfig, Box<dyn Error>> {
         Ok(DispatchConfig {
             config_dir: self.root.clone(),
             config_path: None,
@@ -266,25 +266,25 @@ impl Harness {
         })
     }
 
-    pub fn lock(&self) -> Result<RunLock, Box<dyn Error>> {
+    pub(crate) fn lock(&self) -> Result<RunLock, Box<dyn Error>> {
         match self.store.try_acquire_run_lock()? {
             RunLockAcquisition::Acquired(lock) => Ok(lock),
             RunLockAcquisition::Busy => Err("busy lock".into()),
         }
     }
 
-    pub fn save_state(&self) -> TestResult {
+    pub(crate) fn save_state(&self) -> TestResult {
         let lock = self.lock()?;
         lock.save_state(&self.state)?;
         lock.release()?;
         Ok(())
     }
 
-    pub fn dispatcher(&self) -> Result<WorkflowDispatcher<Commands>, Box<dyn Error>> {
+    pub(crate) fn dispatcher(&self) -> Result<WorkflowDispatcher<Commands>, Box<dyn Error>> {
         Ok(dispatcher_with(self.config()?, Commands::default()))
     }
 
-    pub fn dispatch_once(
+    pub(crate) fn dispatch_once(
         &mut self,
         lock: &RunLock,
         dispatcher: &WorkflowDispatcher<Commands>,
@@ -300,7 +300,7 @@ impl Harness {
             .0)
     }
 
-    pub fn github_source(&self) -> Result<StaticAdapter, Box<dyn Error>> {
+    pub(crate) fn github_source(&self) -> Result<StaticAdapter, Box<dyn Error>> {
         Ok(StaticAdapter(
             self.state
                 .adapter(AdapterId::Github)
@@ -316,7 +316,7 @@ impl Drop for Harness {
     }
 }
 
-pub fn dispatcher_with<C: DispatchCommand>(
+pub(crate) fn dispatcher_with<C: DispatchCommand>(
     config: DispatchConfig,
     commands: C,
 ) -> WorkflowDispatcher<C> {
@@ -327,7 +327,7 @@ pub fn dispatcher_with<C: DispatchCommand>(
     }
 }
 
-pub fn run_pass_at<H: HerdrSource>(
+pub(crate) fn run_pass_at<H: HerdrSource>(
     h: &Harness,
     at: Timestamp,
     herdr: &H,

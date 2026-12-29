@@ -125,7 +125,8 @@ fn invariant_2_epoch_isolates_historical_merged_pr_from_reopened_work() -> Resul
 
     let reopened_epoch2 = lifecycle.reopen_next_epoch()?;
     assert_eq!(reopened_epoch2.id().epoch(), WorkItemEpoch::new(2)?);
-    assert!(reopened_epoch2.id().same_ticket_in_repo(&id_epoch1));
+    assert_eq!(reopened_epoch2.id().repository(), id_epoch1.repository());
+    assert_eq!(reopened_epoch2.id().ticket(), id_epoch1.ticket());
     assert_eq!(
         reconcile(&reopened_epoch2, &obs_with_merged_e1, &ctx),
         WorkItemCommand::StartSession

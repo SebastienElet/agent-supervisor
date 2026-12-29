@@ -85,7 +85,7 @@ impl Ticket {
         )
     }
 
-    pub fn reconcile_forge_observations(
+    pub(crate) fn reconcile_forge_observations(
         &mut self,
         observed_open: bool,
         verified_links: &[crate::PullRequestKey],

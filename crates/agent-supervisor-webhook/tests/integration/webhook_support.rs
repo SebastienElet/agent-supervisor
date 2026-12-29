@@ -14,12 +14,12 @@ use std::{
     time::Duration,
 };
 
-pub type TestResult = Result<(), Box<dyn Error>>;
+pub(crate) type TestResult = Result<(), Box<dyn Error>>;
 
-pub struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    pub fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!(
@@ -30,7 +30,7 @@ impl TempDir {
         Ok(Self(path))
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -42,7 +42,7 @@ impl Drop for TempDir {
 }
 
 #[derive(Debug, Clone)]
-pub struct RecordedHttpRequest {
+pub(crate) struct RecordedHttpRequest {
     pub method: String,
     pub target: String,
     pub headers: HashMap<String, String>,
@@ -50,7 +50,7 @@ pub struct RecordedHttpRequest {
     pub body: Vec<u8>,
 }
 
-pub struct LocalWebhookServer {
+pub(crate) struct LocalWebhookServer {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<RecordedHttpRequest>>>,
     shutdown: Arc<AtomicBool>,
@@ -58,7 +58,7 @@ pub struct LocalWebhookServer {
 }
 
 impl LocalWebhookServer {
-    pub fn start(status_line: &str, body: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn start(status_line: &str, body: &str) -> Result<Self, Box<dyn Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
@@ -93,11 +93,11 @@ impl LocalWebhookServer {
         })
     }
 
-    pub fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.addr)
     }
 
-    pub fn requests(&self) -> Vec<RecordedHttpRequest> {
+    pub(crate) fn requests(&self) -> Vec<RecordedHttpRequest> {
         self.requests
             .lock()
             .map(|guard| guard.clone())

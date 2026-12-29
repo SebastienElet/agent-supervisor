@@ -19,9 +19,8 @@ use agent_supervisor_domain::{
 
 use crate::polling::{POLL_INTERVAL_CODE, RATE_LIMIT_LOW_CODE, is_rate_limit_skipped};
 
-pub use budget::parse_pass;
 pub use parser::parse_response;
-pub use query::{ISSUE_PAGE_SIZE, LinearConfig, LinearRequest, MAX_ISSUE_PAGES};
+pub use query::{LinearConfig, LinearRequest, MAX_ISSUE_PAGES};
 pub use transport::LinearCliTransport;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

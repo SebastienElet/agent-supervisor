@@ -10,15 +10,15 @@ use crate::{
     store::MachineState,
 };
 
-pub const DEFAULT_MAX_DECISION_HISTORY: usize = 512;
-pub const DEFAULT_DECISION_HISTORY_RETENTION_SECS: u64 = 30 * 86_400;
-pub const DEFAULT_MAX_PLAN_ENTRIES: usize = 512;
-pub const DEFAULT_MAX_HANDLED_EVENTS: usize = 2_048;
-pub const DEFAULT_MAX_WAKEUPS: usize = 1_024;
-pub const DEFAULT_WAKEUP_RETENTION_SECS: u64 = 8 * 86_400;
-pub const DEFAULT_MAX_CLEANUPS: usize = 256;
-pub const DEFAULT_MAX_PASS_JOURNAL_ENTRIES: usize = 256;
-pub const DEFAULT_PASS_JOURNAL_RETENTION_SECS: u64 = 14 * 86_400;
+const DEFAULT_MAX_DECISION_HISTORY: usize = 512;
+const DEFAULT_DECISION_HISTORY_RETENTION_SECS: u64 = 30 * 86_400;
+const DEFAULT_MAX_PLAN_ENTRIES: usize = 512;
+const DEFAULT_MAX_HANDLED_EVENTS: usize = 2_048;
+const DEFAULT_MAX_WAKEUPS: usize = 1_024;
+const DEFAULT_WAKEUP_RETENTION_SECS: u64 = 8 * 86_400;
+const DEFAULT_MAX_CLEANUPS: usize = 256;
+const DEFAULT_MAX_PASS_JOURNAL_ENTRIES: usize = 256;
+const DEFAULT_PASS_JOURNAL_RETENTION_SECS: u64 = 14 * 86_400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

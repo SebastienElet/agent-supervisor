@@ -68,7 +68,7 @@ fn issue_eligibility(candidate: &Candidate, rule: &RepositoryRule) -> Option<Rea
     ])
 }
 
-pub fn pre_provider_reason<P>(
+pub(crate) fn pre_provider_reason<P>(
     candidate: &Candidate,
     snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy,
@@ -182,7 +182,7 @@ const fn readiness_reason(readiness: Readiness) -> Option<Reason> {
     }
 }
 
-pub fn post_provider_reason<P>(
+pub(crate) fn post_provider_reason<P>(
     candidate: &Candidate,
     policy: &PlanPolicy,
     gate: &WakeupGate,

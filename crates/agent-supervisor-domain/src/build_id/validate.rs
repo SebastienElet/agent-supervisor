@@ -1,5 +1,5 @@
 #[must_use]
-pub fn is_valid_build_id(value: &str) -> bool {
+pub(super) fn is_valid_build_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && !value.starts_with('.')

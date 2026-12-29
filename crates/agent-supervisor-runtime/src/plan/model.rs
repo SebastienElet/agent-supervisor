@@ -27,7 +27,7 @@ impl Default for ResolvedCap {
 }
 
 #[must_use]
-pub fn resolve_new_starts_per_pass(
+pub(crate) fn resolve_new_starts_per_pass(
     planning_cap: Option<usize>,
     workflow_cap: Option<(usize, &str)>,
 ) -> ResolvedCap {
@@ -85,24 +85,19 @@ impl PlanPolicy {
     }
 
     #[must_use]
-    pub fn is_github_shadow(&self, repository: &RepositoryId) -> bool {
-        self.github_lifecycle_mode(repository) == GithubLifecycleMode::Shadow
-    }
-
-    #[must_use]
     pub fn is_github_pilot(&self, repository: &RepositoryId) -> bool {
         self.github_lifecycle_mode(repository) == GithubLifecycleMode::Pilot
     }
 
     #[must_use]
-    pub fn has_github_shadow_repos(&self) -> bool {
+    pub(crate) fn has_github_shadow_repos(&self) -> bool {
         self.github_lifecycle_modes
             .values()
             .any(|mode| *mode == GithubLifecycleMode::Shadow)
     }
 
     #[must_use]
-    pub fn has_github_pilot_repos(&self) -> bool {
+    pub(crate) fn has_github_pilot_repos(&self) -> bool {
         self.github_lifecycle_modes
             .values()
             .any(|mode| *mode == GithubLifecycleMode::Pilot)
@@ -130,7 +125,7 @@ impl PlanPolicy {
     }
 
     #[must_use]
-    pub fn explicit_planning_new_starts_per_pass(&self) -> Option<usize> {
+    pub(crate) fn explicit_planning_new_starts_per_pass(&self) -> Option<usize> {
         match self.new_starts_per_pass_origin.as_deref() {
             Some("planning.caps") => Some(self.caps.new_starts_per_pass),
             Some(_) => None,

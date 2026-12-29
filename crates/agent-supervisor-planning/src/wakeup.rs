@@ -18,11 +18,11 @@ use crate::{
     },
 };
 
-pub const DEFAULT_DEBOUNCE_INTERVAL_SECS: u64 = 10 * 60;
-pub const DEFAULT_DEBOUNCE_INTERVAL: Duration = Duration::from_secs(DEFAULT_DEBOUNCE_INTERVAL_SECS);
-pub const DEFAULT_HOURLY_WINDOW_SECS: u64 = 60 * 60;
-pub const DEFAULT_HOURLY_WINDOW: Duration = Duration::from_secs(DEFAULT_HOURLY_WINDOW_SECS);
-pub const DEFAULT_MAX_WAKEUPS_PER_HOUR: usize = 4;
+const DEFAULT_DEBOUNCE_INTERVAL_SECS: u64 = 10 * 60;
+const DEFAULT_DEBOUNCE_INTERVAL: Duration = Duration::from_secs(DEFAULT_DEBOUNCE_INTERVAL_SECS);
+const DEFAULT_HOURLY_WINDOW_SECS: u64 = 60 * 60;
+const DEFAULT_HOURLY_WINDOW: Duration = Duration::from_secs(DEFAULT_HOURLY_WINDOW_SECS);
+const DEFAULT_MAX_WAKEUPS_PER_HOUR: usize = 4;
 
 const MIN_UTC_OFFSET_MINUTES: i16 = -14 * 60;
 const MAX_UTC_OFFSET_MINUTES: i16 = 14 * 60;
@@ -49,8 +49,7 @@ impl UtcOffset {
         Ok(Self(minutes))
     }
 
-    #[must_use]
-    pub const fn as_minutes(self) -> i16 {
+    const fn as_minutes(self) -> i16 {
         self.0
     }
 }
@@ -241,8 +240,7 @@ impl WakeupPolicy {
         self
     }
 
-    #[must_use]
-    pub const fn min_interval(&self) -> Duration {
+    pub(super) const fn min_interval(&self) -> Duration {
         self.min_interval
     }
 

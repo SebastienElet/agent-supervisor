@@ -186,27 +186,12 @@ impl OwnershipLease {
     }
 
     #[must_use]
-    pub const fn acquired_at(&self) -> &Timestamp {
-        &self.acquired_at
-    }
-
-    #[must_use]
     pub const fn expires_at(&self) -> &Timestamp {
         &self.expires_at
     }
 
     #[must_use]
-    pub fn is_expired_at(&self, now: &Timestamp) -> bool {
-        now >= &self.expires_at
-    }
-
-    #[must_use]
-    pub const fn supersedes(&self, other: &Self) -> bool {
-        self.fencing_token.get() > other.fencing_token.get()
-    }
-
-    #[must_use]
-    pub const fn accepts_token(&self, token: FencingToken) -> bool {
+    pub(in crate::lifecycle) const fn accepts_token(&self, token: FencingToken) -> bool {
         self.fencing_token.get() == token.get()
     }
 }

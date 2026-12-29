@@ -9,14 +9,14 @@ const MAX_SYMREF_DEPTH: usize = 4;
 const SHORT_SHA_LEN: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedBuildId {
-    pub build_id: Option<String>,
-    pub invalid_env: bool,
-    pub watched_paths: Vec<PathBuf>,
+pub(super) struct ResolvedBuildId {
+    pub(super) build_id: Option<String>,
+    pub(super) invalid_env: bool,
+    pub(super) watched_paths: Vec<PathBuf>,
 }
 
 #[must_use]
-pub fn resolve_build_id(env_override: Option<&str>, start_dir: &Path) -> ResolvedBuildId {
+pub(super) fn resolve_build_id(env_override: Option<&str>, start_dir: &Path) -> ResolvedBuildId {
     if let Some(raw) = env_override {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
