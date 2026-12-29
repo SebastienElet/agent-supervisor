@@ -102,6 +102,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 step_result: step.result,
                 verdict_observed: false,
                 continuation: None,
+                stopped: None,
             });
         if verdict == ReviewVerdict::Published {
             return finish_review(state, &decision, &event, &candidate.work_id, now);
@@ -208,6 +209,9 @@ fn review_to_reconcile<'a>(
             .then(|| legacy_review(state, event))
             .flatten();
     };
+    if human::is_stopped_direct_review(state, decision) {
+        return None;
+    }
     let active_direct = is_delivered_direct_review(decision)
         && (decision.status() == DecisionStatus::Sent
             || decision.has_unverified_direct_submission());

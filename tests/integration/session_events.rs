@@ -142,3 +142,140 @@ fn agent_question_and_linear_reservations_use_local_state() -> Result<(), Box<dy
     );
     Ok(())
 }
+
+fn seed_direct_review_for_stop_cli(
+    store: &StateStore,
+    id: &DecisionId,
+) -> Result<EventId, Box<dyn Error>> {
+    use agent_supervisor_domain::{
+        CommitSha, Forge, PullRequestKey, PullRequestNumber, RepositoryId,
+    };
+    use agent_supervisor_store::{planning::DirectReview, store::DeliveryChannel};
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("fixture lock busy".into());
+    };
+    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
+    let mut state = MachineState::empty(RunMode::Live, at.clone());
+    let event = EventId::PullRequestHead {
+        pr: PullRequestKey::new(
+            Forge::Bitbucket,
+            RepositoryId::parse("example/service")?,
+            PullRequestNumber::new(2)?,
+        ),
+        head_sha: CommitSha::parse("a".repeat(40))?,
+    };
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        id.clone(),
+        DecisionKind::parse("review_requested")?,
+        vec![event.clone()],
+        NonEmptyText::parse("Review requested")?,
+        at.clone(),
+    )?)?;
+    state.mark_decision_sent_via(id, at, DeliveryChannel::Direct)?;
+    state.planning_mut().direct_reviews.insert(
+        event.clone(),
+        DirectReview {
+            reviewer: "forge-bot".to_owned(),
+            attempts: 1,
+            step_result: "steps.review.review.result".to_owned(),
+            verdict_observed: false,
+            continuation: None,
+            stopped: None,
+        },
+    );
+    state.planning_mut().executions.insert(
+        "pr:bitbucket:example/service#2".to_owned(),
+        Execution {
+            decision_id: id.to_string(),
+            terminal_id: "terminal-1".to_owned(),
+            workflow: "review".to_owned(),
+            step: "review".to_owned(),
+            submitted: true,
+            verified: true,
+            expects_pr: false,
+            before_seq: 0,
+            before_completion: None,
+            completion: None,
+            profile: None,
+        },
+    );
+    lock.save_state(&state)?;
+    lock.release()?;
+    Ok(event)
+}
+
+#[test]
+fn events_stop_review_cli_records_idempotent_stop_and_rejects_mismatches()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::HerdrId;
+
+    let root = TempDir::new("events-stop-review")?;
+    let store = StateStore::new(root.path(), RunMode::Live);
+    let id = DecisionId::parse("review-stop-cli-1")?;
+    let event = seed_direct_review_for_stop_cli(&store, &id)?;
+
+    let dir_arg = root.path().to_str().ok_or("state dir")?;
+    let wrong_terminal = run_events_cli(
+        &[
+            "events",
+            "stop-review",
+            "--decision",
+            id.as_str(),
+            "--terminal",
+            "terminal-other",
+            "--state-dir",
+            dir_arg,
+        ],
+        b"",
+    )?;
+    assert!(!wrong_terminal.status.success());
+
+    let ok = run_events_cli(
+        &[
+            "events",
+            "stop-review",
+            "--decision",
+            id.as_str(),
+            "--terminal",
+            "terminal-1",
+            "--state-dir",
+            dir_arg,
+        ],
+        b"",
+    )?;
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8(ok.stdout)?.contains("Direct review stop recorded"));
+
+    let repeat = run_events_cli(
+        &[
+            "events",
+            "stop-review",
+            "--decision",
+            id.as_str(),
+            "--state-dir",
+            dir_arg,
+        ],
+        b"",
+    )?;
+    assert!(
+        repeat.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repeat.stderr)
+    );
+
+    let persisted = store.load_state()?.ok_or("state")?;
+    let stopped = persisted
+        .planning()
+        .direct_reviews
+        .get(&event)
+        .and_then(|review| review.stopped.as_ref())
+        .ok_or("recorded stop")?;
+    assert_eq!(stopped.decision_id, id);
+    assert_eq!(stopped.terminal_id, HerdrId::parse("terminal-1")?);
+    Ok(())
+}

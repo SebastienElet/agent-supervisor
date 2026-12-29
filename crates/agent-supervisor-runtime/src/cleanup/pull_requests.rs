@@ -1,4 +1,6 @@
-use agent_supervisor_domain::{CommitSha, DegradedScopes, Forge, PullRequestKey, PullRequestState};
+use agent_supervisor_domain::{
+    CommitSha, DegradedScopes, Forge, PullRequestKey, PullRequestNumber, PullRequestState,
+};
 use agent_supervisor_forge::cleanup::CleanupForgePort;
 use agent_supervisor_store::cleanup::WorkspaceLaunch;
 
@@ -9,6 +11,22 @@ pub(super) struct Publication {
     pub state: PullRequestState,
     pub draft: bool,
     pub author: String,
+}
+
+pub(super) fn github_open_pr_matches_branch(
+    github: &dyn CleanupForgePort,
+    launch: &WorkspaceLaunch,
+    number: PullRequestNumber,
+) -> Result<bool, String> {
+    Ok(github
+        .list_pull_requests_for_branch(&launch.repository, &launch.branch)?
+        .into_iter()
+        .any(|row| {
+            row.number == number
+                && row.pull_request.state == "OPEN"
+                && !row.pull_request.is_cross_repository
+                && row.pull_request.head_ref_name == launch.branch
+        }))
 }
 
 pub(super) fn pull_requests(

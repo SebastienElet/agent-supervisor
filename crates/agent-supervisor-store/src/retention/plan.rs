@@ -35,6 +35,7 @@ pub(super) fn compact_plan_state(
     ));
     plan_evicted = plan_evicted.saturating_add(compact_direct_reviews(
         &mut planning.direct_reviews,
+        &planning.session_cleanups,
         policy.max_plan_entries,
         active_event_ids,
     ));
@@ -109,6 +110,7 @@ pub(super) fn compact_plan_state(
 
 fn compact_direct_reviews(
     direct_reviews: &mut BTreeMap<EventId, DirectReview>,
+    session_cleanups: &BTreeMap<String, SessionCleanup>,
     max_entries: usize,
     active_event_ids: &BTreeSet<EventId>,
 ) -> usize {
@@ -119,7 +121,12 @@ fn compact_direct_reviews(
     let evictable: Vec<_> = direct_reviews
         .iter()
         .filter(|(key, review)| {
-            review.verdict_observed
+            let open_stop_cleanup = review.stopped.as_ref().is_some_and(|stopped| {
+                session_cleanups
+                    .get(stopped.terminal_id.as_str())
+                    .is_some_and(|cleanup| !cleanup.closed || cleanup.retained.is_some())
+            });
+            (review.verdict_observed || (review.stopped.is_some() && !open_stop_cleanup))
                 && !active_event_ids.contains(*key)
                 && review
                     .continuation

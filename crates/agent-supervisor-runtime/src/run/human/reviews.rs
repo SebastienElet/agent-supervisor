@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use agent_supervisor_domain::{AdapterId, EventId, PullRequest, PullRequestState};
+use agent_supervisor_domain::{
+    AdapterId, AdapterResult, DegradedScopes as DomainDegradedScopes, ErrorCode, EventId,
+    POLL_INTERVAL_CODE, PullRequest, PullRequestKey, PullRequestState,
+};
 use agent_supervisor_store::{
     derive_decision_id,
     store::{DecisionKind, DecisionRecord, DecisionStatus, MachineState},
@@ -14,6 +17,103 @@ use crate::{
 use super::text;
 
 pub(crate) const REVIEW_REQUESTED: &str = "review_requested";
+
+pub(crate) fn same_actor(first: &str, second: &str) -> bool {
+    first
+        .trim_matches(['{', '}'])
+        .eq_ignore_ascii_case(second.trim_matches(['{', '}']))
+}
+
+pub(crate) fn review_withdrawal_verified(
+    adapter: &AdapterResult,
+    pr: &PullRequestKey,
+    expected_branch: Option<&str>,
+    reviewer_aliases: &[&str],
+) -> bool {
+    if !adapter.adapter().supports_forge(pr.forge()) {
+        return false;
+    }
+    let degraded = DomainDegradedScopes::from_adapter_result(adapter);
+    if degraded.covers_pr(pr)
+        || adapter
+            .partial_errors()
+            .iter()
+            .any(|error| error.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE))
+    {
+        return false;
+    }
+    let Some(current) = adapter
+        .pull_requests()
+        .iter()
+        .find(|current| &current.key() == pr)
+    else {
+        return false;
+    };
+    if current.state() != PullRequestState::Open {
+        return false;
+    }
+    if expected_branch.is_some_and(|branch| {
+        current
+            .source_branch()
+            .is_none_or(|source| source.as_str() != branch)
+    }) {
+        return false;
+    }
+    let assignments = current.reviewer_assignments();
+    let requested = current.requested_reviewers();
+    if assignments.is_none() && requested.is_none() {
+        return false;
+    }
+    let mut aliases: Vec<&str> = reviewer_aliases
+        .iter()
+        .copied()
+        .filter(|alias| !alias.trim().is_empty())
+        .collect();
+    if let Some(viewer) = current.review_viewer() {
+        aliases.push(viewer.as_str());
+    }
+    if aliases.is_empty() {
+        return false;
+    }
+    let matches_reviewer = |candidate: &str| {
+        aliases
+            .iter()
+            .any(|expected| same_actor(candidate, expected))
+    };
+    if let Some(assignments) = assignments
+        && assignments.iter().any(|entry| {
+            entry
+                .aliases
+                .iter()
+                .any(|alias| matches_reviewer(alias.as_str()))
+        })
+    {
+        return false;
+    }
+    if let Some(requested) = requested
+        && requested
+            .iter()
+            .any(|actor| matches_reviewer(actor.as_str()))
+    {
+        return false;
+    }
+    true
+}
+
+pub(in crate::run) fn is_stopped_direct_review(
+    state: &MachineState,
+    decision: &DecisionRecord,
+) -> bool {
+    let [event @ EventId::PullRequestHead { .. }] = decision.event_ids() else {
+        return false;
+    };
+    state
+        .planning()
+        .direct_reviews
+        .get(event)
+        .and_then(|review| review.stopped.as_ref())
+        .is_some_and(|stop| stop.decision_id == *decision.id())
+}
 
 pub(in crate::run) fn review_account<'a>(
     pr: &'a PullRequest,
@@ -99,6 +199,7 @@ pub(in crate::run) fn resume_parked_reviews(
                 && !crate::run::dispatch::is_review_overlap_wait(decision)
                 && !crate::run::dispatch::is_dispatch_human_wait(decision)
                 && !has_handled_review(state, decision)
+                && !is_stopped_direct_review(state, decision)
         })
         .filter(|decision| review_is_justified(state, &inputs.degraded, decision, policy))
         .filter(|decision| {
@@ -147,6 +248,9 @@ pub(in crate::run) fn review_is_justified(
     let [EventId::PullRequestHead { pr, head_sha }] = decision.event_ids() else {
         return false;
     };
+    if is_stopped_direct_review(state, decision) {
+        return false;
+    }
     if !decision.id().as_str().starts_with("relaunch-")
         && !decision.id().as_str().starts_with("review_recheck-")
         && has_handled_review(state, decision)

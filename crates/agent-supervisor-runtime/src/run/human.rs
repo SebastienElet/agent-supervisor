@@ -12,9 +12,10 @@ pub(super) use questions::{
     is_prerequisite_wait_question, should_auto_resolve_wait_question, surface_questions,
 };
 pub(super) use reconcile::{is_inactive_pr_decision, reconcile, terminal_linear_stall};
-pub(crate) use reviews::REVIEW_REQUESTED;
+pub(crate) use reviews::{REVIEW_REQUESTED, review_withdrawal_verified, same_actor};
 pub(super) use reviews::{
-    awaits_review, requested_reviews, resume_parked_reviews, review_account, review_is_justified,
+    awaits_review, is_stopped_direct_review, requested_reviews, resume_parked_reviews,
+    review_account, review_is_justified,
 };
 
 use agent_supervisor_domain::{AdapterId, EventId, EventSubject, NonEmptyText, find_ticket};

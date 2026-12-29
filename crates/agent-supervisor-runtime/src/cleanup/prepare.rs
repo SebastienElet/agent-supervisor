@@ -23,32 +23,18 @@ pub(super) fn prepare(
     if record.work_id != work {
         return Err("workspace_ownership_unverified".to_owned());
     }
-    let Some(agent) = inputs
-        .snapshot
-        .agents()
-        .iter()
-        .find(|agent| agent.terminal_id().as_str() == terminal)
-    else {
-        return Err("agent_unknown".to_owned());
-    };
-    if inputs
-        .snapshot
-        .is_workspace_unresolved(agent.workspace_id())
-        || record.launch.as_ref().is_some_and(|launch| {
-            agent.workspace_id() != &launch.workspace || agent.pane_id() != &launch.root_pane
-        })
-    {
-        return Err("workspace_unknown".to_owned());
-    }
+    let agent = matching_agent(inputs, record, terminal)?;
     require_done(agent.status())?;
-    let confirmed_seq =
-        confirmed_completion_seq(state, record, work, terminal, agent.completion_seq())?;
+    let basis = completion_basis(state, record, work, terminal, agent.completion_seq())?;
+    if basis.is_explicit_review_stop() && record.launch.is_none() {
+        return Err("workspace_ownership_unverified".to_owned());
+    }
     if agent.issue_key().is_some_and(|key| key.as_str() != work) && !work.starts_with("pr:") {
         return Err("work_item_changed".to_owned());
     }
     let workspaces = ports.herdr.list_workspaces()?;
     let workspace = eligible_workspace(&workspaces, agent.workspace_id(), terminal)?;
-    if workspace.completion_seq != Some(confirmed_seq) {
+    if workspace.completion_seq != basis.expected_completion_seq() {
         return Err("completion_unconfirmed".to_owned());
     }
     if workspace.pane_id.as_ref() != Some(agent.pane_id()) {
@@ -74,8 +60,16 @@ pub(super) fn prepare(
         legacy_name,
     )?;
     let head = ports.git.head(&checkout)?;
-    let (mut request, mut stale_decisions) =
-        publication::completion(state, inputs, ports.github, record, agent, ignored, &head)?;
+    let (mut request, mut stale_decisions) = publication::completion(
+        state,
+        inputs,
+        ports.github,
+        record,
+        agent,
+        ignored,
+        &head,
+        basis.is_explicit_review_stop(),
+    )?;
     if ports.git.head(&checkout)? != head {
         return Err("checkout_head_changed".to_owned());
     }
@@ -108,7 +102,7 @@ pub(super) fn prepare(
     }
     let fresh = ports.herdr.list_workspaces()?;
     let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
-    if fresh_workspace.completion_seq != Some(confirmed_seq) {
+    if fresh_workspace.completion_seq != basis.expected_completion_seq() {
         return Err("completion_unconfirmed".to_owned());
     }
     if fresh_workspace != workspace {
@@ -117,16 +111,86 @@ pub(super) fn prepare(
     Ok((workspace.id.clone(), request, stale_decisions))
 }
 
-fn confirmed_completion_seq(
+fn matching_agent<'a>(
+    inputs: &CleanupInputs<'a>,
+    record: &SessionCleanup,
+    terminal: &str,
+) -> Result<&'a agent_supervisor_process::herdr::AgentSnapshot, String> {
+    let mut matching = inputs
+        .snapshot
+        .agents()
+        .iter()
+        .filter(|agent| agent.terminal_id().as_str() == terminal);
+    let Some(agent) = matching.next() else {
+        return Err("agent_unknown".to_owned());
+    };
+    if matching.next().is_some() {
+        return Err("session_ambiguous".to_owned());
+    }
+    if inputs.snapshot.agents().iter().any(|other| {
+        other.workspace_id() == agent.workspace_id() && other.terminal_id() != agent.terminal_id()
+    }) {
+        return Err("workspace_contains_other_panes".to_owned());
+    }
+    if inputs
+        .snapshot
+        .is_workspace_unresolved(agent.workspace_id())
+        || record.launch.as_ref().is_some_and(|launch| {
+            agent.workspace_id() != &launch.workspace || agent.pane_id() != &launch.root_pane
+        })
+    {
+        return Err("workspace_unknown".to_owned());
+    }
+    Ok(agent)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompletionBasis {
+    ConfirmedSeq(u64),
+    ExplicitReviewStop {
+        expected_completion_seq: Option<u64>,
+    },
+}
+
+impl CompletionBasis {
+    const fn expected_completion_seq(self) -> Option<u64> {
+        match self {
+            Self::ConfirmedSeq(seq) => Some(seq),
+            Self::ExplicitReviewStop {
+                expected_completion_seq,
+            } => expected_completion_seq,
+        }
+    }
+
+    const fn is_explicit_review_stop(self) -> bool {
+        matches!(self, Self::ExplicitReviewStop { .. })
+    }
+}
+
+fn completion_basis(
     state: &MachineState,
     record: &SessionCleanup,
     work: &str,
     terminal: &str,
     live_completion_seq: Option<u64>,
-) -> Result<u64, String> {
+) -> Result<CompletionBasis, String> {
     let Some(execution) = binding::bound_execution(state, record, work, terminal) else {
         return Err("workspace_ownership_unverified".to_owned());
     };
+    match binding::explicit_review_stop_match(state, &execution, terminal) {
+        binding::StopMatch::Matching => {
+            if live_completion_seq.is_some() && live_completion_seq < execution.before_completion {
+                return Err("completion_unconfirmed".to_owned());
+            }
+            return Ok(CompletionBasis::ExplicitReviewStop {
+                expected_completion_seq: live_completion_seq,
+            });
+        }
+        binding::StopMatch::BindingChanged => {
+            return Err("review_stop_binding_changed".to_owned());
+        }
+        binding::StopMatch::None => {}
+    }
     let Some(completion) = execution
         .completion
         .filter(|completion| completion.confirmed)
@@ -138,5 +202,5 @@ fn confirmed_completion_seq(
     {
         return Err("completion_unconfirmed".to_owned());
     }
-    Ok(completion.completion_seq)
+    Ok(CompletionBasis::ConfirmedSeq(completion.completion_seq))
 }

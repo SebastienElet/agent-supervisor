@@ -628,3 +628,49 @@ fn direct_review_continuation_round_trips_and_rejects_invalid_fields() -> Result
     assert!(serde_json::from_value::<MachineState>(oversized).is_err());
     Ok(())
 }
+
+#[test]
+fn direct_review_stop_round_trips_and_rejects_inconsistent_fields() -> Result<(), Box<dyn Error>> {
+    let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    let review = raw
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(Value::as_object_mut)
+        .ok_or("fixture direct_review")?;
+    review.insert(
+        "stopped".to_owned(),
+        json!({
+            "decision_id": "v050-rc-1",
+            "terminal_id": "term_rc_1",
+            "stopped_at": "2026-12-15T13:59:00Z"
+        }),
+    );
+    let loaded: MachineState = serde_json::from_value(raw.clone())?;
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+
+    let mut future_ts = raw.clone();
+    if let Some(slot) = future_ts
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(|value| value.pointer_mut("/stopped/stopped_at"))
+    {
+        *slot = json!("2026-12-15T14:01:00Z");
+    }
+    assert!(serde_json::from_value::<MachineState>(future_ts).is_err());
+
+    let mut verdict_and_stop = raw;
+    if let Some(slot) = verdict_and_stop
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(|value| value.pointer_mut("/verdict_observed"))
+    {
+        *slot = json!(true);
+    }
+    assert!(serde_json::from_value::<MachineState>(verdict_and_stop).is_err());
+    Ok(())
+}

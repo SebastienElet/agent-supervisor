@@ -85,6 +85,14 @@ pub(super) fn record_attempt(
         .continuation
         .as_ref()
         .is_some_and(|continuation| !continuation.consumed && continuation.decision_id == id);
+    if review
+        .stopped
+        .as_ref()
+        .is_some_and(|stop| stop.decision_id == id)
+    {
+        return Err(super::error("Direct review has an explicit stop recorded"));
+    }
+    review.stopped = None;
     if review.verdict_observed || (review.attempts >= MAX_ATTEMPTS && !authorized_continuation) {
         return Err(super::error(
             "Direct review already completed or at its attempt limit",
@@ -155,6 +163,12 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             return Ok(false);
         }
         let progress = state.planning().direct_reviews.get(&event);
+        if progress
+            .and_then(|review| review.stopped.as_ref())
+            .is_some_and(|stop| stop.decision_id == *decision.id())
+        {
+            return Ok(false);
+        }
         if progress.is_some_and(|review| !same_account(&review.reviewer, &reviewer)) {
             park_review(state, decision, &batch.evaluated_at, CHANGED_REVIEWER)?;
             return Ok(false);
@@ -178,6 +192,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 step_result: step.result.clone(),
                 verdict_observed: false,
                 continuation: None,
+                stopped: None,
             });
         match verdict {
             ReviewVerdict::Published => finish_review(
@@ -252,6 +267,16 @@ fn finish_review(
             "Verified review verdict has no matching review",
         ));
     };
+    if review
+        .stopped
+        .as_ref()
+        .is_some_and(|stop| stop.decision_id == *decision.id())
+    {
+        return Err(super::error(
+            "Explicitly stopped direct review cannot claim a delivered verdict",
+        ));
+    }
+    review.stopped = None;
     review.verdict_observed = true;
     let step_result = review.step_result.clone();
     state

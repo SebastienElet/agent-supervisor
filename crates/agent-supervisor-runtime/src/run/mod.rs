@@ -8,7 +8,7 @@ pub use api::{
     RunPolicies, execute_run_pass, run_pass, run_pass_with_planning, run_pass_with_sources,
 };
 mod human;
-pub(crate) use human::{REVIEW_REQUESTED, redact_question};
+pub(crate) use human::{REVIEW_REQUESTED, redact_question, review_withdrawal_verified, same_actor};
 mod inputs;
 use inputs::collect_inputs;
 mod pass;

@@ -23,7 +23,7 @@ impl MachineState {
             .ok_or_else(|| StoreError::DecisionNotFound { id: id.to_string() })
     }
 
-    fn advance_updated_at(&mut self, at: Timestamp) {
+    pub(super) fn advance_updated_at(&mut self, at: Timestamp) {
         if at > self.updated_at {
             self.updated_at = at;
         }

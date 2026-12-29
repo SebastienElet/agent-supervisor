@@ -108,6 +108,18 @@ fn validate_planning(
             }
             crate::control::validate_review_answer(&continuation.answer)?;
         }
+        if let Some(stopped) = &review.stopped {
+            if review.verdict_observed {
+                return Err(StoreError::InvalidCombination {
+                    reason: "direct review cannot have both an observed verdict and an explicit stop",
+                });
+            }
+            if &stopped.stopped_at > updated_at {
+                return Err(StoreError::InvalidCombination {
+                    reason: "direct review stop timestamp cannot exceed machine state timestamp",
+                });
+            }
+        }
     }
     for (pool, circuit) in &planning.provider_circuits {
         circuit

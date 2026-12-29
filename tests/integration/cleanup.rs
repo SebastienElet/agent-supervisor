@@ -21,6 +21,8 @@ mod review_merge;
 mod review_merge_basic;
 mod review_merge_forges;
 mod review_merge_guards;
+mod review_stop;
+mod review_stop_guards;
 mod squash;
 mod stale_decisions;
 

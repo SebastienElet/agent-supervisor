@@ -17,6 +17,52 @@ pub(super) struct BoundExecution<'a> {
 pub(super) struct VerifiedReview<'a> {
     pub pr: &'a PullRequestKey,
     pub head_sha: &'a CommitSha,
+    pub recorded_reviewer: &'a str,
+    pub configured_reviewer: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopMatch {
+    None,
+    Matching,
+    BindingChanged,
+}
+
+pub(super) fn explicit_review_stop_match(
+    state: &MachineState,
+    execution: &BoundExecution<'_>,
+    terminal: &str,
+) -> StopMatch {
+    let Some(decision) = DecisionId::parse(execution.decision_id)
+        .ok()
+        .and_then(|id| state.find_decision(&id))
+    else {
+        return StopMatch::None;
+    };
+    if decision.kind().as_str() != crate::run::REVIEW_REQUESTED
+        || decision.delivery_channel() != Some(DeliveryChannel::Direct)
+    {
+        return StopMatch::None;
+    }
+    let [event @ EventId::PullRequestHead { .. }] = decision.event_ids() else {
+        return StopMatch::None;
+    };
+    let Some(review) = state
+        .planning()
+        .direct_reviews
+        .get(event)
+        .filter(|review| !review.verdict_observed)
+    else {
+        return StopMatch::None;
+    };
+    let Some(stop) = review.stopped.as_ref() else {
+        return StopMatch::None;
+    };
+    if stop.decision_id.as_str() == execution.decision_id && stop.terminal_id.as_str() == terminal {
+        StopMatch::Matching
+    } else {
+        StopMatch::BindingChanged
+    }
 }
 
 pub(super) fn bound_execution<'a>(
@@ -53,7 +99,7 @@ pub(super) fn bound_execution<'a>(
 
 pub(super) fn verified_review<'a>(
     state: &'a MachineState,
-    inputs: &CleanupInputs<'_>,
+    inputs: &CleanupInputs<'a>,
     github: &dyn CleanupForgePort,
     record: &SessionCleanup,
     launch: &WorkspaceLaunch,
@@ -102,7 +148,12 @@ pub(super) fn verified_review<'a>(
         &direct_review.reviewer,
         configured,
     )?;
-    Ok(Some(VerifiedReview { pr, head_sha }))
+    Ok(Some(VerifiedReview {
+        pr,
+        head_sha,
+        recorded_reviewer: &direct_review.reviewer,
+        configured_reviewer: configured,
+    }))
 }
 
 fn verify_reviewer_identity(
@@ -115,7 +166,7 @@ fn verify_reviewer_identity(
     let actor = super::publication::forge_actor(inputs, github, forge)?;
     let mut actor_id: Option<Option<String>> = None;
     let mut matches_live = |expected: &str| -> Result<bool, String> {
-        if same_actor(&actor, expected) {
+        if crate::run::same_actor(&actor, expected) {
             return Ok(true);
         }
         if forge == Forge::Github && expected.parse::<u64>().is_ok() {
@@ -125,7 +176,7 @@ fn verify_reviewer_identity(
                 let loaded = github.authenticated_actor_id()?.map(|id| id.to_string());
                 actor_id.insert(loaded).as_deref()
             };
-            return Ok(id.is_some_and(|live| same_actor(live, expected)));
+            return Ok(id.is_some_and(|live| crate::run::same_actor(live, expected)));
         }
         Ok(false)
     };
@@ -133,16 +184,10 @@ fn verify_reviewer_identity(
         return Err("pull_request_owned_by_someone_else".to_owned());
     }
     if forge == Forge::Github
-        && !same_actor(recorded_reviewer, configured_reviewer)
+        && !crate::run::same_actor(recorded_reviewer, configured_reviewer)
         && !matches_live(configured_reviewer)?
     {
         return Err("pull_request_owned_by_someone_else".to_owned());
     }
     Ok(())
-}
-
-fn same_actor(first: &str, second: &str) -> bool {
-    first
-        .trim_matches(['{', '}'])
-        .eq_ignore_ascii_case(second.trim_matches(['{', '}']))
 }
