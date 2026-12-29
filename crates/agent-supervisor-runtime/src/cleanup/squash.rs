@@ -4,7 +4,7 @@ use std::{
 };
 
 use agent_supervisor_domain::{AdapterId, AdapterResult, CommitSha, Forge, PullRequestState};
-use agent_supervisor_process::herdr::AgentSnapshot;
+use agent_supervisor_process::{git::SquashMergeEvidence, herdr::AgentSnapshot};
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup},
     store::{DecisionId, MachineState},
@@ -77,9 +77,15 @@ pub(super) fn publication(
         .find(|source| source.adapter_id() == AdapterId::Bitbucket)
         .and_then(|source| source.cleanup_squash_commit(pr))
         .ok_or("squash_merge_unverified")?;
-    ports
-        .git
-        .verify_squash_publication(checkout, head, destination.as_str(), &merge_hash)?;
+    ports.git.verify_squash_publication(
+        checkout,
+        head,
+        SquashMergeEvidence {
+            destination: destination.as_str(),
+            merge_hash: &merge_hash,
+            source_head: pr.head_sha(),
+        },
+    )?;
     let superseded = decisions.check(&keys, true)?;
     Ok((
         CloseRequest {

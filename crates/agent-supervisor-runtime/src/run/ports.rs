@@ -213,6 +213,7 @@ impl<T: BktTransport> AdapterSource for BitbucketAdapterSource<T> {
             || text("/source/branch/name")? != pull_request.source_branch()?.as_str()
             || text("/destination/branch/name")? != pull_request.destination_branch()?.as_str()
             || !text("/author/uuid")?.eq_ignore_ascii_case(pull_request.author().as_str())
+            || !commit_hash_matches(pull_request.head_sha(), text("/source/commit/hash")?)
         {
             return None;
         }
@@ -300,6 +301,13 @@ impl<T: BktTransport> AdapterSource for BitbucketAdapterSource<T> {
     ) -> Result<AdapterResult, RunError> {
         self.collect_with_previous(None, collected_at)
     }
+}
+
+fn commit_hash_matches(full: &CommitSha, reported: &str) -> bool {
+    CommitSha::parse(reported).map_or_else(
+        |_| CommitSha::is_abbreviated(reported) && full.as_str().starts_with(reported),
+        |parsed| &parsed == full,
+    )
 }
 
 #[derive(Debug, Clone)]
