@@ -89,12 +89,12 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         };
         let Some((launch, resolved)) = workflow::resolve(
             &self.config,
-            ports.forge,
-            ports.linear,
+            ports,
             batch,
             candidate,
             state,
             planned,
+            lock.paths().root(),
         )?
         else {
             return Ok(WakeupOutcome::Skipped);

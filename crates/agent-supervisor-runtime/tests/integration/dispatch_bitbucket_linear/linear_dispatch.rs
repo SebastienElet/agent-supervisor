@@ -169,12 +169,14 @@ fn cli_overrides_propagate_to_dispatch_and_unmanaged_linear_tickets_never_launch
 }
 
 #[test]
-fn linear_ticket_prompt_equals_substituted_template_without_hardcoded_rules() -> TestResult {
+fn linear_ticket_prompt_equals_substituted_template_plus_execution_context_without_hardcoded_rules()
+-> TestResult {
     let root = temp_dir("linear-exact-prompt")?;
     let config_path = write_bitbucket_linear_config(&root, "bitbucket")?;
     let sources = load_sources(&config_path)?;
     let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
-    let store = StateStore::new(root.join("state"), RunMode::Live);
+    let state_dir = root.join("state");
+    let store = StateStore::new(&state_dir, RunMode::Live);
     let dispatcher = dispatcher_with(dispatch, DispatchFixtureCommands::default());
     let policies = RunPolicies {
         planning: sources.planning,
@@ -182,12 +184,9 @@ fn linear_ticket_prompt_equals_substituted_template_without_hardcoded_rules() ->
     };
 
     linear_pass(&store, "2026-12-16T11:00:00Z", 0, &dispatcher, &policies)?;
-    assert_eq!(
-        linear_pass(&store, "2026-12-16T11:02:00Z", 0, &dispatcher, &policies)?
-            .sent_decisions
-            .len(),
-        1
-    );
+    let started = linear_pass(&store, "2026-12-16T11:02:00Z", 0, &dispatcher, &policies)?;
+    assert_eq!(started.sent_decisions.len(), 1);
+    let start_id = started.sent_decisions.first().ok_or("start decision id")?;
     let start_prompt = dispatcher
         .commands
         .last_prompt()
@@ -195,25 +194,36 @@ fn linear_ticket_prompt_equals_substituted_template_without_hardcoded_rules() ->
 
     dispatcher.commands.calls.borrow_mut().clear();
     "idle".clone_into(&mut dispatcher.commands.status.borrow_mut());
-    assert_eq!(
-        linear_pass(&store, "2026-12-16T11:15:00Z", 1, &dispatcher, &policies)?
-            .sent_decisions
-            .len(),
-        1
-    );
+    let resumed = linear_pass(&store, "2026-12-16T11:15:00Z", 1, &dispatcher, &policies)?;
+    assert_eq!(resumed.sent_decisions.len(), 1);
+    let resume_id = resumed.sent_decisions.first().ok_or("resume decision id")?;
+    assert_ne!(start_id, resume_id);
     let resume_prompt = dispatcher
         .commands
         .last_prompt()
         .ok_or("Linear resume prompt")?;
 
-    let expected = concat!(
-        "Start \n```text\nACME-42\n```\n in \n```text\nacme-corp/service\n```\n",
-        ": \n```text\nShip Bitbucket and Linear dispatch\n```\n",
-        " | \n```text\nImplement direct workflow dispatch for ACME-42\n```\n",
-        " | \n```text\nhttps://linear.app/acme/issue/ACME-42\n```\n",
-    );
-    assert_eq!(start_prompt, expected);
-    assert_eq!(resume_prompt, expected);
+    let state_str = state_dir.to_str().ok_or("utf8 state dir")?;
+    let expected_for = |decision_id: &DecisionId| {
+        format!(
+            concat!(
+                "Start \n```text\nACME-42\n```\n in \n```text\nacme-corp/service\n```\n",
+                ": \n```text\nShip Bitbucket and Linear dispatch\n```\n",
+                " | \n```text\nImplement direct workflow dispatch for ACME-42\n```\n",
+                " | \n```text\nhttps://linear.app/acme/issue/ACME-42\n```\n",
+                "\nSupervisor Linear execution context:\n",
+                "- Decision ID:\n```text\n{decision}\n```\n",
+                "- State directory:\n```text\n{state}\n```\n",
+                "- Reserve Linear status update:\n```sh\n",
+                "agent-supervisor events reserve-linear-update --decision '{decision}' --state-dir '{state}'\n",
+                "```\n",
+            ),
+            decision = decision_id.as_str(),
+            state = state_str,
+        )
+    };
+    assert_eq!(start_prompt, expected_for(start_id));
+    assert_eq!(resume_prompt, expected_for(resume_id));
 
     let _ = fs::remove_dir_all(&root);
     Ok(())
