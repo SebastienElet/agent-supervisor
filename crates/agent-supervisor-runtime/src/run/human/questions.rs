@@ -226,7 +226,7 @@ pub(in crate::run) fn surface_questions(
             .event_ids()
             .iter()
             .any(|event| ignored.contains(&crate::control::work_key(event)))
-            || linear_work_has_ended(work, origin, inputs, policy)
+            || work_has_ended(state, work, origin, inputs, policy)
             || !agent_available
             || already_surfaced
             || should_auto_resolve_wait_question(state, work, question.as_str())
@@ -260,6 +260,39 @@ pub(in crate::run) fn surface_questions(
         ids.push(id);
     }
     Ok(ids)
+}
+
+pub(in crate::run) fn work_has_ended(
+    state: &MachineState,
+    work: &str,
+    decision: &DecisionRecord,
+    inputs: &PassInputs,
+    policy: &PlanPolicy,
+) -> bool {
+    if linear_work_has_ended(work, decision, inputs, policy) {
+        return true;
+    }
+    if inputs.degraded.iter().any(|(adapter, degraded)| {
+        crate::run::evaluate::closed_work_reason(decision, *adapter, degraded, state.adapters())
+            .is_some()
+    }) {
+        return true;
+    }
+    inputs.adapter_results.iter().any(|adapter| {
+        adapter.tickets().iter().any(|ticket| {
+            ticket.key().as_str() == work
+                && inputs
+                    .degraded
+                    .get(&adapter.adapter())
+                    .is_some_and(|degraded| {
+                        !degraded.covers_ticket(ticket.tracker(), ticket.id(), Some(ticket))
+                    })
+                && matches!(
+                    ticket.state().as_str(),
+                    "done" | "completed" | "closed" | "canceled" | "cancelled"
+                )
+        })
+    })
 }
 
 pub(super) fn linear_work_has_ended(

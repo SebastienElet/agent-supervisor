@@ -2,6 +2,8 @@
 mod alerts_and_resume;
 #[path = "completion_tests/confirmation.rs"]
 mod confirmation;
+#[path = "completion_tests/partial_publication_questions.rs"]
+mod partial_publication_questions;
 #[path = "completion_tests/questions.rs"]
 mod questions;
 

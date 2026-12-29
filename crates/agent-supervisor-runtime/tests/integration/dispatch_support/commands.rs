@@ -29,6 +29,7 @@ pub(crate) struct Commands {
     pub check_head: RefCell<String>,
     pub check_keys: RefCell<VecDeque<Option<&'static str>>>,
     pub pr_targets: RefCell<VecDeque<(Option<&'static str>, Option<&'static str>)>>,
+    pub pr_list_response: RefCell<Value>,
     pub pr_head: RefCell<String>,
     pub review_lookup: RefCell<Result<Value, String>>,
     pub reviewer_recheck_responses: RefCell<VecDeque<Result<Value, String>>>,
@@ -70,6 +71,7 @@ impl Default for Commands {
             check_head: RefCell::new(SHA.to_owned()),
             check_keys: RefCell::new(VecDeque::new()),
             pr_targets: RefCell::new(VecDeque::new()),
+            pr_list_response: RefCell::new(json!([])),
             review_lookup: RefCell::new(Ok(json!([[]]))),
             reviewer_recheck_responses: RefCell::new(VecDeque::new()),
             withdrawal_response: RefCell::new(Ok(json!({"requested_reviewers": []}))),
@@ -216,7 +218,7 @@ impl DispatchCommand for Commands {
                     ))
                 })
                 .map_err(|message| RunError::WakeupDispatch { message }),
-            ("gh", ["pr", "list", ..]) => Ok(json!([])),
+            ("gh", ["pr", "list", ..]) => Ok(self.pr_list_response.borrow().clone()),
             ("gh", ["pr", "view", ..]) => Ok(self.pull_request(&words)),
             ("gh", ["issue", "view", ..]) => Ok(
                 json!({"number":1,"title":"Implement result","body":"Neutral task body","url":"https://github.com/acme-corp/service/issues/1"}),

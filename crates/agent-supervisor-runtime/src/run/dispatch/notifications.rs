@@ -98,7 +98,7 @@ pub(in crate::run) fn notify(
                         && previous.state_change_seq() == agent.state_change_seq()
                         && previous.completion_seq() == agent.completion_seq()
                 });
-            if same_stop && !dispatcher.recheck_work_publication(state, agent.terminal_id())? {
+            if same_stop {
                 verified.push(decision);
             }
         }
@@ -208,7 +208,8 @@ fn question_is_current(
         .any(|transition| transition.to() == DecisionStatus::Sent)
         && crate::run::human::linked_agent(state, &inputs.herdr_snapshot, decision).is_some()
         && !state.planning().ignored_work.contains(work)
-        && !crate::run::pr_links::work_is_published(state, work, policy)
+        && !question_superseded_by_later_completion(state, decision, work)
+        && !crate::run::human::work_has_ended(state, work, decision, inputs, policy)
         && !state
             .decisions()
             .iter()
@@ -226,4 +227,30 @@ fn question_is_current(
                         .iter()
                         .any(|transition| transition.to() == DecisionStatus::Sent)
             })
+}
+
+fn question_superseded_by_later_completion(
+    state: &MachineState,
+    decision: &DecisionRecord,
+    work: &str,
+) -> bool {
+    let Some(execution) = state
+        .planning()
+        .executions
+        .get(work)
+        .filter(|execution| execution.submitted && execution.verified)
+    else {
+        return false;
+    };
+    let Some(completion) = execution.completion.as_ref() else {
+        return false;
+    };
+    let from_this_launch = DecisionId::parse(&execution.decision_id)
+        .ok()
+        .and_then(|id| state.find_decision(&id))
+        .is_none_or(|launch| {
+            launch.created_at() <= decision.created_at()
+                && launch.event_ids() == decision.event_ids()
+        });
+    from_this_launch && decision.created_at() < &completion.observed_at
 }
