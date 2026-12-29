@@ -1,35 +1,24 @@
 use super::{
-    BlockedWebhookDelivery, DegradedScopes, DispatchResult, DispatchSources, PassInputs, RunError,
-    RunPassOptions, WakeupBatch, WakeupDispatcher, WakeupOutcome, debounce,
-    extract_wakeup_timestamps, planning,
+    BlockedWebhookDelivery, DispatchResult, DispatchSources, PassInputs, RunError, RunPassOptions,
+    WakeupBatch, WakeupDispatcher, WakeupOutcome, extract_wakeup_timestamps,
 };
-use crate::{
-    budget::evaluate_state_budget_gate,
-    plan::{Plan, PlanPolicy},
-    route::route_for_policy,
-};
-use agent_supervisor_collect::polling::POLL_INTERVAL_CODE;
-use agent_supervisor_domain::{
-    AdapterResult, ErrorCode, PartialError, PartialErrorScope, Timestamp,
-};
-use agent_supervisor_planning::{
-    Candidate, StepTrigger,
-    budget::{BudgetDeferral, BudgetGate, BudgetPolicy},
-    wakeup::WakeupGate,
-};
-use agent_supervisor_process::{
-    herdr::HerdrSnapshot,
-    route::{Agent, CodexbarRunner, RouteDecision},
-};
+use crate::plan::Plan;
+use agent_supervisor_domain::Timestamp;
+use agent_supervisor_planning::Candidate;
 use agent_supervisor_store::store::{
-    DecisionRecord, DeliveryChannel, MachineState, RunLock, RunMode, StatePaths,
+    DecisionRecord, DeliveryChannel, MachineState, RunLock, RunMode,
 };
-use std::collections::BTreeMap;
 
 mod direct;
 #[cfg(test)]
 mod tests;
+mod verify;
 mod webhooks;
+
+use verify::select_dispatch_batch;
+pub(super) use verify::{
+    VerifiedDispatch, delivery_gate, verify_dispatch, webhook_budget_deferral,
+};
 use webhooks::dispatch_routed_webhooks;
 pub(in crate::run) use webhooks::{
     classify_and_stamp_pending, group_webhook_targets, record_webhook_routes,
@@ -119,9 +108,9 @@ pub(super) fn dispatch_deliveries(
     } else {
         super::dispatch::NotificationDispatch::default()
     };
-    let mut result = if (inputs.mode == RunMode::Live && !dispatcher.accepts_planned_dispatch())
-        || budget_deferral.is_some() && dispatcher.uses_webhook_for_planned_dispatch()
-    {
+    let skip_planned = (inputs.mode == RunMode::Live && !dispatcher.accepts_planned_dispatch())
+        || (budget_deferral.is_some() && dispatcher.uses_webhook_for_planned_dispatch());
+    let mut result = if skip_planned {
         DispatchResult::default()
     } else {
         dispatch_wakeups_if_allowed(
@@ -192,91 +181,55 @@ fn dispatch_wakeups_if_allowed(
     }
     state.set_live_adapters(&fresh_adapters);
     super::dispatch::prune_bindings(state, &fresh_herdr, &inputs.now)?;
-    let webhook = dispatcher.uses_webhook_for_planned_dispatch() && inputs.mode == RunMode::Live;
-    if webhook {
-        dispatch_routed_webhooks(
-            lock,
-            state,
-            &fresh_herdr,
-            &WakeupBatch {
-                evaluated_at: inputs.now.clone(),
-                route,
-                decisions,
-            },
-            options.planning.webhook_retry,
-            dispatcher,
-            &mut result,
-        )?;
-        return Ok(result);
+    match (inputs.mode, dispatcher.uses_webhook_for_planned_dispatch()) {
+        (RunMode::Live, true) => {
+            dispatch_routed_webhooks(
+                lock,
+                state,
+                &fresh_herdr,
+                &WakeupBatch {
+                    evaluated_at: inputs.now.clone(),
+                    route,
+                    decisions,
+                },
+                options.planning.webhook_retry,
+                dispatcher,
+                &mut result,
+            )?;
+        }
+        (RunMode::Live, false) => {
+            direct::dispatch_direct_batch(
+                lock,
+                state,
+                &inputs.now,
+                &route,
+                &selected_items,
+                &selected,
+                &decisions,
+                dispatcher,
+                options.planning,
+                &mut result,
+            )?;
+        }
+        (RunMode::DryRun, uses_webhook) => {
+            let channel = if uses_webhook {
+                DeliveryChannel::Webhook
+            } else {
+                DeliveryChannel::Direct
+            };
+            finalize_delivery(
+                lock,
+                state,
+                &decisions,
+                &selected_items,
+                &inputs.now,
+                channel,
+                WakeupOutcome::Sent,
+                &mut result,
+            )?;
+        }
     }
-    if inputs.mode == RunMode::Live {
-        direct::dispatch_direct_batch(
-            lock,
-            state,
-            &inputs.now,
-            &route,
-            &selected_items,
-            &selected,
-            &decisions,
-            dispatcher,
-            options.planning,
-            &mut result,
-        )?;
-        return Ok(result);
-    }
-    let channel = if dispatcher.uses_webhook_for_planned_dispatch() {
-        DeliveryChannel::Webhook
-    } else {
-        DeliveryChannel::Direct
-    };
-    finalize_delivery(
-        lock,
-        state,
-        &decisions,
-        &selected_items,
-        &inputs.now,
-        channel,
-        WakeupOutcome::Sent,
-        &mut result,
-    )?;
     Ok(result)
-}
-
-fn select_dispatch_batch(
-    planned: &Plan,
-    justified_pending: &[DecisionRecord],
-    limit: usize,
-) -> (
-    Vec<crate::plan::PlannedItem>,
-    Vec<Candidate>,
-    Vec<DecisionRecord>,
-) {
-    let selected_items: Vec<_> = planned
-        .items
-        .iter()
-        .filter(|item| {
-            item.reason == agent_supervisor_planning::Reason::Selected
-                && justified_pending
-                    .iter()
-                    .any(|decision| decision.id().as_str() == item.candidate.id)
-        })
-        .take(limit)
-        .cloned()
-        .collect();
-    let selected: Vec<_> = selected_items
-        .iter()
-        .map(|item| item.candidate.clone())
-        .collect();
-    let decisions: Vec<_> = selected
-        .iter()
-        .filter_map(|candidate| {
-            justified_pending
-                .iter()
-                .find(|decision| decision.id().as_str() == candidate.id)
-                .cloned()
-        })
-        .collect();
-    (selected_items, selected, decisions)
 }
 
 fn unsubmitted(state: &MachineState, candidate: &Candidate) -> bool {
@@ -285,143 +238,6 @@ fn unsubmitted(state: &MachineState, candidate: &Candidate) -> bool {
         .executions
         .get(&candidate.work_id)
         .is_some_and(|execution| execution.decision_id == candidate.id && !execution.submitted)
-}
-
-pub(super) fn delivery_gate(
-    state: &MachineState,
-    inputs: &PassInputs,
-    pending: &[DecisionRecord],
-    paths: &StatePaths,
-    options: RunPassOptions<'_>,
-) -> Result<Option<DispatchResult>, RunError> {
-    let has_unmeasured_opt_in = options
-        .planning
-        .provider_pools
-        .values()
-        .any(|pool| !pool.requires_measured_quota());
-    if pending.is_empty()
-        || (inputs.route_decision.agent == Agent::None && !has_unmeasured_opt_in)
-        || crate::control::is_paused(paths).map_err(RunError::Store)?
-    {
-        return Ok(Some(DispatchResult::default()));
-    }
-
-    let policy = if pending.iter().any(|decision| {
-        planning::decision_candidate(decision, state, &inputs.herdr_snapshot)
-            .is_some_and(|candidate| candidate.trigger == StepTrigger::IssueStart)
-    }) {
-        options.policy.without_debounce()
-    } else {
-        *options.policy
-    };
-    Ok(
-        match debounce::evaluate_state_wakeup_gate(state, &inputs.now, &policy)? {
-            WakeupGate::Allow { .. } => None,
-            WakeupGate::Defer(deferral) => Some(DispatchResult {
-                wakeup_deferral: Some(deferral),
-                ..DispatchResult::default()
-            }),
-        },
-    )
-}
-
-pub(super) fn webhook_budget_deferral(
-    state: &MachineState,
-    now: &Timestamp,
-    codexbar: &dyn CodexbarRunner,
-    policy: Option<&BudgetPolicy>,
-) -> Result<Option<BudgetDeferral>, RunError> {
-    let Some(policy) = policy else {
-        return Ok(None);
-    };
-    match evaluate_state_budget_gate(state, now, codexbar, policy).map_err(RunError::Budget)? {
-        BudgetGate::Allow { .. } => Ok(None),
-        BudgetGate::Block(deferral) => Ok(Some(deferral)),
-    }
-}
-
-pub(super) struct VerifiedDispatch {
-    pub plan: Plan,
-    route: RouteDecision,
-    adapters: Vec<AdapterResult>,
-    herdr: HerdrSnapshot,
-}
-
-pub(super) fn verify_dispatch(
-    state: &MachineState,
-    sources: DispatchSources<'_>,
-    policy: &PlanPolicy,
-    now: &Timestamp,
-    paths: &StatePaths,
-    justified_pending: &[DecisionRecord],
-    uses_webhook: bool,
-) -> Result<VerifiedDispatch, RunError> {
-    let fresh_herdr = sources.herdr.read_snapshot().map_err(RunError::Herdr)?;
-    let mut verified = state.clone();
-    let mut refreshed = BTreeMap::new();
-    let mut results = Vec::new();
-    for source in sources.adapters {
-        let previous = state.adapter(source.adapter_id());
-        let collected =
-            super::inputs::collect_for_dispatch(*source, state, &fresh_herdr, policy, now)?;
-        if collected.adapter() != source.adapter_id() {
-            return Err(RunError::AdapterMismatch {
-                expected: source.adapter_id(),
-                found: collected.adapter(),
-            });
-        }
-        let result = match previous {
-            Some(previous) if skipped_only_for_poll_interval(&collected, previous) => {
-                previous.clone()
-            }
-            _ => collected,
-        };
-        refreshed.insert(
-            result.adapter(),
-            DegradedScopes::from_adapter_result(&result),
-        );
-        results.push(result);
-    }
-    super::pr_links::project(&mut results, Some(state), policy, sources.adapters);
-    verified.set_live_adapters(&results);
-    super::dispatch::prune_bindings(&mut verified, &fresh_herdr, now)?;
-    planning::refresh_ignored(&mut verified, &fresh_herdr, paths)?;
-    let route = route_for_policy(sources.codexbar, policy);
-    let mut snapshot =
-        planning::resolved_snapshot(&verified, &fresh_herdr, &route, &refreshed, policy);
-    planning::guard_dispatch(
-        &mut snapshot,
-        &verified,
-        &fresh_herdr,
-        sources.herdr,
-        justified_pending,
-        uses_webhook,
-    );
-    let planned =
-        planning::evaluate_snapshot(&verified, &fresh_herdr, policy, now, paths, &snapshot)?;
-    Ok(VerifiedDispatch {
-        plan: planned,
-        route,
-        adapters: results,
-        herdr: fresh_herdr,
-    })
-}
-
-fn is_poll_interval_error(error: &PartialError) -> bool {
-    error.scope() == &PartialErrorScope::Adapter
-        && error.code().map(ErrorCode::as_str) == Some(POLL_INTERVAL_CODE)
-}
-
-fn skipped_only_for_poll_interval(collected: &AdapterResult, previous: &AdapterResult) -> bool {
-    collected
-        .partial_errors()
-        .iter()
-        .any(is_poll_interval_error)
-        && collected
-            .partial_errors()
-            .iter()
-            .filter(|error| !is_poll_interval_error(error))
-            .all(|error| previous.partial_errors().contains(error))
 }
 
 fn record_sent_items(
@@ -474,12 +290,10 @@ fn finalize_delivery(
             record_sent_items(state, decisions, selected_items, now, channel, result)?;
             result.wakeups += 1;
             state.planning_mut().wakeups = extract_wakeup_timestamps(state)?;
-            lock.save_state(state).map_err(RunError::Store)?;
         }
         WakeupOutcome::Skipped => {
             result.skipped = true;
-            lock.save_state(state).map_err(RunError::Store)?;
         }
     }
-    Ok(())
+    lock.save_state(state).map_err(RunError::Store)
 }

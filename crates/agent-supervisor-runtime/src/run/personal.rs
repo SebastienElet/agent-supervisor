@@ -1,13 +1,20 @@
+mod policy;
+
+pub(super) use policy::{
+    completed_ticket_revision, delivered_ticket_revision, has_handled_ticket_revision,
+    may_dispatch as may_dispatch_for_policy, preserve_uncertain_ticket_submissions,
+};
+pub use policy::{has_active_session, is_personal, may_dispatch};
+
 use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, EventId, EventSubject, Forge, NonEmptyText, RepositoryId, Ticket,
-    TicketKey, Timestamp, Tracker,
+    AdapterId, AdapterResult, DependencyResolution, NonEmptyText, Ticket, Timestamp, Tracker,
 };
-use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
     derive_decision_id,
+    planning::Execution,
     store::{
         DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState,
         StatePaths,
@@ -60,38 +67,31 @@ pub(super) fn enqueue_open_issues(
             candidate.repository = Some(repo.clone());
         }
         super::pr_links::apply_ticket_publication(&mut candidate, state, policy, degraded);
-        if crate::plan::eligibility(&candidate, policy).is_some()
-            || crate::lifecycle::legacy_ticket_excluded_by_lifecycle(state, &ticket, policy)
-        {
-            continue;
-        }
-        let work = ticket.key().as_str();
-        let execution = state.planning().executions.get(work);
-        let event = ticket.event_id();
-        if state.planning().session_cleanups.values().any(|record| {
-            record.work_id == work
-                && record.blocks_ticket_start()
-                && (!record.requires_publication_check()
-                    || super::pr_links::ready_cleanup_merged(state, record))
-        }) || sessions.contains(ticket.key())
-            || execution.is_some_and(|execution| {
-                !execution.verified || !execution.is_completion_confirmed()
-            })
-            || completed_ticket_revision(state, work, std::slice::from_ref(&event))
-            || delivered_ticket_revision(state, work, std::slice::from_ref(&event), policy)
-            || candidate.dependencies.iter().any(|dependency| {
-                dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
-            })
-        {
-            continue;
-        }
         let adapter_id = match ticket.tracker() {
             Tracker::GithubIssues => AdapterId::Github,
             Tracker::Linear => AdapterId::Linear,
             Tracker::GitlabIssues => continue,
         };
-        let key = crate::control::work_key(&event);
-        if ignored.contains(&key)
+        let work = ticket.key().as_str();
+        let execution = state.planning().executions.get(work);
+        let event = ticket.event_id();
+        if crate::plan::eligibility(&candidate, policy).is_some()
+            || crate::lifecycle::legacy_ticket_excluded_by_lifecycle(state, &ticket, policy)
+            || state.planning().session_cleanups.values().any(|record| {
+                record.work_id == work
+                    && record.blocks_ticket_start()
+                    && (!record.requires_publication_check()
+                        || super::pr_links::ready_cleanup_merged(state, record))
+            })
+            || sessions.contains(ticket.key())
+            || execution.is_some_and(|exec| !exec.verified || !exec.is_completion_confirmed())
+            || completed_ticket_revision(state, work, std::slice::from_ref(&event))
+            || delivered_ticket_revision(state, work, std::slice::from_ref(&event), policy)
+            || candidate
+                .dependencies
+                .iter()
+                .any(|dep| dep.resolution != DependencyResolution::Completed)
+            || ignored.contains(&crate::control::work_key(&event))
             || degraded.get(&adapter_id).is_none_or(|scopes| {
                 scopes.covers_ticket(ticket.tracker(), ticket.id(), Some(&ticket))
             })
@@ -123,48 +123,6 @@ pub(super) fn enqueue_open_issues(
     Ok(created)
 }
 
-pub(super) fn has_handled_ticket_revision(state: &MachineState, events: &[EventId]) -> bool {
-    state.history().iter().any(|origin| {
-        origin.status() == DecisionStatus::Handled
-            && !super::dispatch::is_notification(origin)
-            && events.iter().any(|event| {
-                matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
-            })
-    })
-}
-
-pub(super) fn delivered_ticket_revision(
-    state: &MachineState,
-    work: &str,
-    events: &[EventId],
-    policy: &PlanPolicy,
-) -> bool {
-    has_handled_ticket_revision(state, events)
-        && super::pr_links::work_is_published(state, work, policy)
-}
-
-pub(super) fn completed_ticket_revision(
-    state: &MachineState,
-    work: &str,
-    events: &[EventId],
-) -> bool {
-    state
-        .planning()
-        .executions
-        .get(work)
-        .filter(|execution| {
-            execution.submitted && execution.verified && execution.is_completion_confirmed()
-        })
-        .and_then(|execution| DecisionId::parse(&execution.decision_id).ok())
-        .and_then(|id| state.find_decision(&id))
-        .is_some_and(|origin| {
-            origin.status() == DecisionStatus::Handled
-                && events.iter().any(|event| {
-                    matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
-                })
-        })
-}
-
 fn is_unresolved_pending_comment(
     decision: &DecisionRecord,
     state: &MachineState,
@@ -193,7 +151,7 @@ fn is_unresolved_pending_comment(
 fn next_ticket_start(
     state: &MachineState,
     ticket: &Ticket,
-    execution: Option<&agent_supervisor_store::planning::Execution>,
+    execution: Option<&Execution>,
     blocks_start: impl Fn(&DecisionRecord) -> bool,
 ) -> Option<usize> {
     let event = ticket.event_id();
@@ -210,15 +168,12 @@ fn next_ticket_start(
                 .any(|event| crate::control::work_key(event) == key)
         })
         .collect();
-    if related.iter().any(|decision| {
+    let terminal = execution.map(|execution| execution.terminal_id.as_str());
+    let blocked = related.iter().any(|decision| {
         decision.status().is_active()
             && !super::dispatch::is_notification(decision)
             && blocks_start(decision)
-    }) {
-        return None;
-    }
-    let terminal = execution.map(|execution| execution.terminal_id.as_str());
-    if state.decisions().iter().any(|decision| {
+    }) || state.decisions().iter().any(|decision| {
         super::human::blocks_ticket_restart(state, decision, work, &event, terminal)
     }) || related.iter().any(|decision| {
         decision.kind().as_str() == KIND_ISSUE_START
@@ -238,20 +193,14 @@ fn next_ticket_start(
         })
         .count()
         >= MAX_TICKET_STARTS
-    {
-        return None;
-    }
-    for decision in &related {
-        if decision.kind().as_str() == KIND_ISSUE_START
-            && decision.delivery_channel() != Some(DeliveryChannel::Direct)
-            && decision.event_ids().contains(&event)
-            && decision.last_claim_number().is_some()
-            && decision.status() == DecisionStatus::Handled
-        {
-            return None;
-        }
-    }
-    Some(related.len())
+        || related.iter().any(|decision| {
+            decision.kind().as_str() == KIND_ISSUE_START
+                && decision.delivery_channel() != Some(DeliveryChannel::Direct)
+                && decision.event_ids().contains(&event)
+                && decision.last_claim_number().is_some()
+                && decision.status() == DecisionStatus::Handled
+        });
+    (!blocked).then_some(related.len())
 }
 
 fn can_start_ticket(ticket: &Ticket) -> bool {
@@ -262,180 +211,4 @@ fn can_start_ticket(ticket: &Ticket) -> bool {
             (ticket.tracker(), ticket.state().as_str()),
             (Tracker::GithubIssues, "open") | (Tracker::Linear, "backlog" | "todo" | "in_progress")
         )
-}
-
-pub fn is_personal(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {
-    !decision.event_ids().is_empty()
-        && decision
-            .event_ids()
-            .iter()
-            .all(|event| event_allows_dispatch(decision, event, state, policy))
-}
-
-pub fn may_dispatch(decision: &DecisionRecord, state: &MachineState, policy: &PlanPolicy) -> bool {
-    is_personal(decision, state, policy)
-        && no_conflicting_active_issue_start(decision, state)
-        && !crate::lifecycle::legacy_decision_excluded_by_pilot(decision, state, policy)
-}
-
-pub(super) use may_dispatch as may_dispatch_for_policy;
-
-fn event_allows_dispatch(
-    decision: &DecisionRecord,
-    event: &EventId,
-    state: &MachineState,
-    policy: &PlanPolicy,
-) -> bool {
-    let from_ctx = || {
-        decision
-            .human_context()
-            .and_then(|ctx| work_repository(ctx.work_id.as_str(), policy))
-    };
-    let (repo, forge) = match event.subject() {
-        EventSubject::PullRequest(pr) => (Some(pr.repository().clone()), Some(pr.forge())),
-        EventSubject::Ticket { tracker, ticket_id } => {
-            let forge = match tracker {
-                Tracker::GithubIssues => Some(Forge::Github),
-                Tracker::GitlabIssues => Some(Forge::Gitlab),
-                Tracker::Linear => None,
-            };
-            let repo = state
-                .adapters()
-                .values()
-                .flat_map(AdapterResult::tickets)
-                .find(|t| t.tracker() == tracker && t.id() == ticket_id)
-                .and_then(|t| work_repository(t.key().as_str(), policy))
-                .or_else(from_ctx);
-            (repo, forge)
-        }
-        EventSubject::Herdr { terminal_id, .. } => {
-            let tid = terminal_id.as_str();
-            let repo = state
-                .planning()
-                .executions
-                .iter()
-                .find(|(_, exec)| exec.terminal_id == tid)
-                .and_then(|(work_id, _)| work_repository(work_id, policy))
-                .or_else(|| {
-                    state
-                        .planning()
-                        .session_cleanups
-                        .get(tid)
-                        .and_then(|rec| rec.launch.as_ref())
-                        .map(|launch| launch.repository.clone())
-                })
-                .or_else(from_ctx);
-            let Some(repo) = repo else {
-                return policy
-                    .repositories
-                    .values()
-                    .any(|rule| rule.policy != RepositoryPolicy::Observe);
-            };
-            (Some(repo), None)
-        }
-    };
-    repo.is_some_and(|repo| {
-        forge.is_none_or(|f| policy.repository_forges.get(&repo).is_none_or(|c| *c == f))
-            && policy
-                .repositories
-                .get(&repo)
-                .is_some_and(|rule| rule.policy != RepositoryPolicy::Observe)
-    })
-}
-
-fn work_repository(work_id: &str, policy: &PlanPolicy) -> Option<RepositoryId> {
-    super::parse_work_repository(work_id).or_else(|| policy.linear_target(work_id).cloned())
-}
-
-fn no_conflicting_active_issue_start(decision: &DecisionRecord, state: &MachineState) -> bool {
-    decision.kind().as_str() != KIND_ISSUE_START
-        || !state.decisions().iter().any(|other| {
-            other.id() != decision.id()
-                && !super::dispatch::is_notification(other)
-                && (matches!(
-                    other.status(),
-                    DecisionStatus::Sent | DecisionStatus::Claimed
-                ) || other.has_unverified_direct_submission())
-                && other.event_ids().iter().any(|event| {
-                    decision
-                        .event_ids()
-                        .iter()
-                        .any(|own| crate::control::work_key(own) == crate::control::work_key(event))
-                })
-        })
-}
-
-pub fn has_active_session(
-    decision: &DecisionRecord,
-    state: &MachineState,
-    sessions: &[TicketKey],
-) -> bool {
-    decision.event_ids().iter().any(|event| {
-        event.ticket().is_some_and(|(tracker, ticket_id)| {
-            state
-                .adapters()
-                .values()
-                .flat_map(AdapterResult::tickets)
-                .any(|ticket| {
-                    ticket.tracker() == tracker
-                        && ticket.id() == ticket_id
-                        && sessions.contains(ticket.key())
-                })
-        })
-    })
-}
-
-pub(super) fn preserve_uncertain_ticket_submissions(
-    state: &mut MachineState,
-    inputs: &super::PassInputs,
-) -> Result<(), RunError> {
-    let decisions: Vec<_> = state
-        .planning()
-        .executions
-        .iter()
-        .filter(|(_, execution)| execution.submitted && !execution.verified)
-        .filter(|(_, execution)| {
-            inputs.herdr_snapshot.agents().iter().all(|agent| {
-                agent.terminal_id().as_str() != execution.terminal_id || agent.agent().is_none()
-            })
-        })
-        .filter(|(work, execution)| {
-            let launch = state
-                .planning()
-                .session_cleanups
-                .get(&execution.terminal_id)
-                .and_then(|record| record.launch.as_ref());
-            inputs.active_worktrees.iter().any(|worktree| {
-                launch.map_or_else(
-                    || {
-                        worktree
-                            .issue_key
-                            .as_ref()
-                            .is_some_and(|ticket| ticket.as_str() == *work)
-                    },
-                    |launch| worktree.workspace_id == launch.workspace,
-                )
-            })
-        })
-        .filter_map(|(_, execution)| DecisionId::parse(&execution.decision_id).ok())
-        .collect();
-    for id in decisions {
-        if state.active_decision(&id).is_some_and(|decision| {
-            decision.status() == DecisionStatus::Pending
-                && matches!(
-                    decision.kind().as_str(),
-                    KIND_ISSUE_START | super::evaluate::KIND_TICKET_UPDATE
-                )
-        }) {
-            state
-                .await_decision_human(
-                    &id,
-                    inputs.now.clone(),
-                    NonEmptyText::parse("The worktree survived an unverified submission. Inspect it before relaunch.")
-                        .map_err(RunError::Validation)?,
-                )
-                .map_err(RunError::Store)?;
-        }
-    }
-    Ok(())
 }
