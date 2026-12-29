@@ -16,6 +16,7 @@ pub enum StepTrigger {
     #[default]
     Automatic,
     IssueStart,
+    PostMergeValidation,
     ReviewRequested {
         request: ForgeRequest,
     },

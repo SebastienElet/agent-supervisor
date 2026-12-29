@@ -5,7 +5,7 @@ use agent_supervisor_domain::{Forge, RepositoryId};
 use agent_supervisor_forge::dispatch::{
     BitbucketDispatchAdapter, DispatchForgePort, GithubDispatchAdapter, LinearDispatchAdapter,
 };
-use agent_supervisor_planning::{Candidate, CandidateKind};
+use agent_supervisor_planning::{Candidate, CandidateKind, StepTrigger};
 use agent_supervisor_process::{git::JsonGitAdapter, herdr::HerdrCliAdapter};
 use agent_supervisor_store::store::{MachineState, RunLock};
 
@@ -231,6 +231,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         launch_branch: &str,
     ) -> Result<bool, RunError> {
         let previously_started = candidate.issue
+            && candidate.trigger != StepTrigger::PostMergeValidation
             && forge_kind == Forge::Github
             && !candidate.resume_authorized
             && batch.decisions.first().is_some_and(|decision| {

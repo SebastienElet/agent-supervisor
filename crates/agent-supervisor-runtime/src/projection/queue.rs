@@ -162,6 +162,7 @@ fn decision_priority(kind: &str) -> (u8, &'static str) {
             (1, "Resolve an impediment")
         }
         "ci_passed" | "pr_approved" => (2, "Advance a ready pull request"),
+        "post_merge_validation" => (2, "Validate merged ticket acceptance criteria"),
         "pr_comment" | "ticket_comment" | "ticket_update" => (3, "Respond to new activity"),
         _ => (3, "Pending supervisor decision"),
     }

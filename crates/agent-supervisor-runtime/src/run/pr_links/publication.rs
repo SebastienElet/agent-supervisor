@@ -73,7 +73,7 @@ fn pr_covers_work(
         })
 }
 
-fn has_open_linked_pr(
+pub(in crate::run) fn has_open_linked_pr(
     state: &agent_supervisor_store::store::MachineState,
     work: &str,
     policy: &PlanPolicy,

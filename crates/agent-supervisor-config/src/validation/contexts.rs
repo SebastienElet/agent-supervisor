@@ -24,12 +24,49 @@ pub(super) fn validate_contexts(config: &WorkflowConfig) -> Result<(), ConfigErr
         validate_context_owners(config, context_name, context)?;
     }
 
-    if let Some(linear) = &document.linear
-        && !linear.discover
-        && linear.team.is_none()
-        && (linear.workspace.is_some() || linear.assignee_id.is_some())
-    {
-        return fail("Linear workspace and assignee require a Linear team");
+    if let Some(linear) = &document.linear {
+        if !linear.discover
+            && linear.team.is_none()
+            && (linear.workspace.is_some() || linear.assignee_id.is_some())
+        {
+            return fail("Linear workspace and assignee require a Linear team");
+        }
+        validate_linear_validation_labels(linear)?;
+    }
+    Ok(())
+}
+
+fn validate_linear_validation_labels(
+    linear: &super::super::LinearSettings,
+) -> Result<(), ConfigError> {
+    let mut seen = BTreeSet::new();
+    for label in &linear.post_merge_validation_labels {
+        let trimmed = label.trim();
+        if trimmed.is_empty() || trimmed != label {
+            return fail(format!(
+                "linear.post_merge_validation_labels: invalid label {label:?}"
+            ));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if !seen.insert(lower.clone()) {
+            return fail(format!(
+                "linear.post_merge_validation_labels: duplicate label {label:?}"
+            ));
+        }
+        if matches!(lower.as_str(), "no-agent" | "needs-design") || lower.starts_with("coord:") {
+            return fail(format!(
+                "linear.post_merge_validation_labels: reserved label {label:?} cannot request post-merge validation"
+            ));
+        }
+        if linear
+            .exclude_labels
+            .iter()
+            .any(|excluded| excluded.eq_ignore_ascii_case(trimmed))
+        {
+            return fail(format!(
+                "linear.post_merge_validation_labels: label {label:?} conflicts with linear.exclude_labels"
+            ));
+        }
     }
     Ok(())
 }

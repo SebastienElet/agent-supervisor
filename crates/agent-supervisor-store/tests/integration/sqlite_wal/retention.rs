@@ -554,3 +554,84 @@ fn direct_review_stop_is_protected_until_cleanup_closes_and_does_not_block_ticke
     assert!(!reloaded.planning().direct_reviews.contains_key(&event));
     Ok(())
 }
+
+#[test]
+fn post_merge_validation_is_protected_while_active_and_evicted_when_inactive()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{NonEmptyText, Timestamp};
+    use agent_supervisor_store::{
+        planning::PostMergeValidation,
+        store::{DecisionId, DecisionKind, DecisionRecord, DeliveryChannel},
+    };
+
+    let temp = TempDir::new("sqlite-wal-post-merge-validation-retention")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
+    let old = Timestamp::parse("2026-12-01T00:00:00Z")?;
+    let now = Timestamp::parse("2026-12-15T00:00:00Z")?;
+    let event: EventId = "linear:lin-42:state=in_progress:updated=2026-12-01T00:00:00Z".parse()?;
+    let decision_id = DecisionId::parse("post-merge-validation-retain-1")?;
+
+    let mut state = MachineState::empty(RunMode::Live, old.clone());
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        decision_id.clone(),
+        DecisionKind::parse("post_merge_validation")?,
+        vec![event],
+        NonEmptyText::parse("Validate merged Linear ticket")?,
+        old.clone(),
+    )?)?;
+    state.mark_decision_sent_via(&decision_id, old.clone(), DeliveryChannel::Direct)?;
+    state.mark_direct_decision_completed(
+        &decision_id,
+        old,
+        NonEmptyText::parse("Workflow step completed")?,
+    )?;
+    state.planning_mut().post_merge_validations.insert(
+        "ACME-42".to_owned(),
+        PostMergeValidation {
+            episode: 1,
+            active: true,
+            decision_id: Some(decision_id.clone()),
+        },
+    );
+    state.set_updated_at(now.clone())?;
+
+    let policy = StoreRetentionPolicy {
+        max_decision_history: 0,
+        decision_history_retention_secs: 60,
+        max_plan_entries: 0,
+        ..StoreRetentionPolicy::default()
+    };
+    let _ = state.compact(&now, &policy);
+    assert!(state.historical_decision(&decision_id).is_some());
+    assert!(
+        state
+            .planning()
+            .post_merge_validations
+            .contains_key("ACME-42")
+    );
+
+    let entry = state
+        .planning_mut()
+        .post_merge_validations
+        .get_mut("ACME-42")
+        .ok_or("validation entry")?;
+    entry.active = false;
+    entry.decision_id = None;
+
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("expected lock acquisition".into());
+    };
+    let _ = state.compact(&now, &policy);
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let reloaded = store.load_state()?.ok_or("reloaded")?;
+    assert!(
+        !reloaded
+            .planning()
+            .post_merge_validations
+            .contains_key("ACME-42")
+    );
+    assert!(reloaded.historical_decision(&decision_id).is_none());
+    Ok(())
+}

@@ -36,6 +36,8 @@ pub struct PlanState {
     pub executions: BTreeMap<String, Execution>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub direct_reviews: BTreeMap<EventId, DirectReview>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub post_merge_validations: BTreeMap<String, PostMergeValidation>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub session_cleanups: BTreeMap<String, crate::cleanup::SessionCleanup>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -71,6 +73,7 @@ impl PlanState {
             reviews: BTreeMap::new(),
             executions: BTreeMap::new(),
             direct_reviews: BTreeMap::new(),
+            post_merge_validations: BTreeMap::new(),
             session_cleanups: BTreeMap::new(),
             profiled_work: BTreeSet::new(),
             ci_attempts: BTreeMap::new(),
@@ -95,6 +98,22 @@ impl PlanState {
         self.session_cleanups
             .values()
             .any(|record| record.work_id == work_id && record.blocks_ticket_start())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostMergeValidation {
+    pub episode: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<DecisionId>,
+}
+
+impl PostMergeValidation {
+    pub(crate) fn valid_binding(&self, work: &str) -> bool {
+        !work.trim().is_empty() && self.episode > 0 && (self.active || self.decision_id.is_none())
     }
 }
 

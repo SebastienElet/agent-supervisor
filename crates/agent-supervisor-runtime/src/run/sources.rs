@@ -187,6 +187,11 @@ impl RunSources {
                 .filter(|linear| linear.discover)
                 .map(|linear| linear.team_targets.clone())
                 .unwrap_or_default(),
+            linear_post_merge_validation_labels: doc
+                .linear
+                .as_ref()
+                .map(|linear| linear.post_merge_validation_labels.clone())
+                .unwrap_or_default(),
             wakeup: doc.wakeup,
             webhook_retry: doc.webhook_retry,
         };

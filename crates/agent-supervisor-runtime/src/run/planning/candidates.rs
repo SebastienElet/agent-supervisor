@@ -127,6 +127,9 @@ pub(in crate::run) fn decision_candidate(
         });
     } else if decision.kind().as_str() == crate::run::evaluate::KIND_ISSUE_START {
         candidate.trigger = StepTrigger::IssueStart;
+    } else if decision.kind().as_str() == crate::run::KIND_POST_MERGE_VALIDATION {
+        candidate.kind = CandidateKind::Resume;
+        candidate.trigger = StepTrigger::PostMergeValidation;
     } else if decision.kind().as_str() != crate::run::KIND_TICKET_UPDATE {
         candidate.kind = CandidateKind::Resume;
     }

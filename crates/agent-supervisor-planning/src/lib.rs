@@ -64,6 +64,9 @@ pub fn plan<P: Clone>(
             CandidateKind::Issue | CandidateKind::LinearIssue => "ticket_ready",
             CandidateKind::Review => "review_requested",
             CandidateKind::CiFix => "ci_failed",
+            CandidateKind::Resume if candidate.trigger == StepTrigger::PostMergeValidation => {
+                "post_merge_validation"
+            }
             CandidateKind::Resume => "resume",
             CandidateKind::Cleanup => continue,
         };

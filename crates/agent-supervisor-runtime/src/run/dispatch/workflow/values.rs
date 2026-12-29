@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use agent_supervisor_config::WorkflowForge;
 use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchIssue, DispatchLinearPort};
-use agent_supervisor_planning::Candidate;
+use agent_supervisor_planning::{Candidate, StepTrigger};
 use agent_supervisor_store::store::MachineState;
 
 use super::super::{DispatchRepository, error};
@@ -52,7 +52,15 @@ pub(super) fn resolve_values(
     } else if super::is_linear_ticket(batch.decisions.first(), candidate) {
         let details = linear.view_issue(&candidate.work_id).map_err(error)?;
         insert_ticket_values(&mut values, &candidate.work_id, details);
-        format!("{}-workflow", candidate.work_id)
+        if candidate.trigger == StepTrigger::PostMergeValidation
+            || batch.decisions.first().is_some_and(|decision| {
+                decision.kind().as_str() == crate::run::KIND_POST_MERGE_VALIDATION
+            })
+        {
+            format!("{}-post-merge-validation", candidate.work_id)
+        } else {
+            format!("{}-workflow", candidate.work_id)
+        }
     } else {
         let number = candidate
             .work_id

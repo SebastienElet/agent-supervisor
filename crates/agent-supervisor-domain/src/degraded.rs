@@ -123,6 +123,15 @@ impl DegradedScopes {
     }
 
     #[must_use]
+    pub fn covers_any_ticket(&self, tracker: Tracker) -> bool {
+        self.all_tickets
+            || self
+                .tickets
+                .iter()
+                .any(|(affected, _)| *affected == tracker)
+    }
+
+    #[must_use]
     pub fn covers_ticket_pull_requests(&self, ticket: &Ticket) -> bool {
         if self.covers_ticket(ticket.tracker(), ticket.id(), Some(ticket)) {
             return true;

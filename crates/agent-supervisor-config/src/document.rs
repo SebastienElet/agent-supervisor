@@ -16,6 +16,7 @@ use super::{
 };
 
 pub const DEFAULT_COMPLETION_CONFIRM_SECS: u32 = 300;
+pub const DEFAULT_POST_MERGE_VALIDATION_LABEL: &str = "post-merge-validation";
 
 fn default_completion_confirm_secs() -> NonZeroU32 {
     NonZeroU32::new(DEFAULT_COMPLETION_CONFIRM_SECS).unwrap_or(NonZeroU32::MIN)
@@ -78,6 +79,8 @@ pub struct LinearSettings {
     pub exclude_tickets: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude_labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_merge_validation_labels: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub targets: BTreeMap<String, Vec<RepositoryId>>,
 }

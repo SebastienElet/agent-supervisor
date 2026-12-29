@@ -19,8 +19,8 @@ use std::{collections::BTreeMap, fmt, path::Path};
 
 pub use document::{
     BitbucketSettings, BotOverride, ConfigDocument, ContextDefinition,
-    DEFAULT_COMPLETION_CONFIRM_SECS, DefaultSettings, DispatchSettings, LinearSettings,
-    OwnerOverride, RepositoryConfig,
+    DEFAULT_COMPLETION_CONFIRM_SECS, DEFAULT_POST_MERGE_VALIDATION_LABEL, DefaultSettings,
+    DispatchSettings, LinearSettings, OwnerOverride, RepositoryConfig,
 };
 pub use lifecycle::GithubLifecycleMode;
 pub use model::{

@@ -62,10 +62,10 @@ pub use debounce::{
 };
 pub(crate) use evaluate::KIND_CI_INTERVENTION;
 pub use evaluate::{
-    DegradedScopes, KIND_CI_FAILURE, KIND_CI_PASSED, KIND_FINISHED_WITHOUT_PR, KIND_PR_APPROVED,
-    KIND_PR_COMMENT, KIND_PR_TASK, KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT,
-    KIND_TICKET_UPDATE, ReevaluationOutcome, evaluate_pending_decision,
-    evaluate_pending_decision_with_herdr,
+    DegradedScopes, KIND_CI_FAILURE, KIND_CI_PASSED, KIND_FINISHED_WITHOUT_PR,
+    KIND_POST_MERGE_VALIDATION, KIND_PR_APPROVED, KIND_PR_COMMENT, KIND_PR_TASK,
+    KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, ReevaluationOutcome,
+    evaluate_pending_decision, evaluate_pending_decision_with_herdr,
 };
 pub(crate) use personal::{has_active_session, is_personal, may_dispatch};
 

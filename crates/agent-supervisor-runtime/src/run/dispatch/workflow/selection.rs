@@ -3,7 +3,7 @@ use agent_supervisor_config::{
     WorkflowResolution,
 };
 use agent_supervisor_domain::{AdapterResult, PullRequest, PullRequestState};
-use agent_supervisor_planning::{Candidate, CandidateKind, RepositoryPolicy};
+use agent_supervisor_planning::{Candidate, CandidateKind, RepositoryPolicy, StepTrigger};
 use agent_supervisor_store::store::{DecisionRecord, MachineState};
 
 use super::{
@@ -102,6 +102,8 @@ pub(in crate::run::dispatch) fn selected_step<'a>(
         CandidateKind::Resume => match decision.map(|decision| decision.kind().as_str()) {
             Some("ci_passed") => "ci_passed",
             Some("declared_blocked") => "blocked",
+            Some(crate::run::KIND_POST_MERGE_VALIDATION) => "post_merge_validation",
+            _ if candidate.trigger == StepTrigger::PostMergeValidation => "post_merge_validation",
             _ => "resume",
         },
         CandidateKind::Review => "review_requested",

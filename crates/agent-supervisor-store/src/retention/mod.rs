@@ -149,6 +149,13 @@ fn collect_protected_decision_ids(machine: &MachineState) -> BTreeSet<String> {
             protected.insert(stopped.decision_id.to_string());
         }
     }
+    for validation in machine.planning().post_merge_validations.values() {
+        if validation.active
+            && let Some(decision_id) = &validation.decision_id
+        {
+            protected.insert(decision_id.to_string());
+        }
+    }
     protected
 }
 
@@ -156,6 +163,11 @@ fn collect_protected_work_keys(machine: &MachineState) -> BTreeSet<String> {
     let mut protected = BTreeSet::new();
     for key in machine.planning().executions.keys() {
         protected.insert(key.clone());
+    }
+    for (work, validation) in &machine.planning().post_merge_validations {
+        if validation.active {
+            protected.insert(work.clone());
+        }
     }
     for cleanup in machine.planning().session_cleanups.values() {
         if !cleanup.closed || cleanup.retained.is_some() {

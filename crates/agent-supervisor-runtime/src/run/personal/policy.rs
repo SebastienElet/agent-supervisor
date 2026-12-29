@@ -8,7 +8,7 @@ use crate::{
     plan::PlanPolicy,
     run::{
         PassInputs, RunError,
-        evaluate::{KIND_ISSUE_START, KIND_TICKET_UPDATE},
+        evaluate::{KIND_ISSUE_START, KIND_POST_MERGE_VALIDATION, KIND_TICKET_UPDATE},
     },
 };
 
@@ -223,7 +223,7 @@ pub(in crate::run) fn preserve_uncertain_ticket_submissions(
             decision.status() == DecisionStatus::Pending
                 && matches!(
                     decision.kind().as_str(),
-                    KIND_ISSUE_START | KIND_TICKET_UPDATE
+                    KIND_ISSUE_START | KIND_TICKET_UPDATE | KIND_POST_MERGE_VALIDATION
                 )
         }) {
             state

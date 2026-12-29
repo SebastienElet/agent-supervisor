@@ -674,3 +674,60 @@ fn direct_review_stop_round_trips_and_rejects_inconsistent_fields() -> Result<()
     assert!(serde_json::from_value::<MachineState>(verdict_and_stop).is_err());
     Ok(())
 }
+
+#[test]
+fn post_merge_validation_state_round_trips_and_rejects_invalid_fields() -> Result<(), Box<dyn Error>>
+{
+    let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    raw.pointer_mut("/planning")
+        .and_then(Value::as_object_mut)
+        .ok_or("planning object")?
+        .insert(
+            "post_merge_validations".to_owned(),
+            json!({
+                "ACME-42": {
+                    "episode": 1,
+                    "active": true,
+                    "decision_id": "post-merge-validation-0123456789abcdef0123456789abcdef"
+                }
+            }),
+        );
+    let loaded: MachineState = serde_json::from_value(raw.clone())?;
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+
+    for (label, entry_key, entry_value) in [
+        (
+            "zero episode",
+            "ACME-42",
+            json!({"episode": 0, "active": true}),
+        ),
+        (
+            "inactive with decision_id",
+            "ACME-42",
+            json!({"episode": 1, "active": false, "decision_id": "post-merge-validation-1"}),
+        ),
+        ("blank work key", " ", json!({"episode": 1, "active": true})),
+        (
+            "unknown field",
+            "ACME-42",
+            json!({"episode": 1, "active": true, "extra": 1}),
+        ),
+    ] {
+        let mut invalid = raw.clone();
+        invalid
+            .pointer_mut("/planning")
+            .and_then(Value::as_object_mut)
+            .ok_or("planning")?
+            .insert(
+                "post_merge_validations".to_owned(),
+                json!({ entry_key: entry_value }),
+            );
+        assert!(
+            serde_json::from_value::<MachineState>(invalid).is_err(),
+            "expected invalid post_merge_validations to be rejected: {label}"
+        );
+    }
+    Ok(())
+}

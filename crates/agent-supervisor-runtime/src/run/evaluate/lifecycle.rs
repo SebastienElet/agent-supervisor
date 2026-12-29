@@ -1,6 +1,6 @@
 use super::{
-    DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_ISSUE_START, KIND_TICKET_COMMENT,
-    KIND_TICKET_UPDATE, find_pr, find_ticket, is_terminal_ticket_state,
+    DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_ISSUE_START, KIND_POST_MERGE_VALIDATION,
+    KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, find_pr, find_ticket, is_terminal_ticket_state,
 };
 use agent_supervisor_domain::{AdapterId, AdapterResult, PullRequestState};
 use agent_supervisor_store::store::DecisionRecord;
@@ -31,7 +31,11 @@ pub(in crate::run) fn closed_ticket_reason(
 ) -> Option<String> {
     if !(matches!(
         decision.kind().as_str(),
-        KIND_ISSUE_START | KIND_TICKET_UPDATE | KIND_TICKET_COMMENT | KIND_FINISHED_WITHOUT_PR
+        KIND_ISSUE_START
+            | KIND_TICKET_UPDATE
+            | KIND_TICKET_COMMENT
+            | KIND_POST_MERGE_VALIDATION
+            | KIND_FINISHED_WITHOUT_PR
     ) || decision.id().as_str().starts_with("relaunch-"))
     {
         return None;

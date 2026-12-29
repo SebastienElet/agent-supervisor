@@ -39,6 +39,11 @@ pub(super) fn compact_plan_state(
         policy.max_plan_entries,
         active_event_ids,
     ));
+    plan_evicted = plan_evicted.saturating_add(compact_post_merge_validations(
+        &mut planning.post_merge_validations,
+        policy.max_plan_entries,
+        protected_work_keys,
+    ));
     plan_evicted = plan_evicted.saturating_add(compact_session_cleanups(
         &mut planning.session_cleanups,
         now,
@@ -139,6 +144,30 @@ fn compact_direct_reviews(
     let mut evicted = 0usize;
     for key in evictable {
         if direct_reviews.remove(&key).is_some() {
+            evicted = evicted.saturating_add(1);
+        }
+    }
+    evicted
+}
+
+fn compact_post_merge_validations(
+    validations: &mut BTreeMap<String, crate::planning::PostMergeValidation>,
+    max_entries: usize,
+    protected_work_keys: &BTreeSet<String>,
+) -> usize {
+    if validations.len() <= max_entries {
+        return 0;
+    }
+    let excess = validations.len().saturating_sub(max_entries);
+    let evictable: Vec<String> = validations
+        .iter()
+        .filter(|(work, validation)| !validation.active && !protected_work_keys.contains(*work))
+        .map(|(work, _)| work.clone())
+        .take(excess)
+        .collect();
+    let mut evicted = 0usize;
+    for work in evictable {
+        if validations.remove(&work).is_some() {
             evicted = evicted.saturating_add(1);
         }
     }

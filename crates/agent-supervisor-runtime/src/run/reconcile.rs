@@ -85,6 +85,12 @@ pub(super) fn prepare_pass(
         &inputs.now,
         &pruned_works,
     )?;
+    obsoleted_decisions.extend(personal::reconcile_post_merge_validations(
+        state,
+        &inputs.degraded,
+        &inputs.now,
+        policy,
+    )?);
     obsoleted_decisions.extend(planning::discard_ineligible_pending(
         state,
         &inputs.herdr_snapshot,
