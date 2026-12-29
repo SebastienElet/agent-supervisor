@@ -7,7 +7,7 @@ use agent_supervisor_store::{
 };
 
 use super::{
-    CleanupInputs, CleanupPorts, binding, legacy, publication,
+    CleanupInputs, CleanupPorts, binding, legacy, publication, squash,
     workspace::{eligible_workspace, require_done, verify_checkout},
 };
 
@@ -74,7 +74,7 @@ pub(super) fn prepare(
         legacy_name,
     )?;
     let head = ports.git.head(&checkout)?;
-    let (request, stale_decisions) =
+    let (mut request, mut stale_decisions) =
         publication::completion(state, inputs, ports.github, record, agent, ignored, &head)?;
     if ports.git.head(&checkout)? != head {
         return Err("checkout_head_changed".to_owned());
@@ -83,7 +83,28 @@ pub(super) fn prepare(
         return Err("dirty_worktree".to_owned());
     }
     if request.merged_pull_request.is_none() && !ports.git.remote_contains(&checkout, &head)? {
-        return Err("unpushed_commits".to_owned());
+        if request.reason != "ticket_completed" {
+            return Err("unpushed_commits".to_owned());
+        }
+        let (merged, superseded) = squash::publication(
+            state,
+            inputs,
+            ports,
+            record,
+            agent,
+            ignored,
+            (&checkout, &head),
+        )?;
+        request = merged;
+        stale_decisions.extend(superseded);
+        stale_decisions.sort_unstable();
+        stale_decisions.dedup();
+        if ports.git.head(&checkout)? != head {
+            return Err("checkout_head_changed".to_owned());
+        }
+        if !ports.git.is_worktree_clean(&checkout)? {
+            return Err("dirty_worktree".to_owned());
+        }
     }
     let fresh = ports.herdr.list_workspaces()?;
     let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;

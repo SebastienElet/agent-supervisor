@@ -8,7 +8,9 @@ use agent_supervisor_collect::{
     },
     linear::{LinearConfig, LinearTransport, collect_linear, collect_linear_with_previous},
 };
-use agent_supervisor_domain::{AdapterId, AdapterResult, ApiConsumption, RepositoryId, Timestamp};
+use agent_supervisor_domain::{
+    AdapterId, AdapterResult, ApiConsumption, CommitSha, PullRequest, RepositoryId, Timestamp,
+};
 use agent_supervisor_store::store::AdapterMemory;
 
 pub use agent_supervisor_process::herdr::HerdrSource;
@@ -36,6 +38,10 @@ pub trait AdapterSource {
     /// Returns an error when the authenticated actor cannot be verified.
     fn cleanup_actor(&self) -> Result<Option<agent_supervisor_domain::ActorId>, RunError> {
         Ok(None)
+    }
+
+    fn cleanup_squash_commit(&self, _pull_request: &PullRequest) -> Option<String> {
+        None
     }
 
     /// Reads an individual ticket outside an active-only collection window.
@@ -185,6 +191,35 @@ impl<T: BktTransport> BitbucketAdapterSource<T> {
 }
 
 impl<T: BktTransport> AdapterSource for BitbucketAdapterSource<T> {
+    fn cleanup_squash_commit(&self, pull_request: &PullRequest) -> Option<String> {
+        if self.config.edition() != agent_supervisor_collect::bitbucket::BitbucketEdition::Cloud {
+            return None;
+        }
+        let repository = pull_request.repository();
+        let number = pull_request.number().get();
+        let response = self
+            .transport
+            .get(&format!("/repositories/{repository}/pullrequests/{number}"))
+            .ok()?;
+        let value: serde_json::Value = serde_json::from_str(&response).ok()?;
+        let text = |pointer| value.pointer(pointer).and_then(serde_json::Value::as_str);
+        let same_repository = |pointer| {
+            text(pointer).is_some_and(|name| name.eq_ignore_ascii_case(repository.as_str()))
+        };
+        if value.get("id").and_then(serde_json::Value::as_u64) != Some(number)
+            || text("/state") != Some("MERGED")
+            || !same_repository("/source/repository/full_name")
+            || !same_repository("/destination/repository/full_name")
+            || text("/source/branch/name")? != pull_request.source_branch()?.as_str()
+            || text("/destination/branch/name")? != pull_request.destination_branch()?.as_str()
+            || !text("/author/uuid")?.eq_ignore_ascii_case(pull_request.author().as_str())
+        {
+            return None;
+        }
+        let hash = text("/merge_commit/hash")?;
+        (CommitSha::is_abbreviated(hash) || CommitSha::parse(hash).is_ok()).then(|| hash.to_owned())
+    }
+
     fn cleanup_actor(&self) -> Result<Option<agent_supervisor_domain::ActorId>, RunError> {
         let invalid = || {
             agent_supervisor_collect::bitbucket::BitbucketError::InvalidResponse(
