@@ -1,45 +1,13 @@
 use agent_supervisor_config::{Permission, WorkflowForge};
-use agent_supervisor_domain::CommitSha;
+use agent_supervisor_domain::{CommitSha, Forge, PullRequestKey, PullRequestNumber, RepositoryId};
 use agent_supervisor_forge::{
-    Bitbucket, Evaluation, ForgePort, Github, Result as ForgeResult, Target,
+    Bitbucket, ForgePort, Github, WithdrawReviewOutcome,
+    dispatch::{ReviewVerdict, review_verdict},
 };
-use agent_supervisor_process::command::JsonCommandRunner;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::VecDeque, error::Error};
 
-type TestResult = Result<(), Box<dyn Error>>;
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+use crate::support::{SHA, StubCommands, TestResult, target, verdict};
 
-struct Commands {
-    responses: RefCell<VecDeque<Value>>,
-    calls: RefCell<Vec<Vec<String>>>,
-}
-impl Commands {
-    fn new(responses: Vec<Value>) -> Self {
-        Self {
-            responses: RefCell::new(responses.into()),
-            calls: RefCell::new(vec![]),
-        }
-    }
-}
-impl JsonCommandRunner for Commands {
-    fn run(&self, _: &str, args: &[String]) -> ForgeResult<Value> {
-        self.calls.borrow_mut().push(args.to_vec());
-        self.responses
-            .borrow_mut()
-            .pop_front()
-            .ok_or_else(|| "Unexpected command".to_owned())
-    }
-}
-fn target() -> Target {
-    Target {
-        context: "work".into(),
-        forge: WorkflowForge::Github,
-        repository: "acme-corp/service".into(),
-        number: 7,
-        bot: "1001".into(),
-    }
-}
 fn evidence() -> Value {
     json!({"errors":null,"data":{"repository":{"nameWithOwner":"acme-corp/service","viewerPermission":"WRITE","pullRequest":{
         "headRefOid":SHA,"headRefName":"service-fix","title":"Service fix","body":"Neutral body","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","viewerCanUpdate":true,
@@ -48,19 +16,26 @@ fn evidence() -> Value {
         "commits":{"nodes":[{"commit":{"oid":SHA,"statusCheckRollup":{"state":"SUCCESS"}}}]}
     }}}})
 }
-fn verdict() -> Result<Evaluation, Box<dyn Error>> {
-    Ok(Evaluation {
-        head: CommitSha::parse(SHA)?,
-        needs_fix: false,
-        changes: "Service fix".into(),
-        tests: "Passed".into(),
-        caveats: "None".into(),
-    })
+
+fn mutated_evidence(pointer: &str, value: Value) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut data = evidence();
+    *data.pointer_mut(pointer).ok_or("fixture path")? = value;
+    Ok(data)
+}
+
+fn github_snapshot_with(
+    data: Value,
+) -> Result<agent_supervisor_forge::Snapshot, Box<dyn std::error::Error>> {
+    let commands = StubCommands::new(vec![json!({"id":1001}), data]);
+    Ok(Github {
+        commands: &commands,
+    }
+    .snapshot(&target())?)
 }
 
 #[test]
 fn github_uses_account_ids_and_binds_success_to_the_latest_commit() -> TestResult {
-    let commands = Commands::new(vec![
+    let commands = StubCommands::new(vec![
         json!({"id":1001,"login":"work-bot","name":"Neutral Bot"}),
         evidence(),
     ]);
@@ -76,70 +51,43 @@ fn github_uses_account_ids_and_binds_success_to_the_latest_commit() -> TestResul
 
 #[test]
 fn stale_unknown_and_empty_ci_are_never_green() -> TestResult {
-    for replacement in [
-        Value::Null,
-        json!({"state":"PENDING"}),
-        json!({"state":"FAILURE"}),
+    for (pointer, replacement) in [
+        (
+            "/data/repository/pullRequest/commits/nodes/0/commit/statusCheckRollup",
+            Value::Null,
+        ),
+        (
+            "/data/repository/pullRequest/commits/nodes/0/commit/statusCheckRollup",
+            json!({"state":"PENDING"}),
+        ),
+        (
+            "/data/repository/pullRequest/commits/nodes/0/commit/statusCheckRollup",
+            json!({"state":"FAILURE"}),
+        ),
+        (
+            "/data/repository/pullRequest/commits/nodes/0/commit/oid",
+            json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        ),
     ] {
-        let mut data = evidence();
-        *data
-            .pointer_mut("/data/repository/pullRequest/commits/nodes/0/commit/statusCheckRollup")
-            .ok_or("fixture path")? = replacement;
-        let commands = Commands::new(vec![json!({"id":1001}), data]);
-        assert!(
-            !Github {
-                commands: &commands
-            }
-            .snapshot(&target())?
-            .ci_green
-        );
+        assert!(!github_snapshot_with(mutated_evidence(pointer, replacement)?)?.ci_green);
     }
-    let mut data = evidence();
-    *data
-        .pointer_mut("/data/repository/pullRequest/commits/nodes/0/commit/oid")
-        .ok_or("fixture path")? = json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    let commands = Commands::new(vec![json!({"id":1001}), data]);
-    assert!(
-        !Github {
-            commands: &commands
-        }
-        .snapshot(&target())?
-        .ci_green
-    );
     Ok(())
 }
 
 #[test]
 fn incomplete_unknown_or_wrong_repository_evidence_is_refused() -> TestResult {
-    for path in ["pagination", "repository", "head", "errors", "missing"] {
-        let mut data = evidence();
-        match path {
-            "pagination" => {
-                *data
-                    .pointer_mut("/data/repository/pullRequest/reviewRequests/pageInfo/hasNextPage")
-                    .ok_or("fixture path")? = json!(true);
-            }
-            "repository" => {
-                *data
-                    .pointer_mut("/data/repository/nameWithOwner")
-                    .ok_or("fixture path")? = json!("acme-corp/other");
-            }
-            "head" => {
-                *data
-                    .pointer_mut("/data/repository/pullRequest/headRefOid")
-                    .ok_or("fixture path")? = json!("invalid");
-            }
-            "errors" => {
-                *data.pointer_mut("/errors").ok_or("fixture path")? =
-                    json!([{"message":"Partial result"}]);
-            }
-            _ => {
-                *data
-                    .pointer_mut("/data/repository/pullRequest/reviewRequests")
-                    .ok_or("fixture path")? = Value::Null;
-            }
-        }
-        let commands = Commands::new(vec![json!({"id":1001}), data]);
+    for (pointer, value) in [
+        (
+            "/data/repository/pullRequest/reviewRequests/pageInfo/hasNextPage",
+            json!(true),
+        ),
+        ("/data/repository/nameWithOwner", json!("acme-corp/other")),
+        ("/data/repository/pullRequest/headRefOid", json!("invalid")),
+        ("/errors", json!([{"message":"Partial result"}])),
+        ("/data/repository/pullRequest/reviewRequests", Value::Null),
+    ] {
+        let data = mutated_evidence(pointer, value)?;
+        let commands = StubCommands::new(vec![json!({"id":1001}), data]);
         assert!(
             Github {
                 commands: &commands
@@ -148,7 +96,7 @@ fn incomplete_unknown_or_wrong_repository_evidence_is_refused() -> TestResult {
             .is_err()
         );
     }
-    let commands = Commands::new(vec![json!({"name":"work-bot"})]);
+    let commands = StubCommands::new(vec![json!({"name":"work-bot"})]);
     assert!(
         Github {
             commands: &commands
@@ -162,37 +110,23 @@ fn incomplete_unknown_or_wrong_repository_evidence_is_refused() -> TestResult {
 #[test]
 fn unmet_or_unknown_protections_require_a_human() -> TestResult {
     for state in ["BLOCKED", "UNKNOWN", "BEHIND", "DIRTY", "UNSTABLE"] {
-        let mut data = evidence();
-        *data
-            .pointer_mut("/data/repository/pullRequest/mergeStateStatus")
-            .ok_or("fixture path")? = json!(state);
-        let commands = Commands::new(vec![json!({"id":1001}), data]);
-        assert!(
-            !Github {
-                commands: &commands
-            }
-            .snapshot(&target())?
-            .protections_satisfied
-        );
+        let data = mutated_evidence(
+            "/data/repository/pullRequest/mergeStateStatus",
+            json!(state),
+        )?;
+        assert!(!github_snapshot_with(data)?.protections_satisfied);
     }
-    let mut data = evidence();
-    *data
-        .pointer_mut("/data/repository/pullRequest/reviewDecision")
-        .ok_or("fixture path")? = json!("REVIEW_REQUIRED");
-    let commands = Commands::new(vec![json!({"id":1001}), data]);
-    assert!(
-        Github {
-            commands: &commands
-        }
-        .snapshot(&target())?
-        .additional_approver
-    );
+    let data = mutated_evidence(
+        "/data/repository/pullRequest/reviewDecision",
+        json!("REVIEW_REQUIRED"),
+    )?;
+    assert!(github_snapshot_with(data)?.additional_approver);
     Ok(())
 }
 
 #[test]
 fn github_writes_name_the_evaluated_commit_and_merge_never_bypasses_protections() -> TestResult {
-    let commands = Commands::new(vec![
+    let commands = StubCommands::new(vec![
         json!({"commit_id":SHA,"state":"COMMENTED"}),
         json!({"commit_id":SHA,"state":"APPROVED"}),
         json!({"merged":true}),
@@ -233,7 +167,7 @@ fn wrong_revision_unconfirmed_reviews_and_rejected_merges_are_errors() -> TestRe
         ),
         (Permission::Merge, json!({"merged":false})),
     ] {
-        let commands = Commands::new(vec![response]);
+        let commands = StubCommands::new(vec![response]);
         assert!(
             Github {
                 commands: &commands
@@ -248,7 +182,7 @@ fn wrong_revision_unconfirmed_reviews_and_rejected_merges_are_errors() -> TestRe
 #[test]
 fn bitbucket_verdicts_use_commit_comments_and_sensitive_operations_wait_for_a_human() -> TestResult
 {
-    let commands = Commands::new(vec![json!({"id":42})]);
+    let commands = StubCommands::new(vec![json!({"id":42})]);
     let forge = Bitbucket {
         commands: &commands,
         context: "work",
@@ -286,7 +220,7 @@ fn bitbucket_verdicts_use_commit_comments_and_sensitive_operations_wait_for_a_hu
 fn bitbucket_reads_uuid_identity_and_never_treats_unknown_gates_as_satisfied() -> TestResult {
     let bot = "{11111111-1111-1111-1111-111111111111}";
     let reviewer = "{22222222-2222-2222-2222-222222222222}";
-    let commands = Commands::new(vec![
+    let commands = StubCommands::new(vec![
         json!({"uuid":bot,"display_name":"work-bot"}),
         json!({
             "destination":{"repository":{"full_name":"acme-corp/service"}},
@@ -310,9 +244,6 @@ fn bitbucket_reads_uuid_identity_and_never_treats_unknown_gates_as_satisfied() -
 
 #[test]
 fn github_verdict_requires_the_reviewer_and_the_reviewed_head() -> TestResult {
-    use agent_supervisor_domain::{Forge, PullRequestKey, PullRequestNumber, RepositoryId};
-    use agent_supervisor_forge::dispatch::{ReviewVerdict, review_verdict};
-
     let pr = PullRequestKey::new(
         Forge::Github,
         RepositoryId::parse("acme-corp/service")?,
@@ -332,7 +263,7 @@ fn github_verdict_requires_the_reviewer_and_the_reviewed_head() -> TestResult {
         (1001, SHA, "DISMISSED", ReviewVerdict::Missing),
         (1001, SHA, "COMMENTED", ReviewVerdict::Missing),
     ] {
-        let commands = Commands::new(vec![
+        let commands = StubCommands::new(vec![
             json!([[{
                 "user": {"id": author}, "commit_id": commit, "state": status,
                 "submitted_at": "2026-12-15T14:13:00Z", "body": "Ordinary review text."
@@ -344,7 +275,7 @@ fn github_verdict_requires_the_reviewer_and_the_reviewed_head() -> TestResult {
             expected
         );
     }
-    let commands = Commands::new(vec![
+    let commands = StubCommands::new(vec![
         json!([[]]),
         json!([
             [{"user":{"id":1001}, "body":"<!-- pr-verdict:8:aaaaaaaaaaaa -->\nDifferent PR."}],
@@ -357,7 +288,7 @@ fn github_verdict_requires_the_reviewer_and_the_reviewed_head() -> TestResult {
         ReviewVerdict::Published
     );
     assert_eq!(commands.calls.borrow().len(), 2);
-    let commands = Commands::new(vec![json!([[{
+    let commands = StubCommands::new(vec![json!([[{
         "user":{"id":1001}, "state":"APPROVED", "commit_id":null,
         "submitted_at":"2026-12-15T14:13:00Z"
     }]])]);
@@ -367,9 +298,6 @@ fn github_verdict_requires_the_reviewer_and_the_reviewed_head() -> TestResult {
 
 #[test]
 fn bitbucket_verdicts_use_pr_comments_or_commit_comments_scoped_to_the_pr() -> TestResult {
-    use agent_supervisor_domain::{Forge, PullRequestKey, PullRequestNumber, RepositoryId};
-    use agent_supervisor_forge::dispatch::{ReviewVerdict, review_verdict};
-
     let pr = PullRequestKey::new(
         Forge::Bitbucket,
         RepositoryId::parse("acme-corp/service")?,
@@ -400,7 +328,7 @@ fn bitbucket_verdicts_use_pr_comments_or_commit_comments_scoped_to_the_pr() -> T
             2,
         ),
     ] {
-        let commands = Commands::new(vec![
+        let commands = StubCommands::new(vec![
             json!({"values":pr_comments}),
             json!({"values":commit_comments}),
         ]);
@@ -425,7 +353,7 @@ fn bitbucket_verdicts_use_pr_comments_or_commit_comments_scoped_to_the_pr() -> T
         }
     }
 
-    let commands = Commands::new(vec![
+    let commands = StubCommands::new(vec![
         json!({"values":[],"next":"https://api.bitbucket.org/2.0/repositories/acme-corp/service/pullrequests/7/comments?page=2"}),
         json!({"values":[marked]}),
     ]);
@@ -433,7 +361,7 @@ fn bitbucket_verdicts_use_pr_comments_or_commit_comments_scoped_to_the_pr() -> T
         review_verdict(&commands, None, &pr, &head, "reviewer")?,
         ReviewVerdict::Published
     );
-    let commands = Commands::new(vec![
+    let commands = StubCommands::new(vec![
         json!({"values": [], "next":"https://api.bitbucket.org/2.0/repositories/acme-corp/service/pullrequests/8/comments?page=2"}),
     ]);
     assert!(review_verdict(&commands, None, &pr, &head, "reviewer").is_err());
@@ -444,9 +372,7 @@ fn bitbucket_verdicts_use_pr_comments_or_commit_comments_scoped_to_the_pr() -> T
 #[test]
 fn github_withdraw_review_request_removes_only_configured_reviewer_and_verifies_confirmation()
 -> TestResult {
-    use agent_supervisor_forge::WithdrawReviewOutcome;
-
-    let commands = Commands::new(vec![
+    let commands = StubCommands::new(vec![
         json!({"requested_reviewers":[{"login":"casey"}]}),
         json!({"requested_reviewers":[{"login":"work-bot"},{"login":"casey"}]}),
     ]);
@@ -491,9 +417,7 @@ fn github_withdraw_review_request_removes_only_configured_reviewer_and_verifies_
 
 #[test]
 fn bitbucket_withdraw_review_request_is_unsupported_without_writing() -> TestResult {
-    use agent_supervisor_forge::WithdrawReviewOutcome;
-
-    let commands = Commands::new(vec![]);
+    let commands = StubCommands::new(vec![]);
     let mut bb_target = target();
     bb_target.forge = WorkflowForge::Bitbucket;
     let forge = Bitbucket {
@@ -510,18 +434,14 @@ fn bitbucket_withdraw_review_request_is_unsupported_without_writing() -> TestRes
 
 #[test]
 fn github_snapshot_captures_logins_and_non_user_reviewers_without_dropping_them() -> TestResult {
-    let mut data = evidence();
-    *data
-        .pointer_mut("/data/repository/pullRequest/reviewRequests/nodes")
-        .ok_or("nodes")? = json!([
-        {"requestedReviewer":{"__typename":"User","login":"work-bot","databaseId":2001}},
-        {"requestedReviewer":{"__typename":"Team","slug":"security"}}
-    ]);
-    let commands = Commands::new(vec![json!({"id":1001}), data]);
-    let snapshot = Github {
-        commands: &commands,
-    }
-    .snapshot(&target())?;
+    let data = mutated_evidence(
+        "/data/repository/pullRequest/reviewRequests/nodes",
+        json!([
+            {"requestedReviewer":{"__typename":"User","login":"work-bot","databaseId":2001}},
+            {"requestedReviewer":{"__typename":"Team","slug":"security"}}
+        ]),
+    )?;
+    let snapshot = github_snapshot_with(data)?;
     assert_eq!(snapshot.requested_reviewers, ["2001", "team:security"]);
     assert_eq!(
         snapshot.reviewer_logins.get("2001").map(String::as_str),

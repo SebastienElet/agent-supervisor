@@ -38,26 +38,8 @@ fn partial_data_without_errors_array_omits_truncated_mismatched_and_null_prs()
         41
     );
 
-    let pr42_scope = PartialErrorScope::PullRequest {
-        forge: Forge::Github,
-        repository: RepositoryId::parse("acme/service")?,
-        number: PullRequestNumber::new(42)?,
-    };
-    let pr43_scope = PartialErrorScope::PullRequest {
-        forge: Forge::Github,
-        repository: RepositoryId::parse("acme/service")?,
-        number: PullRequestNumber::new(43)?,
-    };
-    assert!(partial.partial_errors().iter().any(|e| {
-        e.scope() == &pr42_scope
-            && e.code().map(agent_supervisor_domain::ErrorCode::as_str)
-                == Some(GRAPHQL_TRUNCATED_CODE)
-    }));
-    assert!(partial.partial_errors().iter().any(|e| {
-        e.scope() == &pr43_scope
-            && e.code().map(agent_supervisor_domain::ErrorCode::as_str)
-                == Some(GRAPHQL_PARTIAL_CODE)
-    }));
+    assert_pr_partial_error(&partial, "acme/service", 42, GRAPHQL_TRUNCATED_CODE)?;
+    assert_pr_partial_error(&partial, "acme/service", 43, GRAPHQL_PARTIAL_CODE)?;
     assert!(
         partial
             .partial_errors()

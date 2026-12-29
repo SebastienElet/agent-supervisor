@@ -1,0 +1,259 @@
+use std::cell::Cell;
+
+use agent_supervisor_forge::{
+    WithdrawReviewOutcome,
+    dispatch::{BitbucketDispatchAdapter, DispatchForgePort},
+};
+use serde_json::{Value, json};
+
+use crate::support::{FULL_SHA, SHORT_SHA, StubRunner, TestResult, repo};
+
+fn bitbucket_pr_reviewers_payload(reviewers: Option<Value>) -> Value {
+    let mut payload = json!({
+        "id": 7,
+        "state": "OPEN",
+        "draft": false,
+        "source": { "commit": { "hash": FULL_SHA } },
+        "destination": {
+            "branch": { "name": "develop" },
+            "repository": { "full_name": "acme-corp/service" }
+        },
+        "author": { "uuid": "{author-uuid}" }
+    });
+    if let (Some(list), Some(obj)) = (reviewers, payload.as_object_mut()) {
+        obj.insert("reviewers".to_owned(), list);
+    }
+    payload
+}
+
+#[test]
+fn bitbucket_adapter_views_pr_resolves_abbreviated_sha_and_passes_context() -> TestResult {
+    let repo = repo()?;
+    let runner = StubRunner::json_only(Box::new(|program, args| {
+        assert_eq!(program, "bkt");
+        match args.get(1).map(String::as_str) {
+            Some("/repositories/acme-corp/service/pullrequests/7") => Ok(json!({
+                "id": 7,
+                "title": "Fix Bitbucket dispatch",
+                "description": "Neutral PR description",
+                "links": { "html": { "href": "https://bitbucket.org/acme-corp/service/pull-requests/7" } },
+                "source": {
+                    "commit": { "hash": SHORT_SHA },
+                    "branch": { "name": "ACME-42-workflow" }
+                },
+                "destination": {
+                    "branch": { "name": "main" },
+                    "repository": { "full_name": "acme-corp/service" }
+                },
+                "author": { "uuid": "{work-bot}" }
+            })),
+            Some("/repositories/acme-corp/service/commit/a1b2c3d4e5f6") => Ok(json!({
+                "hash": FULL_SHA
+            })),
+            other => Err(format!("unexpected bkt path: {other:?}")),
+        }
+    }));
+
+    let adapter = BitbucketDispatchAdapter {
+        commands: &runner,
+        context: Some("work-bkt"),
+    };
+    let pr = adapter.view_pull_request(&repo, 7)?;
+    assert_eq!(pr.number.as_deref(), Some("7"));
+    assert_eq!(pr.title.as_deref(), Some("Fix Bitbucket dispatch"));
+    assert_eq!(pr.body.as_deref(), Some("Neutral PR description"));
+    assert_eq!(
+        pr.url.as_deref(),
+        Some("https://bitbucket.org/acme-corp/service/pull-requests/7")
+    );
+    assert_eq!(pr.head_ref_oid.as_deref(), Some(FULL_SHA));
+    assert_eq!(pr.head_ref_name.as_deref(), Some("ACME-42-workflow"));
+    assert_eq!(pr.base_ref_name.as_deref(), Some("main"));
+    assert_eq!(pr.author.as_deref(), Some("{work-bot}"));
+    assert!(runner.all_calls_have_flag("--context", "work-bkt"));
+    Ok(())
+}
+
+#[test]
+fn bitbucket_adapter_reads_status_pipeline_step_and_step_logs_and_rejects_bad_inputs() -> TestResult
+{
+    let repo = repo()?;
+    let runner = StubRunner::with_handlers(
+        Box::new(|_, args| match args.get(1).map(String::as_str) {
+            Some(
+                "/repositories/acme-corp/service/commit/a1b2c3d4e5f60123456789abcdef0123456789ab/statuses?pagelen=100",
+            ) => Ok(json!({
+                "values": [{
+                    "key": "tests:unit",
+                    "state": "FAILED",
+                    "name": "Unit tests",
+                    "description": "test failed: assertion mismatch",
+                    "url": "https://ci.example.com/build/1"
+                }]
+            })),
+            Some("/repositories/acme-corp/service/pipelines/%7Bpipe-1%7D") => Ok(json!({
+                "target": { "commit": { "hash": FULL_SHA } },
+                "state": { "name": "COMPLETED", "result": { "name": "FAILED" } }
+            })),
+            Some("/repositories/acme-corp/service/pipelines/%7Bpipe-1%7D/steps/%7Bstep-1%7D") => {
+                Ok(json!({
+                    "name": "Clippy",
+                    "state": { "name": "COMPLETED", "result": { "name": "FAILED" } }
+                }))
+            }
+            other => Err(format!("unexpected path: {other:?}")),
+        }),
+        Box::new(|_, args| match args.get(1).map(String::as_str) {
+            Some(
+                "/repositories/acme-corp/service/pipelines/%7Bpipe-1%7D/steps/%7Bstep-1%7D/log",
+            ) => Ok("error[E0308]: mismatched types\n".to_owned()),
+            other => Err(format!("unexpected text path: {other:?}")),
+        }),
+    );
+
+    let adapter = BitbucketDispatchAdapter {
+        commands: &runner,
+        context: None,
+    };
+    let status = adapter.view_check_run(
+        &repo,
+        FULL_SHA,
+        "status/tests%3Aunit/FAILED/2026-12-16T11%3A02%3A00Z",
+    )?;
+    assert_eq!(status.key.as_deref(), Some("tests:unit"));
+    assert_eq!(status.head_sha.as_deref(), Some(FULL_SHA));
+    assert_eq!(status.status.as_deref(), Some("completed"));
+    assert_eq!(status.conclusion.as_deref(), Some("failure"));
+    assert!(status.evidence.contains("assertion mismatch"));
+
+    let missing_status = adapter.view_check_run(
+        &repo,
+        FULL_SHA,
+        "status/absent/FAILED/2026-12-16T11%3A02%3A00Z",
+    )?;
+    assert!(missing_status.status.is_none());
+    assert!(missing_status.key.is_none());
+    let pipeline = adapter.view_check_run(&repo, FULL_SHA, "pipeline/%7Bpipe-1%7D/v1")?;
+    assert_eq!(pipeline.key.as_deref(), Some("pipeline"));
+
+    let step_id = "step/%7Bpipe-1%7D/%7Bstep-1%7D/2026-12-16T11%3A00%3A00Z";
+    let step = adapter.view_check_run(&repo, FULL_SHA, step_id)?;
+    assert_eq!(step.key.as_deref(), Some("Clippy"));
+    assert_eq!(step.head_sha.as_deref(), Some(FULL_SHA));
+    assert_eq!(step.status.as_deref(), Some("completed"));
+    assert_eq!(step.conclusion.as_deref(), Some("failure"));
+
+    let logs = adapter.view_failed_check_logs(&repo, step_id, None)?;
+    assert_eq!(logs.as_deref(), Some("error[E0308]: mismatched types\n"));
+    assert!(
+        adapter
+            .view_check_run(&repo, FULL_SHA, "invalid-check-id")
+            .is_err()
+    );
+    assert!(
+        adapter
+            .view_check_run(&repo, FULL_SHA, "step/../%7Bstep-1%7D/v1")
+            .is_err()
+    );
+    assert!(adapter.view_issue(&repo, "1").is_err());
+    Ok(())
+}
+
+#[test]
+fn bitbucket_step_log_request_sends_raw_accept_header_while_metadata_uses_defaults() -> TestResult {
+    let repo = repo()?;
+    let step_id = "step/%7Bpipe-1%7D/%7Bstep-1%7D/2026-12-16T11%3A00%3A00Z";
+    for context in [None, Some("work-bkt")] {
+        let runner = StubRunner::with_handlers(
+            Box::new(|_, args| {
+                assert!(
+                    !args.iter().any(|arg| arg == "--header" || arg == "-H"),
+                    "metadata call should keep default JSON Accept header: {args:?}"
+                );
+                match args.get(1).map(String::as_str) {
+                    Some("/repositories/acme-corp/service/pipelines/%7Bpipe-1%7D") => Ok(json!({
+                        "target": { "commit": { "hash": FULL_SHA } },
+                        "state": { "name": "COMPLETED", "result": { "name": "FAILED" } }
+                    })),
+                    Some(
+                        "/repositories/acme-corp/service/pipelines/%7Bpipe-1%7D/steps/%7Bstep-1%7D",
+                    ) => Ok(json!({
+                        "name": "Build",
+                        "state": { "name": "COMPLETED", "result": { "name": "FAILED" } }
+                    })),
+                    other => Err(format!("unexpected path: {other:?}")),
+                }
+            }),
+            Box::new(|program, args| {
+                assert_eq!(program, "bkt");
+                let has_raw_accept = args.windows(2).any(|pair| {
+                    matches!(pair.first().map(String::as_str), Some("--header" | "-H"))
+                        && pair.get(1).map(String::as_str) == Some("Accept: */*")
+                });
+                if !has_raw_accept {
+                    return Err("bkt rejected operation: Error: 406 Not Acceptable".to_owned());
+                }
+                Ok("error[E0308]: mismatched types\n".to_owned())
+            }),
+        );
+
+        let adapter = BitbucketDispatchAdapter {
+            commands: &runner,
+            context,
+        };
+        let step = adapter.view_check_run(&repo, FULL_SHA, step_id)?;
+        assert_eq!(step.conclusion.as_deref(), Some("failure"));
+        let logs = adapter.view_failed_check_logs(&repo, step_id, None)?;
+        assert_eq!(logs.as_deref(), Some("error[E0308]: mismatched types\n"));
+        if let Some(expected_context) = context {
+            assert!(runner.all_calls_have_flag("--context", expected_context));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bitbucket_dispatch_adapter_views_reviewers_and_refuses_unsafe_withdrawal_without_writing()
+-> TestResult {
+    let repo = repo()?;
+    let call_idx = Cell::new(0usize);
+    let runner = StubRunner::json_only(Box::new(move |program, args| {
+        assert_eq!(program, "bkt");
+        assert!(args.windows(2).any(|pair| pair == ["--method", "GET"]));
+        let current = call_idx.get();
+        call_idx.set(current + 1);
+        let reviewers =
+            (current == 0).then(|| json!([{ "uuid": "{bot-uuid}" }, { "uuid": "{casey-uuid}" }]));
+        Ok(bitbucket_pr_reviewers_payload(reviewers))
+    }));
+    let adapter = BitbucketDispatchAdapter {
+        commands: &runner,
+        context: Some("work-bkt"),
+    };
+    let complete = adapter.view_pull_request_reviewers(&repo, 7)?;
+    let reviewers = complete.reviewers.ok_or("reviewers")?;
+    assert_eq!(reviewers.len(), 2);
+    assert_eq!(
+        reviewers.first().map(|r| r.aliases.as_slice()),
+        Some(["{bot-uuid}".to_owned()].as_slice())
+    );
+    assert_eq!(
+        reviewers.get(1).map(|r| r.aliases.as_slice()),
+        Some(["{casey-uuid}".to_owned()].as_slice())
+    );
+
+    let incomplete = adapter.view_pull_request_reviewers(&repo, 7)?;
+    assert!(incomplete.reviewers.is_none());
+
+    let calls_before = runner.calls.borrow().len();
+    assert_eq!(
+        adapter.withdraw_review_request(&repo, 7, "{bot-uuid}")?,
+        WithdrawReviewOutcome::Unsupported
+    );
+    assert_eq!(
+        runner.calls.borrow().len(),
+        calls_before,
+        "Bitbucket Cloud withdrawal must not issue any PUT/write request"
+    );
+    Ok(())
+}

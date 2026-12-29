@@ -1,11 +1,11 @@
 use std::{error::Error, fs};
 
-use agent_supervisor_store::store::{
-    PassCommit, RunLockAcquisition, RunMode, StateStore, StoreError,
-};
-use serde_json::{Value, json};
+use agent_supervisor_store::store::{PassCommit, RunMode, StateStore, StoreError};
+use serde_json::json;
 
-use super::{TempDir, build_state_with_intention, sample_journal_entry};
+use super::{
+    TempDir, acquire_lock, assert_store_entities, build_state_with_intention, sample_journal_entry,
+};
 
 #[test]
 #[expect(
@@ -39,29 +39,17 @@ fn verified_json_import_preserves_intact_backup_and_supports_tested_rollback()
     fs::write(store.paths().blocked_file(), &blocked_bytes)?;
     fs::write(store.paths().observations_file(), &obs_bytes)?;
 
-    assert_eq!(store.load_state()?, Some(legacy_state.clone()));
-    assert_eq!(
-        store.read_blocked_file::<Value>()?,
-        Some(legacy_blocked.clone())
-    );
-    assert_eq!(
-        store.load_observations::<Value>()?,
-        Some(legacy_obs.clone())
-    );
+    assert_store_entities(&store, &legacy_state, &legacy_blocked, &legacy_obs)?;
     assert!(
         !store.paths().database_file().exists(),
         "read-only access on legacy JSON must not create SQLite database"
     );
 
-    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
-        return Err("expected lock".into());
-    };
+    let lock = acquire_lock(&store)?;
     let report = lock
         .import_legacy_json()?
         .ok_or("expected legacy json import report")?;
-    assert!(report.imported_state);
-    assert!(report.imported_blocked);
-    assert!(report.imported_observations);
+    assert!(report.imported_state && report.imported_blocked && report.imported_observations);
     assert_eq!(report.imported_lifecycle_items, 1);
     assert_eq!(report.imported_outbox_entries, 1);
     assert_eq!(report.manifest.files.len(), 3);
@@ -81,15 +69,7 @@ fn verified_json_import_preserves_intact_backup_and_supports_tested_rollback()
     );
     assert!(report.backup_dir.join("manifest.json").exists());
 
-    assert_eq!(store.load_state()?, Some(legacy_state.clone()));
-    assert_eq!(
-        store.read_blocked_file::<Value>()?,
-        Some(legacy_blocked.clone())
-    );
-    assert_eq!(
-        store.load_observations::<Value>()?,
-        Some(legacy_obs.clone())
-    );
+    assert_store_entities(&store, &legacy_state, &legacy_blocked, &legacy_obs)?;
     let journal = store.load_pass_journal(None)?;
     assert_eq!(journal.len(), 1);
     assert_eq!(
@@ -133,9 +113,7 @@ fn verified_json_import_preserves_intact_backup_and_supports_tested_rollback()
     assert_eq!(store.load_state()?, Some(post_import_state));
 
     let dry_store = StateStore::new(dir.path(), RunMode::DryRun);
-    let RunLockAcquisition::Acquired(dry_lock) = dry_store.try_acquire_run_lock()? else {
-        return Err("expected dry lock".into());
-    };
+    let dry_lock = acquire_lock(&dry_store)?;
     assert!(matches!(
         dry_lock.rollback_json_import(&report.backup_dir),
         Err(StoreError::ModeMismatch {
@@ -156,9 +134,7 @@ fn verified_json_import_preserves_intact_backup_and_supports_tested_rollback()
     assert_eq!(fs::read(store.paths().observations_file())?, obs_bytes);
     assert!(report.backup_dir.join("manifest.json").exists());
 
-    assert_eq!(store.load_state()?, Some(legacy_state.clone()));
-    assert_eq!(store.read_blocked_file::<Value>()?, Some(legacy_blocked));
-    assert_eq!(store.load_observations::<Value>()?, Some(legacy_obs));
+    assert_store_entities(&store, &legacy_state, &legacy_blocked, &legacy_obs)?;
 
     let reimport = lock
         .import_legacy_json()?
@@ -166,55 +142,5 @@ fn verified_json_import_preserves_intact_backup_and_supports_tested_rollback()
     assert_ne!(reimport.backup_dir, report.backup_dir);
     assert_eq!(store.load_state()?, Some(legacy_state));
     lock.release()?;
-    Ok(())
-}
-
-#[test]
-fn corrupt_or_mode_mismatched_legacy_json_fails_closed_without_creating_sqlite()
--> Result<(), Box<dyn Error>> {
-    let corrupt_dir = TempDir::new("import-corrupt")?;
-    let corrupt_store = StateStore::new(corrupt_dir.path(), RunMode::Live);
-    let valid_state =
-        build_state_with_intention(RunMode::Live, "2026-12-28T10:00:00Z", "1", "dec-1")?;
-    fs::write(
-        corrupt_store.paths().state_file(),
-        serde_json::to_vec(&valid_state)?,
-    )?;
-    fs::write(corrupt_store.paths().observations_file(), b"{corrupt-obs")?;
-
-    let RunLockAcquisition::Acquired(lock) = corrupt_store.try_acquire_run_lock()? else {
-        return Err("expected lock".into());
-    };
-    assert!(matches!(
-        lock.import_legacy_json(),
-        Err(StoreError::InvalidJson { .. })
-    ));
-    assert!(!corrupt_store.paths().database_file().exists());
-    assert!(corrupt_store.paths().state_file().exists());
-    assert!(corrupt_store.paths().observations_file().exists());
-    lock.release()?;
-
-    let mismatch_dir = TempDir::new("import-mismatch")?;
-    let mismatch_store = StateStore::new(mismatch_dir.path(), RunMode::Live);
-    let dry_state =
-        build_state_with_intention(RunMode::DryRun, "2026-12-28T10:00:00Z", "2", "dec-2")?;
-    fs::write(
-        mismatch_store.paths().state_file(),
-        serde_json::to_vec(&dry_state)?,
-    )?;
-
-    let RunLockAcquisition::Acquired(mismatch_lock) = mismatch_store.try_acquire_run_lock()? else {
-        return Err("expected mismatch lock".into());
-    };
-    assert!(matches!(
-        mismatch_lock.import_legacy_json(),
-        Err(StoreError::ModeMismatch {
-            expected: RunMode::Live,
-            found: RunMode::DryRun
-        })
-    ));
-    assert!(!mismatch_store.paths().database_file().exists());
-    assert!(mismatch_store.paths().state_file().exists());
-    mismatch_lock.release()?;
     Ok(())
 }

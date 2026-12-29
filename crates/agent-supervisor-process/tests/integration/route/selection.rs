@@ -109,18 +109,14 @@ fn enforces_strict_under_90_percent_boundary_on_all_windows() -> Result<(), Box<
     runner.set_guard(
         Provider::Codex,
         GuardWindow::Weekly,
-        Ok(ok_output(
-            json!({
-                "provider": "codex",
-                "window": "weekly",
-                "minimumRemainingPercent": 10,
-                "remainingPercent": 10.01,
-                "decision": "ok",
-                "unavailableReason": null,
-                "exitCode": 0
-            })
-            .to_string(),
-        )),
+        Ok(ok_output(guard_json(
+            "codex",
+            "weekly",
+            &json!(10.01),
+            "ok",
+            None,
+            0,
+        ))),
     );
     assert_eq!(route_with_runner(&runner).agent, Agent::Codex);
 
@@ -138,18 +134,14 @@ fn enforces_strict_under_90_percent_boundary_on_all_windows() -> Result<(), Box<
     runner.set_guard(
         Provider::Antigravity,
         GuardWindow::Session,
-        Ok(ok_output(
-            json!({
-                "provider": "antigravity",
-                "window": "session",
-                "minimumRemainingPercent": 10,
-                "remainingPercent": 10.01,
-                "decision": "ok",
-                "unavailableReason": null,
-                "exitCode": 0
-            })
-            .to_string(),
-        )),
+        Ok(ok_output(guard_json(
+            "antigravity",
+            "session",
+            &json!(10.01),
+            "ok",
+            None,
+            0,
+        ))),
     );
     assert_eq!(route_with_runner(&runner).agent, Agent::Agy);
 
@@ -199,12 +191,7 @@ fn rejects_error_field_empty_json_invalid_types_and_missing_windows() -> Result<
     );
 
     let decision = route_with_runner(&runner);
-    assert_eq!(decision.agent, Agent::None);
-    assert_eq!(decision.command, None);
-    assert_eq!(decision.evaluations.len(), 3);
-    for eval in &decision.evaluations {
-        assert_eq!(eval.status, CandidateStatus::Unavailable);
-    }
+    assert_all_unavailable(&decision);
 
     let mut dup_agy: Value = serde_json::from_str(ANTIGRAVITY_USAGE_OK)?;
     let extras = first_usage_mut(&mut dup_agy)?
@@ -256,11 +243,8 @@ fn rejects_nonzero_exit_code_even_when_stdout_contains_valid_quota_json() {
     runner.set_usage(Provider::Cursor, Ok(exit_output(69, CURSOR_USAGE_OK)));
 
     let decision = route_with_runner(&runner);
-    assert_eq!(decision.agent, Agent::None);
-    assert_eq!(decision.command, None);
-    assert_eq!(decision.evaluations.len(), 3);
+    assert_all_unavailable(&decision);
     for eval in &decision.evaluations {
-        assert_eq!(eval.status, CandidateStatus::Unavailable);
         assert!(eval.guard.is_none());
     }
 }
@@ -278,16 +262,7 @@ fn guard_cross_check_rejects_exit_69_and_exit_1() -> Result<(), Box<dyn Error>> 
         GuardWindow::Session,
         Ok(exit_output(
             1,
-            json!({
-                "provider": "antigravity",
-                "window": "session",
-                "minimumRemainingPercent": 10,
-                "remainingPercent": 5.0,
-                "decision": "block",
-                "unavailableReason": null,
-                "exitCode": 1
-            })
-            .to_string(),
+            guard_json("antigravity", "session", &json!(5.0), "block", None, 1),
         )),
     );
     runner.set_guard(
@@ -295,16 +270,14 @@ fn guard_cross_check_rejects_exit_69_and_exit_1() -> Result<(), Box<dyn Error>> 
         GuardWindow::Weekly,
         Ok(exit_output(
             69,
-            json!({
-                "provider": "cursor",
-                "window": "weekly",
-                "minimumRemainingPercent": 10,
-                "remainingPercent": null,
-                "decision": "unknown",
-                "unavailableReason": "timeout",
-                "exitCode": 69
-            })
-            .to_string(),
+            guard_json(
+                "cursor",
+                "weekly",
+                &Value::Null,
+                "unknown",
+                Some("timeout"),
+                69,
+            ),
         )),
     );
 
@@ -338,18 +311,14 @@ fn guard_cross_check_rejects_boundary_remaining_and_non_ok_json() -> Result<(), 
     boundary_runner.set_guard(
         Provider::Codex,
         GuardWindow::Weekly,
-        Ok(ok_output(
-            json!({
-                "provider": "codex",
-                "window": "weekly",
-                "minimumRemainingPercent": 10,
-                "remainingPercent": 10.0,
-                "decision": "ok",
-                "unavailableReason": null,
-                "exitCode": 0
-            })
-            .to_string(),
-        )),
+        Ok(ok_output(guard_json(
+            "codex",
+            "weekly",
+            &json!(10.0),
+            "ok",
+            None,
+            0,
+        ))),
     );
     let boundary_decision = route_with_runner(&boundary_runner);
     assert_eq!(boundary_decision.agent, Agent::Agy);
@@ -362,18 +331,14 @@ fn guard_cross_check_rejects_boundary_remaining_and_non_ok_json() -> Result<(), 
     bad_guard_runner.set_guard(
         Provider::Codex,
         GuardWindow::Weekly,
-        Ok(ok_output(
-            json!({
-                "provider": "codex",
-                "window": "weekly",
-                "minimumRemainingPercent": 10,
-                "remainingPercent": 86,
-                "decision": "unknown",
-                "unavailableReason": "stale",
-                "exitCode": 0
-            })
-            .to_string(),
-        )),
+        Ok(ok_output(guard_json(
+            "codex",
+            "weekly",
+            &json!(86),
+            "unknown",
+            Some("stale"),
+            0,
+        ))),
     );
     let bad_guard_decision = route_with_runner(&bad_guard_runner);
     assert_eq!(bad_guard_decision.agent, Agent::Agy);

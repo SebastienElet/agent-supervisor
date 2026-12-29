@@ -104,43 +104,16 @@ mod collection;
 use agent_supervisor_collect::linear::LinearCliTransport;
 use std::{
     fs,
-    path::PathBuf,
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
-use crate::support;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-struct TempDir(PathBuf);
-impl TempDir {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "agent-supervisor-linear-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-
-    fn script(&self, name: &str, body: &str) -> Result<PathBuf, Box<dyn Error>> {
-        let path = self.0.join(name);
-        support::write_executable(&path, &format!("#!/bin/sh\n{body}\n"))?;
-        Ok(path)
-    }
-}
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::collect_support::TempDir;
 
 #[test]
 fn cli_transport_uses_documented_arguments_and_preserves_partial_errors()
 -> Result<(), Box<dyn Error>> {
-    let dir = TempDir::new()?;
+    let dir = TempDir::new("linear")?;
     let script = format!(
         r#"
 [ "$1" = api ] || exit 2
@@ -200,7 +173,7 @@ LINEAR_RESPONSE
 
 #[test]
 fn cli_transport_fails_explicitly_and_kills_a_timed_out_child() -> Result<(), Box<dyn Error>> {
-    let dir = TempDir::new()?;
+    let dir = TempDir::new("linear-fail")?;
     let request = LinearConfig::new("ENG".to_owned())?.request();
     for (name, script) in [
         ("auth", "exit 4"),
@@ -216,11 +189,11 @@ fn cli_transport_fails_explicitly_and_kills_a_timed_out_child() -> Result<(), Bo
         );
     }
     assert!(
-        LinearCliTransport::with_binary(dir.0.join("missing"), Duration::from_secs(2))
+        LinearCliTransport::with_binary(dir.path().join("missing"), Duration::from_secs(2))
             .execute(&request)
             .is_err()
     );
-    let pid_path = dir.0.join("pid");
+    let pid_path = dir.path().join("pid");
     let binary = dir.script(
         "timeout",
         &format!(
@@ -246,7 +219,7 @@ fn cli_transport_fails_explicitly_and_kills_a_timed_out_child() -> Result<(), Bo
 #[test]
 fn cli_transport_paginates_active_issues_beyond_20_with_cursor_and_state_filter()
 -> Result<(), Box<dyn Error>> {
-    let dir = TempDir::new()?;
+    let dir = TempDir::new("linear-pages")?;
     let page1_nodes: Vec<_> = (1..=25)
         .map(|index| {
             serde_json::json!({

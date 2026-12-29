@@ -45,15 +45,22 @@ fn sample_decision(at: &Timestamp) -> WebhookDecisionMeta {
     }
 }
 
+const fn sample_batch<'a>(
+    evaluated_at: &'a Timestamp,
+    decision: &'a WebhookDecisionMeta,
+) -> WebhookBatchInput<'a> {
+    WebhookBatchInput {
+        evaluated_at,
+        recommended_agent: Agent::Codex,
+        decisions: std::slice::from_ref(decision),
+    }
+}
+
 #[test]
 fn payload_excludes_sensitive_content_and_dispatcher_redacts_errors() -> TestResult {
     let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
     let decision = sample_decision(&at);
-    let batch = WebhookBatchInput {
-        evaluated_at: &at,
-        recommended_agent: Agent::Codex,
-        decisions: std::slice::from_ref(&decision),
-    };
+    let batch = sample_batch(&at, &decision);
 
     let payload = WebhookPayload::from_batch(&batch)?;
     let json = String::from_utf8(payload.to_json_bytes()?)?;
@@ -167,11 +174,7 @@ fn url_and_http_status_validation_fail_closed() -> TestResult {
 fn named_destination_env_vars_fail_closed_and_delivery_tracks_route_metadata() -> TestResult {
     let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
     let decision = sample_decision(&at);
-    let batch = WebhookBatchInput {
-        evaluated_at: &at,
-        recommended_agent: Agent::Codex,
-        decisions: std::slice::from_ref(&decision),
-    };
+    let batch = sample_batch(&at, &decision);
 
     assert!(
         WebhookConfig::optional_from_env_vars_with("work", "WORK_URL", "WORK_SECRET", |_| None)?

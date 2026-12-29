@@ -1,12 +1,7 @@
 use std::{
     collections::HashMap,
     error::Error,
-    fs,
-    path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -14,9 +9,9 @@ use agent_supervisor_process::route::{
     Agent, CandidateEvaluation, CandidateStatus, CodexbarRunner, CommandOutput, GuardStatus,
     GuardWindow, Provider, RouteDecision, RunnerError, SystemCodexbarRunner, route_with_runner,
 };
-
-use crate::support;
 use serde_json::{Value, json};
+
+use crate::herdr::support::{TempDir, write_executable};
 
 const CODEX_USAGE_OK: &str =
     include_str!("../../../../tests/fixtures/codexbar/codex_usage_ok.json");
@@ -37,8 +32,6 @@ const CURSOR_GUARD_SESSION_OK: &str =
 const CURSOR_GUARD_WEEKLY_OK: &str =
     include_str!("../../../../tests/fixtures/codexbar/cursor_guard_weekly_ok.json");
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Call {
     Usage(Provider),
@@ -53,29 +46,29 @@ struct FakeRunner {
 
 impl FakeRunner {
     fn all_ok() -> Self {
-        let mut usage = HashMap::new();
-        usage.insert(Provider::Codex, Ok(ok_output(CODEX_USAGE_OK)));
-        usage.insert(Provider::Antigravity, Ok(ok_output(ANTIGRAVITY_USAGE_OK)));
-        usage.insert(Provider::Cursor, Ok(ok_output(CURSOR_USAGE_OK)));
-
-        let mut guard = HashMap::new();
-        guard.insert(
-            (Provider::Codex, GuardWindow::Weekly),
-            Ok(ok_output(CODEX_GUARD_OK)),
-        );
-        guard.insert(
-            (Provider::Antigravity, GuardWindow::Session),
-            Ok(ok_output(ANTIGRAVITY_GUARD_OK)),
-        );
-        guard.insert(
-            (Provider::Cursor, GuardWindow::Session),
-            Ok(ok_output(CURSOR_GUARD_SESSION_OK)),
-        );
-        guard.insert(
-            (Provider::Cursor, GuardWindow::Weekly),
-            Ok(ok_output(CURSOR_GUARD_WEEKLY_OK)),
-        );
-
+        let usage = HashMap::from([
+            (Provider::Codex, Ok(ok_output(CODEX_USAGE_OK))),
+            (Provider::Antigravity, Ok(ok_output(ANTIGRAVITY_USAGE_OK))),
+            (Provider::Cursor, Ok(ok_output(CURSOR_USAGE_OK))),
+        ]);
+        let guard = HashMap::from([
+            (
+                (Provider::Codex, GuardWindow::Weekly),
+                Ok(ok_output(CODEX_GUARD_OK)),
+            ),
+            (
+                (Provider::Antigravity, GuardWindow::Session),
+                Ok(ok_output(ANTIGRAVITY_GUARD_OK)),
+            ),
+            (
+                (Provider::Cursor, GuardWindow::Session),
+                Ok(ok_output(CURSOR_GUARD_SESSION_OK)),
+            ),
+            (
+                (Provider::Cursor, GuardWindow::Weekly),
+                Ok(ok_output(CURSOR_GUARD_WEEKLY_OK)),
+            ),
+        ]);
         Self {
             usage,
             guard,
@@ -159,6 +152,35 @@ fn eval_at(decision: &RouteDecision, index: usize) -> Result<&CandidateEvaluatio
         .ok_or_else(|| format!("missing evaluation at index {index}").into())
 }
 
+fn assert_all_unavailable(decision: &RouteDecision) {
+    assert_eq!(decision.agent, Agent::None);
+    assert_eq!(decision.command, None);
+    assert_eq!(decision.evaluations.len(), 3);
+    for eval in &decision.evaluations {
+        assert_eq!(eval.status, CandidateStatus::Unavailable);
+    }
+}
+
+fn guard_json(
+    provider: &str,
+    window: &str,
+    remaining: &Value,
+    decision: &str,
+    unavailable_reason: Option<&str>,
+    exit_code: i32,
+) -> String {
+    json!({
+        "provider": provider,
+        "window": window,
+        "minimumRemainingPercent": 10,
+        "remainingPercent": remaining,
+        "decision": decision,
+        "unavailableReason": unavailable_reason,
+        "exitCode": exit_code
+    })
+    .to_string()
+}
+
 fn first_usage_mut(
     root: &mut Value,
 ) -> Result<&mut serde_json::Map<String, Value>, Box<dyn Error>> {
@@ -197,19 +219,27 @@ fn set_antigravity_windows(
             Some("antigravity-quota-summary-gemini-5h" | "antigravity-quota-summary-gemini-weekly")
         )
     });
-    if let Some(value) = gemini_5h {
-        extras.push(json!({
-            "id": "antigravity-quota-summary-gemini-5h",
-            "title": "Gemini 5-hour",
-            "window": { "usedPercent": value, "windowMinutes": 300 }
-        }));
-    }
-    if let Some(value) = gemini_weekly {
-        extras.push(json!({
-            "id": "antigravity-quota-summary-gemini-weekly",
-            "title": "Gemini weekly",
-            "window": { "usedPercent": value, "windowMinutes": 10080 }
-        }));
+    for (value, id, title, minutes) in [
+        (
+            gemini_5h,
+            "antigravity-quota-summary-gemini-5h",
+            "Gemini 5-hour",
+            300,
+        ),
+        (
+            gemini_weekly,
+            "antigravity-quota-summary-gemini-weekly",
+            "Gemini weekly",
+            10080,
+        ),
+    ] {
+        if let Some(used) = value {
+            extras.push(json!({
+                "id": id,
+                "title": title,
+                "window": { "usedPercent": used, "windowMinutes": minutes }
+            }));
+        }
     }
     Ok(serde_json::to_string(&parsed)?)
 }
@@ -221,70 +251,28 @@ fn set_cursor_windows(
 ) -> Result<String, Box<dyn Error>> {
     let mut parsed: Value = serde_json::from_str(CURSOR_USAGE_OK)?;
     let usage = first_usage_mut(&mut parsed)?;
-    match total {
-        Some(v) => {
-            usage.insert("primary".to_owned(), json!({ "usedPercent": v }));
-        }
-        None => {
-            usage.remove("primary");
-        }
-    }
-    match cursor {
-        Some(v) => {
-            usage.insert("secondary".to_owned(), json!({ "usedPercent": v }));
-        }
-        None => {
-            usage.remove("secondary");
-        }
-    }
-    match third_party {
-        Some(v) => {
-            usage.insert("tertiary".to_owned(), json!({ "usedPercent": v }));
-        }
-        None => {
-            usage.remove("tertiary");
+    for (key, value) in [
+        ("primary", total),
+        ("secondary", cursor),
+        ("tertiary", third_party),
+    ] {
+        match value {
+            Some(v) => {
+                usage.insert(key.to_owned(), json!({ "usedPercent": v }));
+            }
+            None => {
+                usage.remove(key);
+            }
         }
     }
     Ok(serde_json::to_string(&parsed)?)
-}
-
-struct TempDirGuard {
-    path: PathBuf,
-}
-
-impl TempDirGuard {
-    fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
-        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "agent-supervisor-route-{prefix}-{}-{id}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir)?;
-        Ok(Self { path: dir })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn write_executable(dir: &Path, name: &str, script: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let path = dir.join(name);
-    support::write_executable(&path, script)?;
-    Ok(path)
 }
 
 mod selection;
 
 #[test]
 fn system_runner_bounds_wait_and_kills_unresponsive_codexbar() -> Result<(), Box<dyn Error>> {
-    let temp = TempDirGuard::new("runner-timeout")?;
+    let temp = TempDir::new("runner-timeout")?;
     let bin = write_executable(temp.path(), "codexbar", "#!/bin/sh\nexec sleep 30\n")?;
     let runner = SystemCodexbarRunner::with_program(bin).with_timeout(Duration::from_millis(150));
 
@@ -295,11 +283,8 @@ fn system_runner_bounds_wait_and_kills_unresponsive_codexbar() -> Result<(), Box
         "timeout bound exceeded: {:?}",
         started.elapsed()
     );
-    assert_eq!(decision.agent, Agent::None);
-    assert_eq!(decision.command, None);
-    assert_eq!(decision.evaluations.len(), 3);
+    assert_all_unavailable(&decision);
     for eval in &decision.evaluations {
-        assert_eq!(eval.status, CandidateStatus::Unavailable);
         assert!(
             eval.reason
                 .as_deref()

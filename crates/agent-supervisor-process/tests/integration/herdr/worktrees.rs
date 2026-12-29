@@ -1,31 +1,23 @@
-use super::*;
+use std::{fs, path::Path};
+
+use agent_supervisor_domain::TicketKey;
+use agent_supervisor_process::herdr::{HerdrId, HerdrSnapshot, HerdrSnapshotReader};
+use serde_json::{Value, json};
+
+use super::support::{
+    MIXED_FIXTURE, NO_AGENTS_FIXTURE, TempDir, TestResult, init_git_checkout, parse_fixture_json,
+    run_git, set_snapshot_field, set_snapshot_item_field, two_workspace_payload, write_executable,
+    write_snapshot_herdr,
+};
+
+const GITHUB_REMOTE: &str = "https://github.com/acme-corp/service.git";
 
 #[test]
-fn surviving_worktree_requires_a_present_agent_to_count_as_an_active_issue_session()
--> Result<(), Box<dyn Error>> {
+fn surviving_worktree_requires_a_present_agent_to_count_as_an_active_issue_session() -> TestResult {
     let tmp = TempDir::new("surviving-worktree")?;
     let checkout = tmp.path().join("checkout");
-    fs::create_dir(&checkout)?;
-    for args in [
-        vec!["init", "--quiet", "--initial-branch", "issue-11-status"],
-        vec![
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/acme-corp/service.git",
-        ],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .arg("-C")
-                .arg(&checkout)
-                .args(args)
-                .status()?
-                .success()
-        );
-    }
+    init_git_checkout(&checkout, "issue-11-status", GITHUB_REMOTE)?;
+
     let fixture = tmp.path().join("snapshot.json");
     let program = write_executable(
         tmp.path(),
@@ -49,9 +41,7 @@ fn surviving_worktree_requires_a_present_agent_to_count_as_an_active_issue_sessi
             "workspaces",
             0,
             "worktree",
-            json!({
-                "checkout_path": checkout,
-            }),
+            json!({ "checkout_path": checkout }),
         )?;
         if has_agent_row {
             let pane = raw.pointer("/result/snapshot/panes/0").ok_or("pane")?;
@@ -72,9 +62,7 @@ fn surviving_worktree_requires_a_present_agent_to_count_as_an_active_issue_sessi
         assert_eq!(
             snapshot
                 .active_issue_sessions()
-                .contains(&agent_supervisor_domain::TicketKey::parse(
-                    "acme-corp/service#11"
-                )?),
+                .contains(&TicketKey::parse("acme-corp/service#11")?),
             expected,
             "{agent:?} {status}"
         );
@@ -87,40 +75,15 @@ fn surviving_worktree_requires_a_present_agent_to_count_as_an_active_issue_sessi
 }
 
 #[test]
-fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_paths()
--> Result<(), Box<dyn Error>> {
+fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_paths() -> TestResult {
     let tmp = TempDir::new("issue-sessions")?;
     let checkout = tmp.path().join("checkout");
-    fs::create_dir(&checkout)?;
-    for args in [
-        vec!["init", "--quiet", "--initial-branch", "issue-11-status"],
-        vec![
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/acme-corp/service.git",
-        ],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&checkout)
-                .args(args)
-                .status()?
-                .success()
-        );
-    }
+    init_git_checkout(&checkout, "issue-11-status", GITHUB_REMOTE)?;
+
     let mut raw: Value = serde_json::from_str(MIXED_FIXTURE)?;
     *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/checkout_path")
         .ok_or("checkout path")? = json!(checkout);
-    let fixture = tmp.path().join("snapshot.json");
-    fs::write(&fixture, serde_json::to_vec(&raw)?)?;
-    let program = tmp.path().join("herdr");
-    support::write_executable(
-        &program,
-        &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
-    )?;
-    let reader = HerdrSnapshotReader::with_program(program);
+    let reader = HerdrSnapshotReader::with_program(write_snapshot_herdr(tmp.path(), &raw)?);
     let snapshot = reader.read_snapshot()?;
     assert_eq!(
         snapshot
@@ -153,77 +116,30 @@ fn reader_correlates_live_issue_worktrees_using_local_git_without_retaining_path
             "ssh://git@github.com/acme-corp/service.git",
         ),
     ] {
-        for args in [
-            vec!["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
-            vec!["remote", "set-url", "origin", remote],
-        ] {
-            assert!(
-                std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(&checkout)
-                    .args(args)
-                    .status()?
-                    .success()
-            );
-        }
+        run_git(
+            &checkout,
+            &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
+        )?;
+        run_git(&checkout, &["remote", "set-url", "origin", remote])?;
         assert_eq!(
             reader.read_snapshot()?.active_issue_sessions(),
             snapshot.active_issue_sessions()
         );
     }
-    assert!(
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&checkout)
-            .args(["symbolic-ref", "HEAD", "refs/heads/main"])
-            .status()?
-            .success()
-    );
-    let unlinked = reader.read_snapshot()?;
-    assert_unlinked_repository(&unlinked)?;
+    run_git(&checkout, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
+    assert_unlinked_repository(&reader.read_snapshot()?)?;
     Ok(())
 }
 
 #[test]
-fn reader_returns_active_worktrees_including_unreadable_without_leaking_in_snapshot()
--> Result<(), Box<dyn Error>> {
+fn reader_returns_active_worktrees_including_unreadable_without_leaking_in_snapshot() -> TestResult
+{
     let tmp = TempDir::new("active-worktrees")?;
     let checkout = tmp.path().join("checkout");
-    fs::create_dir(&checkout)?;
-    for args in [
-        vec!["init", "--quiet", "--initial-branch", "issue-11-status"],
-        vec![
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/acme-corp/service.git",
-        ],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .arg("-C")
-                .arg(&checkout)
-                .args(args)
-                .status()?
-                .success()
-        );
-    }
+    init_git_checkout(&checkout, "issue-11-status", GITHUB_REMOTE)?;
     let missing = tmp.path().join("missing-checkout");
-    let mut raw: Value = serde_json::from_str(MIXED_FIXTURE)?;
-    *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/checkout_path")
-        .ok_or("checkout path 0")? = json!(checkout);
-    *raw.pointer_mut("/result/snapshot/workspaces/1/worktree/checkout_path")
-        .ok_or("checkout path 1")? = json!(missing);
-    let fixture = tmp.path().join("snapshot.json");
-    fs::write(&fixture, serde_json::to_vec(&raw)?)?;
-    let program = tmp.path().join("herdr");
-    support::write_executable(
-        &program,
-        &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
-    )?;
-    let reader = HerdrSnapshotReader::with_program(program);
+    let raw = two_workspace_payload(&checkout, &missing)?;
+    let reader = HerdrSnapshotReader::with_program(write_snapshot_herdr(tmp.path(), &raw)?);
     let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
     let serialized = serde_json::to_string(&snapshot)?;
     assert!(!serialized.contains(checkout.to_str().ok_or("path")?));
@@ -241,9 +157,7 @@ fn reader_returns_active_worktrees_including_unreadable_without_leaking_in_snaps
     Ok(())
 }
 
-fn assert_unlinked_repository(
-    unlinked: &agent_supervisor_process::herdr::HerdrSnapshot,
-) -> Result<(), Box<dyn Error>> {
+fn assert_unlinked_repository(unlinked: &HerdrSnapshot) -> TestResult {
     assert!(unlinked.active_issue_sessions().is_empty());
     assert_eq!(
         unlinked
@@ -263,46 +177,22 @@ fn assert_unlinked_repository(
 }
 
 #[test]
-fn reader_resolves_bitbucket_remotes_and_repo_root_while_rejecting_foreign_hosts()
--> Result<(), Box<dyn Error>> {
+fn reader_resolves_bitbucket_remotes_and_repo_root_while_rejecting_foreign_hosts() -> TestResult {
     let tmp = TempDir::new("bitbucket-and-repo-root")?;
     let checkout = tmp.path().join("checkout");
     let repo_root = tmp.path().join("repo-root");
-    fs::create_dir(&checkout)?;
+    init_git_checkout(
+        &checkout,
+        "issue-11-status",
+        "git@bitbucket.org:acme-corp/service.git",
+    )?;
     fs::create_dir(&repo_root)?;
-    for args in [
-        vec!["init", "--quiet", "--initial-branch", "issue-11-status"],
-        vec![
-            "remote",
-            "add",
-            "origin",
-            "git@bitbucket.org:acme-corp/service.git",
-        ],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .arg("-C")
-                .arg(&checkout)
-                .args(args)
-                .status()?
-                .success()
-        );
-    }
     let mut raw: Value = serde_json::from_str(MIXED_FIXTURE)?;
     *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/checkout_path")
         .ok_or("checkout path")? = json!(checkout);
     *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/repo_root")
         .ok_or("repo_root")? = json!(repo_root);
-    let fixture = tmp.path().join("snapshot.json");
-    fs::write(&fixture, serde_json::to_vec(&raw)?)?;
-    let program = tmp.path().join("herdr");
-    support::write_executable(
-        &program,
-        &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
-    )?;
-    let reader = HerdrSnapshotReader::with_program(program);
+    let reader = HerdrSnapshotReader::with_program(write_snapshot_herdr(tmp.path(), &raw)?);
 
     for (remote, expected_repo) in [
         (
@@ -321,16 +211,7 @@ fn reader_resolves_bitbucket_remotes_and_repo_root_while_rejecting_foreign_hosts
         ("https://@bitbucket.org/acme-corp/service.git", None),
         ("https://gitlab.com/acme-corp/service.git", None),
     ] {
-        assert!(
-            std::process::Command::new("git")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .arg("-C")
-                .arg(&checkout)
-                .args(["remote", "set-url", "origin", remote])
-                .status()?
-                .success()
-        );
+        run_git(&checkout, &["remote", "set-url", "origin", remote])?;
         let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
         let agent = snapshot
             .agent_by_terminal(&HerdrId::parse("term_0001")?)
@@ -348,30 +229,20 @@ fn reader_resolves_bitbucket_remotes_and_repo_root_while_rejecting_foreign_hosts
     Ok(())
 }
 
-fn assert_linear_branch_on_bitbucket(
-    checkout: &std::path::Path,
-    reader: &HerdrSnapshotReader,
-) -> Result<(), Box<dyn Error>> {
-    for args in [
-        vec![
+fn assert_linear_branch_on_bitbucket(checkout: &Path, reader: &HerdrSnapshotReader) -> TestResult {
+    run_git(
+        checkout,
+        &[
             "remote",
             "set-url",
             "origin",
             "git@bitbucket.org:acme-corp/service.git",
         ],
-        vec!["symbolic-ref", "HEAD", "refs/heads/ACME-42-workflow"],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .arg("-C")
-                .arg(checkout)
-                .args(args)
-                .status()?
-                .success()
-        );
-    }
+    )?;
+    run_git(
+        checkout,
+        &["symbolic-ref", "HEAD", "refs/heads/ACME-42-workflow"],
+    )?;
     let (linear_snapshot, _) = reader.read_snapshot_with_worktrees()?;
     assert_eq!(
         linear_snapshot

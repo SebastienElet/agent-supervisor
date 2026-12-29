@@ -2,64 +2,77 @@ use std::{
     error::Error,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use agent_supervisor_domain::{AgentStatus, ErrorCode, HerdrId, PartialErrorScope};
-use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot, HerdrSnapshotReader};
+use agent_supervisor_process::herdr::{
+    ActiveWorktree, HerdrError, HerdrSnapshot, HerdrSnapshotReader,
+};
 use serde_json::{Value, json};
 
-use crate::support;
+use crate::{
+    herdr::support::{TempDir, TestResult, two_workspace_payload, write_snapshot_herdr},
+    support,
+};
 
-const MIXED_FIXTURE: &str =
-    include_str!("../../../../tests/fixtures/herdr/snapshot_mixed_statuses.json");
-
-struct TempDir {
-    path: PathBuf,
+fn create_two_workspaces(dir: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+    let ws1 = dir.join("ws1");
+    let ws2 = dir.join("ws2");
+    fs::create_dir(&ws1)?;
+    fs::create_dir(&ws2)?;
+    Ok((ws1, ws2))
 }
 
-impl TempDir {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!(
-            "agent-supervisor-herdr-git-timeout-{label}-{pid}-{seq}"
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn write_snapshot_herdr(dir: &Path, payload: &Value) -> Result<PathBuf, Box<dyn Error>> {
-    let fixture = dir.join("snapshot.json");
-    fs::write(&fixture, serde_json::to_vec(payload)?)?;
-    let fake_herdr = dir.join("herdr");
+fn write_fake_git(path: &Path, config_body: &str, symbolic_ref_body: &str) -> TestResult {
     support::write_executable(
-        &fake_herdr,
-        &format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display()),
+        path,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+checkout=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -C) checkout="$2"; shift 2 ;;
+        config)
+            {config_body}
+            printf 'https://github.com/acme-corp/service.git\n'
+            exit 0
+            ;;
+        symbolic-ref)
+            {symbolic_ref_body}
+            exit 0
+            ;;
+        *) shift ;;
+    esac
+done
+exit 1
+"#
+        ),
     )?;
-    Ok(fake_herdr)
+    Ok(())
 }
 
-fn two_workspace_payload(ws1: &Path, ws2: &Path) -> Result<Value, Box<dyn Error>> {
-    let mut raw: Value = serde_json::from_str(MIXED_FIXTURE)?;
-    *raw.pointer_mut("/result/snapshot/workspaces/0/worktree/checkout_path")
-        .ok_or("checkout path 0")? = json!(ws1);
-    *raw.pointer_mut("/result/snapshot/workspaces/1/worktree/checkout_path")
-        .ok_or("checkout path 1")? = json!(ws2);
-    Ok(raw)
+fn reader_with_git_budgets(
+    herdr: &Path,
+    git: &Path,
+    cmd_ms: u64,
+    deadline_ms: u64,
+) -> Result<HerdrSnapshotReader, Box<dyn Error>> {
+    Ok(HerdrSnapshotReader::with_program(herdr)
+        .with_git_program(git)
+        .with_git_command_timeout(Duration::from_millis(cmd_ms))?
+        .with_git_deadline(Duration::from_millis(deadline_ms))?)
+}
+
+fn assert_complete_snapshot(snapshot: &HerdrSnapshot) {
+    assert!(
+        snapshot.unresolved_workspaces().is_empty(),
+        "expected empty unresolved_workspaces, got {:?}, partial_errors: {:?}",
+        snapshot.unresolved_workspaces(),
+        snapshot.partial_errors()
+    );
+    assert!(snapshot.partial_errors().is_empty());
 }
 
 fn multi_workspace_payload(checkouts: &[PathBuf]) -> Value {
@@ -142,49 +155,21 @@ fn multi_workspace_payload(checkouts: &[PathBuf]) -> Value {
 }
 
 #[test]
-fn reproduction_slow_git_read_on_one_workspace_does_not_discard_snapshot()
--> Result<(), Box<dyn Error>> {
+fn reproduction_slow_git_read_on_one_workspace_does_not_discard_snapshot() -> TestResult {
     let tmp = TempDir::new("repro")?;
-    let ws1 = tmp.path().join("ws1");
-    let ws2 = tmp.path().join("ws2");
-    fs::create_dir(&ws1)?;
-    fs::create_dir(&ws2)?;
-
+    let (ws1, ws2) = create_two_workspaces(tmp.path())?;
     let fake_herdr = write_snapshot_herdr(tmp.path(), &two_workspace_payload(&ws1, &ws2)?)?;
     let fake_bin = tmp.path().join("bin");
     fs::create_dir(&fake_bin)?;
-    let fake_git = fake_bin.join("git");
-    support::write_executable(
-        &fake_git,
+    write_fake_git(
+        &fake_bin.join("git"),
         &format!(
-            r#"#!/bin/sh
-set -eu
-checkout=""
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -C) checkout="$2"; shift 2 ;;
-        config)
-            if [ "$checkout" = "{ws2}" ]; then
-                sleep 1.2
-            fi
-            printf 'https://github.com/acme-corp/service.git\n'
-            exit 0
-            ;;
-        symbolic-ref)
-            if [ "$checkout" = "{ws1}" ]; then
-                printf 'issue-11-fast\n'
-            else
-                printf 'issue-22-slow\n'
-            fi
-            exit 0
-            ;;
-        *) shift ;;
-    esac
-done
-exit 1
-"#,
-            ws1 = ws1.display(),
-            ws2 = ws2.display(),
+            "if [ \"$checkout\" = \"{}\" ]; then sleep 1.2; fi",
+            ws2.display()
+        ),
+        &format!(
+            "if [ \"$checkout\" = \"{}\" ]; then printf 'issue-11-fast\\n'; else printf 'issue-22-slow\\n'; fi",
+            ws1.display()
         ),
     )?;
 
@@ -206,20 +191,14 @@ exit 1
 }
 
 #[test]
-fn reproduction_child_check() -> Result<(), Box<dyn Error>> {
+fn reproduction_child_check() -> TestResult {
     let Ok(program) = std::env::var("HERDR_REPRO_PROGRAM") else {
         return Ok(());
     };
     let reader = HerdrSnapshotReader::with_program(program);
     let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
     assert_eq!(worktrees.len(), 2);
-    assert!(snapshot.partial_errors().is_empty());
-    assert!(
-        snapshot.unresolved_workspaces().is_empty(),
-        "expected empty unresolved_workspaces, got {:?}, partial_errors: {:?}",
-        snapshot.unresolved_workspaces(),
-        snapshot.partial_errors()
-    );
+    assert_complete_snapshot(&snapshot);
     assert_eq!(
         snapshot
             .active_issue_sessions()
@@ -232,66 +211,30 @@ fn reproduction_child_check() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn delayed_git_read_that_recovers_within_budget_yields_complete_snapshot()
--> Result<(), Box<dyn Error>> {
+fn delayed_git_read_that_recovers_within_budget_yields_complete_snapshot() -> TestResult {
     let tmp = TempDir::new("transient-recover")?;
-    let ws1 = tmp.path().join("ws1");
-    let ws2 = tmp.path().join("ws2");
-    fs::create_dir(&ws1)?;
-    fs::create_dir(&ws2)?;
-
+    let (ws1, ws2) = create_two_workspaces(tmp.path())?;
     let fake_herdr = write_snapshot_herdr(tmp.path(), &two_workspace_payload(&ws1, &ws2)?)?;
     let marker = tmp.path().join("ws2_once");
     let fake_git = tmp.path().join("fake-git");
-    support::write_executable(
+    write_fake_git(
         &fake_git,
         &format!(
-            r#"#!/bin/sh
-set -eu
-checkout=""
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -C) checkout="$2"; shift 2 ;;
-        config)
-            if [ "$checkout" = "{ws2}" ] && [ ! -f "{marker}" ]; then
-                : > "{marker}"
-                exec sleep 2
-            fi
-            printf 'https://github.com/acme-corp/service.git\n'
-            exit 0
-            ;;
-        symbolic-ref)
-            if [ "$checkout" = "{ws1}" ]; then
-                printf 'issue-11-fast\n'
-            else
-                printf 'issue-22-recovered\n'
-            fi
-            exit 0
-            ;;
-        *) shift ;;
-    esac
-done
-exit 1
-"#,
-            ws1 = ws1.display(),
-            ws2 = ws2.display(),
-            marker = marker.display(),
+            "if [ \"$checkout\" = \"{}\" ] && [ ! -f \"{}\" ]; then : > \"{}\"; exec sleep 2; fi",
+            ws2.display(),
+            marker.display(),
+            marker.display(),
+        ),
+        &format!(
+            "if [ \"$checkout\" = \"{}\" ]; then printf 'issue-11-fast\\n'; else printf 'issue-22-recovered\\n'; fi",
+            ws1.display()
         ),
     )?;
 
-    let reader = HerdrSnapshotReader::with_program(&fake_herdr)
-        .with_git_program(&fake_git)
-        .with_git_command_timeout(Duration::from_millis(350))?
-        .with_git_deadline(Duration::from_secs(3))?;
-    let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
+    let (snapshot, worktrees) = reader_with_git_budgets(&fake_herdr, &fake_git, 350, 3_000)?
+        .read_snapshot_with_worktrees()?;
 
-    assert!(
-        snapshot.unresolved_workspaces().is_empty(),
-        "expected empty unresolved_workspaces, got {:?}, partial_errors: {:?}",
-        snapshot.unresolved_workspaces(),
-        snapshot.partial_errors()
-    );
-    assert!(snapshot.partial_errors().is_empty());
+    assert_complete_snapshot(&snapshot);
     assert_eq!(worktrees.len(), 2);
     assert_eq!(
         snapshot
@@ -305,8 +248,7 @@ exit 1
 }
 
 #[test]
-fn bounded_parallel_reads_complete_many_workspaces_within_overall_budget()
--> Result<(), Box<dyn Error>> {
+fn bounded_parallel_reads_complete_many_workspaces_within_overall_budget() -> TestResult {
     let tmp = TempDir::new("parallel-budget")?;
     let mut checkouts = Vec::new();
     for idx in 1..=8 {
@@ -317,37 +259,13 @@ fn bounded_parallel_reads_complete_many_workspaces_within_overall_budget()
 
     let fake_herdr = write_snapshot_herdr(tmp.path(), &multi_workspace_payload(&checkouts))?;
     let fake_git = tmp.path().join("fake-git");
-    support::write_executable(
+    write_fake_git(
         &fake_git,
-        r#"#!/bin/sh
-set -eu
-checkout=""
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -C) checkout="$2"; shift 2 ;;
-        config)
-            sleep 0.15
-            printf 'https://github.com/acme-corp/service.git\n'
-            exit 0
-            ;;
-        symbolic-ref)
-            sleep 0.15
-            base=$(basename "$checkout")
-            num=${base#ws}
-            printf 'issue-%s-parallel\n' "$num"
-            exit 0
-            ;;
-        *) shift ;;
-    esac
-done
-exit 1
-"#,
+        "sleep 0.15",
+        "sleep 0.15; base=$(basename \"$checkout\"); num=${base#ws}; printf 'issue-%s-parallel\\n' \"$num\"",
     )?;
 
-    let reader = HerdrSnapshotReader::with_program(&fake_herdr)
-        .with_git_program(&fake_git)
-        .with_git_command_timeout(Duration::from_millis(800))?
-        .with_git_deadline(Duration::from_millis(2200))?;
+    let reader = reader_with_git_budgets(&fake_herdr, &fake_git, 800, 2_200)?;
     let started = Instant::now();
     let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
     let elapsed = started.elapsed();
@@ -356,13 +274,7 @@ exit 1
         elapsed < Duration::from_millis(2200),
         "bounded parallel reads exceeded budget: {elapsed:?}"
     );
-    assert!(
-        snapshot.unresolved_workspaces().is_empty(),
-        "expected empty unresolved_workspaces, got {:?}, partial_errors: {:?}",
-        snapshot.unresolved_workspaces(),
-        snapshot.partial_errors()
-    );
-    assert!(snapshot.partial_errors().is_empty());
+    assert_complete_snapshot(&snapshot);
     assert_eq!(worktrees.len(), 8);
     assert_eq!(snapshot.active_issue_sessions().len(), 8);
     Ok(())
@@ -370,7 +282,7 @@ exit 1
 
 #[test]
 fn persistently_slow_and_failing_git_reads_preserve_other_workspaces_and_mark_affected_unknown()
--> Result<(), Box<dyn Error>> {
+-> TestResult {
     assert_partial_failure_isolation("slow", "exec sleep 5", "herdr_git_command_timeout")?;
     assert_partial_failure_isolation(
         "exit_error",
@@ -384,53 +296,26 @@ fn assert_partial_failure_isolation(
     failure_mode: &str,
     ws2_action: &str,
     expected_code: &str,
-) -> Result<(), Box<dyn Error>> {
+) -> TestResult {
     let tmp = TempDir::new(&format!("partial-{failure_mode}"))?;
-    let ws1 = tmp.path().join("ws1");
-    let ws2 = tmp.path().join("ws2");
-    fs::create_dir(&ws1)?;
-    fs::create_dir(&ws2)?;
-
+    let (ws1, ws2) = create_two_workspaces(tmp.path())?;
     let mut payload = two_workspace_payload(&ws1, &ws2)?;
     *payload
         .pointer_mut("/result/snapshot/workspaces/1/agent_status")
         .ok_or("ws2 status")? = json!("done");
     let fake_herdr = write_snapshot_herdr(tmp.path(), &payload)?;
     let fake_git = tmp.path().join("fake-git");
-    support::write_executable(
+    write_fake_git(
         &fake_git,
         &format!(
-            r#"#!/bin/sh
-set -eu
-checkout=""
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -C) checkout="$2"; shift 2 ;;
-        config)
-            if [ "$checkout" = "{ws2}" ]; then
-                {ws2_action}
-            fi
-            printf 'https://github.com/acme-corp/service.git\n'
-            exit 0
-            ;;
-        symbolic-ref)
-            printf 'issue-11-healthy\n'
-            exit 0
-            ;;
-        *) shift ;;
-    esac
-done
-exit 1
-"#,
-            ws2 = ws2.display(),
+            "if [ \"$checkout\" = \"{}\" ]; then {ws2_action}; fi",
+            ws2.display()
         ),
+        "printf 'issue-11-healthy\\n'",
     )?;
 
-    let reader = HerdrSnapshotReader::with_program(&fake_herdr)
-        .with_git_program(&fake_git)
-        .with_git_command_timeout(Duration::from_millis(350))?
-        .with_git_deadline(Duration::from_secs(3))?;
-    let (snapshot, worktrees) = reader.read_snapshot_with_worktrees()?;
+    let (snapshot, worktrees) = reader_with_git_budgets(&fake_herdr, &fake_git, 350, 3_000)?
+        .read_snapshot_with_worktrees()?;
 
     assert_eq!(snapshot.active_issue_sessions().len(), 1);
     assert_eq!(
@@ -450,17 +335,16 @@ exit 1
         Some("acme-corp/service")
     );
 
-    assert_w2_marked_unknown(&snapshot, &worktrees, expected_code, &ws1, &ws2)?;
-    Ok(())
+    assert_w2_marked_unknown(&snapshot, &worktrees, expected_code, &ws1, &ws2)
 }
 
 fn assert_w2_marked_unknown(
     snapshot: &HerdrSnapshot,
-    worktrees: &[agent_supervisor_process::herdr::ActiveWorktree],
+    worktrees: &[ActiveWorktree],
     expected_code: &str,
     ws1: &Path,
     ws2: &Path,
-) -> Result<(), Box<dyn Error>> {
+) -> TestResult {
     let w2_id = HerdrId::parse("w2")?;
     assert_eq!(
         snapshot.unresolved_workspaces(),
@@ -505,8 +389,7 @@ fn assert_w2_marked_unknown(
 }
 
 #[test]
-fn timeout_errors_distinguish_herdr_api_git_command_and_overall_git_deadline()
--> Result<(), Box<dyn Error>> {
+fn timeout_errors_distinguish_herdr_api_git_command_and_overall_git_deadline() -> TestResult {
     let tmp = TempDir::new("distinct-timeouts")?;
 
     assert!(matches!(
@@ -557,44 +440,18 @@ fn observe_api_timeout_message(dir: &Path) -> Result<String, Box<dyn Error>> {
 }
 
 fn observe_git_command_timeout_message(dir: &Path) -> Result<String, Box<dyn Error>> {
-    let ws1 = dir.join("ws1");
-    let ws2 = dir.join("ws2");
-    fs::create_dir(&ws1)?;
-    fs::create_dir(&ws2)?;
+    let (ws1, ws2) = create_two_workspaces(dir)?;
     let fast_herdr = write_snapshot_herdr(dir, &two_workspace_payload(&ws1, &ws2)?)?;
     let slow_cmd_git = dir.join("slow-cmd-git");
-    support::write_executable(
+    write_fake_git(
         &slow_cmd_git,
         &format!(
-            r#"#!/bin/sh
-set -eu
-checkout=""
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -C) checkout="$2"; shift 2 ;;
-        config)
-            if [ "$checkout" = "{ws2}" ]; then
-                exec sleep 5
-            fi
-            printf 'https://github.com/acme-corp/service.git\n'
-            exit 0
-            ;;
-        symbolic-ref)
-            printf 'issue-11-ok\n'
-            exit 0
-            ;;
-        *) shift ;;
-    esac
-done
-exit 1
-"#,
-            ws2 = ws2.display(),
+            "if [ \"$checkout\" = \"{}\" ]; then exec sleep 5; fi",
+            ws2.display()
         ),
+        "printf 'issue-11-ok\\n'",
     )?;
-    let (cmd_snapshot, _) = HerdrSnapshotReader::with_program(&fast_herdr)
-        .with_git_program(&slow_cmd_git)
-        .with_git_command_timeout(Duration::from_millis(350))?
-        .with_git_deadline(Duration::from_secs(3))?
+    let (cmd_snapshot, _) = reader_with_git_budgets(&fast_herdr, &slow_cmd_git, 350, 3_000)?
         .read_snapshot_with_worktrees()?;
     let cmd_partial = cmd_snapshot
         .partial_errors()
@@ -618,44 +475,19 @@ fn observe_git_deadline_message(dir: &Path) -> Result<String, Box<dyn Error>> {
         fs::create_dir(&checkout)?;
         deadline_checkouts.push(checkout);
     }
-    let multi_herdr = dir.join("multi-herdr");
-    let multi_fixture = dir.join("multi-snapshot.json");
-    fs::write(
-        &multi_fixture,
-        serde_json::to_vec(&multi_workspace_payload(&deadline_checkouts))?,
-    )?;
-    support::write_executable(
-        &multi_herdr,
-        &format!("#!/bin/sh\n/bin/cat '{}'\n", multi_fixture.display()),
-    )?;
+    let multi_dir = dir.join("multi");
+    fs::create_dir(&multi_dir)?;
+    let multi_herdr =
+        write_snapshot_herdr(&multi_dir, &multi_workspace_payload(&deadline_checkouts))?;
     let steady_slow_git = dir.join("steady-slow-git");
-    support::write_executable(
+    write_fake_git(
         &steady_slow_git,
-        r#"#!/bin/sh
-set -eu
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        config)
-            sleep 0.35
-            printf 'https://github.com/acme-corp/service.git\n'
-            exit 0
-            ;;
-        symbolic-ref)
-            sleep 0.35
-            printf 'issue-1-ok\n'
-            exit 0
-            ;;
-        *) shift ;;
-    esac
-done
-exit 1
-"#,
+        "sleep 0.35",
+        "sleep 0.35; printf 'issue-1-ok\\n'",
     )?;
-    let (deadline_snapshot, _) = HerdrSnapshotReader::with_program(&multi_herdr)
-        .with_git_program(&steady_slow_git)
-        .with_git_command_timeout(Duration::from_millis(1200))?
-        .with_git_deadline(Duration::from_millis(650))?
-        .read_snapshot_with_worktrees()?;
+    let (deadline_snapshot, _) =
+        reader_with_git_budgets(&multi_herdr, &steady_slow_git, 1_200, 650)?
+            .read_snapshot_with_worktrees()?;
     let deadline_partial = deadline_snapshot
         .partial_errors()
         .iter()
