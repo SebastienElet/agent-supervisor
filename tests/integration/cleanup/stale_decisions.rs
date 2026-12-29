@@ -1,5 +1,18 @@
-use super::*;
-use agent_supervisor_store::{planning::CompletionConfirmation, store::DecisionStatus};
+use agent_supervisor_domain::{
+    AdapterId, Forge, HerdrId, NonEmptyText, PullRequestState, Timestamp,
+};
+use agent_supervisor_process::herdr::AgentStatus;
+use agent_supervisor_store::{
+    planning::CompletionConfirmation,
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, HumanDecisionContext, RunMode,
+    },
+};
+
+use super::{
+    fixture::Fixture,
+    ports::{Bitbucket, NOW, PrFixtureSpec, TestResult, adapter, make_pull_request},
+};
 
 const EARLIER: &str = "2026-01-02T03:04:01Z";
 const LATER: &str = "2026-01-02T03:04:03Z";
@@ -77,30 +90,23 @@ fn add_decision(
 }
 
 fn add_ready_pr(fixture: &mut Fixture, draft: bool) -> TestResult {
+    let pr = make_pull_request(PrFixtureSpec {
+        forge: Forge::Bitbucket,
+        number: 2,
+        title: "Example PR",
+        destination_branch: None,
+        state: PullRequestState::Open,
+        is_draft: draft,
+        head_sha: fixture.git.head.clone(),
+        author: "forge-bot",
+        updated_at: Timestamp::parse(NOW)?,
+        requested_reviewers: None,
+        review_viewer: None,
+    })?;
     *fixture.adapters.first_mut().ok_or("Bitbucket adapter")? = adapter(
         AdapterId::Bitbucket,
         Timestamp::parse(NOW)?,
-        vec![PullRequest::new(PullRequestInput {
-            forge: Forge::Bitbucket,
-            repository: RepositoryId::parse(REPO)?,
-            number: PullRequestNumber::new(2)?,
-            title: NonEmptyText::parse("Example PR")?,
-            source_branch: Some(NonEmptyText::parse(BRANCH)?),
-            destination_branch: None,
-            state: PullRequestState::Open,
-            is_draft: draft,
-            head_sha: fixture.git.head.clone(),
-            author: ActorId::parse("forge-bot")?,
-            updated_at: Timestamp::parse(NOW)?,
-            ci_runs: Vec::new(),
-            reviews: Vec::new(),
-            requested_reviewers: None,
-            reviewer_assignments: None,
-            review_viewer: None,
-            comments: Vec::new(),
-            threads: Vec::new(),
-            tasks: Vec::new(),
-        })?],
+        vec![pr],
         Vec::new(),
     )?;
     Ok(())

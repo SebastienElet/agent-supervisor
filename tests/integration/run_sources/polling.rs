@@ -1,29 +1,30 @@
-use super::*;
+use std::error::Error;
+
+use agent_supervisor_runtime::run::RunReport;
+
+use crate::cli_support::{assert_success_json, bin_command};
+
+use super::Harness;
 
 #[test]
 fn tick_dry_run_collects_without_creating_state_or_dispatch_configuration()
 -> Result<(), Box<dyn Error>> {
     let h = Harness::new()?;
     let state = h.0.join("preview-state");
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let output = bin_command()
         .env_clear()
         .args(["tick", "--dry-run", "--json", "--state-dir"])
         .arg(&state)
         .args(["--linear-team", "ACME"])
-        .env("HOME", &h.0)
-        .env("PATH", format!("{}:/usr/bin:/bin", h.0.display()))
+        .env("HOME", h.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", h.path().display()))
         .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: RunReport = serde_json::from_slice(&output.stdout)?;
+    let report: RunReport = assert_success_json(&output, "tick")?;
     assert_eq!(report.plan.as_ref().ok_or("plan")?.items.len(), 1);
     assert_eq!(report.counters.wakeups, 0);
     assert!(report.preview);
     assert!(!state.exists());
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let output = bin_command()
         .env_clear()
         .args(["tick", "--json", "--state-dir"])
         .arg(&state)

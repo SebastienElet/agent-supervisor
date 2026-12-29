@@ -1,116 +1,97 @@
-use std::{
-    error::Error,
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{error::Error, path::Path};
 
-use crate::support;
+use agent_supervisor_collect::linear::LinearPass;
+use agent_supervisor_domain::AdapterId;
+use agent_supervisor_runtime::run::{RunReport, RunStatus};
+use agent_supervisor_store::store::{RunMode, StateStore};
+use serde::de::DeserializeOwned;
+
+use crate::{
+    cli_support::{assert_success_json, bin_command},
+    fakes::{GITHUB_COMPLETE_FIXTURE, HERDR_EMPTY_FIXTURE},
+    temp::TempDir,
+    tools::write_executable_in,
+};
 
 const COMPLETE: &str = include_str!("../fixtures/linear/complete.json");
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-struct TempDir(PathBuf);
-impl TempDir {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("linear-cli-test-{}-{sequence}", std::process::id()));
-        fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-    fn script(&self, name: &str, body: &str) -> Result<PathBuf, Box<dyn Error>> {
-        let path = self.0.join(name);
-        support::write_executable(&path, &format!("#!/bin/sh\nset -eu\n{body}\n"))?;
-        Ok(path)
-    }
+fn write_script(dir: &Path, name: &str, body: &str) -> Result<(), Box<dyn Error>> {
+    write_executable_in(dir, name, &format!("#!/bin/sh\nset -eu\n{body}\n"))?;
+    Ok(())
 }
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+
+fn run_json_cli<T: DeserializeOwned>(
+    dir: &Path,
+    args: &[&str],
+    state_dir: Option<&Path>,
+) -> Result<T, Box<dyn Error>> {
+    let mut cmd = bin_command();
+    cmd.args(args);
+    if let Some(state) = state_dir {
+        cmd.arg("--state-dir").arg(state);
     }
+    let output = cmd
+        .env("HOME", dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .output()?;
+    assert_success_json(&output, &format!("{args:?}"))
 }
 
 #[test]
 fn standalone_command_and_run_flags_are_usable() -> Result<(), Box<dyn Error>> {
-    let dir = TempDir::new()?;
-    let _ = dir.script(
+    let dir = TempDir::new("linear-cli-test")?;
+    write_script(
+        dir.path(),
         "linear",
         &format!("cat <<'LINEAR_RESPONSE'\n{COMPLETE}\nLINEAR_RESPONSE"),
     )?;
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["digest-linear", "--team", "ENG", "--json"])
-        .env("HOME", &dir.0)
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.0.display()))
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let pass: agent_supervisor_collect::linear::LinearPass =
-        serde_json::from_slice(&output.stdout)?;
-    assert_eq!(pass.result.tickets().len(), 1);
-    let _ = dir.script(
-        "herdr",
-        &format!(
-            "cat <<'HERDR_RESPONSE'\n{}\nHERDR_RESPONSE",
-            include_str!("../fixtures/herdr/snapshot_no_agents.json")
-        ),
+    let pass: LinearPass = run_json_cli(
+        dir.path(),
+        &["digest-linear", "--team", "ENG", "--json"],
+        None,
     )?;
-    let _ = dir.script("codexbar", "exit 1")?;
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args([
-            "run",
-            "--linear-team",
-            "ENG",
-            "--dry-run",
-            "--json",
-            "--state-dir",
-        ])
-        .arg(&dir.0)
-        .env("HOME", &dir.0)
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.0.display()))
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: agent_supervisor_runtime::run::RunReport = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(
-        report.status,
-        agent_supervisor_runtime::run::RunStatus::BaselineInitialized
-    );
+    assert_eq!(pass.result.tickets().len(), 1);
+
+    write_script(
+        dir.path(),
+        "herdr",
+        &format!("cat <<'HERDR_RESPONSE'\n{HERDR_EMPTY_FIXTURE}\nHERDR_RESPONSE"),
+    )?;
+    write_script(dir.path(), "codexbar", "exit 1")?;
+    let report: RunReport = run_json_cli(
+        dir.path(),
+        &["run", "--linear-team", "ENG", "--dry-run", "--json"],
+        Some(dir.path()),
+    )?;
+    assert_eq!(report.status, RunStatus::BaselineInitialized);
     Ok(())
 }
 
 #[test]
 fn combined_repo_and_linear_team_flags_are_usable() -> Result<(), Box<dyn Error>> {
-    let dir = TempDir::new()?;
-    let _ = dir.script(
+    let dir = TempDir::new("linear-cli-combined")?;
+    write_script(
+        dir.path(),
         "linear",
         &format!("cat <<'LINEAR_RESPONSE'\n{COMPLETE}\nLINEAR_RESPONSE"),
     )?;
-    let _ = dir.script(
+    write_script(
+        dir.path(),
         "herdr",
-        &format!(
-            "cat <<'HERDR_RESPONSE'\n{}\nHERDR_RESPONSE",
-            include_str!("../fixtures/herdr/snapshot_no_agents.json")
-        ),
+        &format!("cat <<'HERDR_RESPONSE'\n{HERDR_EMPTY_FIXTURE}\nHERDR_RESPONSE"),
     )?;
-    let _ = dir.script("codexbar", "exit 1")?;
-    let _ = dir.script(
+    write_script(dir.path(), "codexbar", "exit 1")?;
+    write_script(
+        dir.path(),
         "gh",
         &format!(
-            "printf 'HTTP/2.0 200 OK\\n\\n'\ncat <<'GITHUB_RESPONSE'\n{}\nGITHUB_RESPONSE",
-            include_str!("../fixtures/github_graphql_complete.json")
+            "printf 'HTTP/2.0 200 OK\\n\\n'\ncat <<'GITHUB_RESPONSE'\n{GITHUB_COMPLETE_FIXTURE}\nGITHUB_RESPONSE"
         ),
     )?;
-    let combined_state = dir.0.join("combined-state");
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args([
+    let combined_state = dir.join("combined-state");
+    let combined: RunReport = run_json_cli(
+        dir.path(),
+        &[
             "run",
             "--repo",
             "acme/service",
@@ -121,38 +102,14 @@ fn combined_repo_and_linear_team_flags_are_usable() -> Result<(), Box<dyn Error>
             "10",
             "--dry-run",
             "--json",
-            "--state-dir",
-        ])
-        .arg(&combined_state)
-        .env("HOME", &dir.0)
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.0.display()))
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let combined: agent_supervisor_runtime::run::RunReport =
-        serde_json::from_slice(&output.stdout)?;
-    assert_eq!(
-        combined.status,
-        agent_supervisor_runtime::run::RunStatus::BaselineInitialized
-    );
-    let state = agent_supervisor_store::store::StateStore::new(
-        combined_state,
-        agent_supervisor_store::store::RunMode::DryRun,
-    )
-    .load_state()?
-    .ok_or("combined state")?;
-    assert!(
-        state
-            .adapter_memory(agent_supervisor_domain::AdapterId::Github)
-            .is_some()
-    );
-    assert!(
-        state
-            .adapter_memory(agent_supervisor_domain::AdapterId::Linear)
-            .is_some()
-    );
+        ],
+        Some(&combined_state),
+    )?;
+    assert_eq!(combined.status, RunStatus::BaselineInitialized);
+    let state = StateStore::new(combined_state, RunMode::DryRun)
+        .load_state()?
+        .ok_or("combined state")?;
+    assert!(state.adapter_memory(AdapterId::Github).is_some());
+    assert!(state.adapter_memory(AdapterId::Linear).is_some());
     Ok(())
 }

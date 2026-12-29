@@ -1,12 +1,23 @@
-use super::*;
+use std::{error::Error, fs};
+
+use agent_supervisor_domain::{AdapterId, NonEmptyText};
+use agent_supervisor_runtime::run::RunStatus;
+use agent_supervisor_store::store::{
+    DecisionId, DecisionKind, DecisionRecord, MachineState, RunLockAcquisition, RunMode, StateStore,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    cli_support::{assert_success_json, bin_command},
+    fakes::{RecordingDispatcher, StaticHerdr, StubAdapter, StubCodexbar, ts},
+    scheduling::run_pass,
+    temp::TempDir,
+};
 
 #[test]
 fn legacy_handled_files_on_disk_are_ignored_and_pass_observations_stay_intact()
 -> Result<(), Box<dyn Error>> {
-    use agent_supervisor_store::store::MachineState;
-    use serde_json::{Value, json};
-
-    let tmp = TempDir::new("legacy-handled-on-disk")?;
+    let tmp = TempDir::new("run-legacy-handled-on-disk")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
     store.ensure_layout()?;
     let now = ts("2026-12-15T14:00:00Z")?;
@@ -27,14 +38,14 @@ fn legacy_handled_files_on_disk_are_ignored_and_pass_observations_stay_intact()
     lock.save_state(&state)?;
     lock.release()?;
 
-    let handled_dir = tmp.path().join("handled");
+    let handled_dir = tmp.join("handled");
     fs::create_dir_all(&handled_dir)?;
     let legacy_file = handled_dir.join(id.as_str());
     let record = json!({"decision_id":"legacy","handled_at":"2026-12-15T14:00:00Z"}).to_string();
     fs::write(&legacy_file, &record)?;
 
     let before = store.load_state()?.ok_or("state before")?;
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let output = bin_command()
         .args([
             "status",
             "--json",
@@ -45,12 +56,7 @@ fn legacy_handled_files_on_disk_are_ignored_and_pass_observations_stay_intact()
         .arg(tmp.path())
         .env_clear()
         .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let status: Value = serde_json::from_slice(&output.stdout)?;
+    let status: Value = assert_success_json(&output, "status")?;
     assert_eq!(
         status.pointer("/counters/decisions/pending"),
         Some(&json!(1))
@@ -59,7 +65,7 @@ fn legacy_handled_files_on_disk_are_ignored_and_pass_observations_stay_intact()
         status.pointer("/counters/decisions/handled"),
         Some(&json!(0))
     );
-    let log = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let log = bin_command()
         .args([
             "top",
             "--snapshot",
@@ -106,13 +112,13 @@ fn legacy_handled_files_on_disk_are_ignored_and_pass_observations_stay_intact()
 
 #[test]
 fn observation_persistence_warning_includes_the_underlying_error() -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new("observation-warning")?;
+    let tmp = TempDir::new("run-observation-warning")?;
     let store = StateStore::new(tmp.path(), RunMode::Live);
     agent_supervisor_runtime::control::set_paused(store.paths(), true)?;
-    fs::write(tmp.path().join("observations.json"), b"{")?;
-    let config = tmp.path().join("config.toml");
+    fs::write(tmp.join("observations.json"), b"{")?;
+    let config = tmp.join("config.toml");
     fs::write(&config, b"version = 1\n")?;
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let output = bin_command()
         .args([
             "run",
             "--repo",
@@ -131,7 +137,7 @@ fn observation_persistence_warning_includes_the_underlying_error() -> Result<(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let expected = serde_json::from_slice::<serde_json::Value>(b"{")
+    let expected = serde_json::from_slice::<Value>(b"{")
         .err()
         .ok_or("expected JSON error")?;
     assert!(String::from_utf8(output.stderr)?.contains(&format!(

@@ -1,34 +1,24 @@
 use std::{
     error::Error,
-    fs,
     io::Write as _,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    process::{Output, Stdio},
 };
 
-use agent_supervisor_domain::{ExternalId, NonEmptyText, TicketState, Timestamp, Tracker};
+use agent_supervisor_domain::{EventId, ExternalId, NonEmptyText, TicketState, Timestamp, Tracker};
 use agent_supervisor_store::{
     planning::Execution,
     store::{
-        DecisionId, DecisionKind, DecisionRecord, DeliveryChannel, MachineState,
-        RunLockAcquisition, RunMode, StateStore, StoreError,
+        DecisionId, DecisionKind, DecisionRecord, MachineState, RunLockAcquisition, RunMode,
+        StateStore,
     },
 };
 
-fn temp_dir(label: &str) -> Result<PathBuf, Box<dyn Error>> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "agent-supervisor-events-{label}-{}-{seq}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
+use crate::{cli_support::bin_command, temp::TempDir};
 
-fn run_events_cli(args: &[&str], stdin_bytes: &[u8]) -> Result<Output, Box<dyn Error>> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+mod pr_launches;
+
+pub fn run_events_cli(args: &[&str], stdin_bytes: &[u8]) -> Result<Output, Box<dyn Error>> {
+    let mut child = bin_command()
         .env_clear()
         .args(args)
         .stdin(Stdio::piped())
@@ -53,8 +43,8 @@ fn removed_events_ingest_subcommand_is_rejected() -> Result<(), Box<dyn Error>> 
 
 #[test]
 fn agent_question_and_linear_reservations_use_local_state() -> Result<(), Box<dyn Error>> {
-    let root = temp_dir("operator-question")?;
-    let store = StateStore::new(&root, RunMode::Live);
+    let root = TempDir::new("events-operator-question")?;
+    let store = StateStore::new(root.path(), RunMode::Live);
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("fixture lock busy".into());
     };
@@ -64,7 +54,7 @@ fn agent_question_and_linear_reservations_use_local_state() -> Result<(), Box<dy
     state.insert_pending_decision(DecisionRecord::new_pending(
         id.clone(),
         DecisionKind::parse("issue_start")?,
-        vec![agent_supervisor_domain::EventId::Ticket {
+        vec![EventId::Ticket {
             tracker: Tracker::Linear,
             ticket_id: ExternalId::parse("example-issue")?,
             state: TicketState::parse("todo")?,
@@ -116,7 +106,7 @@ fn agent_question_and_linear_reservations_use_local_state() -> Result<(), Box<dy
             "--decision",
             id.as_str(),
             "--state-dir",
-            root.to_str().ok_or("state dir")?,
+            root.path().to_str().ok_or("state dir")?,
         ],
         b"",
     )?;
@@ -134,7 +124,7 @@ fn agent_question_and_linear_reservations_use_local_state() -> Result<(), Box<dy
             "--decision",
             id.as_str(),
             "--state-dir",
-            root.to_str().ok_or("state dir")?,
+            root.path().to_str().ok_or("state dir")?,
         ],
         b"Which scenario should be accepted?\n",
     )?;
@@ -150,114 +140,5 @@ fn agent_question_and_linear_reservations_use_local_state() -> Result<(), Box<dy
         context.question.as_ref().map(NonEmptyText::as_str),
         Some("Which scenario should be accepted?")
     );
-    fs::remove_dir_all(&root)?;
-    Ok(())
-}
-
-#[test]
-fn agent_question_accepts_submitted_review_launch() -> Result<(), Box<dyn Error>> {
-    assert_agent_question_for_pr_launch(
-        "review_requested",
-        "github:acme/service#41:head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "review",
-    )
-}
-
-#[test]
-fn agent_question_accepts_submitted_ci_launch() -> Result<(), Box<dyn Error>> {
-    assert_agent_question_for_pr_launch(
-        "ci_intervention",
-        "github:acme/service#41:ci=check-1:attempt=1:failure",
-        "fix",
-    )
-}
-
-fn assert_agent_question_for_pr_launch(
-    kind: &str,
-    event: &str,
-    step: &str,
-) -> Result<(), Box<dyn Error>> {
-    let root = temp_dir(kind)?;
-    let store = StateStore::new(&root, RunMode::Live);
-    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
-        return Err("fixture lock busy".into());
-    };
-    let at = Timestamp::parse("2026-12-15T14:00:00Z")?;
-    let mut state = MachineState::empty(RunMode::Live, at.clone());
-    let launch = DecisionId::parse("pr-launch")?;
-    let foreign = DecisionId::parse("other-decision")?;
-    let work_id = "github:acme/service#41";
-    let question = NonEmptyText::parse("Which scenario should be accepted?")?;
-    for id in [&launch, &foreign] {
-        state.insert_pending_decision(DecisionRecord::new_pending(
-            id.clone(),
-            DecisionKind::parse(kind)?,
-            vec![event.parse()?],
-            NonEmptyText::parse("PR workflow")?,
-            at.clone(),
-        )?)?;
-    }
-    state.planning_mut().executions.insert(
-        work_id.to_owned(),
-        Execution {
-            decision_id: launch.to_string(),
-            terminal_id: "terminal-1".to_owned(),
-            workflow: "pull_request".to_owned(),
-            step: step.to_owned(),
-            submitted: false,
-            verified: false,
-            expects_pr: false,
-            before_seq: 0,
-            before_completion: None,
-            completion: None,
-            profile: None,
-        },
-    );
-    assert!(matches!(
-        state.record_agent_question(&launch, question.clone()),
-        Err(StoreError::InvalidCombination {
-            reason: "question requires a submitted execution",
-        })
-    ));
-    state
-        .planning_mut()
-        .executions
-        .get_mut(work_id)
-        .ok_or("execution missing")?
-        .submitted = true;
-    state.mark_decision_sent_via(&launch, at, DeliveryChannel::Direct)?;
-    assert!(matches!(
-        state.record_agent_question(&foreign, question.clone()),
-        Err(StoreError::InvalidCombination {
-            reason: "question requires a submitted execution",
-        })
-    ));
-    lock.save_state(&state)?;
-    lock.release()?;
-
-    let output = run_events_cli(
-        &[
-            "events",
-            "question",
-            "--decision",
-            launch.as_str(),
-            "--state-dir",
-            root.to_str().ok_or("state dir")?,
-        ],
-        question.as_str().as_bytes(),
-    )?;
-    let persisted = store.load_state()?.ok_or("state missing")?;
-    fs::remove_dir_all(&root)?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let context = persisted
-        .find_decision(&launch)
-        .and_then(DecisionRecord::human_context)
-        .ok_or("launch question missing")?;
-    assert_eq!(context.work_id.as_str(), work_id);
-    assert_eq!(context.question.as_ref(), Some(&question));
     Ok(())
 }

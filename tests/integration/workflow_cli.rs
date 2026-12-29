@@ -1,106 +1,24 @@
-use std::{
-    error::Error,
-    fs,
-    path::PathBuf,
-    process::{Command, Output},
-    sync::atomic::{AtomicU64, Ordering},
+use std::{error::Error, fs, path::Path, process::Output};
+
+use serde_json::Value;
+
+use crate::{
+    cli_support::{assert_success_json, bin_command},
+    temp::TempDir,
+    workflow_fixtures::BASE_WORKFLOW_TOML,
 };
 
-use serde_json::{Value, json};
+mod explain;
+mod validate;
 
-const BASE: &str = r#"
-version = 1
-skills = ["implement", "review"]
-prohibited = ["merge"]
-
-[caps]
-active_agents = 3
-open_tasks = 6
-active_per_repo = 1
-new_starts_per_pass = 1
-
-[defaults]
-workflows = ["ticket"]
-
-[workflows.ticket.steps.start]
-on = ["ticket_ready"]
-when = ["assigned"]
-priority = 60
-action = "agent"
-prompt = "prompts/start.md"
-skills = ["implement"]
-variables = ["repo", "ticket.id"]
-required_variables = ["repo"]
-next = { pr_opened = "wait_ci", blocked = "human" }
-
-[workflows.ticket.steps.wait_ci]
-on = ["pr_opened"]
-priority = 80
-action = "wait"
-next = { ci_failed = "start", blocked = "human" }
-max_visits = 3
-
-[workflows.ticket.steps.human]
-on = ["blocked"]
-priority = 0
-action = "human"
-
-[contexts.work]
-bots = ["work-bot"]
-
-[contexts.work.repositories."acme-corp/api"]
-forge = "github"
-
-[contexts.work.repositories."acme-corp/web"]
-forge = "github"
-
-[contexts.personal]
-bots = ["work-bot"]
-
-[contexts.personal.repositories."personal-org/tool"]
-forge = "github"
-"#;
-
-const CONTEXT: &str = r#"
-[contexts.work.caps]
-active_agents = 2
-[contexts.work.steps.ticket.start]
-on = ["issue_assigned"]
-when = ["ready", "available"]
-priority = 70
-skills = ["review", "implement"]
-"#;
-
-const OWNER: &str = r#"
-[contexts.work.owners."acme-corp".steps.ticket.start]
-priority = 90
-skills = ["review"]
-"#;
-
-const EXACT: &str = r#"
-[contexts.work.repositories."acme-corp/api".bots."work-bot"]
-permissions = ["publish", "approve"]
-[contexts.work.repositories."acme-corp/api".bots."work-bot".steps.ticket.start]
-priority = 100
-prompt = "prompts/api.md"
-when = []
-skills = []
-next = { pr_opened = "human" }
-"#;
-
-struct CliHarness(PathBuf);
+pub struct CliHarness(pub TempDir);
 
 impl CliHarness {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "supervisor-workflow-cli-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        let root = TempDir::new("workflow-cli")?;
         fs::create_dir_all(root.join("prompts"))?;
         let harness = Self(root);
-        harness.write(BASE)?;
+        harness.write(BASE_WORKFLOW_TOML)?;
         fs::write(
             harness.0.join("prompts/start.md"),
             "Implement {{ticket.id}} in {{repo}}.",
@@ -109,19 +27,34 @@ impl CliHarness {
         Ok(harness)
     }
 
-    fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    pub fn write(&self, body: &str) -> Result<(), Box<dyn Error>> {
         fs::write(self.0.join("config.toml"), body)?;
         Ok(())
     }
 
-    fn validate(&self) -> Result<Output, Box<dyn Error>> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    pub fn validate(&self) -> Result<Output, Box<dyn Error>> {
+        Ok(bin_command()
             .args(["validate", "--config-dir"])
-            .arg(&self.0)
+            .arg(self.path())
             .output()?)
     }
 
-    fn assert_validate_rejects(&self, diagnostic: &str) -> Result<(), Box<dyn Error>> {
+    pub fn explain_json(&self, extra_args: &[&str]) -> Result<Value, Box<dyn Error>> {
+        let output = bin_command()
+            .args(["explain", "--json", "--config-dir"])
+            .arg(self.path())
+            .args(extra_args)
+            .arg("--state-dir")
+            .arg(self.0.join("state"))
+            .output()?;
+        assert_success_json(&output, "explain")
+    }
+
+    pub fn assert_validate_rejects(&self, diagnostic: &str) -> Result<(), Box<dyn Error>> {
         let output = self.validate()?;
         assert!(
             !output.status.success(),
@@ -135,354 +68,4 @@ impl CliHarness {
         assert!(output.stdout.is_empty());
         Ok(())
     }
-}
-
-impl Drop for CliHarness {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[test]
-fn validate_explains_missing_configuration() -> Result<(), Box<dyn Error>> {
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["validate", "--config-dir", "/nonexistent-workflow-config"])
-        .output()?;
-    assert!(!output.status.success());
-    let message = String::from_utf8(output.stderr)?;
-    assert!(message.contains("cannot read"), "{message}");
-    Ok(())
-}
-
-#[test]
-fn validate_explains_missing_home_without_an_explicit_directory() -> Result<(), Box<dyn Error>> {
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .arg("validate")
-        .env_remove("HOME")
-        .output()?;
-    assert!(!output.status.success());
-    assert!(String::from_utf8(output.stderr)?.contains("supply --config-dir PATH"));
-    Ok(())
-}
-
-#[test]
-fn valid_cli_and_default_home_directory() -> Result<(), Box<dyn Error>> {
-    let harness = CliHarness::new()?;
-    let output = harness.validate()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8(output.stdout)?.contains("valid"));
-    let home = harness.0.join("home");
-    let config = home.join(".config/agent-supervisor");
-    fs::create_dir_all(config.join("prompts"))?;
-    for path in ["config.toml", "prompts/start.md"] {
-        fs::copy(harness.0.join(path), config.join(path))?;
-    }
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .arg("validate")
-        .env("HOME", home)
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(())
-}
-
-#[test]
-fn validate_cli_reports_diagnostics_for_untrusted_paths_overrides_and_budget()
--> Result<(), Box<dyn Error>> {
-    let harness = CliHarness::new()?;
-    harness.write(&BASE.replace("prompts/start.md", "../start.md"))?;
-    harness.assert_validate_rejects("invalid trusted relative path")?;
-
-    harness.write(&format!(
-        "{BASE}\n[budget]\nmax_grok_bot_usage_percent = 0\n"
-    ))?;
-    harness.assert_validate_rejects("max_grok_bot_usage_percent")?;
-
-    harness.write(&BASE.replace(
-        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"",
-        "[contexts.work.repositories.\"acme-corp/api\"]\nforge = \"github\"\npermissions = [\"approve\"]",
-    ))?;
-    harness.assert_validate_rejects("unknown field")?;
-
-    harness.write("[broken")?;
-    harness.assert_validate_rejects("config.toml")?;
-    harness.write(BASE)?;
-
-    fs::create_dir(harness.0.join(".git"))?;
-    harness.assert_validate_rejects("outside worktrees")?;
-    Ok(())
-}
-
-#[test]
-fn validate_rejects_unknown_context_webhook_and_explain_reports_bound_destination()
--> Result<(), Box<dyn Error>> {
-    let harness = CliHarness::new()?;
-    harness.write(&format!(
-        r#"{}
-[webhooks.work_bot]
-url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
-secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
-"#,
-        BASE.replace(
-            "[contexts.work]\nbots = [\"work-bot\"]",
-            "[contexts.work]\nwebhook = \"unknown_bot\"\nbots = [\"work-bot\"]"
-        )
-    ))?;
-    harness.assert_validate_rejects("unknown webhook destination")?;
-
-    harness.write(&format!(
-        r#"{}
-[webhooks.work_bot]
-url_env = "AGENT_SUPERVISOR_WEBHOOK_URL_WORK"
-secret_env = "AGENT_SUPERVISOR_WEBHOOK_SECRET_WORK"
-"#,
-        BASE.replace(
-            "[contexts.work]\nbots = [\"work-bot\"]",
-            "[contexts.work]\nwebhook = \"work_bot\"\nbots = [\"work-bot\"]"
-        )
-    ))?;
-    let valid = harness.validate()?;
-    assert!(
-        valid.status.success(),
-        "{}",
-        String::from_utf8_lossy(&valid.stderr)
-    );
-
-    let explain = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["explain", "--json", "--config-dir"])
-        .arg(&harness.0)
-        .args(["--repo", "acme-corp/api", "--state-dir"])
-        .arg(harness.0.join("state"))
-        .output()?;
-    assert!(
-        explain.status.success(),
-        "{}",
-        String::from_utf8_lossy(&explain.stderr)
-    );
-    let result: Value = serde_json::from_slice(&explain.stdout)?;
-    assert_eq!(
-        result.pointer("/resolution/resolved/webhook"),
-        Some(&json!("work_bot"))
-    );
-    assert_eq!(
-        result.pointer("/resolution/fields/webhook/value"),
-        Some(&json!("work_bot"))
-    );
-    assert_eq!(
-        result.pointer("/resolution/fields/webhook/winner"),
-        Some(&json!("contexts.work"))
-    );
-    Ok(())
-}
-
-#[test]
-fn explain_reports_winning_fields_and_inherited_transitions() -> Result<(), Box<dyn Error>> {
-    let harness = CliHarness::new()?;
-    for overrides in [[CONTEXT, OWNER, EXACT], [EXACT, CONTEXT, OWNER]] {
-        harness.write(&format!("{BASE}{}", overrides.concat()))?;
-        let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-            .args(["explain", "--json", "--config-dir"])
-            .arg(&harness.0)
-            .args([
-                "--context",
-                "work",
-                "--repo",
-                "acme-corp/api",
-                "--bot",
-                "work-bot",
-                "--state-dir",
-            ])
-            .arg(harness.0.join("state"))
-            .output()?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let result: Value = serde_json::from_slice(&output.stdout)?;
-        for (field, value, winner) in [
-            ("caps.active_agents", json!(2), "contexts.work"),
-            ("caps.open_tasks", json!(6), "global.caps"),
-            (
-                "steps.ticket.start.priority",
-                json!(100),
-                "contexts.work.repositories.acme-corp/api.bots.work-bot",
-            ),
-            (
-                "steps.ticket.start.on",
-                json!(["issue_assigned"]),
-                "contexts.work",
-            ),
-            (
-                "steps.ticket.start.skills",
-                json!([]),
-                "contexts.work.repositories.acme-corp/api.bots.work-bot",
-            ),
-            (
-                "steps.ticket.start.action",
-                json!("agent"),
-                "global.workflow",
-            ),
-            (
-                "steps.ticket.start.next.pr_opened",
-                json!("human"),
-                "contexts.work.repositories.acme-corp/api.bots.work-bot",
-            ),
-            (
-                "steps.ticket.start.next.blocked",
-                json!("human"),
-                "global.workflow",
-            ),
-            ("prohibited", json!(["merge"]), "global.prohibited"),
-        ] {
-            let resolved = result
-                .get("resolution")
-                .and_then(|resolution| resolution.get("fields"))
-                .and_then(|fields| fields.get(field))
-                .ok_or("field")?;
-            assert_eq!(resolved.get("value"), Some(&value), "{field}");
-            assert_eq!(resolved.get("winner"), Some(&json!(winner)), "{field}");
-        }
-        assert!(!harness.0.join("state").exists());
-    }
-    Ok(())
-}
-
-#[test]
-fn explain_reports_resolved_profile_and_origin() -> Result<(), Box<dyn Error>> {
-    let harness = CliHarness::new()?;
-    let base = BASE.replace(
-        "[workflows.ticket.steps.start]",
-        "[workflows.ticket.steps.start]\nprofile = \"qwen\"",
-    );
-    harness.write(&format!(
-        r#"{base}
-[profiles.qwen]
-harness = "claude"
-model = "qwen3-coder"
-provider_pool = "local"
-[profiles.oss]
-harness = "claude"
-model = "gpt-oss-120b"
-provider_pool = "local"
-[contexts.work.repositories."acme-corp/api".steps.ticket.start]
-profile = "oss"
-"#
-    ))?;
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["explain", "--json", "--config-dir"])
-        .arg(&harness.0)
-        .args([
-            "--context",
-            "work",
-            "--repo",
-            "acme-corp/api",
-            "--state-dir",
-        ])
-        .arg(harness.0.join("state"))
-        .output()?;
-    assert!(output.status.success());
-    let explained: Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(
-        explained.pointer("/resolution/fields/steps.ticket.start.profile/value"),
-        Some(&json!("oss"))
-    );
-    assert_eq!(
-        explained.pointer("/resolution/fields/steps.ticket.start.profile/winner"),
-        Some(&json!("contexts.work.repositories.acme-corp/api"))
-    );
-    assert_eq!(
-        explained.pointer("/resolution/resolved/profiles/oss/model"),
-        Some(&json!("gpt-oss-120b"))
-    );
-    Ok(())
-}
-
-#[test]
-fn explain_reports_ordered_profile_list_and_origin() -> Result<(), Box<dyn Error>> {
-    let harness = CliHarness::new()?;
-    let base = BASE.replace(
-        "[workflows.ticket.steps.start]",
-        "[workflows.ticket.steps.start]\nprofiles = [\"agy\", \"codex\"]",
-    );
-    harness.write(&format!(
-        r#"{base}
-[profiles.agy]
-harness = "agy"
-model = "gemini-4-neon-high"
-provider_pool = "antigravity"
-[profiles.codex]
-harness = "codex"
-model = "gpt-5"
-provider_pool = "codex"
-[profiles.cursor]
-harness = "cursor"
-model = "grok-4.7"
-provider_pool = "cursor"
-[contexts.work.repositories."acme-corp/api".steps.ticket.start]
-profiles = ["cursor", "codex"]
-"#
-    ))?;
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["explain", "--json", "--config-dir"])
-        .arg(&harness.0)
-        .args([
-            "--context",
-            "work",
-            "--repo",
-            "acme-corp/api",
-            "--state-dir",
-        ])
-        .arg(harness.0.join("state"))
-        .output()?;
-    assert!(output.status.success());
-    let explained: Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(
-        explained.pointer("/resolution/fields/steps.ticket.start.profiles/value"),
-        Some(&json!(["cursor", "codex"]))
-    );
-    assert_eq!(
-        explained.pointer("/resolution/fields/steps.ticket.start.profiles/winner"),
-        Some(&json!("contexts.work.repositories.acme-corp/api"))
-    );
-    Ok(())
-}
-
-#[test]
-fn review_cli_help_lists_supported_forges_and_rejects_unknown_forge() -> Result<(), Box<dyn Error>>
-{
-    let help = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(["review", "--help"])
-        .output()?;
-    assert!(help.status.success());
-    let stdout = String::from_utf8(help.stdout)?;
-    assert!(stdout.contains("github"), "{stdout}");
-    assert!(stdout.contains("bitbucket"), "{stdout}");
-
-    let rejected = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args([
-            "review",
-            "--config-dir",
-            "/tmp",
-            "--context",
-            "work",
-            "--forge",
-            "gitlab",
-            "--repo",
-            "acme-corp/api",
-            "--bot",
-            "1001",
-            "--pr",
-            "1",
-        ])
-        .output()?;
-    assert!(!rejected.status.success());
-    Ok(())
 }

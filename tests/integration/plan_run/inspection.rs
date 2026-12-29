@@ -1,19 +1,26 @@
+use crate::cli_support::{assert_success_utf8, bin_command};
+
 use super::*;
-use std::process::Command;
 
 fn inspect(h: &Harness, command: &[&str]) -> Result<String, Box<dyn Error>> {
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let output = bin_command()
         .args(command)
         .args(["--at", "2026-12-15T14:01:00Z", "--state-dir"])
-        .arg(&h.root)
+        .arg(h.root.path())
         .env_clear()
         .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8(output.stdout)?)
+    assert_success_utf8(&output, &format!("{command:?}"))
+}
+
+fn save_observations(h: &Harness, observations: &Value) -> Result<(), Box<dyn Error>> {
+    let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
+        h.store.try_acquire_run_lock()?
+    else {
+        return Err("busy".into());
+    };
+    lock.save_observations(observations)?;
+    lock.release()?;
+    Ok(())
 }
 
 #[test]
@@ -33,15 +40,7 @@ fn inspection_recomputes_instead_of_trusting_cached_queue_and_counts() -> Result
     *observations
         .pointer_mut("/plan/capacity/active/used")
         .ok_or("used")? = json!(999);
-    {
-        let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
-            h.store.try_acquire_run_lock()?
-        else {
-            return Err("busy".into());
-        };
-        lock.save_observations(&observations)?;
-        lock.release()?;
-    }
+    save_observations(&h, &observations)?;
     let before = fs::read(h.store.paths().database_file())?;
     let status: Value = serde_json::from_str(&inspect(&h, &["status", "--json"])?)?;
     assert_eq!(
@@ -93,15 +92,7 @@ fn top_snapshot_omits_exclusions_from_attention_and_its_badge() -> Result<(), Bo
     input.snapshot.candidates.push(blocked);
     let mut observations: Value = h.store.load_observations()?.ok_or("observations")?;
     *observations.pointer_mut("/plan/input").ok_or("input")? = serde_json::to_value(input)?;
-    {
-        let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
-            h.store.try_acquire_run_lock()?
-        else {
-            return Err("busy".into());
-        };
-        lock.save_observations(&observations)?;
-        lock.release()?;
-    }
+    save_observations(&h, &observations)?;
 
     let attention = inspect(&h, &["top", "--snapshot"])?;
     assert!(attention.contains("Attention (1)"), "{attention}");
@@ -209,15 +200,7 @@ fn queue_snapshot_renders_all_wait_reasons_and_nonzero_metrics() -> Result<(), B
             &input.state,
             &input.evaluated_at,
         )?)?;
-    {
-        let agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) =
-            h.store.try_acquire_run_lock()?
-        else {
-            return Err("busy".into());
-        };
-        lock.save_observations(&observations)?;
-        lock.release()?;
-    }
+    save_observations(&h, &observations)?;
     let frame = inspect(&h, &["top", "--snapshot", "--view", "queue"])?;
     for text in [
         "ACTIVE 2/3",

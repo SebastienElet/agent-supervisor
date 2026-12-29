@@ -1,34 +1,28 @@
-use std::{
-    env,
-    error::Error,
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{error::Error, fs};
 
-use agent_supervisor_planning::budget::BudgetBlockReason;
 use agent_supervisor_planning::wakeup::WakeupPolicy;
 use agent_supervisor_process::usage::GROK_BOT_WINDOW_ID;
 use agent_supervisor_runtime::run::RunReport;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::support;
-use support::write_executable;
+use crate::{
+    cli_support::{assert_success_json, bin_command},
+    fakes::CURSOR_USAGE_OK,
+    temp::TempDir,
+    tools::write_standard_fake_tools,
+};
 
-const HERDR_EMPTY_FIXTURE: &str = include_str!("../fixtures/herdr/snapshot_no_agents.json");
-const CODEX_USAGE_OK: &str = include_str!("../fixtures/codexbar/codex_usage_ok.json");
-const CODEX_GUARD_OK: &str = include_str!("../fixtures/codexbar/codex_guard_ok.json");
-const CURSOR_USAGE_OK: &str = include_str!("../fixtures/codexbar/cursor_usage_ok.json");
+mod toml_cli;
+mod toml_cli_tests;
 
-fn assert_approx(actual: f64, expected: f64) {
+pub fn assert_approx(actual: f64, expected: f64) {
     assert!(
         (actual - expected).abs() < 1e-6,
         "expected {expected}, got {actual}"
     );
 }
 
-fn cursor_fixture_with_grok_bot(used_percent: &Value) -> Result<String, Box<dyn Error>> {
+pub fn cursor_fixture_with_grok_bot(used_percent: &Value) -> Result<String, Box<dyn Error>> {
     let mut parsed: Value = serde_json::from_str(CURSOR_USAGE_OK)?;
     let extras = parsed
         .as_array_mut()
@@ -49,90 +43,19 @@ fn cursor_fixture_with_grok_bot(used_percent: &Value) -> Result<String, Box<dyn 
     Ok(serde_json::to_string(&parsed)?)
 }
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(prefix: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!(
-            "agent-supervisor-budget-cli-{prefix}-{}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn setup_fake_cli_env(root: &Path) -> Result<(PathBuf, String), Box<dyn Error>> {
-    let bin_dir = root.join("bin");
-    let state_dir = root.join("state");
-    fs::create_dir_all(&bin_dir)?;
-
-    let herdr_file = root.join("herdr.json");
-    let gh_file = root.join("gh.json");
-    let codex_usage_file = root.join("codex_usage.json");
-    let codex_guard_file = root.join("codex_guard.json");
-    fs::write(&herdr_file, HERDR_EMPTY_FIXTURE)?;
-    fs::write(
-        &gh_file,
-        include_str!("../fixtures/github_graphql_complete.json"),
-    )?;
-    fs::write(&codex_usage_file, CODEX_USAGE_OK)?;
-    fs::write(&codex_guard_file, CODEX_GUARD_OK)?;
-
-    write_executable(
-        &bin_dir.join("herdr"),
-        &format!("#!/bin/sh\ncat '{}'\n", herdr_file.display()),
-    )?;
-    write_executable(
-        &bin_dir.join("gh"),
-        &format!(
-            "#!/bin/sh\ncat > /dev/null\nprintf 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n'\ncat '{}'\n",
-            gh_file.display()
-        ),
-    )?;
-    write_executable(
-        &bin_dir.join("codexbar"),
-        &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then cat '{}'; exit 0; fi\nif [ \"$1\" = \"guard\" ]; then cat '{}'; exit 0; fi\nexit 1\n",
-            codex_usage_file.display(),
-            codex_guard_file.display()
-        ),
-    )?;
-    let path_env = format!(
-        "{}:{}",
-        bin_dir.display(),
-        env::var("PATH").unwrap_or_default()
-    );
-    Ok((state_dir, path_env))
-}
-
 #[test]
 fn cli_uses_configured_weekday_hours_in_run_and_preview() -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new("cli-window")?;
-    let (state_dir, path_env) = setup_fake_cli_env(tmp.path())?;
-    let config = tmp.path().join("config.toml");
+    let tmp = TempDir::new("budget-cli-window")?;
+    let state_dir = tmp.join("state");
+    let tools = write_standard_fake_tools(tmp.path(), &tmp.join("bin"), false, None)?;
+    let config = tmp.join("config.toml");
     let wakeup = WakeupPolicy::default().with_weekday_hours(9, 17)?;
     fs::write(
         &config,
         "version = 1\n[wakeup]\nwindow_start_hour = 9\nwindow_end_hour = 17\n",
     )?;
     for command in ["run", "tick"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        let out = bin_command()
             .args([
                 command,
                 "--dry-run",
@@ -146,14 +69,9 @@ fn cli_uses_configured_weekday_hours_in_run_and_preview() -> Result<(), Box<dyn 
             .arg(&state_dir)
             .env_clear()
             .env("HOME", tmp.path())
-            .env("PATH", &path_env)
+            .env("PATH", &tools.path_env)
             .output()?;
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let report: RunReport = serde_json::from_slice(&out.stdout)?;
+        let report: RunReport = assert_success_json(&out, command)?;
         let input = report
             .plan
             .and_then(|plan| plan.input)
@@ -165,11 +83,12 @@ fn cli_uses_configured_weekday_hours_in_run_and_preview() -> Result<(), Box<dyn 
 
 #[test]
 fn cli_run_validates_configurable_budget_cost_flags() -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new("cli-budget-flags")?;
-    let (state_dir, path_env) = setup_fake_cli_env(tmp.path())?;
+    let tmp = TempDir::new("budget-cli-flags")?;
+    let state_dir = tmp.join("state");
+    let tools = write_standard_fake_tools(tmp.path(), &tmp.join("bin"), false, None)?;
 
     for cost in ["0.04", "0.06", "0.09"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        let out = bin_command()
             .args([
                 "run",
                 "--dry-run",
@@ -185,14 +104,9 @@ fn cli_run_validates_configurable_budget_cost_flags() -> Result<(), Box<dyn Erro
             .arg(&state_dir)
             .env_clear()
             .env("HOME", tmp.path())
-            .env("PATH", &path_env)
+            .env("PATH", &tools.path_env)
             .output()?;
-        assert!(
-            out.status.success(),
-            "expected success for cost={cost}, stderr={}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let report: RunReport = serde_json::from_slice(&out.stdout)?;
+        let report: RunReport = assert_success_json(&out, &format!("cost={cost}"))?;
         assert_eq!(report.counters.wakeups, 0);
     }
 
@@ -229,14 +143,10 @@ fn cli_run_validates_configurable_budget_cost_flags() -> Result<(), Box<dyn Erro
             "150",
         ],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-            .args(&args)
-            .output()?;
+        let out = bin_command().args(&args).output()?;
         assert_eq!(out.status.code(), Some(1), "expected exit 1 for {args:?}");
         assert!(out.stdout.is_empty());
         assert!(!out.stderr.is_empty());
     }
     Ok(())
 }
-
-mod toml_cli;

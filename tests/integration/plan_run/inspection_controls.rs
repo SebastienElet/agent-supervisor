@@ -1,17 +1,12 @@
 use super::*;
 
 fn status(h: &Harness, at: &str) -> Result<Value, Box<dyn Error>> {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let output = crate::cli_support::bin_command()
         .args(["status", "--json", "--at", at, "--state-dir"])
-        .arg(&h.root)
+        .arg(h.root.path())
         .env_clear()
         .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(serde_json::from_slice(&output.stdout)?)
+    crate::cli_support::assert_success_json(&output, "status")
 }
 
 #[test]
@@ -78,7 +73,7 @@ fn stale_observations_are_degraded_and_invalid_inspection_is_read_only()
         Timestamp::parse("2026-12-15T14:02:00Z")?,
         &Offline,
         &[&Source::new()],
-        &Quota,
+        &StubCodexbar::codex_eligible(),
         &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
         &h.policies,
     );
@@ -89,9 +84,9 @@ fn stale_observations_are_degraded_and_invalid_inspection_is_read_only()
     );
     let before = fs::read(h.store.paths().database_file())?;
     for (command, at) in [("status", "invalid"), ("explain", "invalid")] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        let output = crate::cli_support::bin_command()
             .args([command, "--json", "--at", at, "--state-dir"])
-            .arg(&h.root)
+            .arg(h.root.path())
             .env_clear()
             .output()?;
         assert!(!output.status.success());
@@ -100,7 +95,7 @@ fn stale_observations_are_degraded_and_invalid_inspection_is_read_only()
     let corrupt_dir = h.root.join("corrupt-db");
     fs::create_dir_all(&corrupt_dir)?;
     fs::write(corrupt_dir.join("state.sqlite3"), b"invalid-sqlite")?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let output = crate::cli_support::bin_command()
         .args(["status", "--json", "--state-dir"])
         .arg(&corrupt_dir)
         .env_clear()
@@ -125,7 +120,7 @@ fn observe_queue_visibly_disables_all_mutating_keys() -> Result<(), Box<dyn Erro
         &Source::new(),
         &agent_supervisor_runtime::run::DisabledWakeupDispatcher,
     )?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+    let output = crate::cli_support::bin_command()
         .args([
             "top",
             "--snapshot",
@@ -135,7 +130,7 @@ fn observe_queue_visibly_disables_all_mutating_keys() -> Result<(), Box<dyn Erro
             "2026-12-15T14:01:00Z",
             "--state-dir",
         ])
-        .arg(&h.root)
+        .arg(h.root.path())
         .env_clear()
         .output()?;
     assert!(output.status.success());

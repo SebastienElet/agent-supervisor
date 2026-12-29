@@ -1,10 +1,4 @@
-use std::{
-    error::Error,
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::error::Error;
 
 use agent_supervisor_domain::{EventId, NonEmptyText, Timestamp};
 use agent_supervisor_runtime::{
@@ -15,39 +9,20 @@ use agent_supervisor_store::store::{
     DecisionId, DecisionKind, DecisionRecord, MachineState, RunLockAcquisition, RunMode, StateStore,
 };
 
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "cli-webhook-isolation-{label}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::{
+    cli_support::{assert_success_utf8, bin_command},
+    temp::TempDir,
+};
 
 fn run_inspect(args: &[&str]) -> Result<String, Box<dyn Error>> {
-    let output = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
-        .args(args)
-        .output()?;
-    assert!(output.status.success(), "{output:?}");
-    Ok(String::from_utf8(output.stdout)?)
+    let output = bin_command().args(args).output()?;
+    assert_success_utf8(&output, "inspect")
 }
 
 #[test]
 fn status_and_explain_surface_blocked_webhook_traces() -> Result<(), Box<dyn Error>> {
-    let temp = TempRoot::new("status-explain")?;
-    let store = StateStore::new(&temp.0, RunMode::Live);
+    let temp = TempDir::new("cli-webhook-isolation-status-explain")?;
+    let store = StateStore::new(temp.path(), RunMode::Live);
     let t0 = Timestamp::parse("2026-12-15T14:00:00Z")?;
     let decision_id = DecisionId::parse("dec-orphan-cli")?;
     let event: EventId = "herdr:status=blocked:seq=1:terminal=term_gone".parse()?;
@@ -101,7 +76,7 @@ fn status_and_explain_surface_blocked_webhook_traces() -> Result<(), Box<dyn Err
     lock.save_observations(&observations)?;
     lock.release()?;
 
-    let dir = temp.0.to_str().ok_or("utf8 path")?;
+    let dir = temp.path().to_str().ok_or("utf8 path")?;
     let at = t0.as_str();
 
     let status_text = run_inspect(&["status", "--state-dir", dir, "--at", at])?;

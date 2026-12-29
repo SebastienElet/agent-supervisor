@@ -1,3 +1,7 @@
+#[path = "../support/cli.rs"]
+mod cli_support;
+#[path = "../support/fakes.rs"]
+mod fakes;
 #[path = "../support/github.rs"]
 mod github;
 #[path = "../support/planning.rs"]
@@ -8,6 +12,14 @@ mod github;
 mod scheduling;
 #[path = "../support/mod.rs"]
 mod support;
+#[path = "../support/temp.rs"]
+mod temp;
+#[path = "../support/tools.rs"]
+mod tools;
+#[path = "../support/webhook_server.rs"]
+mod webhook_server;
+#[path = "../support/workflow_fixtures.rs"]
+mod workflow_fixtures;
 
 mod bitbucket;
 mod blocked;
