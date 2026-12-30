@@ -8,7 +8,9 @@ use crate::{
     plan::PlanPolicy,
     run::{
         PassInputs, RunError,
-        evaluate::{KIND_ISSUE_START, KIND_POST_MERGE_VALIDATION, KIND_TICKET_UPDATE},
+        evaluate::{
+            KIND_ISSUE_START, KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE,
+        },
     },
 };
 
@@ -16,14 +18,76 @@ pub(in crate::run) fn has_handled_ticket_revision(
     state: &MachineState,
     events: &[EventId],
 ) -> bool {
+    let matches_ticket = |recorded: &EventId| {
+        events
+            .iter()
+            .any(|event| matches!(event, EventId::Ticket { .. }) && event == recorded)
+    };
     state.history().iter().any(|origin| {
         origin.status() == DecisionStatus::Handled
             && !crate::run::dispatch::is_notification(origin)
             && origin.kind().as_str() != KIND_POST_MERGE_VALIDATION
-            && events.iter().any(|event| {
-                matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
-            })
-    })
+            && origin.event_ids().iter().any(matches_ticket)
+    }) || state
+        .planning()
+        .session_cleanups
+        .iter()
+        .any(|(terminal, record)| {
+            let session_finished = record.closed
+                || state
+                    .planning()
+                    .executions
+                    .get(&record.work_id)
+                    .is_some_and(|execution| {
+                        execution.terminal_id == *terminal && execution.is_completion_confirmed()
+                    });
+            session_finished
+                && record
+                    .revision_resolution
+                    .as_ref()
+                    .is_none_or(|resolution| {
+                        resolution.resolution
+                            != agent_supervisor_store::cleanup::CleanupRevisionResolutionKind::Rerun
+                    })
+                && record.delivered_event.as_ref().is_some_and(matches_ticket)
+        })
+}
+
+pub(crate) fn retire_absorbed_ticket_decisions(
+    state: &mut MachineState,
+    event: &EventId,
+    at: &agent_supervisor_domain::Timestamp,
+) -> Result<Vec<DecisionId>, RunError> {
+    let ticket_identity = event.ticket();
+    let absorbed: Vec<DecisionId> = state
+        .decisions()
+        .iter()
+        .filter(|decision| {
+            decision.status() == DecisionStatus::Pending
+                && !decision.has_unverified_direct_submission()
+                && ((decision.kind().as_str() == KIND_TICKET_UPDATE
+                    && decision.event_ids().contains(event))
+                    || (decision.kind().as_str() == KIND_TICKET_COMMENT
+                        && ticket_identity.is_some()
+                        && !decision.event_ids().is_empty()
+                        && decision
+                            .event_ids()
+                            .iter()
+                            .all(|other| other.ticket() == ticket_identity)))
+        })
+        .map(|decision| decision.id().clone())
+        .collect();
+    for id in &absorbed {
+        state
+            .mark_decision_obsolete(
+                id,
+                at.clone(),
+                NonEmptyText::parse("Ticket revision handled by closed session")
+                    .map_err(RunError::Validation)?,
+            )
+            .map_err(RunError::Store)?;
+    }
+    Ok(absorbed)
 }
 
 pub(crate) fn is_personal(

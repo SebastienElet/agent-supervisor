@@ -67,7 +67,9 @@ pub use evaluate::{
     KIND_REVIEW_CHANGES_REQUESTED, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, ReevaluationOutcome,
     evaluate_pending_decision, evaluate_pending_decision_with_herdr,
 };
-pub(crate) use personal::{has_active_session, is_personal, may_dispatch};
+pub(crate) use personal::{
+    has_active_session, is_personal, may_dispatch, retire_absorbed_ticket_decisions,
+};
 pub(crate) use planning::record_state_handled_guards;
 
 pub(crate) fn planning_work_id_for_decision(

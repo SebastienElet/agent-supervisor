@@ -906,6 +906,15 @@ impl AdapterSource for BitbucketActorSource {
 }
 
 fn close_acme_42_workspace(h: &CompletionHarness, forge: &BitbucketActorSource) -> TestResult {
+    let linear_v1 = linear_snapshot(0, ts("2026-12-16T11:13:00Z")?)?;
+    close_acme_42_workspace_with_linear(h, forge, linear_v1)
+}
+
+fn close_acme_42_workspace_with_linear(
+    h: &CompletionHarness,
+    forge: &BitbucketActorSource,
+    linear: AdapterResult,
+) -> TestResult {
     let lock = acquire_lock(&h.store)?;
     let mut state = lock.load_state()?.ok_or("state before cleanup")?;
     let checkout_root = h.store.paths().root().join("repo-root");
@@ -919,10 +928,9 @@ fn close_acme_42_workspace(h: &CompletionHarness, forge: &BitbucketActorSource) 
     {
         launch.checkout.clone_from(&checkout);
     }
-    let linear_v1 = linear_snapshot(0, ts("2026-12-16T11:13:00Z")?)?;
     let linear_source = StaticAdapter {
         id: AdapterId::Linear,
-        result: linear_v1.clone(),
+        result: linear.clone(),
     };
     let herdr_snapshot = h.dispatcher.commands.read_snapshot()?;
     let herdr_cleanup = CleanupStubHerdr {
@@ -951,7 +959,7 @@ fn close_acme_42_workspace(h: &CompletionHarness, forge: &BitbucketActorSource) 
         branch: "ACME-42-workflow".to_owned(),
         head: agent_supervisor_domain::CommitSha::parse(FULL_SHA)?,
     };
-    let adapters_for_cleanup = vec![linear_v1, forge.inner.merged.clone()];
+    let adapters_for_cleanup = vec![linear, forge.inner.merged.clone()];
     let sources_for_cleanup: Vec<&dyn AdapterSource> = vec![&linear_source, forge];
     agent_supervisor_runtime::cleanup::run_with_ports(
         &lock,
@@ -1275,5 +1283,281 @@ fn legacy_cleanup_without_delivered_event_allows_later_ticket_revision_to_start(
             .iter()
             .all(|d| d.kind().as_str() != "cleanup_revision_ambiguous")
     );
+    Ok(())
+}
+
+fn linear_ticket_with_comment_at(
+    now: Timestamp,
+    updated_at: &str,
+    comment_id: &str,
+) -> Result<AdapterResult, Box<dyn Error>> {
+    let mut linear_json = serde_json::to_value(linear_snapshot(0, now)?)?;
+    *linear_json
+        .pointer_mut("/tickets/0/updated_at")
+        .ok_or("updated_at")? = json!(updated_at);
+    *linear_json
+        .pointer_mut("/tickets/0/comments")
+        .ok_or("comments")? = json!([{
+        "id": comment_id,
+        "author": "linear-user-1",
+        "created_at": updated_at,
+        "updated_at": updated_at
+    }]);
+    Ok(serde_json::from_value(linear_json)?)
+}
+
+fn run_in_session_comment_and_close(
+    h: &CompletionHarness,
+    forge: &BitbucketActorSource,
+) -> Result<AdapterResult, Box<dyn Error>> {
+    let t1 = ts("2026-12-16T11:00:00Z")?;
+    let linear_t1 = StaticAdapter {
+        id: AdapterId::Linear,
+        result: linear_snapshot(0, t1.clone())?,
+    };
+    run_pass_with_planning(
+        &h.store,
+        t1,
+        &h.dispatcher.commands,
+        &[&linear_t1, forge],
+        &Quota,
+        &h.dispatcher,
+        &h.policies,
+    )?;
+
+    let start_at = ts("2026-12-16T11:02:00Z")?;
+    let linear_start = StaticAdapter {
+        id: AdapterId::Linear,
+        result: linear_snapshot(0, start_at.clone())?,
+    };
+    let started = run_pass_with_planning(
+        &h.store,
+        start_at,
+        &h.dispatcher.commands,
+        &[&linear_start, forge],
+        &Quota,
+        &h.dispatcher,
+        &h.policies,
+    )?;
+    assert_eq!(started.sent_decisions.len(), 1);
+
+    let t2_result =
+        linear_ticket_with_comment_at(ts("2026-12-16T11:06:00Z")?, "2026-12-16T11:05:00Z", "c-1")?;
+    let linear_t2 = StaticAdapter {
+        id: AdapterId::Linear,
+        result: t2_result.clone(),
+    };
+    let during_session = run_pass_with_planning(
+        &h.store,
+        ts("2026-12-16T11:06:00Z")?,
+        &h.dispatcher.commands,
+        &[&linear_t2, forge],
+        &Quota,
+        &h.dispatcher,
+        &h.policies,
+    )?;
+    assert!(during_session.sent_decisions.is_empty());
+    let mid_state = h.store.load_state()?.ok_or("mid-session state")?;
+    assert!(
+        mid_state.decisions().iter().any(|decision| {
+            decision.kind().as_str() == "ticket_update"
+                && decision.status() == DecisionStatus::Pending
+        }),
+        "in-session comment should queue a pending ticket_update decision"
+    );
+
+    let commands = &h.dispatcher.commands;
+    commands.completion.set(Some(1));
+    commands.seq.set(3);
+    "done".clone_into(&mut commands.status.borrow_mut());
+
+    for minute in [12_u8, 13_u8] {
+        let now = ts(&format!("2026-12-16T11:{minute:02}:00Z"))?;
+        let linear = StaticAdapter {
+            id: AdapterId::Linear,
+            result: linear_ticket_with_comment_at(now.clone(), "2026-12-16T11:05:00Z", "c-1")?,
+        };
+        let report = run_pass_with_planning(
+            &h.store,
+            now,
+            &h.dispatcher.commands,
+            &[&linear, forge],
+            &Quota,
+            &h.dispatcher,
+            &h.policies,
+        )?;
+        assert!(
+            report.sent_decisions.is_empty(),
+            "minute {minute} must not start a second session before cleanup closes"
+        );
+    }
+
+    let close_linear =
+        linear_ticket_with_comment_at(ts("2026-12-16T11:13:00Z")?, "2026-12-16T11:05:00Z", "c-1")?;
+    close_acme_42_workspace_with_linear(h, forge, close_linear)?;
+    reset_idle_commands(&h.dispatcher.commands);
+    Ok(t2_result)
+}
+
+#[test]
+fn in_session_comment_absorbed_on_session_close_does_not_start_second_session() -> TestResult {
+    let h = CompletionHarness::new()?;
+    let repo = RepositoryId::parse(REPO)?;
+    let forge = BitbucketActorSource {
+        inner: merge_lookup_fixture(repo, "Deliver prerequisite (ACME-42)", "ACME-42-workflow")?,
+    };
+    let t2_result = run_in_session_comment_and_close(&h, &forge)?;
+    let t2_event = t2_result.tickets().first().ok_or("t2 ticket")?.event_id();
+
+    let reloaded = StateStore::new(h.store.paths().root().to_path_buf(), RunMode::Live);
+    let after_close = reloaded.load_state()?.ok_or("state after close")?;
+    let cleanup = after_close
+        .planning()
+        .session_cleanups
+        .get("term-1")
+        .ok_or("closed session cleanup")?;
+    assert!(cleanup.closed, "cleanup not closed: {:?}", cleanup.events);
+    assert_eq!(cleanup.delivered_event.as_ref(), Some(&t2_event));
+    assert!(
+        after_close
+            .decisions()
+            .iter()
+            .all(|d| d.kind().as_str() != "ticket_update"),
+        "absorbed ticket_update decision must not stay pending"
+    );
+
+    for minute in [30_u8, 45_u8] {
+        let now = ts(&format!("2026-12-16T11:{minute:02}:00Z"))?;
+        let linear = StaticAdapter {
+            id: AdapterId::Linear,
+            result: linear_ticket_with_comment_at(now.clone(), "2026-12-16T11:05:00Z", "c-1")?,
+        };
+        let report = run_pass_with_planning(
+            &reloaded,
+            now,
+            &h.dispatcher.commands,
+            &[&linear, &forge],
+            &Quota,
+            &h.dispatcher,
+            &h.policies,
+        )?;
+        assert!(
+            report.sent_decisions.is_empty(),
+            "pass at 11:{minute:02} must not start a second session for in-session update"
+        );
+        assert_eq!(plan_reason(&report, "ACME-42")?, Some(Reason::Handled));
+    }
+
+    let prompt_count = h
+        .dispatcher
+        .commands
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(program, args)| {
+            program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt")
+        })
+        .count();
+    assert_eq!(prompt_count, 1);
+    Ok(())
+}
+
+#[test]
+fn post_close_ticket_update_after_absorbed_in_session_comment_starts_exactly_one_session()
+-> TestResult {
+    let h = CompletionHarness::new()?;
+    let repo = RepositoryId::parse(REPO)?;
+    let forge = BitbucketActorSource {
+        inner: merge_lookup_fixture(repo, "Deliver prerequisite (ACME-42)", "ACME-42-workflow")?,
+    };
+    let _ = run_in_session_comment_and_close(&h, &forge)?;
+
+    let reloaded = StateStore::new(h.store.paths().root().to_path_buf(), RunMode::Live);
+    let after_close_no_update = run_pass_with_planning(
+        &reloaded,
+        ts("2026-12-16T11:30:00Z")?,
+        &h.dispatcher.commands,
+        &[
+            &StaticAdapter {
+                id: AdapterId::Linear,
+                result: linear_ticket_with_comment_at(
+                    ts("2026-12-16T11:30:00Z")?,
+                    "2026-12-16T11:05:00Z",
+                    "c-1",
+                )?,
+            },
+            &forge,
+        ],
+        &Quota,
+        &h.dispatcher,
+        &h.policies,
+    )?;
+    assert!(after_close_no_update.sent_decisions.is_empty());
+    assert_eq!(
+        plan_reason(&after_close_no_update, "ACME-42")?,
+        Some(Reason::Handled)
+    );
+
+    let t3_at = ts("2026-12-16T11:45:00Z")?;
+    let linear_t3 = StaticAdapter {
+        id: AdapterId::Linear,
+        result: linear_ticket_with_comment_at(t3_at.clone(), "2026-12-16T11:40:00Z", "c-1")?,
+    };
+    let empty_forge = StaticAdapter {
+        id: AdapterId::Bitbucket,
+        result: forge.inner.empty,
+    };
+    let started_t3 = run_pass_with_planning(
+        &reloaded,
+        t3_at,
+        &h.dispatcher.commands,
+        &[&linear_t3, &empty_forge],
+        &Quota,
+        &h.dispatcher,
+        &h.policies,
+    )?;
+    assert_eq!(plan_reason(&started_t3, "ACME-42")?, Some(Reason::Selected));
+    assert_eq!(started_t3.sent_decisions.len(), 1);
+    let sent_id = started_t3.sent_decisions.first().ok_or("sent decision")?;
+    let after_t3 = reloaded.load_state()?.ok_or("state after t3 start")?;
+    assert_eq!(
+        after_t3
+            .find_decision(sent_id)
+            .map(|decision| decision.kind().as_str()),
+        Some("ticket_update")
+    );
+
+    let repeat_t3 = run_pass_with_planning(
+        &reloaded,
+        ts("2026-12-16T11:58:00Z")?,
+        &h.dispatcher.commands,
+        &[
+            &StaticAdapter {
+                id: AdapterId::Linear,
+                result: linear_ticket_with_comment_at(
+                    ts("2026-12-16T11:58:00Z")?,
+                    "2026-12-16T11:40:00Z",
+                    "c-1",
+                )?,
+            },
+            &empty_forge,
+        ],
+        &Quota,
+        &h.dispatcher,
+        &h.policies,
+    )?;
+    assert!(repeat_t3.sent_decisions.is_empty());
+
+    let prompt_count = h
+        .dispatcher
+        .commands
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(program, args)| {
+            program == "herdr" && args.get(1).is_some_and(|sub| sub == "prompt")
+        })
+        .count();
+    assert_eq!(prompt_count, 2);
     Ok(())
 }
