@@ -229,7 +229,10 @@ fn resolve_dispatched_context_path(
         let system_file = flag_arg(&start_args, "--append-system-prompt-file")
             .ok_or("expected --append-system-prompt-file on claude start")?;
         assert!(flag_arg(&start_args, "--session-id").is_some());
-        assert!(flag_arg(&start_args, "--add-dir").is_some());
+        assert!(
+            flag_arg(&start_args, "--add-dir").is_none(),
+            "fresh Claude start must not pass --add-dir: {start_args:?}"
+        );
         Ok(std::path::PathBuf::from(system_file))
     } else {
         let prefix = format!("{expected_invocation} — Context file: ");

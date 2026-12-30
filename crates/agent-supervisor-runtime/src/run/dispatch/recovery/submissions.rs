@@ -13,6 +13,8 @@ pub(in crate::run) const STALE_CHECKOUT_PREFIX: &str = "unaligned PR checkout ";
 pub(in crate::run) const MISSING_BASE_COMMIT_PREFIX: &str = "missing worktree base commit ";
 pub(in crate::run) const WORKTREE_DISPATCH_CONFLICT_PREFIX: &str =
     "worktree preparation conflict: ";
+pub(in crate::run) const AGENT_START_NOT_READY_PREFIX: &str =
+    "agent start did not reach a ready prompt: ";
 
 pub(in crate::run::dispatch) fn has_unverified_submission(
     state: &MachineState,
@@ -95,6 +97,7 @@ pub(in crate::run) fn is_dispatch_human_wait(decision: &DecisionRecord) -> bool 
                     || reason
                         .as_str()
                         .starts_with(WORKTREE_DISPATCH_CONFLICT_PREFIX)
+                    || reason.as_str().starts_with(AGENT_START_NOT_READY_PREFIX)
             })
 }
 

@@ -33,7 +33,6 @@ struct StartCase<'a> {
     settings: Option<&'a Path>,
     session_id: Option<&'a str>,
     append_system_prompt_file: Option<&'a Path>,
-    add_dir: Option<&'a Path>,
     passthrough: &'a [&'a str],
 }
 
@@ -42,7 +41,6 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
 -> Result<(), Box<dyn std::error::Error>> {
     let settings = Path::new("/opt/work-bot/claude.json");
     let prompt_file = Path::new("/var/lib/supervisor/dispatch-context/review-1.md");
-    let context_dir = Path::new("/var/lib/supervisor/dispatch-context");
     let cases = [
         StartCase {
             name: "work-bot-1",
@@ -51,7 +49,6 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
             settings: None,
             session_id: None,
             append_system_prompt_file: None,
-            add_dir: None,
             passthrough: &[],
         },
         StartCase {
@@ -61,7 +58,6 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
             settings: None,
             session_id: None,
             append_system_prompt_file: None,
-            add_dir: None,
             passthrough: &["--", "--model", "gemini-4-neon-high"],
         },
         StartCase {
@@ -71,7 +67,6 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
             settings: Some(settings),
             session_id: None,
             append_system_prompt_file: None,
-            add_dir: None,
             passthrough: &["--", "--settings", "/opt/work-bot/claude.json"],
         },
         StartCase {
@@ -81,7 +76,6 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
             settings: Some(settings),
             session_id: Some("11111111-2222-4333-8444-555555555555"),
             append_system_prompt_file: Some(prompt_file),
-            add_dir: Some(context_dir),
             passthrough: &[
                 "--",
                 "--model",
@@ -92,8 +86,6 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
                 "11111111-2222-4333-8444-555555555555",
                 "--append-system-prompt-file",
                 "/var/lib/supervisor/dispatch-context/review-1.md",
-                "--add-dir",
-                "/var/lib/supervisor/dispatch-context",
             ],
         },
     ];
@@ -109,7 +101,6 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
             settings: case.settings,
             session_id: case.session_id,
             append_system_prompt_file: case.append_system_prompt_file,
-            add_dir: case.add_dir,
         })?;
         let mut expected = vec![
             "agent",
@@ -127,6 +118,7 @@ fn start_agent_omits_model_flag_when_model_is_absent_and_preserves_settings()
         let (program, args) = calls.first().ok_or("expected herdr start call")?;
         assert_eq!(program, "herdr");
         assert_eq!(args, &expected);
+        assert!(!args.iter().any(|arg| arg == "--add-dir"));
     }
 
     let runner = RecordingRunner::default();

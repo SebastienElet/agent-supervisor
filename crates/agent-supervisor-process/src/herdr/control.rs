@@ -91,7 +91,6 @@ pub struct AgentStartRequest<'a> {
     pub settings: Option<&'a Path>,
     pub session_id: Option<&'a str>,
     pub append_system_prompt_file: Option<&'a Path>,
-    pub add_dir: Option<&'a Path>,
 }
 
 pub trait HerdrControlPort {
@@ -257,7 +256,6 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
         let prompt_file_owned = request
             .append_system_prompt_file
             .map(|path| path.to_string_lossy());
-        let add_dir_owned = request.add_dir.map(|path| path.to_string_lossy());
         let mut args = vec![
             "agent",
             "start",
@@ -273,7 +271,6 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
             || settings_owned.is_some()
             || request.session_id.is_some()
             || prompt_file_owned.is_some()
-            || add_dir_owned.is_some()
         {
             args.push("--");
             if let Some(model) = request.model {
@@ -287,9 +284,6 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
             }
             if let Some(prompt_file) = prompt_file_owned.as_deref() {
                 args.extend(["--append-system-prompt-file", prompt_file]);
-            }
-            if let Some(add_dir) = add_dir_owned.as_deref() {
-                args.extend(["--add-dir", add_dir]);
             }
         }
         self.run_herdr(&args)?;

@@ -20,6 +20,23 @@ use super::{
 };
 use crate::run::{RunError, WakeupBatch, WakeupOutcome};
 
+fn restore_pre_launch_state(
+    state: &mut MachineState,
+    pre_launch_state: MachineState,
+    preserve_profiled_work: bool,
+    work_id: &str,
+) {
+    let retain_profiled =
+        preserve_profiled_work && state.planning().profiled_work.contains(work_id);
+    *state = pre_launch_state;
+    if retain_profiled {
+        state
+            .planning_mut()
+            .profiled_work
+            .insert(work_id.to_owned());
+    }
+}
+
 impl<C: DispatchCommand> WorkflowDispatcher<C> {
     pub(super) fn launch(
         &self,
@@ -176,7 +193,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                     .then(|| ci::pull_request(batch, state).map(|pr| pr.head_sha().clone()))
                     .flatten()
             });
-        let prepared = match herdr::prepare_workspace(
+        let mut prepared = match herdr::prepare_workspace(
             ports.herdr,
             ports.git,
             candidate,
@@ -221,6 +238,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 );
             }
         };
+        let pre_launch_state = state.clone();
         let started = match herdr::verify_and_start_session(
             ports,
             lock,
@@ -237,10 +255,16 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             herdr::VerifyStartOutcome::Ready(started) => started,
             herdr::VerifyStartOutcome::Skipped => return Ok(WakeupOutcome::Skipped),
             herdr::VerifyStartOutcome::ParkForHuman(reason) => {
+                restore_pre_launch_state(
+                    state,
+                    pre_launch_state,
+                    prepared.ephemeral_workspace().is_none(),
+                    &candidate.work_id,
+                );
                 return park_decision_for_human(lock, state, batch, candidate, &reason);
             }
         };
-        let created_workspace = prepared.created_workspace;
+        let created_workspace = prepared.created_workspace.take();
         recovery::stamp_launch_origin_context(state, candidate, entry)?;
         let prompt = herdr::record_launch(
             state,
@@ -251,7 +275,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             created_workspace,
         );
 
-        Self::submit(
+        match Self::submit(
             ports.herdr,
             lock,
             state,
@@ -261,7 +285,20 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             cwd,
             &batch.evaluated_at,
             ci,
-        )
+        )? {
+            super::SubmitOutcome::Delivered(outcome) => Ok(outcome),
+            super::SubmitOutcome::StartNotReady(reason) => {
+                restore_pre_launch_state(
+                    state,
+                    pre_launch_state,
+                    prepared.ephemeral_workspace().is_none(),
+                    &candidate.work_id,
+                );
+                let reason =
+                    herdr::cleanup_ephemeral_for_parked_start(ports.herdr, &prepared, reason);
+                park_decision_for_human(lock, state, batch, candidate, &reason)
+            }
+        }
     }
 
     fn issue_branch_already_published(

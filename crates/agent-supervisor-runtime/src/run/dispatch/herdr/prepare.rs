@@ -96,7 +96,7 @@ impl PreparedSession {
         self.opened_workspace.as_ref()
     }
 
-    pub(super) fn ephemeral_workspace(&self) -> Option<&HerdrId> {
+    pub(in crate::run::dispatch) fn ephemeral_workspace(&self) -> Option<&HerdrId> {
         self.created_checkout
             .as_ref()
             .or(self.opened_workspace.as_ref())
