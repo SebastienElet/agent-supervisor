@@ -96,6 +96,7 @@ impl Herdr {
                 completion_seq: Some(1),
                 worktree: Some(WorkspaceWorktree {
                     checkout_path: tree,
+                    repo_root: None,
                     is_linked_worktree: true,
                 }),
                 tab_count: 1,

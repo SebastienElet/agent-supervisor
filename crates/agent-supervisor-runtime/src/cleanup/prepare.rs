@@ -8,7 +8,7 @@ use agent_supervisor_store::{
 
 use super::{
     CleanupInputs, CleanupPorts, binding, legacy, publication, squash,
-    workspace::{eligible_workspace, require_done, verify_checkout},
+    workspace::{VerifiedCheckout, eligible_workspace, require_done, verify_checkout},
 };
 
 pub(super) fn prepare(
@@ -59,7 +59,54 @@ pub(super) fn prepare(
         reused_launch,
         legacy_name,
     )?;
-    let head = ports.git.head(&checkout)?;
+    let (request, stale_decisions) = match checkout {
+        VerifiedCheckout::Present(checkout) => verify_present_checkout(
+            state,
+            inputs,
+            ports,
+            record,
+            agent,
+            ignored,
+            &checkout,
+            basis.is_explicit_review_stop(),
+        )?,
+        VerifiedCheckout::Missing => publication::completion(
+            state,
+            inputs,
+            ports,
+            record,
+            agent,
+            ignored,
+            None,
+            basis.is_explicit_review_stop(),
+        )?,
+    };
+    let fresh = ports.herdr.list_workspaces()?;
+    let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
+    if fresh_workspace.completion_seq != basis.expected_completion_seq() {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    if fresh_workspace != workspace {
+        return Err("workspace_changed".to_owned());
+    }
+    Ok((workspace.id.clone(), request, stale_decisions))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "present checkout verification joins forge proof, git cleanliness, squash fallback and exclusions"
+)]
+fn verify_present_checkout(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    ports: &CleanupPorts<'_>,
+    record: &SessionCleanup,
+    agent: &agent_supervisor_process::herdr::AgentSnapshot,
+    ignored: &BTreeSet<String>,
+    checkout: &std::path::Path,
+    explicit_review_stop: bool,
+) -> Result<(CloseRequest, Vec<DecisionId>), String> {
+    let head = ports.git.head(checkout)?;
     let (mut request, mut stale_decisions) = publication::completion(
         state,
         inputs,
@@ -67,17 +114,16 @@ pub(super) fn prepare(
         record,
         agent,
         ignored,
-        &checkout,
-        &head,
-        basis.is_explicit_review_stop(),
+        Some((checkout, &head)),
+        explicit_review_stop,
     )?;
-    if ports.git.head(&checkout)? != head {
+    if ports.git.head(checkout)? != head {
         return Err("checkout_head_changed".to_owned());
     }
-    if !ports.git.is_worktree_clean(&checkout)? {
+    if !ports.git.is_worktree_clean(checkout)? {
         return Err("dirty_worktree".to_owned());
     }
-    if request.merged_pull_request.is_none() && !ports.git.remote_contains(&checkout, &head)? {
+    if request.merged_pull_request.is_none() && !ports.git.remote_contains(checkout, &head)? {
         if request.reason != "ticket_completed" {
             return Err("unpushed_commits".to_owned());
         }
@@ -88,28 +134,20 @@ pub(super) fn prepare(
             record,
             agent,
             ignored,
-            (&checkout, &head),
+            (checkout, &head),
         )?;
         request = merged;
         stale_decisions.extend(superseded);
         stale_decisions.sort_unstable();
         stale_decisions.dedup();
-        if ports.git.head(&checkout)? != head {
+        if ports.git.head(checkout)? != head {
             return Err("checkout_head_changed".to_owned());
         }
-        if !ports.git.is_worktree_clean(&checkout)? {
+        if !ports.git.is_worktree_clean(checkout)? {
             return Err("dirty_worktree".to_owned());
         }
     }
-    let fresh = ports.herdr.list_workspaces()?;
-    let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
-    if fresh_workspace.completion_seq != basis.expected_completion_seq() {
-        return Err("completion_unconfirmed".to_owned());
-    }
-    if fresh_workspace != workspace {
-        return Err("workspace_changed".to_owned());
-    }
-    Ok((workspace.id.clone(), request, stale_decisions))
+    Ok((request, stale_decisions))
 }
 
 fn matching_agent<'a>(

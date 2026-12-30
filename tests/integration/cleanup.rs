@@ -14,6 +14,7 @@ mod guards;
 mod human_questions;
 mod launch_questions;
 mod legacy_recovery;
+mod missing_worktree;
 mod ports;
 mod publication;
 mod recovery;

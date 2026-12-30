@@ -56,6 +56,43 @@ fn workspace_summary_reads_live_name_from_agent_snapshot() -> Result<(), Box<dyn
     Ok(())
 }
 
+#[test]
+fn workspace_summary_reads_optional_repo_root() -> Result<(), Box<dyn std::error::Error>> {
+    let raw = include_str!("../../../../../tests/fixtures/herdr/snapshot_mixed_statuses.json");
+    let summaries = workspace_summaries(raw)?;
+    let linked = summaries
+        .iter()
+        .find(|workspace| workspace.id.as_str() == "w2")
+        .ok_or("linked workspace")?;
+    assert_eq!(
+        linked
+            .worktree
+            .as_ref()
+            .and_then(|worktree| worktree.repo_root.as_deref()),
+        Some(std::path::Path::new("/tmp/example/repo-beta"))
+    );
+    let mut without_root: Value = serde_json::from_str(raw)?;
+    if let Some(worktree) = without_root
+        .pointer_mut("/result/snapshot/workspaces/1/worktree")
+        .and_then(Value::as_object_mut)
+    {
+        worktree.remove("repo_root");
+    }
+    let summaries = workspace_summaries(&without_root.to_string())?;
+    let linked = summaries
+        .iter()
+        .find(|workspace| workspace.id.as_str() == "w2")
+        .ok_or("linked workspace")?;
+    assert_eq!(
+        linked
+            .worktree
+            .as_ref()
+            .and_then(|worktree| worktree.repo_root.as_deref()),
+        None
+    );
+    Ok(())
+}
+
 struct StubJsonRunner {
     response: Value,
     calls: std::cell::RefCell<Vec<(String, Vec<String>)>>,

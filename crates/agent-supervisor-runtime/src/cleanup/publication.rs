@@ -29,8 +29,7 @@ pub(super) fn completion(
     record: &SessionCleanup,
     agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
-    checkout: &Path,
-    head: &CommitSha,
+    checkout_head: Option<(&Path, &CommitSha)>,
     explicit_review_stop: bool,
 ) -> Result<(CloseRequest, Vec<DecisionId>), String> {
     let github = ports.github;
@@ -69,7 +68,15 @@ pub(super) fn completion(
     let evidence = if explicit_review_stop {
         let review = review.as_ref().ok_or("workspace_ownership_unverified")?;
         stopped_review_publication(
-            inputs, github, launch, review, &decisions, ignored, head, &mut keys,
+            state,
+            inputs,
+            github,
+            launch,
+            review,
+            &decisions,
+            ignored,
+            checkout_head.map(|(_, head)| head),
+            &mut keys,
         )?
     } else if let Some(review) = &review {
         review_publication(
@@ -82,13 +89,21 @@ pub(super) fn completion(
             terminal,
             &decisions,
             ignored,
-            checkout,
-            head,
+            checkout_head,
             &mut keys,
         )?
     } else {
         authored_publication(
-            inputs, github, launch, rule, work, &decisions, ignored, head, &mut keys,
+            state,
+            inputs,
+            github,
+            launch,
+            rule,
+            work,
+            &decisions,
+            ignored,
+            checkout_head.map(|(_, head)| head),
+            &mut keys,
         )?
     };
     decisions.check_exclusions(&keys, ignored)?;
@@ -165,13 +180,14 @@ impl PublicationEvidence {
     reason = "stopped review verification joins forge withdrawal lookup, workspace binding and exclusions"
 )]
 fn stopped_review_publication(
+    state: &MachineState,
     inputs: &CleanupInputs<'_>,
     github: &dyn CleanupForgePort,
     launch: &WorkspaceLaunch,
     review: &binding::VerifiedReview<'_>,
     decisions: &CompletionDecisions<'_>,
     ignored: &BTreeSet<String>,
-    head: &CommitSha,
+    head: Option<&CommitSha>,
     keys: &mut BTreeSet<String>,
 ) -> Result<PublicationEvidence, String> {
     let key = review.pr.to_string();
@@ -212,6 +228,7 @@ fn stopped_review_publication(
         });
     }
     let prs = pull_requests(
+        state,
         inputs,
         github,
         launch,
@@ -240,8 +257,7 @@ fn review_publication(
     terminal: &str,
     decisions: &CompletionDecisions<'_>,
     ignored: &BTreeSet<String>,
-    checkout: &Path,
-    head: &CommitSha,
+    checkout_head: Option<(&Path, &CommitSha)>,
     keys: &mut BTreeSet<String>,
 ) -> Result<PublicationEvidence, String> {
     let key = review.pr.to_string();
@@ -249,17 +265,21 @@ fn review_publication(
     keys.insert(format!("pr:{key}"));
     decisions.check_exclusions(keys, ignored)?;
     let prs = pull_requests(
+        state,
         inputs,
         ports.github,
         launch,
         Some(&key),
-        head,
+        checkout_head.map(|(_, head)| head),
         Some(review.head_sha),
     )?;
     let evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
     if evidence.close_reason().is_some() {
         return Ok(evidence);
     }
+    let Some((checkout, head)) = checkout_head else {
+        return Err("review_followup_unverified".to_owned());
+    };
     match review_followup::resolve(
         state,
         inputs,
@@ -297,6 +317,7 @@ fn review_publication(
     reason = "authored publication joins ticket ownership, PR author verification and exclusions"
 )]
 fn authored_publication(
+    state: &MachineState,
     inputs: &CleanupInputs<'_>,
     github: &dyn CleanupForgePort,
     launch: &WorkspaceLaunch,
@@ -304,7 +325,7 @@ fn authored_publication(
     work: &str,
     decisions: &CompletionDecisions<'_>,
     ignored: &BTreeSet<String>,
-    head: &CommitSha,
+    head: Option<&CommitSha>,
     keys: &mut BTreeSet<String>,
 ) -> Result<PublicationEvidence, String> {
     let user = rule.user.as_deref().ok_or("work_owner_unknown")?;
@@ -325,7 +346,7 @@ fn authored_publication(
         ticket.completed
     };
     decisions.check_exclusions(keys, ignored)?;
-    let pull_requests = pull_requests(inputs, github, launch, pr_work, head, None)?;
+    let pull_requests = pull_requests(state, inputs, github, launch, pr_work, head, None)?;
     let owner = if pull_requests.is_empty() || work.contains('#') && pr_work.is_none() {
         user.to_owned()
     } else {

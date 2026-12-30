@@ -28,6 +28,8 @@ pub struct WorkspaceSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceWorktree {
     pub checkout_path: PathBuf,
+    #[serde(default)]
+    pub repo_root: Option<PathBuf>,
     pub is_linked_worktree: bool,
 }
 
