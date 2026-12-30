@@ -8,7 +8,9 @@ use agent_supervisor_store::{
 
 use super::{
     CleanupInputs, CleanupPorts, binding, legacy, publication,
-    workspace::{VerifiedCheckout, eligible_workspace, require_done, verify_checkout},
+    workspace::{
+        PresentCheckout, VerifiedCheckout, eligible_workspace, require_done, verify_checkout,
+    },
 };
 
 pub(super) struct PreparedClose {
@@ -66,27 +68,34 @@ pub(super) fn prepare(
         reused_launch,
         legacy_name,
     )?;
-    let outcome = match checkout {
-        VerifiedCheckout::Present(checkout) => verify_present_checkout(
-            state,
-            inputs,
-            ports,
-            record,
-            agent,
-            ignored,
-            &checkout,
-            basis.is_explicit_review_stop(),
-        )?,
-        VerifiedCheckout::Missing => publication::completion(
-            state,
-            inputs,
-            ports,
-            record,
-            agent,
-            ignored,
+    let (outcome, working_branch) = match checkout {
+        VerifiedCheckout::Present { path, branch } => (
+            verify_present_checkout(
+                state,
+                inputs,
+                ports,
+                record,
+                agent,
+                ignored,
+                &path,
+                &branch,
+                basis.is_explicit_review_stop(),
+            )?,
+            Some(branch),
+        ),
+        VerifiedCheckout::Missing => (
+            publication::completion(
+                state,
+                inputs,
+                ports,
+                record,
+                agent,
+                ignored,
+                None,
+                basis.is_explicit_review_stop(),
+            )?,
             None,
-            basis.is_explicit_review_stop(),
-        )?,
+        ),
     };
     let fresh = ports.herdr.list_workspaces()?;
     let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
@@ -96,22 +105,45 @@ pub(super) fn prepare(
     if fresh_workspace != workspace {
         return Err("workspace_changed".to_owned());
     }
-    if !work.starts_with("pr:")
-        && !matches!(
-            outcome.request.reason.as_str(),
-            "review_stopped" | "delivered_without_pr"
-        )
-        && let Some(delivered_event) =
-            resolve_delivered_ticket_event(state, inputs, record, work, terminal)
-    {
-        record.delivered_event = Some(delivered_event);
-    }
+    record_close_metadata(
+        state,
+        inputs,
+        record,
+        work,
+        terminal,
+        working_branch,
+        &outcome.request.reason,
+    );
     Ok(PreparedClose {
         workspace: workspace.id.clone(),
         request: outcome.request,
         stale_decisions: outcome.stale_decisions,
         observed_review_event: outcome.observed_review_event,
     })
+}
+
+fn record_close_metadata(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    record: &mut SessionCleanup,
+    work: &str,
+    terminal: &str,
+    working_branch: Option<String>,
+    reason: &str,
+) {
+    if let Some(branch) = working_branch
+        && matches!(reason, "pull_request_ready" | "pull_request_merged")
+        && let Some(launch) = record.launch.as_mut()
+    {
+        launch.branch = branch;
+    }
+    if !work.starts_with("pr:")
+        && !matches!(reason, "review_stopped" | "delivered_without_pr")
+        && let Some(delivered_event) =
+            resolve_delivered_ticket_event(state, inputs, record, work, terminal)
+    {
+        record.delivered_event = Some(delivered_event);
+    }
 }
 
 fn resolve_delivered_ticket_event(
@@ -154,9 +186,15 @@ fn verify_present_checkout(
     agent: &agent_supervisor_process::herdr::AgentSnapshot,
     ignored: &BTreeSet<String>,
     checkout: &std::path::Path,
+    branch: &str,
     explicit_review_stop: bool,
 ) -> Result<publication::CompletionOutcome, String> {
     let head = ports.git.head(checkout)?;
+    let present = PresentCheckout {
+        path: checkout,
+        branch,
+        head: &head,
+    };
     let outcome = publication::completion(
         state,
         inputs,
@@ -164,7 +202,7 @@ fn verify_present_checkout(
         record,
         agent,
         ignored,
-        Some((checkout, &head)),
+        Some(present),
         explicit_review_stop,
     )?;
     if ports.git.head(checkout)? != head {

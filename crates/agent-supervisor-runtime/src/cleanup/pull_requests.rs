@@ -48,6 +48,14 @@ pub(super) fn github_open_pr_matches_branch(
         }))
 }
 
+pub(super) struct PullRequestLookup<'a> {
+    pub launch: &'a WorkspaceLaunch,
+    pub branch: &'a str,
+    pub pr_work: Option<&'a str>,
+    pub head: Option<&'a CommitSha>,
+    pub reviewed_head: Option<&'a CommitSha>,
+}
+
 pub(super) fn pull_requests(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
@@ -57,22 +65,31 @@ pub(super) fn pull_requests(
     head: Option<&CommitSha>,
     reviewed_head: Option<&CommitSha>,
 ) -> Result<Vec<Publication>, String> {
-    Ok(branch_pull_requests(state, inputs, github, launch, pr_work, head, reviewed_head)?.exact)
+    Ok(branch_pull_requests(
+        state,
+        inputs,
+        github,
+        &PullRequestLookup {
+            launch,
+            branch: &launch.branch,
+            pr_work,
+            head,
+            reviewed_head,
+        },
+    )?
+    .exact)
 }
 
 pub(super) fn branch_pull_requests<'a>(
     state: &'a MachineState,
     inputs: &'a CleanupInputs<'a>,
     github: &dyn CleanupForgePort,
-    launch: &WorkspaceLaunch,
-    pr_work: Option<&str>,
-    head: Option<&CommitSha>,
-    reviewed_head: Option<&CommitSha>,
+    lookup: &PullRequestLookup<'_>,
 ) -> Result<BranchPullRequests<'a>, String> {
     let Some(adapter) = inputs
         .adapters
         .iter()
-        .find(|adapter| adapter.adapter().supports_forge(launch.forge))
+        .find(|adapter| adapter.adapter().supports_forge(lookup.launch.forge))
     else {
         return Ok(BranchPullRequests {
             exact: Vec::new(),
@@ -81,17 +98,10 @@ pub(super) fn branch_pull_requests<'a>(
             forge_verified: false,
         });
     };
-    if launch.forge == Forge::Github {
-        return github_branch_pull_requests(github, launch, pr_work, head, reviewed_head);
+    if lookup.launch.forge == Forge::Github {
+        return github_branch_pull_requests(github, lookup);
     }
-    Ok(adapter_branch_pull_requests(
-        state,
-        adapter,
-        launch,
-        pr_work,
-        head,
-        reviewed_head,
-    ))
+    Ok(adapter_branch_pull_requests(state, adapter, lookup))
 }
 
 fn head_matches(
@@ -115,15 +125,19 @@ fn head_matches(
 
 fn github_branch_pull_requests<'a>(
     github: &dyn CleanupForgePort,
-    launch: &WorkspaceLaunch,
-    pr_work: Option<&str>,
-    head: Option<&CommitSha>,
-    reviewed_head: Option<&CommitSha>,
+    lookup: &PullRequestLookup<'_>,
 ) -> Result<BranchPullRequests<'a>, String> {
+    let PullRequestLookup {
+        launch,
+        branch,
+        pr_work,
+        head,
+        reviewed_head,
+    } = *lookup;
     let mut exact = Vec::new();
     let mut has_open_pr = false;
     let mut merged = BTreeMap::new();
-    for row in github.list_pull_requests_for_branch(&launch.repository, &launch.branch)? {
+    for row in github.list_pull_requests_for_branch(&launch.repository, branch)? {
         let key = PullRequestKey::new(Forge::Github, launch.repository.clone(), row.number);
         let pr = row.pull_request;
         let pr_state = match pr.state.as_str() {
@@ -133,7 +147,7 @@ fn github_branch_pull_requests<'a>(
         };
         if pr_work.is_some_and(|work| work != key.to_string())
             || pr.is_cross_repository
-            || pr.head_ref_name != launch.branch
+            || pr.head_ref_name != branch
         {
             continue;
         }
@@ -172,11 +186,15 @@ fn github_branch_pull_requests<'a>(
 fn adapter_branch_pull_requests<'a>(
     state: &'a MachineState,
     adapter: &'a AdapterResult,
-    launch: &WorkspaceLaunch,
-    pr_work: Option<&str>,
-    head: Option<&CommitSha>,
-    reviewed_head: Option<&CommitSha>,
+    lookup: &PullRequestLookup<'_>,
 ) -> BranchPullRequests<'a> {
+    let PullRequestLookup {
+        launch,
+        branch,
+        pr_work,
+        head,
+        reviewed_head,
+    } = *lookup;
     let degraded = DegradedScopes::from_adapter_result(adapter);
     let merged_memory = (launch.forge == Forge::Bitbucket)
         .then(|| state.adapter_memory(AdapterId::Bitbucket))
@@ -195,7 +213,7 @@ fn adapter_branch_pull_requests<'a>(
             || pr.forge() != launch.forge
             || pr
                 .source_branch()
-                .is_none_or(|branch| branch.as_str() != launch.branch)
+                .is_none_or(|source| source.as_str() != branch)
             || !matches!(
                 pr.state(),
                 PullRequestState::Open | PullRequestState::Merged

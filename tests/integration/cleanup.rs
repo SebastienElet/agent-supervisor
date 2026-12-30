@@ -28,6 +28,7 @@ mod review_stop_guards;
 mod review_verdict;
 mod squash;
 mod stale_decisions;
+mod working_branch;
 
 pub(crate) fn snapshot_with_seq(
     status: AgentStatus,

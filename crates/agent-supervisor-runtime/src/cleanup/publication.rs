@@ -1,6 +1,6 @@
-use std::{collections::BTreeSet, path::Path};
+use std::collections::BTreeSet;
 
-use agent_supervisor_domain::{CommitSha, EventId, PullRequestKey, PullRequestState, Tracker};
+use agent_supervisor_domain::{EventId, PullRequestKey, PullRequestState, Tracker};
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
@@ -12,10 +12,11 @@ pub(super) use super::ticket::forge_actor;
 use super::{
     CleanupInputs, CleanupPorts, binding,
     decisions::{CompletionDecisions, PublicationResolution},
-    pull_requests::{Publication, branch_pull_requests},
+    pull_requests::{Publication, PullRequestLookup, branch_pull_requests},
     review::{review_publication, stopped_review_publication},
     squash,
     ticket::{TicketDeliveryState, ticket_evidence},
+    workspace::PresentCheckout,
 };
 
 pub(super) struct CompletionOutcome {
@@ -35,7 +36,7 @@ pub(super) fn completion(
     record: &SessionCleanup,
     agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
-    checkout_head: Option<(&Path, &CommitSha)>,
+    checkout: Option<PresentCheckout<'_>>,
     explicit_review_stop: bool,
 ) -> Result<CompletionOutcome, String> {
     let github = ports.github;
@@ -43,6 +44,8 @@ pub(super) fn completion(
         .launch
         .as_ref()
         .ok_or("workspace_ownership_unverified")?;
+    let working_branch = checkout.map_or(launch.branch.as_str(), |present| present.branch);
+    let head = checkout.map(|present| present.head);
     let terminal = agent.terminal_id().as_str();
     let bound = binding::bound_execution(state, record, &record.work_id, terminal)
         .ok_or("workspace_ownership_unverified")?;
@@ -71,18 +74,13 @@ pub(super) fn completion(
     let mut keys = BTreeSet::from([work.clone(), format!("herdr:{terminal}")]);
     let review =
         binding::verified_review(state, inputs, github, record, launch, bound.decision_id)?;
+    if review.is_some() && working_branch != launch.branch {
+        return Err("locked_or_changed_worktree".to_owned());
+    }
     let evidence = if explicit_review_stop {
         let review = review.as_ref().ok_or("workspace_ownership_unverified")?;
         stopped_review_publication(
-            state,
-            inputs,
-            github,
-            launch,
-            review,
-            &decisions,
-            ignored,
-            checkout_head.map(|(_, head)| head),
-            &mut keys,
+            state, inputs, github, launch, review, &decisions, ignored, head, &mut keys,
         )?
     } else if let Some(review) = &review {
         review_publication(
@@ -95,22 +93,12 @@ pub(super) fn completion(
             terminal,
             &decisions,
             ignored,
-            checkout_head,
+            checkout.map(|present| (present.path, present.head)),
             &mut keys,
         )?
     } else {
         authored_publication(
-            state,
-            inputs,
-            ports,
-            launch,
-            rule,
-            work,
-            &bound,
-            agent,
-            &decisions,
-            ignored,
-            checkout_head,
+            state, inputs, ports, launch, rule, work, &bound, agent, &decisions, ignored, checkout,
             &mut keys,
         )?
     };
@@ -231,9 +219,11 @@ fn authored_publication(
     agent: &AgentSnapshot,
     decisions: &CompletionDecisions<'_>,
     ignored: &BTreeSet<String>,
-    checkout_head: Option<(&Path, &CommitSha)>,
+    checkout: Option<PresentCheckout<'_>>,
     keys: &mut BTreeSet<String>,
 ) -> Result<PublicationEvidence, String> {
+    let working_branch = checkout.map_or(launch.branch.as_str(), |present| present.branch);
+    let head = checkout.map(|present| present.head);
     let github = ports.github;
     let user = rule.user.as_deref().ok_or("work_owner_unknown")?;
     let pr_work = work.strip_prefix("pr:");
@@ -257,10 +247,13 @@ fn authored_publication(
         state,
         inputs,
         github,
-        launch,
-        pr_work,
-        checkout_head.map(|(_, head)| head),
-        None,
+        &PullRequestLookup {
+            launch,
+            branch: working_branch,
+            pr_work,
+            head,
+            reviewed_head: None,
+        },
     )?;
     let owner = if branch_prs.exact.is_empty() || work.contains('#') && pr_work.is_none() {
         user.to_owned()
@@ -301,9 +294,9 @@ fn authored_publication(
         && evidence.published.is_none()
         && !branch_prs.has_open_pr
         && !branch_prs.merged_candidates.is_empty()
-        && let Some((checkout, head)) = checkout_head
+        && let Some(present) = checkout
         && !(evidence.ticket_state == TicketDeliveryState::Completed
-            && ports.git.remote_contains(checkout, head)?)
+            && ports.git.remote_contains(present.path, present.head)?)
     {
         let expected_author = if work.contains('#') && pr_work.is_none() {
             user.to_owned()
@@ -318,7 +311,7 @@ fn authored_publication(
             &branch_prs.merged_candidates,
             decisions,
             ignored,
-            (checkout, head),
+            (present.path, present.head),
             keys,
         )?;
     }
