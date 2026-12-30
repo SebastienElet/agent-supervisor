@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_supervisor_domain::{RepositoryId, TicketKey};
+use agent_supervisor_domain::{RepositoryId, TicketKey, naming::parse_github_issue_branch_number};
 
 use crate::{
     command::{CommandOptions, ProcessError, StreamPolicy, execute_command_raw},
@@ -65,21 +65,10 @@ pub(super) fn read_workspace_git(
 }
 
 fn branch_issue_key(branch: &str, repository: &RepositoryId, is_github: bool) -> Option<String> {
-    if is_github && let Some(number) = issue_number(branch) {
+    if is_github && let Some(number) = parse_github_issue_branch_number(branch) {
         return Some(format!("{repository}#{number}"));
     }
     linear_issue_key(branch).map(str::to_owned)
-}
-
-fn issue_number(branch: &str) -> Option<u64> {
-    let suffix = ["issue-", "issue/", "issues/"]
-        .into_iter()
-        .find_map(|prefix| branch.strip_prefix(prefix))?;
-    let number = suffix.split(['-', '/']).next()?;
-    if number.starts_with('0') {
-        return None;
-    }
-    number.parse().ok().filter(|number| *number > 0)
 }
 
 fn linear_issue_key(branch: &str) -> Option<&str> {

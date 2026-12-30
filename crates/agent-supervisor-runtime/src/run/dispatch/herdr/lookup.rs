@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use agent_supervisor_domain::{Forge, PartialError};
+use agent_supervisor_domain::{Forge, PartialError, naming::branch_matches_github_issue_number};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
@@ -140,9 +140,7 @@ fn matches_work_branch(candidate: &Candidate, branch: &str, current: &str) -> bo
         return false;
     }
     if let Some((_, number)) = candidate.work_id.rsplit_once('#') {
-        return current.starts_with(&format!("issue-{number}-"))
-            || current == format!("issue/{number}")
-            || current.starts_with(&format!("issue/{number}/"));
+        return branch_matches_github_issue_number(current, number);
     }
     matches_linear_branch(current, &candidate.work_id)
 }

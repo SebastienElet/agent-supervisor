@@ -10,7 +10,7 @@ pub(super) use direct_review::{
 };
 mod finish_alerts;
 mod herdr;
-pub(crate) use herdr::{WorkspaceCheckoutInspection, agent_name, inspect_workspace_checkout};
+pub(crate) use herdr::{WorkspaceCheckoutInspection, inspect_workspace_checkout};
 mod launch;
 mod model;
 mod notifications;
