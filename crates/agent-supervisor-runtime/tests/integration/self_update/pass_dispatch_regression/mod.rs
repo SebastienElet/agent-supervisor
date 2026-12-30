@@ -155,6 +155,10 @@ impl SelfUpdateRunner for SimulatedSelfUpdateRunner {
         }
         Ok(())
     }
+
+    fn validate_config(&self, _binary: &Path, _config_dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 struct PassContext {
@@ -173,6 +177,7 @@ impl PassContext {
             self_update_cfg: SelfUpdateRunConfig {
                 checkout: Some(repo.checkout.clone()),
                 current_exe,
+                config_dir: None,
                 git_timeout: Duration::from_secs(30),
                 build_timeout: Duration::from_secs(30),
             },

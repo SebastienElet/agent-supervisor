@@ -89,6 +89,10 @@ impl SelfUpdateRunner for SimUpdater {
     fn verify_binary(&self, _binary: &Path) -> Result<(), String> {
         Ok(())
     }
+
+    fn validate_config(&self, _binary: &Path, _config_dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub(in super::super) fn setup_self_update_fixture(
@@ -121,6 +125,7 @@ pub(in super::super) fn setup_self_update_fixture(
         SelfUpdateRunConfig {
             checkout: Some(checkout),
             current_exe: Some(installed),
+            config_dir: None,
             git_timeout: Duration::from_secs(10),
             build_timeout: Duration::from_secs(10),
         },

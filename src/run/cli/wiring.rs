@@ -62,11 +62,13 @@ pub(super) fn build_dispatcher(
 
 pub(super) fn self_update_config(
     args: &RunArgs,
+    sources: &RunSources,
     config: &agent_supervisor_config::SelfUpdateConfig,
 ) -> SelfUpdateRunConfig {
     SelfUpdateRunConfig {
         checkout: config.checkout.clone(),
         current_exe: std::env::current_exe().ok(),
+        config_dir: sources.config_dir.clone(),
         git_timeout: Duration::from_secs(args.timeout_secs),
         build_timeout: Duration::from_secs(DEFAULT_BUILD_TIMEOUT_SECS),
     }

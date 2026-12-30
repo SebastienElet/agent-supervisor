@@ -81,6 +81,7 @@ fn issue_323_work_item_error_and_conflict_are_isolated_while_sibling_and_self_up
     let update_cfg = SelfUpdateRunConfig {
         checkout: Some(dir.path().to_path_buf()),
         current_exe: None,
+        config_dir: None,
         git_timeout: Duration::from_secs(5),
         build_timeout: Duration::from_secs(30),
     };

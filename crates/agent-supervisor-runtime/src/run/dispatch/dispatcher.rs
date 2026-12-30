@@ -38,6 +38,14 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         self.notifications.dispatch_supervisor_failure(now)
     }
 
+    fn dispatch_self_update_failure(
+        &self,
+        now: &agent_supervisor_domain::Timestamp,
+        report: &crate::self_update::SelfUpdateReport,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        self.notifications.dispatch_self_update_failure(now, report)
+    }
+
     fn dispatch(&self, batch: &WakeupBatch) -> Result<WakeupOutcome, RunError> {
         self.notifications.dispatch(batch)
     }

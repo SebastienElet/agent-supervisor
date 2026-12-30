@@ -72,6 +72,7 @@ pub struct SelfUpdateReport {
 pub struct SelfUpdateRunConfig {
     pub checkout: Option<PathBuf>,
     pub current_exe: Option<PathBuf>,
+    pub config_dir: Option<PathBuf>,
     pub git_timeout: Duration,
     pub build_timeout: Duration,
 }
@@ -99,7 +100,12 @@ pub fn run_with_runner(
     runner: &dyn SelfUpdateRunner,
 ) -> SelfUpdateReport {
     match prepare_update(config, runner) {
-        Ok(plan) => apply_update(&plan, config.current_exe.as_deref(), runner),
+        Ok(plan) => apply_update(
+            &plan,
+            config.current_exe.as_deref(),
+            config.config_dir.as_deref(),
+            runner,
+        ),
         Err(report) => *report,
     }
 }

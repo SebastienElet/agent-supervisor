@@ -32,6 +32,13 @@ pub struct SelfUpdateObservation {
     pub report: SelfUpdateReport,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfUpdateFailureAlert {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SupervisorFailureStreak {
     count: u32,
@@ -77,6 +84,8 @@ pub struct Observations {
     pub blocked_threshold_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_self_update: Option<SelfUpdateObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_self_update_failure: Option<SelfUpdateFailureAlert>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_lifecycle: Option<crate::lifecycle::GithubLifecycleObservationHistory>,
 }

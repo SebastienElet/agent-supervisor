@@ -178,6 +178,7 @@ fn pilot_runs_one_agent_at_a_time_across_restart_pr_publication_cleanup_and_self
     let update_cfg = SelfUpdateRunConfig {
         checkout: Some(h.dir.path().to_path_buf()),
         current_exe: None,
+        config_dir: None,
         git_timeout: Duration::from_secs(5),
         build_timeout: Duration::from_secs(30),
     };
