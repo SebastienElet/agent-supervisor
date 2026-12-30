@@ -1,108 +1,76 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::{collections::BTreeSet, path::Path};
 
-use agent_supervisor_domain::{AdapterId, AdapterResult, CommitSha, Forge, PullRequestState};
-use agent_supervisor_process::{git::SquashMergeEvidence, herdr::AgentSnapshot};
-use agent_supervisor_store::{
-    cleanup::{CloseRequest, SessionCleanup},
-    store::{DecisionId, MachineState},
-};
+use agent_supervisor_domain::{AdapterId, CommitSha, Forge, PullRequestKey};
+use agent_supervisor_process::git::SquashMergeEvidence;
+use agent_supervisor_store::cleanup::WorkspaceLaunch;
 
 use super::{
-    CleanupInputs, CleanupPorts,
-    decisions::{CompletionDecisions, PublicationResolution},
-    publication::forge_actor,
+    CleanupInputs, CleanupPorts, decisions::CompletionDecisions,
+    pull_requests::MergedBranchCandidate,
 };
 
-pub(super) fn publication(
-    state: &MachineState,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "merged branch verification joins forge candidates, worktree cleanliness, exclusions and git proof"
+)]
+pub(super) fn verify_merged_branch(
     inputs: &CleanupInputs<'_>,
     ports: &CleanupPorts<'_>,
-    record: &SessionCleanup,
-    agent: &AgentSnapshot,
+    launch: &WorkspaceLaunch,
+    expected_author: &str,
+    candidates: &[MergedBranchCandidate<'_>],
+    decisions: &CompletionDecisions<'_>,
     ignored: &BTreeSet<String>,
     (checkout, head): (&Path, &CommitSha),
-) -> Result<(CloseRequest, Vec<DecisionId>), String> {
-    let launch = record
-        .launch
-        .as_ref()
-        .filter(|launch| launch.forge == Forge::Bitbucket)
-        .ok_or("unpushed_commits")?;
-    let mut matching = BTreeMap::new();
-    for pr in inputs
-        .adapters
-        .iter()
-        .flat_map(AdapterResult::pull_requests)
-        .chain(
-            state
-                .adapter_memory(AdapterId::Bitbucket)
-                .into_iter()
-                .flat_map(|memory| &memory.merged_pull_requests),
-        )
-        .filter(|pr| {
-            pr.forge() == launch.forge
-                && pr.state() == PullRequestState::Merged
-                && pr.repository() == &launch.repository
-                && pr
-                    .source_branch()
-                    .is_some_and(|branch| branch.as_str() == launch.branch)
-        })
-    {
-        matching.entry(pr.number()).or_insert(pr);
+    keys: &mut BTreeSet<String>,
+) -> Result<Option<PullRequestKey>, String> {
+    if candidates.is_empty() || !matches!(launch.forge, Forge::Bitbucket | Forge::Github) {
+        return Ok(None);
     }
-    if matching.len() > 1 {
+    if ports.git.head(checkout)? != *head {
+        return Err("checkout_head_changed".to_owned());
+    }
+    if !ports.git.is_worktree_clean(checkout)? {
+        return Err("dirty_worktree".to_owned());
+    }
+    if candidates.len() > 1 {
         return Err("squash_merge_ambiguous".to_owned());
     }
-    let pr = matching.into_values().next().ok_or("unpushed_commits")?;
-    let destination = pr
-        .destination_branch()
+    let Some(candidate) = candidates.first() else {
+        return Ok(None);
+    };
+    let destination = candidate
+        .destination_branch
+        .as_deref()
+        .filter(|branch| !branch.trim().is_empty())
         .ok_or("squash_destination_unverified")?;
-    let key = pr.key();
-    let keys = BTreeSet::from([key.to_string(), format!("pr:{key}")]);
-    let decisions = CompletionDecisions::new(
-        state,
-        record,
-        &record.work_id,
-        agent.terminal_id().as_str(),
-        agent.completion_seq(),
-    );
-    decisions.check_exclusions(&keys, ignored)?;
-    let actor = forge_actor(inputs, ports.github, launch.forge)?;
-    if !pr.author().as_str().eq_ignore_ascii_case(&actor) {
+    let key = &candidate.key;
+    let candidate_keys = BTreeSet::from([key.to_string(), format!("pr:{key}")]);
+    decisions.check_exclusions(&candidate_keys, ignored)?;
+    if !candidate.author.eq_ignore_ascii_case(expected_author) {
         return Err("pull_request_owned_by_someone_else".to_owned());
     }
-    let merge_hash = inputs
-        .sources
-        .iter()
-        .find(|source| source.adapter_id() == AdapterId::Bitbucket)
-        .and_then(|source| source.cleanup_squash_commit(pr))
-        .ok_or("squash_merge_unverified")?;
+    let merge_hash = match launch.forge {
+        Forge::Github => candidate.merge_commit.clone(),
+        Forge::Bitbucket => candidate.bitbucket_pr.and_then(|pr| {
+            inputs
+                .sources
+                .iter()
+                .find(|source| source.adapter_id() == AdapterId::Bitbucket)
+                .and_then(|source| source.cleanup_squash_commit(pr))
+        }),
+        Forge::Gitlab => None,
+    }
+    .ok_or("squash_merge_unverified")?;
     ports.git.verify_squash_publication(
         checkout,
         head,
         SquashMergeEvidence {
-            destination: destination.as_str(),
+            destination,
             merge_hash: &merge_hash,
-            source_head: pr.head_sha(),
+            source_head: &candidate.source_head,
         },
     )?;
-    let superseded = decisions.check(
-        &keys,
-        &PublicationResolution {
-            publication_verified: true,
-            work_terminal: true,
-            review_verdict_published: false,
-            review_event: None,
-            merged_pr: Some(&key),
-        },
-    )?;
-    Ok((
-        CloseRequest {
-            reason: "pull_request_merged".to_owned(),
-            merged_pull_request: Some(key),
-        },
-        superseded,
-    ))
+    keys.extend(candidate_keys);
+    Ok(Some(key.clone()))
 }

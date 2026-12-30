@@ -1,9 +1,6 @@
 use std::{collections::BTreeSet, path::Path};
 
-use agent_supervisor_domain::{
-    AdapterId, CommitSha, DegradedScopes, EventId, Forge, PullRequestKey, PullRequestState, Tracker,
-};
-use agent_supervisor_forge::cleanup::CleanupForgePort;
+use agent_supervisor_domain::{CommitSha, EventId, PullRequestKey, PullRequestState, Tracker};
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
@@ -15,9 +12,10 @@ pub(super) use super::ticket::forge_actor;
 use super::{
     CleanupInputs, CleanupPorts, binding,
     decisions::{CompletionDecisions, PublicationResolution},
-    pull_requests::{Publication, github_open_pr_matches_branch, pull_requests},
-    review_followup::{self, ReviewFollowupOutcome},
-    ticket::ticket_evidence,
+    pull_requests::{Publication, branch_pull_requests},
+    review::{review_publication, stopped_review_publication},
+    squash,
+    ticket::{TicketDeliveryState, ticket_evidence},
 };
 
 pub(super) struct CompletionOutcome {
@@ -104,13 +102,15 @@ pub(super) fn completion(
         authored_publication(
             state,
             inputs,
-            github,
+            ports,
             launch,
             rule,
             work,
+            &bound,
+            agent,
             &decisions,
             ignored,
-            checkout_head.map(|(_, head)| head),
+            checkout_head,
             &mut keys,
         )?
     };
@@ -127,7 +127,7 @@ fn finalize_completion(
 ) -> Result<CompletionOutcome, String> {
     decisions.check_exclusions(keys, ignored)?;
     let reason = evidence.close_reason();
-    let work_terminal = evidence.ticket_completed
+    let work_terminal = evidence.ticket_state == TicketDeliveryState::Completed
         || (work.starts_with("pr:")
             && (evidence.merged.is_some()
                 || evidence.followup_reason.is_some()
@@ -157,13 +157,14 @@ fn finalize_completion(
     })
 }
 
-struct PublicationEvidence {
-    published: Option<PullRequestKey>,
-    merged: Option<PullRequestKey>,
-    followup_reason: Option<&'static str>,
-    stopped_review: bool,
-    review_verdict_published: bool,
-    ticket_completed: bool,
+#[derive(Default)]
+pub(super) struct PublicationEvidence {
+    pub(super) published: Option<PullRequestKey>,
+    pub(super) merged: Option<PullRequestKey>,
+    pub(super) followup_reason: Option<&'static str>,
+    pub(super) stopped_review: bool,
+    pub(super) review_verdict_published: bool,
+    pub(super) ticket_state: TicketDeliveryState,
 }
 
 impl PublicationEvidence {
@@ -178,17 +179,19 @@ impl PublicationEvidence {
             Some("review_verdict_published")
         } else if self.published.is_some() {
             Some("pull_request_ready")
-        } else if self.ticket_completed {
-            Some("ticket_completed")
         } else {
-            None
+            match self.ticket_state {
+                TicketDeliveryState::Completed => Some("ticket_completed"),
+                TicketDeliveryState::InReview => Some("ticket_in_review"),
+                TicketDeliveryState::Active => None,
+            }
         }
     }
 
-    fn from_pull_requests(
+    pub(super) fn from_pull_requests(
         pull_requests: Vec<Publication>,
         required_author: Option<&str>,
-        ticket_completed: bool,
+        ticket_state: TicketDeliveryState,
         keys: &mut BTreeSet<String>,
     ) -> Result<Self, String> {
         let mut published = None;
@@ -207,262 +210,36 @@ impl PublicationEvidence {
         Ok(Self {
             published,
             merged,
-            followup_reason: None,
-            stopped_review: false,
-            review_verdict_published: false,
-            ticket_completed,
+            ticket_state,
+            ..Self::default()
         })
     }
 }
 
-fn reviewer_aliases(
-    inputs: &CleanupInputs<'_>,
-    github: &dyn CleanupForgePort,
-    forge: Forge,
-    review: &binding::VerifiedReview<'_>,
-) -> Result<Vec<String>, String> {
-    let live_actor = forge_actor(inputs, github, forge)?;
-    let live_actor_id = if forge == Forge::Github {
-        github
-            .authenticated_actor_id()?
-            .map(|actor| actor.to_string())
-    } else {
-        None
-    };
-    let mut aliases = vec![
-        review.recorded_reviewer.to_owned(),
-        review.configured_reviewer.to_owned(),
-        live_actor,
-    ];
-    if let Some(id) = live_actor_id {
-        aliases.push(id);
-    }
-    Ok(aliases)
-}
-
-fn open_reviewed_pr_matches_branch(
-    inputs: &CleanupInputs<'_>,
-    github: &dyn CleanupForgePort,
-    launch: &WorkspaceLaunch,
-    review_pr: &PullRequestKey,
-) -> Result<bool, String> {
-    if launch.forge == Forge::Github {
-        return github_open_pr_matches_branch(github, launch, review_pr.number());
-    }
-    let Some(adapter) = inputs
-        .adapters
-        .iter()
-        .find(|adapter| adapter.adapter().supports_forge(launch.forge))
-    else {
-        return Ok(false);
-    };
-    let degraded = DegradedScopes::from_adapter_result(adapter);
-    if degraded.covers_pr(review_pr) {
-        return Ok(false);
-    }
-    Ok(adapter.pull_requests().iter().any(|pr| {
-        pr.key() == *review_pr
-            && pr.state() == PullRequestState::Open
-            && pr.repository() == &launch.repository
-            && pr.forge() == launch.forge
-            && pr
-                .source_branch()
-                .is_some_and(|branch| branch.as_str() == launch.branch)
-    }))
-}
-
-fn review_verdict_verified(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "authored publication joins ticket ownership, PR author verification, squash proof and exclusions"
+)]
+fn authored_publication(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
     ports: &CleanupPorts<'_>,
     launch: &WorkspaceLaunch,
-    review: &binding::VerifiedReview<'_>,
-) -> Result<bool, String> {
-    if state
-        .planning()
-        .direct_reviews
-        .get(review.event)
-        .is_some_and(|entry| entry.verdict_observed)
-    {
-        return Ok(true);
-    }
-    let owned_aliases = reviewer_aliases(inputs, ports.github, launch.forge, review)?;
-    let aliases: Vec<&str> = owned_aliases.iter().map(String::as_str).collect();
-    match launch.forge {
-        Forge::Github => ports.github.review_verdict_published(
-            &launch.repository,
-            review.pr.number(),
-            review.head_sha,
-            &aliases,
-        ),
-        Forge::Bitbucket => inputs
-            .sources
-            .iter()
-            .find(|source| source.adapter_id() == AdapterId::Bitbucket)
-            .map_or(Ok(false), |source| {
-                source
-                    .cleanup_review_verdict_published(review.pr, review.head_sha, &aliases)
-                    .map_err(|_| "review_verdict_unavailable".to_owned())
-            }),
-        Forge::Gitlab => Ok(false),
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "stopped review verification joins forge withdrawal lookup, workspace binding and exclusions"
-)]
-fn stopped_review_publication(
-    state: &MachineState,
-    inputs: &CleanupInputs<'_>,
-    github: &dyn CleanupForgePort,
-    launch: &WorkspaceLaunch,
-    review: &binding::VerifiedReview<'_>,
-    decisions: &CompletionDecisions<'_>,
-    ignored: &BTreeSet<String>,
-    head: Option<&CommitSha>,
-    keys: &mut BTreeSet<String>,
-) -> Result<PublicationEvidence, String> {
-    let key = review.pr.to_string();
-    keys.insert(key.clone());
-    keys.insert(format!("pr:{key}"));
-    decisions.check_exclusions(keys, ignored)?;
-    let owned_aliases = reviewer_aliases(inputs, github, launch.forge, review)?;
-    let aliases: Vec<&str> = owned_aliases.iter().map(String::as_str).collect();
-    let withdrawn = inputs.adapters.iter().any(|adapter| {
-        crate::run::review_withdrawal_verified(adapter, review.pr, Some(&launch.branch), &aliases)
-    });
-    if withdrawn {
-        if launch.forge == Forge::Github
-            && !github_open_pr_matches_branch(github, launch, review.pr.number())?
-        {
-            return Err("review_withdrawal_unverified".to_owned());
-        }
-        return Ok(PublicationEvidence {
-            published: None,
-            merged: None,
-            followup_reason: None,
-            stopped_review: true,
-            review_verdict_published: false,
-            ticket_completed: false,
-        });
-    }
-    let prs = pull_requests(
-        state,
-        inputs,
-        github,
-        launch,
-        Some(&key),
-        head,
-        Some(review.head_sha),
-    )?;
-    let evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
-    if evidence.merged.is_some() {
-        return Ok(evidence);
-    }
-    Err("review_withdrawal_unverified".to_owned())
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "review publication joins forge lookup, follow-up verification, workspace binding and exclusions"
-)]
-fn review_publication(
-    state: &MachineState,
-    inputs: &CleanupInputs<'_>,
-    ports: &CleanupPorts<'_>,
-    launch: &WorkspaceLaunch,
-    review: &binding::VerifiedReview<'_>,
-    bound_decision_id: &str,
-    terminal: &str,
+    rule: &agent_supervisor_planning::RepositoryRule,
+    work: &str,
+    bound: &binding::BoundExecution<'_>,
+    agent: &AgentSnapshot,
     decisions: &CompletionDecisions<'_>,
     ignored: &BTreeSet<String>,
     checkout_head: Option<(&Path, &CommitSha)>,
     keys: &mut BTreeSet<String>,
 ) -> Result<PublicationEvidence, String> {
-    let key = review.pr.to_string();
-    keys.insert(key.clone());
-    keys.insert(format!("pr:{key}"));
-    decisions.check_exclusions(keys, ignored)?;
-    let prs = pull_requests(
-        state,
-        inputs,
-        ports.github,
-        launch,
-        Some(&key),
-        checkout_head.map(|(_, head)| head),
-        Some(review.head_sha),
-    )?;
-    let mut evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
-    if evidence.merged.is_some() {
-        return Ok(evidence);
-    }
-    let open_review_head_aligned = evidence.published.is_some()
-        || (checkout_head.is_none_or(|(_, head)| head == review.head_sha)
-            && open_reviewed_pr_matches_branch(inputs, ports.github, launch, review.pr)?);
-    evidence.published = None;
-    if open_review_head_aligned && review_verdict_verified(state, inputs, ports, launch, review)? {
-        evidence.review_verdict_published = true;
-        return Ok(evidence);
-    }
-    let Some((checkout, head)) = checkout_head else {
-        return Ok(evidence);
-    };
-    match review_followup::resolve(
-        state,
-        inputs,
-        ports,
-        launch,
-        review,
-        bound_decision_id,
-        terminal,
-        checkout,
-        head,
-        decisions,
-        ignored,
-        keys,
-    )? {
-        ReviewFollowupOutcome::NotMerged => Ok(evidence),
-        ReviewFollowupOutcome::Delivered { merged_pr } => Ok(PublicationEvidence {
-            published: None,
-            merged: Some(merged_pr),
-            followup_reason: Some("review_followup_delivered"),
-            stopped_review: false,
-            review_verdict_published: false,
-            ticket_completed: false,
-        }),
-        ReviewFollowupOutcome::Disposed { merged_pr } => Ok(PublicationEvidence {
-            published: None,
-            merged: Some(merged_pr),
-            followup_reason: Some("review_followup_disposed"),
-            stopped_review: false,
-            review_verdict_published: false,
-            ticket_completed: false,
-        }),
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "authored publication joins ticket ownership, PR author verification and exclusions"
-)]
-fn authored_publication(
-    state: &MachineState,
-    inputs: &CleanupInputs<'_>,
-    github: &dyn CleanupForgePort,
-    launch: &WorkspaceLaunch,
-    rule: &agent_supervisor_planning::RepositoryRule,
-    work: &str,
-    decisions: &CompletionDecisions<'_>,
-    ignored: &BTreeSet<String>,
-    head: Option<&CommitSha>,
-    keys: &mut BTreeSet<String>,
-) -> Result<PublicationEvidence, String> {
+    let github = ports.github;
     let user = rule.user.as_deref().ok_or("work_owner_unknown")?;
     let pr_work = work.strip_prefix("pr:");
-    let ticket_completed = if let Some(key) = pr_work {
+    let ticket = if let Some(key) = pr_work {
         keys.insert(key.to_owned());
-        false
+        None
     } else {
         let ticket = ticket_evidence(inputs, github, launch, work)?;
         if ticket.tracker == Tracker::Linear
@@ -471,16 +248,79 @@ fn authored_publication(
             return Err("repository_changed".to_owned());
         }
         ticket.verify_owner(rule.policy, user)?;
-        keys.insert(ticket.key);
-        keys.extend(ticket.pull_requests);
-        ticket.completed
+        keys.insert(ticket.key.clone());
+        keys.extend(ticket.pull_requests.iter().cloned());
+        Some(ticket)
     };
     decisions.check_exclusions(keys, ignored)?;
-    let pull_requests = pull_requests(state, inputs, github, launch, pr_work, head, None)?;
-    let owner = if pull_requests.is_empty() || work.contains('#') && pr_work.is_none() {
+    let branch_prs = branch_pull_requests(
+        state,
+        inputs,
+        github,
+        launch,
+        pr_work,
+        checkout_head.map(|(_, head)| head),
+        None,
+    )?;
+    let owner = if branch_prs.exact.is_empty() || work.contains('#') && pr_work.is_none() {
         user.to_owned()
     } else {
         forge_actor(inputs, github, launch.forge)?
     };
-    PublicationEvidence::from_pull_requests(pull_requests, Some(&owner), ticket_completed, keys)
+    let ticket_state = match ticket.as_ref().map(|ticket| ticket.delivery_state) {
+        Some(TicketDeliveryState::Completed) => TicketDeliveryState::Completed,
+        Some(TicketDeliveryState::InReview)
+            if ticket.as_ref().is_some_and(|ticket| {
+                !ticket.has_open_pull_request
+                    && ticket.pull_requests.is_empty()
+                    && !ticket.forge_pull_requests_unavailable
+                    && branch_prs.forge_verified
+                    && branch_prs.exact.is_empty()
+                    && !branch_prs.has_open_pr
+                    && branch_prs.merged_candidates.is_empty()
+                    && ticket.updated_at.as_ref().is_some_and(|updated_at| {
+                        bound.completion.is_some_and(|completion| {
+                            completion.confirmed
+                                && Some(completion.completion_seq) == agent.completion_seq()
+                                && updated_at < &completion.observed_at
+                        })
+                    })
+            }) =>
+        {
+            TicketDeliveryState::InReview
+        }
+        _ => TicketDeliveryState::Active,
+    };
+    let mut evidence = PublicationEvidence::from_pull_requests(
+        branch_prs.exact,
+        Some(&owner),
+        ticket_state,
+        keys,
+    )?;
+    if evidence.merged.is_none()
+        && evidence.published.is_none()
+        && !branch_prs.has_open_pr
+        && !branch_prs.merged_candidates.is_empty()
+        && let Some((checkout, head)) = checkout_head
+        && !(evidence.ticket_state == TicketDeliveryState::Completed
+            && ports.git.remote_contains(checkout, head)?)
+    {
+        let expected_author = if work.contains('#') && pr_work.is_none() {
+            user.to_owned()
+        } else {
+            forge_actor(inputs, github, launch.forge)?
+        };
+        evidence.merged = squash::verify_merged_branch(
+            inputs,
+            ports,
+            launch,
+            &expected_author,
+            &branch_prs.merged_candidates,
+            decisions,
+            ignored,
+            (checkout, head),
+            keys,
+        )?;
+    }
+    Ok(evidence)
 }

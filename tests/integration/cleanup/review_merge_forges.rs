@@ -142,6 +142,8 @@ fn github_numeric_reviewer_id_verifies_authenticated_actor_id() -> TestResult {
                     head_ref_name: BRANCH.to_owned(),
                     head_ref_oid: head,
                     is_cross_repository: false,
+                    base_ref_name: None,
+                    merge_commit: None,
                 },
             }],
             actor_id,

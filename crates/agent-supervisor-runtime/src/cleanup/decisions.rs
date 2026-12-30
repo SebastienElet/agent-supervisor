@@ -77,7 +77,9 @@ impl<'a> CompletionDecisions<'a> {
                         .human_context()
                         .is_some_and(|context| context.question.is_some()))
         }) {
-            if self.is_unrelated_newer_review_request(decision, resolution) {
+            if self.is_unrelated_newer_review_request(decision, resolution)
+                || self.is_unrelated_post_merge_validation(decision, resolution)
+            {
                 continue;
             }
             if !resolution.publication_verified || !self.is_superseded(decision, resolution) {
@@ -110,6 +112,16 @@ impl<'a> CompletionDecisions<'a> {
             && self
                 .launch
                 .is_none_or(|launch| decision.created_at() >= launch.created_at())
+    }
+
+    fn is_unrelated_post_merge_validation(
+        &self,
+        decision: &DecisionRecord,
+        resolution: &PublicationResolution<'_>,
+    ) -> bool {
+        !resolution.work_terminal
+            && decision.kind().as_str() == crate::run::KIND_POST_MERGE_VALIDATION
+            && !self.is_launch(decision)
     }
 
     fn is_superseded(

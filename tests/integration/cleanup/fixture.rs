@@ -138,6 +138,8 @@ impl Fixture {
                 head_ref_name: BRANCH.to_owned(),
                 head_ref_oid: self.git.head.clone(),
                 is_cross_repository: false,
+                base_ref_name: None,
+                merge_commit: None,
             },
         }];
         Ok(())

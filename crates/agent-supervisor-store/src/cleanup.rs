@@ -126,9 +126,12 @@ impl SessionCleanup {
         if !self.closed {
             return self.request.is_some();
         }
-        self.request
-            .as_ref()
-            .is_none_or(|request| request.reason != "delivered_without_pr")
+        self.request.as_ref().is_none_or(|request| {
+            !matches!(
+                request.reason.as_str(),
+                "delivered_without_pr" | "ticket_in_review"
+            )
+        })
     }
 
     #[must_use]

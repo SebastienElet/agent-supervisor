@@ -236,6 +236,8 @@ impl PartialPubFixture {
                     head_ref_name: self.branch.clone(),
                     head_ref_oid: self.head.clone(),
                     is_cross_repository: false,
+                    base_ref_name: None,
+                    merge_commit: None,
                 },
             },
         };
