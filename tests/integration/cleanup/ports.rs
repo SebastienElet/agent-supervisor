@@ -168,9 +168,14 @@ impl CleanupForgePort for Github {
     fn list_pull_requests_for_branch(
         &self,
         _: &RepositoryId,
-        _: &str,
+        branch: &str,
     ) -> Result<Vec<CleanupPullRequestSummary>, String> {
-        Ok(self.prs.clone())
+        Ok(self
+            .prs
+            .iter()
+            .filter(|row| row.pull_request.head_ref_name == branch)
+            .cloned()
+            .collect())
     }
 
     fn review_verdict_published(

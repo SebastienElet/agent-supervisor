@@ -1,9 +1,6 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use agent_supervisor_domain::{AdapterId, AdapterResult, CommitSha, Forge, PullRequestState};
+use agent_supervisor_domain::{AdapterId, AdapterResult, Forge, PullRequestState};
 use agent_supervisor_process::{git::SquashMergeEvidence, herdr::AgentSnapshot};
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup},
@@ -14,6 +11,7 @@ use super::{
     CleanupInputs, CleanupPorts,
     decisions::{CompletionDecisions, PublicationResolution},
     publication::forge_actor,
+    workspace::PresentCheckout,
 };
 
 pub(super) fn publication(
@@ -23,7 +21,7 @@ pub(super) fn publication(
     record: &SessionCleanup,
     agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
-    (checkout, head): (&Path, &CommitSha),
+    checkout: PresentCheckout<'_>,
 ) -> Result<(CloseRequest, Vec<DecisionId>), String> {
     let launch = record
         .launch
@@ -47,7 +45,7 @@ pub(super) fn publication(
                 && pr.repository() == &launch.repository
                 && pr
                     .source_branch()
-                    .is_some_and(|branch| branch.as_str() == launch.branch)
+                    .is_some_and(|branch| branch.as_str() == checkout.branch)
         })
     {
         matching.entry(pr.number()).or_insert(pr);
@@ -80,8 +78,8 @@ pub(super) fn publication(
         .and_then(|source| source.cleanup_squash_commit(pr))
         .ok_or("squash_merge_unverified")?;
     ports.git.verify_squash_publication(
-        checkout,
-        head,
+        checkout.path,
+        checkout.head,
         SquashMergeEvidence {
             destination: destination.as_str(),
             merge_hash: &merge_hash,

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_supervisor_domain::{AgentStatus, Forge, HerdrId, RepositoryId};
+use agent_supervisor_domain::{AgentStatus, CommitSha, Forge, HerdrId, RepositoryId};
 use agent_supervisor_process::{
     git::{GitRepositoryPort, bitbucket_repository, github_repository},
     herdr::WorkspaceSummary,
@@ -13,8 +13,15 @@ use agent_supervisor_store::cleanup::{SessionCleanup, WorkspaceLaunch};
 use super::legacy;
 use crate::plan::PlanPolicy;
 
+#[derive(Clone, Copy)]
+pub(super) struct PresentCheckout<'a> {
+    pub path: &'a Path,
+    pub branch: &'a str,
+    pub head: &'a CommitSha,
+}
+
 pub(super) enum VerifiedCheckout {
-    Present(PathBuf),
+    Present { path: PathBuf, branch: String },
     Missing,
 }
 
@@ -78,15 +85,15 @@ pub(super) fn verify_checkout(
         };
         &recovered
     };
-    if branch != &launch.branch {
-        return Err("locked_or_changed_worktree".to_owned());
-    }
     verify_origin(git, &checkout, launch.forge, &launch.repository)?;
     if record.launch.is_none() {
         record.launch = Some(launch.clone());
         record.legacy_recovery_blocked = false;
     }
-    Ok(VerifiedCheckout::Present(checkout))
+    Ok(VerifiedCheckout::Present {
+        path: checkout,
+        branch: branch.clone(),
+    })
 }
 
 fn verify_missing_checkout(

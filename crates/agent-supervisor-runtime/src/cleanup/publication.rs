@@ -1,7 +1,7 @@
-use std::{collections::BTreeSet, path::Path};
+use std::collections::BTreeSet;
 
 use agent_supervisor_domain::{
-    AdapterId, CommitSha, DegradedScopes, EventId, Forge, PullRequestKey, PullRequestState, Tracker,
+    AdapterId, CommitSha, EventId, Forge, PullRequestKey, PullRequestState, Tracker,
 };
 use agent_supervisor_forge::cleanup::CleanupForgePort;
 use agent_supervisor_planning::RepositoryPolicy;
@@ -15,9 +15,13 @@ pub(super) use super::ticket::forge_actor;
 use super::{
     CleanupInputs, CleanupPorts, binding,
     decisions::{CompletionDecisions, PublicationResolution},
-    pull_requests::{Publication, github_open_pr_matches_branch, pull_requests},
+    pull_requests::{
+        Publication, PullRequestLookup, github_open_pr_matches_branch,
+        open_reviewed_pr_matches_branch, pull_requests,
+    },
     review_followup::{self, ReviewFollowupOutcome},
     ticket::ticket_evidence,
+    workspace::PresentCheckout,
 };
 
 pub(super) struct CompletionOutcome {
@@ -37,7 +41,7 @@ pub(super) fn completion(
     record: &SessionCleanup,
     agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
-    checkout_head: Option<(&Path, &CommitSha)>,
+    checkout: Option<PresentCheckout<'_>>,
     explicit_review_stop: bool,
 ) -> Result<CompletionOutcome, String> {
     let github = ports.github;
@@ -45,6 +49,8 @@ pub(super) fn completion(
         .launch
         .as_ref()
         .ok_or("workspace_ownership_unverified")?;
+    let working_branch = checkout.map_or(launch.branch.as_str(), |present| present.branch);
+    let head = checkout.map(|present| present.head);
     let terminal = agent.terminal_id().as_str();
     let bound = binding::bound_execution(state, record, &record.work_id, terminal)
         .ok_or("workspace_ownership_unverified")?;
@@ -73,18 +79,13 @@ pub(super) fn completion(
     let mut keys = BTreeSet::from([work.clone(), format!("herdr:{terminal}")]);
     let review =
         binding::verified_review(state, inputs, github, record, launch, bound.decision_id)?;
+    if review.is_some() && working_branch != launch.branch {
+        return Err("locked_or_changed_worktree".to_owned());
+    }
     let evidence = if explicit_review_stop {
         let review = review.as_ref().ok_or("workspace_ownership_unverified")?;
         stopped_review_publication(
-            state,
-            inputs,
-            github,
-            launch,
-            review,
-            &decisions,
-            ignored,
-            checkout_head.map(|(_, head)| head),
-            &mut keys,
+            state, inputs, github, launch, review, &decisions, ignored, head, &mut keys,
         )?
     } else if let Some(review) = &review {
         review_publication(
@@ -97,7 +98,7 @@ pub(super) fn completion(
             terminal,
             &decisions,
             ignored,
-            checkout_head,
+            checkout,
             &mut keys,
         )?
     } else {
@@ -106,11 +107,12 @@ pub(super) fn completion(
             inputs,
             github,
             launch,
+            working_branch,
             rule,
             work,
             &decisions,
             ignored,
-            checkout_head.map(|(_, head)| head),
+            head,
             &mut keys,
         )?
     };
@@ -240,37 +242,6 @@ fn reviewer_aliases(
     Ok(aliases)
 }
 
-fn open_reviewed_pr_matches_branch(
-    inputs: &CleanupInputs<'_>,
-    github: &dyn CleanupForgePort,
-    launch: &WorkspaceLaunch,
-    review_pr: &PullRequestKey,
-) -> Result<bool, String> {
-    if launch.forge == Forge::Github {
-        return github_open_pr_matches_branch(github, launch, review_pr.number());
-    }
-    let Some(adapter) = inputs
-        .adapters
-        .iter()
-        .find(|adapter| adapter.adapter().supports_forge(launch.forge))
-    else {
-        return Ok(false);
-    };
-    let degraded = DegradedScopes::from_adapter_result(adapter);
-    if degraded.covers_pr(review_pr) {
-        return Ok(false);
-    }
-    Ok(adapter.pull_requests().iter().any(|pr| {
-        pr.key() == *review_pr
-            && pr.state() == PullRequestState::Open
-            && pr.repository() == &launch.repository
-            && pr.forge() == launch.forge
-            && pr
-                .source_branch()
-                .is_some_and(|branch| branch.as_str() == launch.branch)
-    }))
-}
-
 fn review_verdict_verified(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
@@ -351,10 +322,13 @@ fn stopped_review_publication(
         state,
         inputs,
         github,
-        launch,
-        Some(&key),
-        head,
-        Some(review.head_sha),
+        &PullRequestLookup {
+            launch,
+            branch: &launch.branch,
+            pr_work: Some(&key),
+            head,
+            reviewed_head: Some(review.head_sha),
+        },
     )?;
     let evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
     if evidence.merged.is_some() {
@@ -377,7 +351,7 @@ fn review_publication(
     terminal: &str,
     decisions: &CompletionDecisions<'_>,
     ignored: &BTreeSet<String>,
-    checkout_head: Option<(&Path, &CommitSha)>,
+    checkout: Option<PresentCheckout<'_>>,
     keys: &mut BTreeSet<String>,
 ) -> Result<PublicationEvidence, String> {
     let key = review.pr.to_string();
@@ -388,24 +362,27 @@ fn review_publication(
         state,
         inputs,
         ports.github,
-        launch,
-        Some(&key),
-        checkout_head.map(|(_, head)| head),
-        Some(review.head_sha),
+        &PullRequestLookup {
+            launch,
+            branch: &launch.branch,
+            pr_work: Some(&key),
+            head: checkout.map(|present| present.head),
+            reviewed_head: Some(review.head_sha),
+        },
     )?;
     let mut evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
     if evidence.merged.is_some() {
         return Ok(evidence);
     }
     let open_review_head_aligned = evidence.published.is_some()
-        || (checkout_head.is_none_or(|(_, head)| head == review.head_sha)
+        || (checkout.is_none_or(|present| present.head == review.head_sha)
             && open_reviewed_pr_matches_branch(inputs, ports.github, launch, review.pr)?);
     evidence.published = None;
     if open_review_head_aligned && review_verdict_verified(state, inputs, ports, launch, review)? {
         evidence.review_verdict_published = true;
         return Ok(evidence);
     }
-    let Some((checkout, head)) = checkout_head else {
+    let Some(present) = checkout else {
         return Ok(evidence);
     };
     match review_followup::resolve(
@@ -416,8 +393,8 @@ fn review_publication(
         review,
         bound_decision_id,
         terminal,
-        checkout,
-        head,
+        present.path,
+        present.head,
         decisions,
         ignored,
         keys,
@@ -451,6 +428,7 @@ fn authored_publication(
     inputs: &CleanupInputs<'_>,
     github: &dyn CleanupForgePort,
     launch: &WorkspaceLaunch,
+    working_branch: &str,
     rule: &agent_supervisor_planning::RepositoryRule,
     work: &str,
     decisions: &CompletionDecisions<'_>,
@@ -476,7 +454,18 @@ fn authored_publication(
         ticket.completed
     };
     decisions.check_exclusions(keys, ignored)?;
-    let pull_requests = pull_requests(state, inputs, github, launch, pr_work, head, None)?;
+    let pull_requests = pull_requests(
+        state,
+        inputs,
+        github,
+        &PullRequestLookup {
+            launch,
+            branch: working_branch,
+            pr_work,
+            head,
+            reviewed_head: None,
+        },
+    )?;
     let owner = if pull_requests.is_empty() || work.contains('#') && pr_work.is_none() {
         user.to_owned()
     } else {

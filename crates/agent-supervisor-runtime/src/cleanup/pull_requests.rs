@@ -32,15 +32,58 @@ pub(super) fn github_open_pr_matches_branch(
         }))
 }
 
+pub(super) fn open_reviewed_pr_matches_branch(
+    inputs: &CleanupInputs<'_>,
+    github: &dyn CleanupForgePort,
+    launch: &WorkspaceLaunch,
+    review_pr: &PullRequestKey,
+) -> Result<bool, String> {
+    if launch.forge == Forge::Github {
+        return github_open_pr_matches_branch(github, launch, review_pr.number());
+    }
+    let Some(adapter) = inputs
+        .adapters
+        .iter()
+        .find(|adapter| adapter.adapter().supports_forge(launch.forge))
+    else {
+        return Ok(false);
+    };
+    let degraded = DegradedScopes::from_adapter_result(adapter);
+    if degraded.covers_pr(review_pr) {
+        return Ok(false);
+    }
+    Ok(adapter.pull_requests().iter().any(|pr| {
+        pr.key() == *review_pr
+            && pr.state() == PullRequestState::Open
+            && pr.repository() == &launch.repository
+            && pr.forge() == launch.forge
+            && pr
+                .source_branch()
+                .is_some_and(|branch| branch.as_str() == launch.branch)
+    }))
+}
+
+pub(super) struct PullRequestLookup<'a> {
+    pub launch: &'a WorkspaceLaunch,
+    pub branch: &'a str,
+    pub pr_work: Option<&'a str>,
+    pub head: Option<&'a CommitSha>,
+    pub reviewed_head: Option<&'a CommitSha>,
+}
+
 pub(super) fn pull_requests(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
     github: &dyn CleanupForgePort,
-    launch: &WorkspaceLaunch,
-    pr_work: Option<&str>,
-    head: Option<&CommitSha>,
-    reviewed_head: Option<&CommitSha>,
+    lookup: &PullRequestLookup<'_>,
 ) -> Result<Vec<Publication>, String> {
+    let PullRequestLookup {
+        launch,
+        branch,
+        pr_work,
+        head,
+        reviewed_head,
+    } = *lookup;
     let Some(adapter) = inputs
         .adapters
         .iter()
@@ -64,7 +107,7 @@ pub(super) fn pull_requests(
     };
     if launch.forge == Forge::Github {
         return Ok(github
-            .list_pull_requests_for_branch(&launch.repository, &launch.branch)?
+            .list_pull_requests_for_branch(&launch.repository, branch)?
             .into_iter()
             .filter_map(|row| {
                 let key = PullRequestKey::new(Forge::Github, launch.repository.clone(), row.number);
@@ -76,7 +119,7 @@ pub(super) fn pull_requests(
                 };
                 let matching = allowed_key(&key)
                     && !pr.is_cross_repository
-                    && pr.head_ref_name == launch.branch
+                    && pr.head_ref_name == branch
                     && head_matches(pr_state, &pr.head_ref_oid);
                 matching.then_some(Publication {
                     key,
@@ -106,7 +149,7 @@ pub(super) fn pull_requests(
                 && pr.forge() == launch.forge
                 && pr
                     .source_branch()
-                    .is_some_and(|branch| branch.as_str() == launch.branch)
+                    .is_some_and(|source| source.as_str() == branch)
                 && [PullRequestState::Open, PullRequestState::Merged].contains(&pr.state())
                 && head_matches(pr.state(), pr.head_sha())
                 && seen.insert(key.clone());

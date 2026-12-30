@@ -8,7 +8,9 @@ use agent_supervisor_store::{
 
 use super::{
     CleanupInputs, CleanupPorts, binding, legacy, publication, squash,
-    workspace::{VerifiedCheckout, eligible_workspace, require_done, verify_checkout},
+    workspace::{
+        PresentCheckout, VerifiedCheckout, eligible_workspace, require_done, verify_checkout,
+    },
 };
 
 pub(super) struct PreparedClose {
@@ -66,27 +68,34 @@ pub(super) fn prepare(
         reused_launch,
         legacy_name,
     )?;
-    let outcome = match checkout {
-        VerifiedCheckout::Present(checkout) => verify_present_checkout(
-            state,
-            inputs,
-            ports,
-            record,
-            agent,
-            ignored,
-            &checkout,
-            basis.is_explicit_review_stop(),
-        )?,
-        VerifiedCheckout::Missing => publication::completion(
-            state,
-            inputs,
-            ports,
-            record,
-            agent,
-            ignored,
+    let (outcome, working_branch) = match checkout {
+        VerifiedCheckout::Present { path, branch } => (
+            verify_present_checkout(
+                state,
+                inputs,
+                ports,
+                record,
+                agent,
+                ignored,
+                &path,
+                &branch,
+                basis.is_explicit_review_stop(),
+            )?,
+            Some(branch),
+        ),
+        VerifiedCheckout::Missing => (
+            publication::completion(
+                state,
+                inputs,
+                ports,
+                record,
+                agent,
+                ignored,
+                None,
+                basis.is_explicit_review_stop(),
+            )?,
             None,
-            basis.is_explicit_review_stop(),
-        )?,
+        ),
     };
     let fresh = ports.herdr.list_workspaces()?;
     let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
@@ -95,6 +104,15 @@ pub(super) fn prepare(
     }
     if fresh_workspace != workspace {
         return Err("workspace_changed".to_owned());
+    }
+    if let Some(branch) = working_branch
+        && matches!(
+            outcome.request.reason.as_str(),
+            "pull_request_ready" | "pull_request_merged"
+        )
+        && let Some(launch) = record.launch.as_mut()
+    {
+        launch.branch = branch;
     }
     Ok(PreparedClose {
         workspace: workspace.id.clone(),
@@ -116,9 +134,15 @@ fn verify_present_checkout(
     agent: &agent_supervisor_process::herdr::AgentSnapshot,
     ignored: &BTreeSet<String>,
     checkout: &std::path::Path,
+    branch: &str,
     explicit_review_stop: bool,
 ) -> Result<publication::CompletionOutcome, String> {
     let head = ports.git.head(checkout)?;
+    let present = PresentCheckout {
+        path: checkout,
+        branch,
+        head: &head,
+    };
     let mut outcome = publication::completion(
         state,
         inputs,
@@ -126,7 +150,7 @@ fn verify_present_checkout(
         record,
         agent,
         ignored,
-        Some((checkout, &head)),
+        Some(present),
         explicit_review_stop,
     )?;
     if ports.git.head(checkout)? != head {
@@ -141,15 +165,8 @@ fn verify_present_checkout(
         if outcome.request.reason != "ticket_completed" {
             return Err("unpushed_commits".to_owned());
         }
-        let (merged, superseded) = squash::publication(
-            state,
-            inputs,
-            ports,
-            record,
-            agent,
-            ignored,
-            (checkout, &head),
-        )?;
+        let (merged, superseded) =
+            squash::publication(state, inputs, ports, record, agent, ignored, present)?;
         outcome.request = merged;
         outcome.stale_decisions.extend(superseded);
         outcome.stale_decisions.sort_unstable();
