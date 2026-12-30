@@ -214,16 +214,28 @@ fn plan_reason(
 }
 
 #[test]
-fn ordinary_in_progress_update_after_merged_pr_remains_handled() -> TestResult {
+fn ordinary_same_revision_remains_handled_while_reopened_in_progress_reselects() -> TestResult {
     let h = PostMergeHarness::new("ordinary-update", true, &[])?;
     h.seed_merged_and_closed_implementation()?;
 
+    let same_revision = linear_ticket_snapshot("unstarted", None, "2026-12-16T11:00:00Z", &[])?;
+    let same = h.pass(18, same_revision, None)?;
+    assert!(same.sent_decisions.is_empty());
+    assert_eq!(plan_reason(&same, "ACME-42")?, Some(Reason::Handled));
+    assert!(h.dispatcher.commands.calls.borrow().is_empty());
+
     let moved_back =
         linear_ticket_snapshot("started", Some("In Progress"), "2026-12-16T11:20:00Z", &[])?;
-    let report = h.pass(20, moved_back, None)?;
-    assert!(report.sent_decisions.is_empty());
-    assert_eq!(plan_reason(&report, "ACME-42")?, Some(Reason::Handled));
-    assert!(h.dispatcher.commands.calls.borrow().is_empty());
+    let reopened = h.pass(20, moved_back, None)?;
+    assert_eq!(reopened.sent_decisions.len(), 1);
+    let state = h.store.load_state()?.ok_or("state after reopen")?;
+    let exec = state
+        .planning()
+        .executions
+        .get("ACME-42")
+        .ok_or("reopened execution")?;
+    assert_ne!(exec.step, "validate_post_merge");
+    assert!(exec.expects_pr);
     Ok(())
 }
 
@@ -399,7 +411,7 @@ fn degraded_pass_does_not_relaunch_same_request_but_readding_label_starts_new_ep
     assert!(after_recovery.sent_decisions.is_empty());
 
     let without_label =
-        linear_ticket_snapshot("started", Some("In Progress"), "2026-12-16T11:32:00Z", &[])?;
+        linear_ticket_snapshot("started", Some("In Review"), "2026-12-16T11:32:00Z", &[])?;
     assert!(h.pass(32, without_label, None)?.sent_decisions.is_empty());
 
     let req2 = linear_ticket_snapshot(
@@ -436,9 +448,9 @@ fn missing_validation_step_fails_closed_custom_label_works_and_open_pr_blocks() 
     let h_custom = PostMergeHarness::new("custom-label", true, &["verify-merged"])?;
     h_custom.seed_merged_and_closed_implementation()?;
     let default_label = linear_ticket_snapshot(
-        "started",
-        Some("In Progress"),
-        "2026-12-16T11:20:00Z",
+        "unstarted",
+        None,
+        "2026-12-16T11:00:00Z",
         &["post-merge-validation"],
     )?;
     let ignored_default = h_custom.pass(20, default_label, None)?;

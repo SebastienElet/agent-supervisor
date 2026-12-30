@@ -6,8 +6,8 @@ use agent_supervisor_store::store::{
 use crate::{
     plan::PlanPolicy,
     run::{
-        KIND_CI_INTERVENTION, KIND_DECLARED_BLOCKED, KIND_FINISHED_WITHOUT_PR, PassInputs,
-        ReevaluationOutcome, RunError,
+        KIND_CI_INTERVENTION, KIND_CLEANUP_REVISION_AMBIGUOUS, KIND_DECLARED_BLOCKED,
+        KIND_FINISHED_WITHOUT_PR, PassInputs, ReevaluationOutcome, RunError,
     },
 };
 
@@ -294,9 +294,30 @@ fn decision_obsolete_reason(
     }
     if !matches!(
         decision.kind().as_str(),
-        KIND_FINISHED_WITHOUT_PR | KIND_CI_INTERVENTION
+        KIND_FINISHED_WITHOUT_PR | KIND_CI_INTERVENTION | KIND_CLEANUP_REVISION_AMBIGUOUS
     ) {
         return None;
+    }
+    if decision.kind().as_str() == KIND_CLEANUP_REVISION_AMBIGUOUS
+        && let Some(work) = decision
+            .human_context()
+            .map(|context| context.work_id.as_str())
+    {
+        if crate::run::pr_links::has_open_linked_pr(state, work, policy) {
+            return Some("An open pull request covers the work".to_owned());
+        }
+        if let Some(ticket) = state
+            .adapters()
+            .values()
+            .flat_map(agent_supervisor_domain::AdapterResult::tickets)
+            .find(|ticket| ticket.key().as_str() == work)
+            && !matches!(
+                crate::run::personal::classify_ticket_cleanup_block(state, &[], ticket),
+                crate::run::personal::TicketCleanupBlock::LegacyAmbiguous { .. }
+            )
+        {
+            return Some("Legacy cleanup ambiguity is no longer active".to_owned());
+        }
     }
     if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR
         && decision.human_context().is_some_and(|context| {

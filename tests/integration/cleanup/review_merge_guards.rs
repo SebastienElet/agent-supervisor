@@ -177,6 +177,8 @@ fn review_workspace_closes_when_merged_pr_advanced_past_clean_reviewed_head() ->
             head_ref_name: BRANCH.to_owned(),
             head_ref_oid: CommitSha::parse("c".repeat(40))?,
             is_cross_repository: false,
+            base_ref_name: None,
+            merge_commit: None,
         },
     }];
     fixture.git.pushed = false;

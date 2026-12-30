@@ -7,6 +7,11 @@ use serde::Deserialize;
 use crate::Result;
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct CleanupMergeCommit {
+    pub oid: CommitSha,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupPullRequest {
     pub state: String,
@@ -15,6 +20,10 @@ pub struct CleanupPullRequest {
     pub head_ref_name: String,
     pub head_ref_oid: CommitSha,
     pub is_cross_repository: bool,
+    #[serde(default)]
+    pub base_ref_name: Option<String>,
+    #[serde(default)]
+    pub merge_commit: Option<CleanupMergeCommit>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -213,7 +222,7 @@ pub(crate) fn branch_pull_request_args<'a>(
         "--head",
         branch,
         "--json",
-        "number,state,isDraft,author,headRefName,headRefOid,isCrossRepository",
+        "number,state,isDraft,author,headRefName,headRefOid,baseRefName,mergeCommit,isCrossRepository",
     ])
 }
 
@@ -242,8 +251,9 @@ mod tests {
     #[test]
     fn cleanup_pull_request_summary_deserializes_gh_pr_list_shape() -> Result<()> {
         let sha = "a".repeat(40);
+        let merge_sha = "b".repeat(40);
         let raw = format!(
-            r#"[{{"number":223,"state":"MERGED","headRefName":"issue-221-workflow","headRefOid":"{sha}","isCrossRepository":false,"isDraft":false,"author":{{"login":"work-bot"}}}}]"#
+            r#"[{{"number":223,"state":"MERGED","headRefName":"issue-221-workflow","headRefOid":"{sha}","baseRefName":"main","mergeCommit":{{"oid":"{merge_sha}"}},"isCrossRepository":false,"isDraft":false,"author":{{"login":"work-bot"}}}}]"#
         );
         let parsed: Vec<CleanupPullRequestSummary> =
             serde_json::from_str(&raw).map_err(|err| err.to_string())?;
@@ -253,6 +263,15 @@ mod tests {
         assert_eq!(first.pull_request.state, "MERGED");
         assert_eq!(first.pull_request.head_ref_name, "issue-221-workflow");
         assert_eq!(first.pull_request.head_ref_oid.as_str(), sha);
+        assert_eq!(first.pull_request.base_ref_name.as_deref(), Some("main"));
+        assert_eq!(
+            first
+                .pull_request
+                .merge_commit
+                .as_ref()
+                .map(|commit| commit.oid.as_str()),
+            Some(merge_sha.as_str())
+        );
         assert_eq!(first.pull_request.author.login.as_str(), "work-bot");
         Ok(())
     }

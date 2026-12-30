@@ -4,7 +4,11 @@ use agent_supervisor_collect::bitbucket::{
     BitbucketConfig, BitbucketEdition, BitbucketError, BktTransport,
 };
 use agent_supervisor_domain::{
-    AdapterId, CommitSha, Forge, PullRequest, PullRequestState, RepositoryId, Timestamp,
+    ActorId, AdapterId, CommitSha, Forge, PullRequest, PullRequestNumber, PullRequestState,
+    RepositoryId, Timestamp,
+};
+use agent_supervisor_forge::cleanup::{
+    CleanupAuthor, CleanupMergeCommit, CleanupPullRequest, CleanupPullRequestSummary,
 };
 use agent_supervisor_process::{git::SystemGitAdapter, herdr::AgentStatus};
 use agent_supervisor_runtime::{
@@ -16,15 +20,19 @@ use serde_json::json;
 
 use super::{
     fixture::Fixture,
-    ports::{BRANCH, Linear, NOW, PrFixtureSpec, REPO, TestResult, adapter, make_pull_request},
+    ports::{
+        ACTOR, BRANCH, Linear, NOW, PrFixtureSpec, REPO, TestResult, adapter, make_pull_request,
+    },
 };
 
 #[test]
 fn bitbucket_squash_closes_only_when_the_local_changes_are_in_the_merge() -> TestResult {
-    for (local_content, merged_ref, reported_repo, outcome) in [
-        ("published", true, REPO, "closed:pull_request_merged"),
+    for (local_content, local_after_merge, merged_ref, reported_repo, outcome) in [
+        ("published", false, true, REPO, "closed:pull_request_merged"),
+        ("rewritten", false, true, REPO, "closed:pull_request_merged"),
         (
-            "private",
+            "post-merge",
+            true,
             true,
             REPO,
             "skipped:squash_local_changes_unpublished",
@@ -32,21 +40,25 @@ fn bitbucket_squash_closes_only_when_the_local_changes_are_in_the_merge() -> Tes
         (
             "published",
             false,
+            false,
             REPO,
             "skipped:squash_not_on_destination",
         ),
         (
             "published",
+            false,
             true,
             "fork/service",
             "skipped:squash_merge_unverified",
         ),
     ] {
         let mut fixture = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
-        let (local, merge) = squash_checkout(&fixture, local_content, merged_ref)?;
+        let (local, merge) =
+            squash_checkout(&fixture, local_content, local_after_merge, merged_ref)?;
         run_squash_cleanup(
             &mut fixture,
-            normalized_pr()?,
+            "done",
+            vec![normalized_pr()?],
             &merge_response(reported_repo, &merge[..12]),
         )?;
         assert_eq!(fixture.outcomes()?, [outcome]);
@@ -56,6 +68,132 @@ fn bitbucket_squash_closes_only_when_the_local_changes_are_in_the_merge() -> Tes
         );
         assert_eq!(command(&fixture.git.tree, &["rev-parse", "HEAD"])?, local);
         assert_eq!(command(&fixture.git.root, &["rev-parse", BRANCH])?, local);
+    }
+    Ok(())
+}
+
+#[test]
+fn bitbucket_squash_closes_open_ticket_and_rejects_ambiguous_or_post_merge_commits() -> TestResult {
+    let mut open_rewritten = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
+    let (_, merge) = squash_checkout(&open_rewritten, "amended-before-squash", false, true)?;
+    run_squash_cleanup(
+        &mut open_rewritten,
+        "in_progress",
+        vec![normalized_pr()?],
+        &merge_response(REPO, &merge[..12]),
+    )?;
+    assert_eq!(open_rewritten.outcomes()?, ["closed:pull_request_merged"]);
+    assert_eq!(open_rewritten.herdr.closed.borrow().len(), 1);
+
+    let mut post_merge = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
+    let (_, merge) = squash_checkout(&post_merge, "after-merge", true, true)?;
+    run_squash_cleanup(
+        &mut post_merge,
+        "in_progress",
+        vec![normalized_pr()?],
+        &merge_response(REPO, &merge[..12]),
+    )?;
+    assert_eq!(
+        post_merge.outcomes()?,
+        ["skipped:squash_local_changes_unpublished"]
+    );
+    assert!(post_merge.herdr.closed.borrow().is_empty());
+
+    let mut ambiguous = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
+    let (_, merge) = squash_checkout(&ambiguous, "amended-before-squash", false, true)?;
+    let second_pr = make_pull_request(PrFixtureSpec {
+        forge: Forge::Bitbucket,
+        number: 3,
+        title: "Second merged PR",
+        destination_branch: Some("develop"),
+        state: PullRequestState::Merged,
+        is_draft: false,
+        head_sha: CommitSha::parse("b".repeat(40))?,
+        author: "forge-bot",
+        updated_at: Timestamp::parse(NOW)?,
+        requested_reviewers: None,
+        review_viewer: None,
+    })?;
+    run_squash_cleanup(
+        &mut ambiguous,
+        "in_progress",
+        vec![normalized_pr()?, second_pr],
+        &merge_response(REPO, &merge[..12]),
+    )?;
+    assert_eq!(ambiguous.outcomes()?, ["skipped:squash_merge_ambiguous"]);
+    assert!(ambiguous.herdr.closed.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn github_squash_closes_rewritten_pre_merge_commits_and_rejects_post_merge_or_bad_guards()
+-> TestResult {
+    for (local_after_merge, merged_ref, author, expected) in [
+        (false, true, ACTOR, "closed:pull_request_merged"),
+        (
+            true,
+            true,
+            ACTOR,
+            "skipped:squash_local_changes_unpublished",
+        ),
+        (false, false, ACTOR, "skipped:squash_not_on_destination"),
+        (
+            false,
+            true,
+            "another-user",
+            "skipped:pull_request_owned_by_someone_else",
+        ),
+    ] {
+        let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "example/service#1")?;
+        let (_, merge) = github_squash_checkout(
+            &fixture,
+            "amended-before-squash",
+            local_after_merge,
+            merged_ref,
+        )?;
+        fixture.github.prs = vec![CleanupPullRequestSummary {
+            number: PullRequestNumber::new(1)?,
+            pull_request: CleanupPullRequest {
+                state: "MERGED".to_owned(),
+                is_draft: false,
+                author: CleanupAuthor {
+                    login: ActorId::parse(author)?,
+                },
+                head_ref_name: BRANCH.to_owned(),
+                head_ref_oid: CommitSha::parse("e".repeat(40))?,
+                is_cross_repository: false,
+                base_ref_name: Some("main".to_owned()),
+                merge_commit: Some(CleanupMergeCommit {
+                    oid: CommitSha::parse(&merge)?,
+                }),
+            },
+        }];
+        let git = SystemGitAdapter {
+            timeout: Duration::from_secs(5),
+        };
+        let snapshot = Fixture::snapshot(AgentStatus::Done, false)?;
+        let lock = fixture.lock()?;
+        run_with_ports(
+            &lock,
+            &mut fixture.state,
+            &CleanupInputs {
+                policy: &fixture.policy,
+                snapshot: &snapshot,
+                adapters: &fixture.adapters,
+                sources: &[],
+            },
+            &CleanupPorts {
+                github: &fixture.github,
+                git: &git,
+                herdr: &fixture.herdr,
+            },
+        )?;
+        lock.release()?;
+        assert_eq!(fixture.outcomes()?, [expected]);
+        assert_eq!(
+            fixture.herdr.closed.borrow().len(),
+            usize::from(expected.starts_with("closed:"))
+        );
     }
     Ok(())
 }
@@ -119,7 +257,7 @@ fn bitbucket_squash_closes_older_published_ancestor_after_later_branch_changes()
             &checkout.merge[..12],
             "forge-bot",
         );
-        run_squash_cleanup(&mut fixture, pr, &response)?;
+        run_squash_cleanup(&mut fixture, "done", vec![pr], &response)?;
         assert_eq!(fixture.outcomes()?, ["closed:pull_request_merged"]);
         assert_eq!(fixture.herdr.closed.borrow().len(), 1);
         assert!(fixture.git.tree.is_dir());
@@ -164,10 +302,7 @@ fn bitbucket_squash_ancestor_keeps_workspace_open_when_guards_fail() -> TestResu
             Case::MismatchedLiveSourceHash,
             "skipped:squash_merge_unverified",
         ),
-        (
-            Case::SourceHeadAbsentLocally,
-            "skipped:squash_local_changes_unpublished",
-        ),
+        (Case::SourceHeadAbsentLocally, "closed:pull_request_merged"),
     ] {
         let mut fixture = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
         let merged_ref = !matches!(case, Case::MergeNotOnDestination);
@@ -194,9 +329,12 @@ fn bitbucket_squash_ancestor_keeps_workspace_open_when_guards_fail() -> TestResu
         let pr = normalized_pr_with_head(CommitSha::parse(&pr_head)?, author)?;
         let response =
             merge_response_with_source(REPO, &live_source_hash, &checkout.merge[..12], author);
-        run_squash_cleanup(&mut fixture, pr, &response)?;
+        run_squash_cleanup(&mut fixture, "done", vec![pr], &response)?;
         assert_eq!(fixture.outcomes()?, [expected]);
-        assert!(fixture.herdr.closed.borrow().is_empty());
+        assert_eq!(
+            fixture.herdr.closed.borrow().len(),
+            usize::from(expected.starts_with("closed:"))
+        );
         assert!(fixture.git.tree.is_dir());
         assert_eq!(
             command(&fixture.git.tree, &["rev-parse", "HEAD"])?,
@@ -212,7 +350,8 @@ fn bitbucket_squash_ancestor_keeps_workspace_open_when_guards_fail() -> TestResu
 
 fn run_squash_cleanup(
     fixture: &mut Fixture,
-    pr: PullRequest,
+    ticket_state: &str,
+    prs: Vec<PullRequest>,
     response: &serde_json::Value,
 ) -> TestResult {
     let git = SystemGitAdapter {
@@ -220,16 +359,16 @@ fn run_squash_cleanup(
     };
     let time = Timestamp::parse(NOW)?;
     fixture.adapters = vec![
-        adapter(AdapterId::Bitbucket, time.clone(), vec![pr], vec![])?,
+        adapter(AdapterId::Bitbucket, time.clone(), prs, vec![])?,
         adapter(
             AdapterId::Linear,
             time,
             vec![],
-            vec![fixture.linear_ticket("done")?],
+            vec![fixture.linear_ticket(ticket_state)?],
         )?,
     ];
     let forge = bitbucket_source(response.to_string())?;
-    let linear = Linear(fixture.linear_ticket("done")?);
+    let linear = Linear(fixture.linear_ticket(ticket_state)?);
     let snapshot = Fixture::snapshot(AgentStatus::Done, false)?;
     let lock = fixture.lock()?;
     run_with_ports(
@@ -316,7 +455,7 @@ fn older_published_ancestor_checkout(
     let checkout = &fixture.git.tree;
     init_bitbucket_repo(root)?;
     fs::write(root.join("changed"), "line0\n")?;
-    let base = commit(root, "base")?;
+    let base = commit_at(root, "base", 1_767_322_800)?;
     command(
         root,
         &[
@@ -328,46 +467,46 @@ fn older_published_ancestor_checkout(
         ],
     )?;
     fs::write(checkout.join("changed"), "line0\nagent\n")?;
-    let published = commit(checkout, "published agent commit")?;
+    let published = commit_at(checkout, "published agent commit", 1_767_322_860)?;
 
     command(root, &["checkout", "-b", "remote-pr", &published])?;
     let (source_head, final_changed) = if merge_destination_twice {
         command(root, &["checkout", "develop"])?;
         fs::write(root.join("dest1"), "d1\n")?;
-        let d1 = commit(root, "destination 1")?;
+        let d1 = commit_at(root, "destination 1", 1_767_322_900)?;
         command(root, &["checkout", "remote-pr"])?;
         command(root, &["merge", "--no-ff", "-m", "merge develop 1", &d1])?;
         fs::write(root.join("changed"), "line0\nagent\nd1\n")?;
-        commit(root, "update after merge 1")?;
+        commit_at(root, "update after merge 1", 1_767_322_920)?;
 
         command(root, &["checkout", "develop"])?;
         fs::write(root.join("dest2"), "d2\n")?;
-        let d2 = commit(root, "destination 2")?;
+        let d2 = commit_at(root, "destination 2", 1_767_322_940)?;
         command(root, &["checkout", "remote-pr"])?;
         command(root, &["merge", "--no-ff", "-m", "merge develop 2", &d2])?;
         (command(root, &["rev-parse", "HEAD"])?, "line0\nagent\nd1\n")
     } else {
         fs::write(root.join("changed"), "line0\nagent\nreview fix\n")?;
         (
-            commit(root, "later remote PR commit")?,
+            commit_at(root, "later remote PR commit", 1_767_322_900)?,
             "line0\nagent\nreview fix\n",
         )
     };
 
     let local = if add_local_only_commit {
         fs::write(checkout.join("local-only"), "unpublished\n")?;
-        commit(checkout, "genuinely local-only commit")?
+        commit_at(checkout, "genuinely local-only commit", 1_767_323_100)?
     } else {
         published
     };
 
     command(root, &["checkout", "develop"])?;
     fs::write(root.join("unrelated"), "other work\n")?;
-    commit(root, "integrated independent work")?;
+    commit_at(root, "integrated independent work", 1_767_322_960)?;
     fs::write(root.join("changed"), final_changed)?;
-    let merge = commit(root, "squash from forge")?;
+    let merge = commit_at(root, "squash from forge", 1_767_323_000)?;
     fs::write(root.join("after"), "later integration\n")?;
-    let current = commit(root, "advance integration")?;
+    let current = commit_at(root, "advance integration", 1_767_323_060)?;
     command(root, &["branch", "-D", "remote-pr"])?;
     command(
         root,
@@ -385,31 +524,28 @@ fn older_published_ancestor_checkout(
 }
 
 fn init_bitbucket_repo(root: &Path) -> TestResult {
-    command(root, &["init", "-b", "develop"])?;
+    init_repo(root, "develop", "https://bitbucket.org/example/service.git")
+}
+
+fn init_repo(root: &Path, default_branch: &str, origin: &str) -> TestResult {
+    command(root, &["init", "-b", default_branch])?;
     command(root, &["config", "user.name", "Cleanup Test"])?;
     command(root, &["config", "user.email", "cleanup@example.invalid"])?;
-    command(
-        root,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://bitbucket.org/example/service.git",
-        ],
-    )?;
+    command(root, &["remote", "add", "origin", origin])?;
     Ok(())
 }
 
-fn squash_checkout(
+fn github_squash_checkout(
     fixture: &Fixture,
     local_content: &str,
+    local_after_merge: bool,
     merged_ref: bool,
 ) -> TestResult<(String, String)> {
     let root = &fixture.git.root;
     let checkout = &fixture.git.tree;
-    init_bitbucket_repo(root)?;
+    init_repo(root, "main", "https://github.com/example/service.git")?;
     fs::write(root.join("changed"), "before")?;
-    let base = commit(root, "base")?;
+    let base = commit_at(root, "base", 1_767_322_800)?;
     command(
         root,
         &[
@@ -421,13 +557,59 @@ fn squash_checkout(
         ],
     )?;
     fs::write(checkout.join("changed"), local_content)?;
-    let local = commit(checkout, "local original commit")?;
-    fs::write(root.join("unrelated"), "other work")?;
-    commit(root, "integrated independent work")?;
+    let local_time = if local_after_merge {
+        1_767_323_100
+    } else {
+        1_767_322_900
+    };
+    let local = commit_at(checkout, "local rewritten commit", local_time)?;
     fs::write(root.join("changed"), "published")?;
-    let merge = commit(root, "squash from forge")?;
+    let merge = commit_at(root, "github squash merge", 1_767_323_000)?;
+    command(
+        root,
+        &[
+            "update-ref",
+            "refs/remotes/origin/main",
+            if merged_ref { &merge } else { &base },
+        ],
+    )?;
+    Ok((local, merge))
+}
+
+fn squash_checkout(
+    fixture: &Fixture,
+    local_content: &str,
+    local_after_merge: bool,
+    merged_ref: bool,
+) -> TestResult<(String, String)> {
+    let root = &fixture.git.root;
+    let checkout = &fixture.git.tree;
+    init_bitbucket_repo(root)?;
+    fs::write(root.join("changed"), "before")?;
+    let base = commit_at(root, "base", 1_767_322_800)?;
+    command(
+        root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            BRANCH,
+            checkout.to_str().ok_or("checkout path")?,
+        ],
+    )?;
+    fs::write(checkout.join("changed"), local_content)?;
+    let local_time = if local_after_merge {
+        1_767_323_100
+    } else {
+        1_767_322_900
+    };
+    let local = commit_at(checkout, "local original commit", local_time)?;
+    fs::write(root.join("unrelated"), "other work")?;
+    commit_at(root, "integrated independent work", 1_767_322_950)?;
+    fs::write(root.join("changed"), "published")?;
+    let merge = commit_at(root, "squash from forge", 1_767_323_000)?;
     fs::write(root.join("after"), "later integration")?;
-    let current = commit(root, "advance integration")?;
+    let current = commit_at(root, "advance integration", 1_767_323_060)?;
     command(
         root,
         &[
@@ -439,9 +621,18 @@ fn squash_checkout(
     Ok((local, merge))
 }
 
-fn commit(path: &Path, message: &str) -> TestResult<String> {
+fn commit_at(path: &Path, message: &str, unix_secs: i64) -> TestResult<String> {
     command(path, &["add", "--all"])?;
-    command(path, &["commit", "-m", message])?;
+    let stamp = format!("{unix_secs} +0000");
+    let output = Command::new("git")
+        .current_dir(path)
+        .env("GIT_AUTHOR_DATE", &stamp)
+        .env("GIT_COMMITTER_DATE", &stamp)
+        .args(["commit", "-m", message])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("git commit: {}", String::from_utf8_lossy(&output.stderr)).into());
+    }
     command(path, &["rev-parse", "HEAD"])
 }
 

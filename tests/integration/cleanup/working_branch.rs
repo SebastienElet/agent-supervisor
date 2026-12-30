@@ -126,6 +126,8 @@ fn set_github_pr(
             head_ref_name: branch.to_owned(),
             head_ref_oid: head,
             is_cross_repository: false,
+            base_ref_name: None,
+            merge_commit: None,
         },
     }];
     Ok(())

@@ -7,7 +7,7 @@ use agent_supervisor_store::{
 };
 
 use super::{
-    CleanupInputs, CleanupPorts, binding, legacy, publication, squash,
+    CleanupInputs, CleanupPorts, binding, legacy, publication,
     workspace::{
         PresentCheckout, VerifiedCheckout, eligible_workspace, require_done, verify_checkout,
     },
@@ -105,21 +105,73 @@ pub(super) fn prepare(
     if fresh_workspace != workspace {
         return Err("workspace_changed".to_owned());
     }
-    if let Some(branch) = working_branch
-        && matches!(
-            outcome.request.reason.as_str(),
-            "pull_request_ready" | "pull_request_merged"
-        )
-        && let Some(launch) = record.launch.as_mut()
-    {
-        launch.branch = branch;
-    }
+    record_close_metadata(
+        state,
+        inputs,
+        record,
+        work,
+        terminal,
+        working_branch,
+        &outcome.request.reason,
+    );
     Ok(PreparedClose {
         workspace: workspace.id.clone(),
         request: outcome.request,
         stale_decisions: outcome.stale_decisions,
         observed_review_event: outcome.observed_review_event,
     })
+}
+
+fn record_close_metadata(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    record: &mut SessionCleanup,
+    work: &str,
+    terminal: &str,
+    working_branch: Option<String>,
+    reason: &str,
+) {
+    if let Some(branch) = working_branch
+        && matches!(reason, "pull_request_ready" | "pull_request_merged")
+        && let Some(launch) = record.launch.as_mut()
+    {
+        launch.branch = branch;
+    }
+    if !work.starts_with("pr:")
+        && !matches!(reason, "review_stopped" | "delivered_without_pr")
+        && let Some(delivered_event) =
+            resolve_delivered_ticket_event(state, inputs, record, work, terminal)
+    {
+        record.delivered_event = Some(delivered_event);
+    }
+}
+
+fn resolve_delivered_ticket_event(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    record: &SessionCleanup,
+    work: &str,
+    terminal: &str,
+) -> Option<agent_supervisor_domain::EventId> {
+    let bound = binding::bound_execution(state, record, work, terminal);
+    let live_ticket = inputs
+        .adapters
+        .iter()
+        .flat_map(agent_supervisor_domain::AdapterResult::tickets)
+        .find(|ticket| ticket.key().as_str() == work);
+    if let Some(ticket) = live_ticket
+        && ticket.state().is_open_for_work()
+        && bound
+            .as_ref()
+            .and_then(|execution| execution.completion)
+            .is_some_and(|completion| ticket.updated_at() <= &completion.observed_at)
+    {
+        return Some(ticket.event_id());
+    }
+    bound
+        .and_then(|execution| crate::run::ticket_event_from_decision(state, execution.decision_id))
+        .or_else(|| record.delivered_event.clone())
+        .or_else(|| live_ticket.map(agent_supervisor_domain::Ticket::event_id))
 }
 
 #[expect(
@@ -143,7 +195,7 @@ fn verify_present_checkout(
         branch,
         head: &head,
     };
-    let mut outcome = publication::completion(
+    let outcome = publication::completion(
         state,
         inputs,
         ports,
@@ -162,21 +214,7 @@ fn verify_present_checkout(
     if outcome.request.merged_pull_request.is_none()
         && !ports.git.remote_contains(checkout, &head)?
     {
-        if outcome.request.reason != "ticket_completed" {
-            return Err("unpushed_commits".to_owned());
-        }
-        let (merged, superseded) =
-            squash::publication(state, inputs, ports, record, agent, ignored, present)?;
-        outcome.request = merged;
-        outcome.stale_decisions.extend(superseded);
-        outcome.stale_decisions.sort_unstable();
-        outcome.stale_decisions.dedup();
-        if ports.git.head(checkout)? != head {
-            return Err("checkout_head_changed".to_owned());
-        }
-        if !ports.git.is_worktree_clean(checkout)? {
-            return Err("dirty_worktree".to_owned());
-        }
+        return Err("unpushed_commits".to_owned());
     }
     Ok(outcome)
 }

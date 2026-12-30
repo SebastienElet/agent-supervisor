@@ -4,6 +4,7 @@ mod legacy;
 mod prepare;
 mod publication;
 mod pull_requests;
+mod review;
 mod review_followup;
 mod squash;
 mod ticket;
@@ -179,19 +180,31 @@ pub fn run_with_ports(
 }
 
 fn collect_candidates(state: &mut MachineState) -> Vec<(String, String)> {
-    let mut candidates: Vec<_> = state
+    let candidates_with_decisions: Vec<_> = state
         .planning()
         .executions
         .iter()
         .filter(|(_, execution)| execution.submitted && execution.verified)
-        .map(|(work, execution)| (work.clone(), execution.terminal_id.clone()))
+        .map(|(work, execution)| {
+            (
+                work.clone(),
+                execution.terminal_id.clone(),
+                crate::run::ticket_event_for_decision(state, &execution.decision_id, work),
+            )
+        })
         .collect();
-    for (work, terminal) in &candidates {
+    let mut candidates = Vec::with_capacity(candidates_with_decisions.len());
+    for (work, terminal, delivered_event) in candidates_with_decisions {
         state
             .planning_mut()
             .session_cleanups
             .entry(terminal.clone())
-            .or_insert_with(|| SessionCleanup::new(work.clone(), None));
+            .or_insert_with(|| {
+                let mut cleanup = SessionCleanup::new(work.clone(), None);
+                cleanup.delivered_event = delivered_event;
+                cleanup
+            });
+        candidates.push((work, terminal));
     }
     let execution_terminals: BTreeSet<String> = state
         .planning()

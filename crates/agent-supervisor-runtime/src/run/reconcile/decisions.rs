@@ -12,8 +12,8 @@ use agent_supervisor_store::{
 use crate::{
     plan::PlanPolicy,
     run::{
-        DegradedScopes, KIND_FINISHED_WITHOUT_PR, ReevaluationOutcome, RunError,
-        evaluate_pending_decision_with_herdr, personal,
+        DegradedScopes, KIND_CLEANUP_REVISION_AMBIGUOUS, KIND_FINISHED_WITHOUT_PR,
+        ReevaluationOutcome, RunError, evaluate_pending_decision_with_herdr, personal,
     },
 };
 
@@ -138,7 +138,10 @@ pub(in crate::run) fn obsolete_unjustified_decisions(
         .iter()
         .filter(|d| {
             should_reevaluate_decision(d.status(), state.mode())
-                || (d.kind().as_str() == KIND_FINISHED_WITHOUT_PR && d.status().is_active())
+                || (matches!(
+                    d.kind().as_str(),
+                    KIND_FINISHED_WITHOUT_PR | KIND_CLEANUP_REVISION_AMBIGUOUS
+                ) && d.status().is_active())
         })
         .filter_map(|decision| {
             match evaluate_pending_decision_with_herdr(

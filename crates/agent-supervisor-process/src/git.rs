@@ -1,6 +1,7 @@
 mod dispatch;
 mod followup;
 mod remote;
+mod squash;
 
 use std::{
     path::{Path, PathBuf},
@@ -129,101 +130,6 @@ impl SystemGitAdapter {
         }
         Ok(result.stdout)
     }
-
-    fn is_local_ancestor(
-        &self,
-        path: &Path,
-        ancestor: &CommitSha,
-        descendant: &CommitSha,
-    ) -> Result<bool, String> {
-        let resolved = self.git(
-            path,
-            &[
-                "--no-replace-objects",
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{descendant}^{{commit}}"),
-            ],
-        )?;
-        if resolved.exit_code != Some(0)
-            || !resolved.stderr.is_empty()
-            || CommitSha::parse(resolved.stdout.trim()).ok().as_ref() != Some(descendant)
-        {
-            return Ok(false);
-        }
-        let check = self.git(
-            path,
-            &[
-                "--no-replace-objects",
-                "merge-base",
-                "--is-ancestor",
-                ancestor.as_str(),
-                descendant.as_str(),
-            ],
-        )?;
-        match (check.exit_code, check.stderr.is_empty()) {
-            (Some(0), true) => Ok(true),
-            (Some(1), true) => Ok(false),
-            _ => Err("squash_comparison_failed".to_owned()),
-        }
-    }
-
-    fn verify_squash_paths(
-        &self,
-        path: &Path,
-        head: &CommitSha,
-        parent: &str,
-        merge: &CommitSha,
-    ) -> Result<(), String> {
-        let bases = self.read(
-            path,
-            &[
-                "--no-replace-objects",
-                "merge-base",
-                "--all",
-                head.as_str(),
-                parent,
-            ],
-        )?;
-        let base = CommitSha::parse(bases.trim()).map_err(|_| "squash_base_unverified")?;
-        let paths = self.read(
-            path,
-            &[
-                "--no-replace-objects",
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                "--no-ext-diff",
-                "--ignore-submodules=none",
-                base.as_str(),
-                head.as_str(),
-                "--",
-            ],
-        )?;
-        if paths.is_empty() || !paths.ends_with('\0') {
-            return Err("squash_local_delta_unverified".to_owned());
-        }
-        let mut args = vec![
-            "--no-replace-objects",
-            "--literal-pathspecs",
-            "diff",
-            "--quiet",
-            "--no-ext-diff",
-            "--ignore-submodules=none",
-            head.as_str(),
-            merge.as_str(),
-            "--",
-        ];
-        args.extend(paths.split_terminator('\0'));
-        let comparison = self.git(path, &args)?;
-        match (comparison.exit_code, comparison.stderr.is_empty()) {
-            (Some(0), true) => Ok(()),
-            (Some(1), true) => Err("squash_local_changes_unpublished".to_owned()),
-            _ => Err("squash_comparison_failed".to_owned()),
-        }
-    }
 }
 
 impl GitRepositoryPort for SystemGitAdapter {
@@ -282,63 +188,7 @@ impl GitRepositoryPort for SystemGitAdapter {
         head: &CommitSha,
         evidence: SquashMergeEvidence<'_>,
     ) -> Result<(), String> {
-        let merge_hash = evidence.merge_hash;
-        if !CommitSha::is_abbreviated(merge_hash) && CommitSha::parse(merge_hash).is_err() {
-            return Err("squash_commit_unavailable".to_owned());
-        }
-        let merge = self
-            .read(
-                path,
-                &[
-                    "--no-replace-objects",
-                    "rev-parse",
-                    "--verify",
-                    &format!("{merge_hash}^{{commit}}"),
-                ],
-            )
-            .map_err(|_| "squash_commit_unavailable")?;
-        let merge = CommitSha::parse(merge.trim()).map_err(|_| "squash_commit_unavailable")?;
-        if !merge.as_str().starts_with(merge_hash) {
-            return Err("squash_commit_unavailable".to_owned());
-        }
-        let destination = format!("refs/remotes/origin/{}", evidence.destination);
-        let destination_head = self
-            .read(path, &["show-ref", "--hash", "--verify", &destination])
-            .map_err(|_| "squash_destination_unverified")?;
-        let destination_head = CommitSha::parse(destination_head.trim())
-            .map_err(|_| "squash_destination_unverified")?;
-        let ancestor = self.git(
-            path,
-            &[
-                "--no-replace-objects",
-                "merge-base",
-                "--is-ancestor",
-                merge.as_str(),
-                destination_head.as_str(),
-            ],
-        )?;
-        if ancestor.exit_code != Some(0) || !ancestor.stderr.is_empty() {
-            return Err("squash_not_on_destination".to_owned());
-        }
-        let parents = self.read(
-            path,
-            &[
-                "--no-replace-objects",
-                "rev-list",
-                "--parents",
-                "-n",
-                "1",
-                merge.as_str(),
-            ],
-        )?;
-        let fields: Vec<_> = parents.split_whitespace().collect();
-        let [_, parent] = fields.as_slice() else {
-            return Err("squash_parent_unverified".to_owned());
-        };
-        if self.is_local_ancestor(path, head, evidence.source_head)? {
-            return Ok(());
-        }
-        self.verify_squash_paths(path, head, parent, &merge)
+        squash::verify_squash_publication(self, path, head, evidence)
     }
 
     fn verify_followup_publication(

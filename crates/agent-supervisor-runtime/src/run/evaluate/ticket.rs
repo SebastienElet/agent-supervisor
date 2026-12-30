@@ -61,6 +61,59 @@ pub(super) fn evaluate_finished_without_pr(
     }
 }
 
+pub(super) fn evaluate_cleanup_revision_ambiguous(
+    event_ids: &[EventId],
+    degraded: &DegradedScopes,
+    adapters: &BTreeMap<AdapterId, AdapterResult>,
+) -> ReevaluationOutcome {
+    for event in event_ids {
+        let EventId::Ticket {
+            tracker, ticket_id, ..
+        } = event
+        else {
+            continue;
+        };
+        let Some(ticket) = find_ticket(adapters, *tracker, ticket_id) else {
+            return ReevaluationOutcome::Obsolete {
+                reason: format!("ticket `{tracker}:{ticket_id}` is no longer present"),
+            };
+        };
+        if degraded.covers_ticket_pull_requests(ticket) {
+            return ReevaluationOutcome::DeferredDegraded;
+        }
+        if !ticket.state().is_open_for_work() {
+            return ReevaluationOutcome::Obsolete {
+                reason: format!(
+                    "ticket `{tracker}:{ticket_id}` is now in state `{}`",
+                    ticket.state()
+                ),
+            };
+        }
+        if ticket.has_open_pull_request() || !ticket.scheduling().linked_pull_requests.is_empty() {
+            return ReevaluationOutcome::Obsolete {
+                reason: "Issue already has a linked pull request".to_owned(),
+            };
+        }
+        if ticket.forge_pull_requests_unavailable()
+            || !ticket.scheduling().unresolved_pull_requests.is_empty()
+        {
+            return ReevaluationOutcome::DeferredDegraded;
+        }
+        if ticket.scheduling().dependencies.iter().any(|dependency| {
+            dependency.resolution != agent_supervisor_domain::DependencyResolution::Completed
+        }) {
+            return ReevaluationOutcome::Obsolete {
+                reason: "Ticket is waiting on unresolved blocking dependencies".to_owned(),
+            };
+        }
+        return ReevaluationOutcome::Justified;
+    }
+
+    ReevaluationOutcome::Obsolete {
+        reason: "cleanup_revision_ambiguous decision lacks a ticket event".to_owned(),
+    }
+}
+
 pub(super) fn evaluate_ticket_update(
     event_ids: &[EventId],
     adapters: &BTreeMap<AdapterId, AdapterResult>,

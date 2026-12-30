@@ -93,14 +93,7 @@ pub(in crate::run) fn has_open_linked_pr(
         })
 }
 
-pub(in crate::run) fn ready_cleanup_merged(
-    state: &agent_supervisor_store::store::MachineState,
-    record: &agent_supervisor_store::cleanup::SessionCleanup,
-) -> bool {
-    ready_cleanup_merged_with_results(state, &[], record)
-}
-
-pub(super) fn ready_cleanup_merged_with_results(
+pub(in crate::run) fn ready_cleanup_merged_with_results(
     state: &agent_supervisor_store::store::MachineState,
     results: &[AdapterResult],
     record: &agent_supervisor_store::cleanup::SessionCleanup,
