@@ -33,17 +33,17 @@ fn four_issue_adapter(h: &Harness) -> Result<AdapterResult, Box<dyn std::error::
     Ok(serde_json::from_value(adapter_value)?)
 }
 
-fn configure_multi_start_caps(h: &mut Harness, new_starts_per_pass: usize) -> TestResult {
+fn configure_multi_start_caps(h: &mut Harness, active_limit: usize) -> TestResult {
     let config = fs::read_to_string(h.root.join("config.toml"))?;
     fs::write(
         h.root.join("config.toml"),
         format!(
-            "{config}\n[caps]\nactive_agents = 4\nopen_tasks = 6\nactive_per_repo = 4\nnew_starts_per_pass = {new_starts_per_pass}\n"
+            "{config}\n[caps]\nactive_agents = {active_limit}\nopen_tasks = 6\nactive_per_repo = {active_limit}\n"
         ),
     )?;
-    h.policy.caps.active_agents = 4;
+    h.policy.caps.active_agents = active_limit;
     h.policy.caps.open_tasks = 6;
-    h.policy.caps.active_per_repo = 4;
+    h.policy.caps.active_per_repo = active_limit;
     h.config()?.configure_policy(&mut h.policy)?;
     Ok(())
 }

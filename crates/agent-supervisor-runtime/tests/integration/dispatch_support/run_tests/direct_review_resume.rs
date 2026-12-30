@@ -22,7 +22,7 @@ use crate::dispatch::dispatch_support::{REPO, SHA};
 const SHA_NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn configure(h: &mut Harness) -> TestResult {
-    configure_review_workflow(h, "", Some("codex"), 2, 2)
+    configure_review_workflow(h, "", Some("codex"), 2)
 }
 
 fn set_reviewer(

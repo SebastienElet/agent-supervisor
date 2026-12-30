@@ -160,34 +160,21 @@ fn execute(args: &ExplainArgs) -> Result<String, String> {
         }
     }
     if let Some(resolution) = resolution {
-        if snapshot.planned.input.is_some() {
-            lines.push(format!(
-                "Effective caps.new_starts_per_pass = {} <- {}",
-                snapshot.planned.new_starts_per_pass.value,
-                snapshot.planned.new_starts_per_pass.origin
-            ));
-        }
         for (field, resolved) in resolution.fields {
             lines.push(format!(
                 "{field} = {} <- {}",
                 resolved.value, resolved.winner
             ));
         }
-    } else {
+    } else if let Some(input) = &snapshot.planned.input {
         lines.push(format!(
-            "caps.new_starts_per_pass = {} <- {}",
-            snapshot.planned.new_starts_per_pass.value, snapshot.planned.new_starts_per_pass.origin
+            "Planning policy: {}",
+            serde_json::to_string(&input.policy).map_err(|error| error.to_string())?
         ));
-        if let Some(input) = &snapshot.planned.input {
-            lines.push(format!(
-                "Planning policy: {}",
-                serde_json::to_string(&input.policy).map_err(|error| error.to_string())?
-            ));
-            lines.push(
-                "Use --config-dir and --repo (with optional --context) to inspect trusted workflow rule winners."
-                    .to_owned(),
-            );
-        }
+        lines.push(
+            "Use --config-dir and --repo (with optional --context) to inspect trusted workflow rule winners."
+                .to_owned(),
+        );
     }
     Ok(lines.join("\n"))
 }

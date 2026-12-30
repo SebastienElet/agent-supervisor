@@ -36,7 +36,6 @@ fn non_launching_workflow_steps_stay_visible_without_consuming_slots() -> TestRe
                 active_agents: 1,
                 open_tasks: 1,
                 active_per_repo: 1,
-                new_starts_per_pass: 1,
             });
     for rule in policy_fixture.repositories.values_mut() {
         rule.user = Some("work-bot".to_owned());

@@ -104,7 +104,6 @@ fn issue_327_live_workload_retains_repo_slot_until_confirmed_and_reholds_on_newe
     };
     policy.caps.active_per_repo = 1;
     policy.caps.active_agents = 2;
-    policy.caps.new_starts_per_pass = 1;
     let policies = RunPolicies {
         planning: policy,
         ..RunPolicies::default()

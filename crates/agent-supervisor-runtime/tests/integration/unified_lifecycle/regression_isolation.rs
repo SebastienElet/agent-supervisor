@@ -30,7 +30,7 @@ fn issue_323_work_item_error_and_conflict_are_isolated_while_sibling_and_self_up
     let id_41 = work_item(REPO, "41", 1)?;
     let id_42 = work_item(REPO, "42", 1)?;
     let id_43 = work_item(REPO, "43", 1)?;
-    let config = pass_config(3, 3)?;
+    let config = pass_config(3)?;
     let mut state = MachineState::empty(RunMode::Live, t0.clone());
     let port = RecordingPort::default();
     port.launch_results

@@ -26,12 +26,11 @@ pub struct RepositoryRule {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct CapacityCaps {
     pub active_agents: usize,
     pub open_tasks: usize,
     pub active_per_repo: usize,
-    pub new_starts_per_pass: usize,
 }
 
 impl Default for CapacityCaps {
@@ -40,7 +39,6 @@ impl Default for CapacityCaps {
             active_agents: 3,
             open_tasks: 6,
             active_per_repo: 1,
-            new_starts_per_pass: 1,
         }
     }
 }

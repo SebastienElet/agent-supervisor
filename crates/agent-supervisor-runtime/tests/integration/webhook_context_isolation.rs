@@ -113,7 +113,7 @@ fn two_named_contexts_routing() -> WebhookRoutingConfig {
 }
 
 fn two_repo_policy() -> Result<PlanPolicy, Box<dyn Error>> {
-    trusted_repos_policy(&["example/personal-app", "example/work-api"], 4)
+    trusted_repos_policy(&["example/personal-app", "example/work-api"])
 }
 
 fn save_state(store: &StateStore, state: &MachineState) -> Result<(), Box<dyn Error>> {

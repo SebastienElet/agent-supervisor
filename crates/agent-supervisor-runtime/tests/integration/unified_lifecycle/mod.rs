@@ -111,14 +111,10 @@ pub(crate) fn trusted_policy(repo: &str) -> Result<PlanPolicy, Box<dyn Error>> {
     })
 }
 
-pub(crate) fn pass_config(
-    active_limit: usize,
-    new_starts_per_pass: usize,
-) -> Result<LifecyclePassConfig, Box<dyn Error>> {
+pub(crate) fn pass_config(active_limit: usize) -> Result<LifecyclePassConfig, Box<dyn Error>> {
     Ok(LifecyclePassConfig::with_owner(
         "supervisor-live",
         active_limit,
-        new_starts_per_pass,
         300,
     )?)
 }

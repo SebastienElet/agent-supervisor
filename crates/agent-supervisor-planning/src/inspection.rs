@@ -266,8 +266,7 @@ fn base_explanation<P>(
         | Reason::HourlyCap
         | Reason::ManualOverflow
         | Reason::ActiveCapacity
-        | Reason::OpenTaskCapacity
-        | Reason::PassCapacity) => format!(
+        | Reason::OpenTaskCapacity) => format!(
             "{} {}",
             if item.excluded() { "EXCLUDED" } else { "WAIT" },
             reason.as_str()

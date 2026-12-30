@@ -95,12 +95,8 @@ pub(crate) fn github_scope(repo: &str) -> BTreeMap<WorkflowForge, SourceScope> {
     )])
 }
 
-pub(crate) fn trusted_repos_policy(
-    repos: &[&str],
-    new_starts_per_pass: usize,
-) -> Result<PlanPolicy, Box<dyn Error>> {
+pub(crate) fn trusted_repos_policy(repos: &[&str]) -> Result<PlanPolicy, Box<dyn Error>> {
     let mut policy = PlanPolicy::default();
-    policy.caps.new_starts_per_pass = new_starts_per_pass;
     for repo in repos {
         policy.repositories.insert(
             RepositoryId::parse(*repo)?,

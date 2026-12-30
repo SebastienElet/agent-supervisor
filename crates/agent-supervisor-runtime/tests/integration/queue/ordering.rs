@@ -8,30 +8,6 @@ use agent_supervisor_store::planning::PlanState;
 use crate::queue_support::{candidate, now, policy, review, snapshot};
 
 #[test]
-fn one_launch_per_pass_includes_resumes_and_ci_fixes() -> Result<(), Box<dyn Error>> {
-    let mut policy = policy()?;
-    policy.caps.active_per_repo = 3;
-    let mut ci = candidate("ci")?;
-    ci.kind = CandidateKind::CiFix;
-    let mut resume = candidate("resume")?;
-    resume.kind = CandidateKind::Resume;
-    let result = plan(
-        &snapshot(vec![resume, ci]),
-        &policy,
-        &PlanState::default(),
-        &now()?,
-    )?;
-    assert_eq!(
-        result
-            .selected()
-            .map(|item| item.id.as_str())
-            .collect::<Vec<_>>(),
-        ["ci"]
-    );
-    Ok(())
-}
-
-#[test]
 fn review_precedes_ticket_and_busy_review_yields_to_another_repository()
 -> Result<(), Box<dyn Error>> {
     let review = review("review")?;
@@ -51,7 +27,7 @@ fn review_precedes_ticket_and_busy_review_yields_to_another_repository()
             .selected()
             .map(|item| item.id.as_str())
             .collect::<Vec<_>>(),
-        ["review"]
+        ["review", "ticket"]
     );
     input.workload.push(Workload {
         work_id: "busy".into(),

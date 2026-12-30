@@ -173,7 +173,7 @@ fn rejects_each_invalid_override_in_cli_and_resolver() -> Result<(), Box<dyn Err
         ),
         (
             "\n[contexts.work.repositories.\"acme-corp/api\".caps]\nnew_starts_per_pass = 2",
-            "global hard cap",
+            "unknown field",
         ),
         (
             "\n[contexts.work.repositories.\"acme-corp/api\".bots.\"work-bot\"]\nprohibited = []",

@@ -72,7 +72,6 @@ fn cap_patch_retains_each_omitted_limit() {
             active_agents: 3,
             open_tasks: 4,
             active_per_repo: 1,
-            new_starts_per_pass: 1
         }
     );
 }

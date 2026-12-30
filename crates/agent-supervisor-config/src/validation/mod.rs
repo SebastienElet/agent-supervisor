@@ -124,11 +124,6 @@ fn validate_caps(caps: CapacityCaps, hard: CapacityCaps) -> Result<(), ConfigErr
             caps.active_per_repo,
             hard.active_per_repo,
         ),
-        (
-            "new_starts_per_pass",
-            caps.new_starts_per_pass,
-            hard.new_starts_per_pass,
-        ),
     ] {
         if value == 0 || value > limit {
             return fail(format!(

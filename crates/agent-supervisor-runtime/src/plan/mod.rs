@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::run::RunError;
 
-pub(crate) use model::resolve_new_starts_per_pass;
-pub use model::{Plan, PlanPolicy, ResolvedCap};
+pub use model::{Plan, PlanPolicy};
 
 pub type PlanSnapshot = agent_supervisor_planning::PlanSnapshot<ResolvedProfile>;
 pub type ProfileOption = agent_supervisor_planning::ProfileOption<ResolvedProfile>;
@@ -24,8 +23,6 @@ pub struct PlanInput {
     pub policy: PlanPolicy,
     pub state: PlanState,
     pub evaluated_at: Timestamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_starts_per_pass_origin: Option<String>,
 }
 
 pub(crate) fn eligibility(candidate: &Candidate, policy: &PlanPolicy) -> Option<Reason> {
@@ -99,18 +96,14 @@ pub(crate) fn plan_with_guards(
                 &b.provider_pool,
             ))
     });
-    let new_starts_per_pass = policy.new_starts_per_pass();
-    let origin = new_starts_per_pass.origin.clone();
     Ok(Plan {
         items: computed.items,
         capacity: computed.capacity,
-        new_starts_per_pass,
         input: Some(PlanInput {
             snapshot: recorded_snapshot,
             policy: policy.clone(),
             state: state.clone(),
             evaluated_at: now.clone(),
-            new_starts_per_pass_origin: Some(origin),
         }),
     })
 }

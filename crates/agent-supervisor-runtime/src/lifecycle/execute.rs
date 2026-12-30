@@ -34,7 +34,6 @@ use intentions::{dispatch_pending_intention, execute_probe_uncertain, register_a
 pub struct LifecyclePassConfig {
     pub owner: CoordinatorId,
     pub active_limit: usize,
-    pub new_starts_per_pass: usize,
     pub completion_confirm_secs: u64,
     pub lease_ttl_secs: u64,
     pub retention: LifecycleRetentionPolicy,
@@ -48,13 +47,11 @@ impl LifecyclePassConfig {
     pub fn with_owner(
         owner: &str,
         active_limit: usize,
-        new_starts_per_pass: usize,
         completion_confirm_secs: u64,
     ) -> Result<Self, RunError> {
         Ok(Self {
             owner: CoordinatorId::parse(owner).map_err(RunError::Validation)?,
             active_limit,
-            new_starts_per_pass,
             completion_confirm_secs,
             lease_ttl_secs: DEFAULT_INTENTION_LEASE_TTL_SECS,
             retention: LifecycleRetentionPolicy::default(),
@@ -204,7 +201,6 @@ pub fn execute_github_lifecycle_batch(
 
     let budget = BatchBudget {
         active_limit: config.active_limit,
-        new_starts_per_pass: config.new_starts_per_pass,
         now: now.clone(),
         completion_confirm_secs: config.completion_confirm_secs,
     };

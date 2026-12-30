@@ -82,3 +82,135 @@ fn legacy_observations_discard_removed_advisory_fields() -> Result<(), Box<dyn s
     assert!(!serialized.contains("loop_warnings"));
     Ok(())
 }
+
+const LEGACY_NEW_STARTS_OBSERVATIONS: &str = r#"{
+    "passes": [],
+    "state_updated_at": "2026-12-23T10:15:00Z",
+    "queue": [],
+    "sources": {},
+    "plan": {
+        "items": [
+            {
+                "candidate": {
+                    "id": "issue:acme/service#1",
+                    "work_id": "acme/service#1",
+                    "repository": "acme/service",
+                    "kind": "issue",
+                    "issue": true,
+                    "resume_authorized": false,
+                    "queued_at": "2026-12-23T10:00:00Z",
+                    "author": "work-bot",
+                    "assignees": ["work-bot"],
+                    "labels": [],
+                    "open": true,
+                    "linked_pr": false,
+                    "active_session": false,
+                    "metadata_complete": true,
+                    "dependencies": [],
+                    "available": true
+                },
+                "reason": "PASS_CAPACITY",
+                "explanation": "WAIT PASS_CAPACITY"
+            }
+        ],
+        "capacity": {
+            "active": {"used": 0, "limit": 3},
+            "manual": 0,
+            "open": {"used": 0, "limit": 6},
+            "wakeups": {"used": 0, "limit": 6},
+            "repositories": {}
+        },
+        "new_starts_per_pass": {
+            "value": 1,
+            "origin": "global.caps"
+        },
+        "input": {
+            "snapshot": {
+                "candidates": [
+                    {
+                        "id": "issue:acme/service#1",
+                        "work_id": "acme/service#1",
+                        "repository": "acme/service",
+                        "kind": "issue",
+                        "issue": true,
+                        "resume_authorized": false,
+                        "queued_at": "2026-12-23T10:00:00Z",
+                        "author": "work-bot",
+                        "assignees": ["work-bot"],
+                        "labels": [],
+                        "open": true,
+                        "linked_pr": false,
+                        "active_session": false,
+                        "metadata_complete": true,
+                        "dependencies": [],
+                        "available": true
+                    }
+                ],
+                "workload": [],
+                "quota_used_percent": 15.0
+            },
+            "policy": {
+                "repositories": {
+                    "acme/service": {
+                        "policy": "trusted",
+                        "user": "work-bot",
+                        "active_cap": 2
+                    }
+                },
+                "caps": {
+                    "active_agents": 3,
+                    "open_tasks": 6,
+                    "active_per_repo": 2,
+                    "new_starts_per_pass": 1
+                }
+            },
+            "state": {},
+            "evaluated_at": "2026-12-23T10:15:00Z",
+            "new_starts_per_pass_origin": "global.caps"
+        }
+    }
+}"#;
+
+#[test]
+fn legacy_observations_with_new_starts_per_pass_and_pass_capacity_load_cleanly()
+-> Result<(), Box<dyn std::error::Error>> {
+    use agent_supervisor_planning::Reason;
+    use agent_supervisor_store::store::{RunLockAcquisition, RunMode, StateStore};
+
+    let observations: Observations = serde_json::from_str(LEGACY_NEW_STARTS_OBSERVATIONS)?;
+    let plan = observations.plan.as_ref().ok_or("plan")?;
+    assert_eq!(
+        plan.items.first().map(|item| item.reason),
+        Some(Reason::ActiveCapacity)
+    );
+    let input = plan.input.as_ref().ok_or("input")?;
+    assert_eq!(input.policy.caps.active_agents, 3);
+    assert_eq!(input.policy.caps.open_tasks, 6);
+    assert_eq!(input.policy.caps.active_per_repo, 2);
+
+    let reserialized = serde_json::to_string(&observations)?;
+    assert!(!reserialized.contains("new_starts_per_pass"));
+    assert!(!reserialized.contains(r#""reason":"PASS_CAPACITY""#));
+    assert!(reserialized.contains(r#""reason":"ACTIVE_CAPACITY""#));
+
+    let dir = std::env::temp_dir().join(format!(
+        "agent-supervisor-legacy-obs-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = StateStore::new(&dir, RunMode::Live);
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("lock busy".into());
+    };
+    let state = MachineState::empty(RunMode::Live, Timestamp::parse("2026-12-23T10:15:00Z")?);
+    lock.save_state(&state)?;
+    lock.save_observations(&observations)?;
+    lock.release()?;
+    let inspected = crate::inspection::read_snapshot_at(&store, Some("2026-12-23T10:16:00Z"))?;
+    assert_eq!(
+        inspected.planned.items.first().map(|item| item.reason),
+        Some(Reason::Selected)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

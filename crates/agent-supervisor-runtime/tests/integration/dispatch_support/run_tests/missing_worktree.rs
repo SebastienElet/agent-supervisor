@@ -485,14 +485,19 @@ fn recreated_checkout_becomes_discoverable_again_on_later_pass() -> TestResult {
     let worktrees = h.root.join("worktrees");
     init_repo(&main_repo, Some(&format!("git@github.com:{REPO}.git")))?;
     let head = run_git(&main_repo, &["rev-parse", "HEAD"])?;
-    write_worktree_workflow_config(&mut h, 1, false, false)?;
+    write_worktree_workflow_config(&mut h, 2, false, false)?;
     let recreated_wt = worktrees.join("issue-2-recreated");
     let herdr = RealGitHerdr::new(worktrees, "issue-1-workflow", &head);
     add_workspace(&herdr, "w-rec", recreated_wt.clone(), "idle");
     let config = dispatch_config_with_checkout(&h, main_repo)?;
     let dispatcher = dispatcher_with(config, herdr);
 
-    let other_source = Source(github_adapter_with_issues_and_prs(
+    let first_source = Source(github_adapter_with_issues_and_prs(
+        &h,
+        json!([issue_json(&h, 1)?]),
+        json!([]),
+    )?);
+    let both_source = Source(github_adapter_with_issues_and_prs(
         &h,
         json!([issue_json(&h, 1)?, issue_json(&h, 2)?]),
         json!([]),
@@ -501,7 +506,7 @@ fn recreated_checkout_becomes_discoverable_again_on_later_pass() -> TestResult {
         &h,
         minute_ts(14, 0)?,
         &dispatcher.commands,
-        &[&other_source],
+        &[&first_source],
         &dispatcher,
     )?;
 
@@ -509,7 +514,7 @@ fn recreated_checkout_becomes_discoverable_again_on_later_pass() -> TestResult {
         &h,
         minute_ts(14, 2)?,
         &dispatcher.commands,
-        &[&other_source],
+        &[&first_source],
         &dispatcher,
     )?;
     assert_eq!(pass_missing.status, RunStatus::Evaluated);
@@ -528,9 +533,9 @@ fn recreated_checkout_becomes_discoverable_again_on_later_pass() -> TestResult {
     run_git(&recreated_wt, &["checkout", "-b", "issue-2-workflow"])?;
     let pass_recreated = run_pass_at(
         &h,
-        minute_ts(14, 4)?,
+        minute_ts(14, 14)?,
         &dispatcher.commands,
-        &[&other_source],
+        &[&both_source],
         &dispatcher,
     )?;
     assert_eq!(pass_recreated.status, RunStatus::Evaluated);

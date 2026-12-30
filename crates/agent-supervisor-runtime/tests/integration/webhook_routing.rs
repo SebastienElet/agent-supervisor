@@ -33,7 +33,7 @@ use crate::scheduling;
 mod failures;
 
 fn two_repo_policy() -> Result<PlanPolicy, Box<dyn Error>> {
-    trusted_repos_policy(&["me/personal-app", "acme/work-api"], 2)
+    trusted_repos_policy(&["me/personal-app", "acme/work-api"])
 }
 
 fn two_context_routing() -> WebhookRoutingConfig {

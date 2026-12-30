@@ -17,7 +17,7 @@ fn configure_yield(h: &mut Harness, yield_setting: Option<&str>) -> TestResult {
     let repo_line = yield_setting
         .map(|mode| format!("review_yield = \"{mode}\""))
         .unwrap_or_default();
-    configure_review_workflow(h, &repo_line, Some("codex"), 1, 1)
+    configure_review_workflow(h, &repo_line, Some("codex"), 1)
 }
 
 fn github_source_with_reviewers(

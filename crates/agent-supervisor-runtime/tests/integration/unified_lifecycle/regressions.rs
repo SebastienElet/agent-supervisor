@@ -73,7 +73,7 @@ fn issue_321_prevalidates_stale_and_dirty_checkout_before_herdr_and_escalates_wi
     let t0 = ts("2026-12-28T11:00:00Z")?;
     let t1 = ts("2026-12-28T11:05:00Z")?;
     let mut state = MachineState::empty(RunMode::Live, t0.clone());
-    let config = pass_config(2, 1)?;
+    let config = pass_config(2)?;
     let port = RecordingPort::default();
 
     let mut obs_stale = ready_observations(&t0)?;

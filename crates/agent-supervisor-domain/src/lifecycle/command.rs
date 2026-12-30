@@ -140,7 +140,6 @@ impl WorkItemCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchBudget {
     pub active_limit: usize,
-    pub new_starts_per_pass: usize,
     pub now: Timestamp,
     pub completion_confirm_secs: u64,
 }

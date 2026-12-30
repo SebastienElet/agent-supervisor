@@ -266,11 +266,6 @@ fn capacity_reason(
                 && capacity.tasks.len() >= policy.caps.open_tasks,
             Reason::OpenTaskCapacity,
         ),
-        (
-            !capacity.launches.contains(&candidate.work_id)
-                && capacity.launches.len() >= policy.caps.new_starts_per_pass,
-            Reason::PassCapacity,
-        ),
     ])
     .unwrap_or(Reason::Selected)
 }

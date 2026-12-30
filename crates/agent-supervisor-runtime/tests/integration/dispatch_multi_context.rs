@@ -120,7 +120,6 @@ skills = ["implement", "tdd"]
 active_agents = 4
 open_tasks = 8
 active_per_repo = 2
-new_starts_per_pass = 3
 
 [workflows.work_flow.steps.start]
 on = ["ticket_ready"]

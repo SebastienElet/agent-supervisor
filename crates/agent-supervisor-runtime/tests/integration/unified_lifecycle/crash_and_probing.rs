@@ -25,7 +25,7 @@ fn crash_between_pending_persistence_and_external_effect_never_duplicates() -> T
     let t0 = ts("2026-12-28T10:00:00Z")?;
     let t1 = ts("2026-12-28T10:00:30Z")?;
     let id = work_item(REPO, "30", 1)?;
-    let config = pass_config(1, 1)?;
+    let config = pass_config(1)?;
 
     let lock = acquire_lock(&store)?;
     let mut crashed_state = MachineState::empty(RunMode::Live, t0.clone());
@@ -106,7 +106,7 @@ fn crash_after_external_effect_probes_and_confirms_without_duplicate_launch() ->
     let t0 = ts("2026-12-28T10:00:00Z")?;
     let t1 = ts("2026-12-28T10:00:30Z")?;
     let id = work_item(REPO, "31", 1)?;
-    let config = pass_config(1, 1)?;
+    let config = pass_config(1)?;
 
     let lock = acquire_lock(&store)?;
     let mut crashed_state = MachineState::empty(RunMode::Live, t0.clone());

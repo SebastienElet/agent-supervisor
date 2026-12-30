@@ -56,7 +56,6 @@ pub fn reconcile_batch(items: &[BatchWorkItem<'_>], budget: &BatchBudget) -> Vec
         .filter(|item| item.lifecycle.consumes_capacity())
         .count();
     let mut remaining_active = budget.active_limit.saturating_sub(used_active_slots);
-    let mut remaining_starts = budget.new_starts_per_pass;
     let mut outcomes = Vec::with_capacity(items.len());
 
     for item in items {
@@ -71,13 +70,12 @@ pub fn reconcile_batch(items: &[BatchWorkItem<'_>], budget: &BatchBudget) -> Vec
             Ok(observations) => {
                 let context = ReconcileContext {
                     now: budget.now.clone(),
-                    has_capacity: remaining_active > 0 && remaining_starts > 0,
+                    has_capacity: remaining_active > 0,
                     completion_confirm_secs: budget.completion_confirm_secs,
                 };
                 let command = reconcile(item.lifecycle, observations, &context);
                 if command.consumes_start_budget() {
                     remaining_active = remaining_active.saturating_sub(1);
-                    remaining_starts = remaining_starts.saturating_sub(1);
                 }
                 outcomes.push(WorkItemOutcome::Reconciled {
                     work_item_id,

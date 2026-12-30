@@ -115,7 +115,7 @@ pub(in super::super) fn issue_json(
 
 pub(in super::super) fn write_worktree_workflow_config(
     h: &mut Harness,
-    new_starts_per_pass: usize,
+    active_per_repo: usize,
     include_review: bool,
     include_fix_ci: bool,
 ) -> TestResult {
@@ -160,8 +160,7 @@ skills = ["implement", "tdd"]
 [caps]
 active_agents = 3
 open_tasks = 6
-active_per_repo = 3
-new_starts_per_pass = {new_starts_per_pass}
+active_per_repo = {active_per_repo}
 [defaults]
 workflows = ["ticket"]
 {extra_steps}[workflows.ticket.steps.start]
@@ -180,8 +179,7 @@ forge = "github"
     )?;
     h.policy.caps.active_agents = 3;
     h.policy.caps.open_tasks = 6;
-    h.policy.caps.active_per_repo = 3;
-    h.policy.caps.new_starts_per_pass = new_starts_per_pass;
+    h.policy.caps.active_per_repo = active_per_repo;
     h.config()?.configure_policy(&mut h.policy)?;
     Ok(())
 }

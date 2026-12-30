@@ -85,7 +85,6 @@ pub(crate) fn evaluate_github_shadow_pass(
         repositories: shadow_repos,
         ..GithubLifecycleShadowReport::default()
     };
-    let mut remaining_starts = policy.caps.new_starts_per_pass;
 
     for (repo, ids) in work_items_by_repo {
         evaluate_shadow_repo(
@@ -96,7 +95,6 @@ pub(crate) fn evaluate_github_shadow_pass(
             rt,
             legacy_plan,
             sent_decisions,
-            &mut remaining_starts,
             &mut report,
         );
     }
@@ -116,7 +114,6 @@ fn evaluate_shadow_repo(
     rt: &GithubLifecycleRuntime<'_>,
     legacy_plan: &Plan,
     sent_decisions: &[DecisionId],
-    remaining_starts: &mut usize,
     report: &mut GithubLifecycleShadowReport,
 ) {
     let repo_cap = ctx
@@ -155,7 +152,6 @@ fn evaluate_shadow_repo(
         .collect();
     let budget = BatchBudget {
         active_limit: remaining_global.min(repo_cap),
-        new_starts_per_pass: *remaining_starts,
         now: ctx.now.clone(),
         completion_confirm_secs: rt.completion_confirm_secs,
     };
@@ -168,9 +164,6 @@ fn evaluate_shadow_repo(
         else {
             continue;
         };
-        if command.consumes_start_budget() {
-            *remaining_starts = remaining_starts.saturating_sub(1);
-        }
         record_shadow_comparison(
             repo,
             &work_item_id,
@@ -397,7 +390,6 @@ const fn classify_legacy_reason(reason: Reason) -> ShadowAction {
         | Reason::OpenTaskCapacity
         | Reason::RepositoryCapacity
         | Reason::ProviderCapacity
-        | Reason::ProviderOutage
-        | Reason::PassCapacity => ShadowAction::NoOp,
+        | Reason::ProviderOutage => ShadowAction::NoOp,
     }
 }

@@ -25,7 +25,7 @@ exclude_ci_check_keys = ["advisory"]
 "#;
 
 fn configure(h: &mut Harness, repo_settings: &str, profile: Option<&str>) -> TestResult {
-    configure_review_workflow(h, repo_settings, profile, 2, 2)
+    configure_review_workflow(h, repo_settings, profile, 2)
 }
 
 fn source(

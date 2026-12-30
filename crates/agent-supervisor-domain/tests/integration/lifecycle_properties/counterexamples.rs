@@ -101,7 +101,6 @@ fn counterexample_pending_intention_bypasses_guards_and_budget() -> Result<(), B
         ],
         &BatchBudget {
             active_limit: 1,
-            new_starts_per_pass: 1,
             now: ts(10)?,
             completion_confirm_secs: 300,
         },
