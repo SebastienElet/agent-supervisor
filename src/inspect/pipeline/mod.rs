@@ -15,6 +15,7 @@ use agent_supervisor_store::store::{MachineState, StateStore};
 use super::pipeline_local;
 use decisions::decision_row;
 use passes::append_pass_rows;
+pub(in crate::inspect) use passes::summarize_error_counts;
 
 #[derive(Default)]
 pub(super) struct PipelineRow {

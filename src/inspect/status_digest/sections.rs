@@ -141,7 +141,13 @@ fn append_pass_and_session_sections(sections: &mut Vec<(String, String)>, snapsh
             .observations
             .passes
             .iter()
-            .filter(|p| p.outcome == "failed" || !p.errors.is_empty() || p.failed_wakeup)
+            .filter(|p| p.is_failed())
+            .count();
+        let partial = snapshot
+            .observations
+            .passes
+            .iter()
+            .filter(|p| p.is_partial())
             .count();
         let deferred = snapshot
             .observations
@@ -152,6 +158,9 @@ fn append_pass_and_session_sections(sections: &mut Vec<(String, String)>, snapsh
         let mut parts = vec![format!("{total} recorded")];
         if failed > 0 {
             parts.push(format!("{failed} failed/errors"));
+        }
+        if partial > 0 {
+            parts.push(format!("{partial} partial"));
         }
         if deferred > 0 {
             parts.push(format!("{deferred} deferred"));

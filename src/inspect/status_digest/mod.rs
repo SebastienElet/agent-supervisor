@@ -100,12 +100,23 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         let _ = writeln!(out, "Alerts     {}", alerts.join(" · "));
     }
 
+    render_activity(out, snapshot);
+    render_provider_pools(out, snapshot);
+}
+
+fn render_activity(out: &mut String, snapshot: &Snapshot) {
     let passes = snapshot.observations.passes.len();
     let pass_errors = snapshot
         .observations
         .passes
         .iter()
-        .filter(|pass| !pass.errors.is_empty() || pass.failed_wakeup || pass.outcome == "failed")
+        .filter(|pass| pass.is_failed())
+        .count();
+    let pass_partials = snapshot
+        .observations
+        .passes
+        .iter()
+        .filter(|pass| pass.is_partial())
         .count();
     let webhooks = snapshot.deliveries.len();
     let failed_wakeups = snapshot
@@ -119,11 +130,15 @@ fn render_kpi(out: &mut String, snapshot: &Snapshot) {
         .as_ref()
         .map_or(0, |s| s.cleanups().iter().map(|c| c.events.len()).sum());
 
+    let activity_passes = if pass_partials > 0 {
+        format!("passes {passes} ({pass_errors} err, {pass_partials} partial)")
+    } else {
+        format!("passes {passes} ({pass_errors} err)")
+    };
     let _ = writeln!(
         out,
-        "Activity   passes {passes} ({pass_errors} err) · webhooks {webhooks} ({failed_wakeups} fail) · cleanups {cleanups}"
+        "Activity   {activity_passes} · webhooks {webhooks} ({failed_wakeups} fail) · cleanups {cleanups}"
     );
-    render_provider_pools(out, snapshot);
 }
 
 fn render_status_build(out: &mut String, status: &serde_json::Value) {

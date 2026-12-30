@@ -6,6 +6,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 pub const GRAPHQL_ISSUES_PARTIAL_CODE: &str = "graphql_issues_partial";
 pub const GRAPHQL_ISSUES_TRUNCATED_CODE: &str = "graphql_issues_truncated";
+pub const BITBUCKET_BUDGET_EXHAUSTED_CODE: &str = "bitbucket_budget_exhausted";
 pub const BITBUCKET_DISCUSSION_PARTIAL: &str = "bitbucket_discussion_partial";
 pub const BITBUCKET_STEPS_PARTIAL: &str = "bitbucket_steps_partial";
 
@@ -15,6 +16,19 @@ pub fn is_bitbucket_pr_detail_error(code: Option<&ErrorCode>) -> bool {
         code.map(ErrorCode::as_str),
         Some(BITBUCKET_DISCUSSION_PARTIAL | BITBUCKET_STEPS_PARTIAL)
     )
+}
+
+#[must_use]
+pub fn is_deferred_read_code(code: &str) -> bool {
+    matches!(
+        code,
+        BITBUCKET_BUDGET_EXHAUSTED_CODE | BITBUCKET_DISCUSSION_PARTIAL | BITBUCKET_STEPS_PARTIAL
+    )
+}
+
+#[must_use]
+pub fn is_non_error_partial_code(code: &str) -> bool {
+    is_deferred_read_code(code) || code == POLL_INTERVAL_CODE
 }
 
 impl AdapterResult {

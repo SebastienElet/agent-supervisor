@@ -122,6 +122,25 @@ impl PassObservation {
             self.webhook_deliveries.iter().collect()
         }
     }
+
+    #[must_use]
+    pub fn is_failed(&self) -> bool {
+        self.failed_wakeup
+            || self.outcome == "failed"
+            || self
+                .errors
+                .iter()
+                .any(|code| !agent_supervisor_domain::is_non_error_partial_code(code))
+    }
+
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        !self.is_failed()
+            && self
+                .errors
+                .iter()
+                .any(|code| agent_supervisor_domain::is_deferred_read_code(code))
+    }
 }
 
 impl Observations {

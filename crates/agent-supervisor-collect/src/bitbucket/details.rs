@@ -72,6 +72,16 @@ impl<T: super::BktTransport> Pass<'_, T> {
         Ok(runs)
     }
 
+    pub(super) fn discussion_needs(&self, input: &PullRequestInput, raw: &Value) -> (bool, bool) {
+        let need_comments = !(self.edition == BitbucketEdition::Cloud
+            && parser::cloud_count_is_zero(raw, "comment_count"));
+        let key = PullRequestKey::new(Forge::Bitbucket, input.repository.clone(), input.number);
+        let need_tasks = !(self.edition == BitbucketEdition::Cloud
+            && parser::cloud_count_is_zero(raw, "task_count")
+            && !self.hints.open_task_prs.contains(&key));
+        (need_comments, need_tasks)
+    }
+
     pub(super) fn collect_discussion(
         &mut self,
         input: &PullRequestInput,
@@ -95,18 +105,13 @@ impl<T: super::BktTransport> Pass<'_, T> {
                 )
             }
         };
-        let skip_comments = self.edition == BitbucketEdition::Cloud
-            && parser::cloud_count_is_zero(raw, "comment_count");
+        let (need_comments, need_tasks) = self.discussion_needs(input, raw);
         let mut comments = Vec::new();
-        if !skip_comments {
+        if need_comments {
             parser::comments(&self.list(&comments_path)?, self.edition, &mut comments)?;
         }
-        let key = PullRequestKey::new(Forge::Bitbucket, input.repository.clone(), number);
-        let skip_tasks = self.edition == BitbucketEdition::Cloud
-            && parser::cloud_count_is_zero(raw, "task_count")
-            && !self.hints.open_task_prs.contains(&key);
         let mut tasks = Vec::new();
-        if !skip_tasks {
+        if need_tasks {
             for task in self.list(&tasks_path)? {
                 tasks.push(parser::task(&task, self.edition)?);
             }

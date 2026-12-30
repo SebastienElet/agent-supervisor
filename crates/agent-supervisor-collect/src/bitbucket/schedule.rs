@@ -3,11 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use agent_supervisor_domain::{
-    AdapterResult, CommitSha, ErrorCode, Forge, PartialError, PartialErrorScope, PullRequestKey,
-    PullRequestNumber, RepositoryId, TaskState, Timestamp,
+    AdapterResult, BITBUCKET_DISCUSSION_PARTIAL, BITBUCKET_STEPS_PARTIAL, CommitSha, ErrorCode,
+    Forge, PartialError, PartialErrorScope, PullRequestKey, PullRequestNumber, RepositoryId,
+    TaskState, Timestamp,
 };
 
-pub const BUDGET_EXHAUSTED_CODE: &str = "bitbucket_budget_exhausted";
+pub use agent_supervisor_domain::BITBUCKET_BUDGET_EXHAUSTED_CODE as BUDGET_EXHAUSTED_CODE;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BitbucketPassHints {
@@ -43,6 +44,8 @@ impl BitbucketPassHints {
 pub(super) struct DeferredScopes {
     repositories: BTreeMap<RepositoryId, usize>,
     pull_requests: BTreeMap<PullRequestKey, usize>,
+    deferred_discussions: BTreeMap<PullRequestKey, usize>,
+    deferred_steps: BTreeMap<PullRequestKey, usize>,
 }
 
 impl DeferredScopes {
@@ -70,14 +73,17 @@ impl DeferredScopes {
                     repository,
                     number,
                 } => {
-                    scopes
-                        .pull_requests
-                        .entry(PullRequestKey::new(
-                            Forge::Bitbucket,
-                            repository.clone(),
-                            *number,
-                        ))
-                        .or_insert(index);
+                    let key = PullRequestKey::new(Forge::Bitbucket, repository.clone(), *number);
+                    scopes.pull_requests.entry(key.clone()).or_insert(index);
+                    match error.code().map(ErrorCode::as_str) {
+                        Some(BITBUCKET_DISCUSSION_PARTIAL) => {
+                            scopes.deferred_discussions.entry(key).or_insert(index);
+                        }
+                        Some(BITBUCKET_STEPS_PARTIAL) => {
+                            scopes.deferred_steps.entry(key).or_insert(index);
+                        }
+                        _ => {}
+                    }
                 }
                 PartialErrorScope::Adapter
                 | PartialErrorScope::Repository { .. }
@@ -105,6 +111,38 @@ impl DeferredScopes {
             .copied()
             .or_else(|| self.repositories.get(repository).copied())
     }
+
+    pub(super) fn discussion_deferred_rank(
+        &self,
+        repository: &RepositoryId,
+        number: PullRequestNumber,
+    ) -> Option<usize> {
+        self.deferred_discussions
+            .get(&PullRequestKey::new(
+                Forge::Bitbucket,
+                repository.clone(),
+                number,
+            ))
+            .copied()
+    }
+
+    pub(super) fn steps_deferred_rank(
+        &self,
+        repository: &RepositoryId,
+        number: PullRequestNumber,
+    ) -> Option<usize> {
+        self.deferred_steps
+            .get(&PullRequestKey::new(
+                Forge::Bitbucket,
+                repository.clone(),
+                number,
+            ))
+            .copied()
+    }
+
+    pub(super) fn has_deferred_steps(&self) -> bool {
+        !self.deferred_steps.is_empty()
+    }
 }
 
 fn is_budget_exhausted_error(error: &PartialError) -> bool {
@@ -124,7 +162,7 @@ pub(super) struct PendingPullRequest {
     pub rank_in_repo: usize,
 }
 
-fn cmp_deferred_rank(left: Option<usize>, right: Option<usize>) -> std::cmp::Ordering {
+pub(super) fn cmp_deferred_rank(left: Option<usize>, right: Option<usize>) -> std::cmp::Ordering {
     match (left, right) {
         (Some(a), Some(b)) => a.cmp(&b),
         (Some(_), None) => std::cmp::Ordering::Less,

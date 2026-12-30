@@ -738,3 +738,215 @@ fn merged_lookup_rejects_open_and_prefix_matches() -> Result<(), Box<dyn Error>>
     }
     Ok(())
 }
+
+fn saturated_70_pr_fixture(
+    include_tasks: bool,
+) -> Result<(BitbucketConfig, FixtureTransport), Box<dyn Error>> {
+    let repo = "demo/repo";
+    let repo_id = RepositoryId::parse(repo)?;
+    let page1 = format!("/repositories/{repo}/pullrequests?state=OPEN&pagelen=50");
+    let page2 = format!("{page1}&page=2");
+    let mut responses = serde_json::Map::new();
+    let mut first_page = Vec::with_capacity(50);
+    let mut second_page = Vec::with_capacity(20);
+    let mut sample = FixtureTransport::cloud()?;
+    let template_pipeline = sample.first_mut(PIPELINES)?.clone();
+    let template_steps = sample.response_mut(STEPS)?.clone();
+    let template_comments = sample.response_mut(COMMENTS)?.clone();
+    let template_tasks = sample.response_mut(TASKS)?.clone();
+    for id in 1..=70_u64 {
+        let sha = format!("{id:040x}");
+        let pr = active_cloud_pr(
+            id,
+            &sha,
+            "2026-12-16T11:00:00Z",
+            1,
+            u64::from(include_tasks),
+        );
+        if id <= 50 {
+            first_page.push(pr);
+        } else {
+            second_page.push(pr);
+        }
+        responses.insert(
+            format!("/repositories/{repo}/commit/{sha}/statuses?pagelen=100"),
+            serde_json::json!({ "values": [] }),
+        );
+        let uuid = format!("pipeline-{id}");
+        let mut pipeline = template_pipeline.clone();
+        *pipeline.get_mut("uuid").ok_or("pipeline uuid")? = serde_json::json!(uuid);
+        *pipeline
+            .pointer_mut("/target/commit/hash")
+            .ok_or("pipeline head")? = serde_json::json!(sha);
+        responses.insert(
+            format!("/repositories/{repo}/pipelines?target.commit.hash={sha}&pagelen=100"),
+            serde_json::json!({ "values": [pipeline] }),
+        );
+        responses.insert(
+            format!("/repositories/{repo}/pipelines/{uuid}/steps?pagelen=100"),
+            template_steps.clone(),
+        );
+        responses.insert(
+            format!("/repositories/{repo}/pullrequests/{id}/comments?pagelen=100"),
+            template_comments.clone(),
+        );
+        if include_tasks {
+            responses.insert(
+                format!("/repositories/{repo}/pullrequests/{id}/tasks?pagelen=100"),
+                template_tasks.clone(),
+            );
+        }
+    }
+    responses.insert(
+        page1,
+        serde_json::json!({
+            "values": first_page,
+            "next": format!("https://api.bitbucket.org/2.0{page2}")
+        }),
+    );
+    responses.insert(
+        page2,
+        serde_json::json!({ "values": second_page, "next": null }),
+    );
+    let config = BitbucketConfig::cloud_sources(vec![repo_id], false)?;
+    let transport = FixtureTransport {
+        responses: serde_json::Value::Object(responses),
+        calls: RefCell::new(Vec::new()),
+    };
+    Ok((config, transport))
+}
+
+#[test]
+fn saturated_70_pr_cloud_budget_rotates_discussions_and_steps_without_starvation()
+-> Result<(), Box<dyn Error>> {
+    for (include_tasks, expected_discussion_share, expected_step_share) in
+        [(true, 8_usize, 8_usize), (false, 16_usize, 8_usize)]
+    {
+        let (config, transport) = saturated_70_pr_fixture(include_tasks)?;
+        let discussion_bound = 70_usize.div_ceil(expected_discussion_share) + 1;
+        let step_bound = 70_usize.div_ceil(expected_step_share) + 1;
+        let max_polls = discussion_bound.max(step_bound);
+        let mut previous = None;
+        let mut seen_discussions = BTreeSet::new();
+        let mut seen_steps = BTreeSet::new();
+        let mut all_discussions_by = None;
+        let mut all_steps_by = None;
+
+        for poll in 1..=max_polls {
+            let minutes = u64::try_from(poll - 1)? * 10;
+            let at = format!(
+                "2026-12-16T{:02}:{:02}:00Z",
+                12 + minutes.div_euclid(60),
+                minutes.rem_euclid(60)
+            );
+            transport.calls.borrow_mut().clear();
+            let result = digest_bitbucket(
+                &config,
+                previous.as_ref(),
+                Timestamp::parse(&at)?,
+                &transport,
+            )?;
+            let consumed = result.api_consumption().consumed();
+            assert!(
+                consumed <= DEFAULT_MAX_REQUESTS_PER_PASS,
+                "poll {poll} consumed {consumed} > {DEFAULT_MAX_REQUESTS_PER_PASS}"
+            );
+            assert_eq!(
+                u64::try_from(transport.calls.borrow().len())?,
+                consumed,
+                "transport call count must match reported consumption"
+            );
+            assert_eq!(result.pull_requests().len(), 70);
+            assert!(result.partial_errors().iter().all(|error| {
+                error
+                    .code()
+                    .map(ErrorCode::as_str)
+                    .is_some_and(agent_supervisor_domain::is_deferred_read_code)
+            }));
+            for pr in result.pull_requests() {
+                let has_comments = !pr.comments().is_empty();
+                let has_tasks = !include_tasks || !pr.tasks().is_empty();
+                if has_comments && has_tasks {
+                    seen_discussions.insert(pr.key());
+                }
+                if pr
+                    .ci_runs()
+                    .iter()
+                    .any(|run| run.id().as_str().starts_with("step/"))
+                {
+                    seen_steps.insert(pr.key());
+                }
+            }
+            if seen_discussions.len() == 70 && all_discussions_by.is_none() {
+                all_discussions_by = Some(poll);
+            }
+            if seen_steps.len() == 70 && all_steps_by.is_none() {
+                all_steps_by = Some(poll);
+            }
+            previous = Some(result);
+        }
+        assert!(
+            all_discussions_by.is_some_and(|poll| poll <= discussion_bound),
+            "include_tasks={include_tasks}: discussions read by {all_discussions_by:?} (bound {discussion_bound}), seen={}",
+            seen_discussions.len()
+        );
+        assert!(
+            all_steps_by.is_some_and(|poll| poll <= step_bound),
+            "include_tasks={include_tasks}: steps read by {all_steps_by:?} (bound {step_bound}), seen={}",
+            seen_steps.len()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn tight_two_request_detail_budget_alternates_between_discussion_and_steps()
+-> Result<(), Box<dyn Error>> {
+    let config = config()?.with_polling(600, 1000, 5)?;
+    let transport = FixtureTransport::cloud()?;
+    let pass1 = digest_bitbucket(
+        &config,
+        None,
+        Timestamp::parse("2026-12-16T12:00:00Z")?,
+        &transport,
+    )?;
+    assert_eq!(pass1.api_consumption().consumed(), 5);
+    let pr1 = pass1.pull_requests().first().ok_or("pass1 PR")?;
+    assert_eq!(pr1.comments().len(), 2);
+    assert_eq!(pr1.tasks().len(), 1);
+    assert!(pass1.partial_errors().iter().any(|error| {
+        error.code().map(ErrorCode::as_str)
+            == Some(agent_supervisor_domain::BITBUCKET_STEPS_PARTIAL)
+    }));
+
+    let pass2 = digest_bitbucket(
+        &config,
+        Some(&pass1),
+        Timestamp::parse("2026-12-16T12:10:00Z")?,
+        &transport,
+    )?;
+    assert!(pass2.api_consumption().consumed() <= 5);
+    let pr2 = pass2.pull_requests().first().ok_or("pass2 PR")?;
+    assert!(
+        pr2.ci_runs()
+            .iter()
+            .any(|run| run.id().as_str().starts_with("step/")),
+        "deferred steps must make progress on pass 2 even when only 2 detail requests remain"
+    );
+    assert!(pass2.partial_errors().iter().any(|error| {
+        error.code().map(ErrorCode::as_str)
+            == Some(agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL)
+    }));
+
+    let pass3 = digest_bitbucket(
+        &config,
+        Some(&pass2),
+        Timestamp::parse("2026-12-16T12:20:00Z")?,
+        &transport,
+    )?;
+    assert!(pass3.api_consumption().consumed() <= 5);
+    let pr3 = pass3.pull_requests().first().ok_or("pass3 PR")?;
+    assert_eq!(pr3.comments().len(), 2);
+    assert_eq!(pr3.tasks().len(), 1);
+    Ok(())
+}
