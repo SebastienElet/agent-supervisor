@@ -31,7 +31,7 @@ fn uncertain_probe_still_unknown_blocks_reemission_and_absent_advances_fencing_t
     let t2 = ts("2026-12-28T10:02:00Z")?;
     let t3 = ts("2026-12-28T10:03:00Z")?;
     let id = work_item(REPO, "32", 1)?;
-    let config = pass_config(1, 1)?;
+    let config = pass_config(1)?;
 
     let mut state = MachineState::empty(RunMode::Live, t0.clone());
     let port = RecordingPort::default();

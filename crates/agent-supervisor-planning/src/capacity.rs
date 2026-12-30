@@ -12,7 +12,6 @@ pub(crate) struct Capacity {
     pub per_pool: BTreeMap<String, usize>,
     pub work_pools: BTreeMap<String, String>,
     pub probe_selected: BTreeSet<String>,
-    pub launches: BTreeSet<String>,
 }
 
 struct WorkEntry {
@@ -112,7 +111,6 @@ impl Capacity {
             self.probe_selected.insert(pool.to_owned());
         }
         self.tasks.insert(candidate.work_id.clone());
-        self.launches.insert(candidate.work_id.clone());
     }
 }
 

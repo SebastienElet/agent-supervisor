@@ -32,7 +32,7 @@ fn tri_state_unknown_and_degraded_observations_produce_zero_external_effects() -
     let t0 = ts("2026-12-28T10:00:00Z")?;
     let t_stale = ts("2026-12-28T12:00:00Z")?;
     let policy = trusted_policy(REPO)?;
-    let config = pass_config(2, 2)?;
+    let config = pass_config(2)?;
     let id = work_item(REPO, "20", 1)?;
 
     let mut state = MachineState::empty(RunMode::Live, t0.clone());

@@ -157,7 +157,7 @@ mod tests {
     use agent_supervisor_planning::{
         Candidate, CandidateKind, CapacityCounters, Priority, Readiness, Reason, StepTrigger,
     };
-    use agent_supervisor_runtime::plan::{Plan, PlannedItem, ResolvedCap};
+    use agent_supervisor_runtime::plan::{Plan, PlannedItem};
 
     use super::apply_to_pipeline;
     use crate::inspect::pipeline::PipelineRow;
@@ -220,7 +220,6 @@ mod tests {
                 degraded_issue_item("acme/service#99")?,
             ],
             capacity: CapacityCounters::default(),
-            new_starts_per_pass: ResolvedCap::default(),
             input: None,
         };
 
@@ -258,7 +257,6 @@ mod tests {
         let plan = Plan {
             items: vec![degraded_issue_item("acme/service#42")?],
             capacity: CapacityCounters::default(),
-            new_starts_per_pass: ResolvedCap::default(),
             input: None,
         };
 

@@ -108,7 +108,6 @@ pub(super) const fn wide_caps() -> CapacityCaps {
         active_agents: 5,
         open_tasks: 10,
         active_per_repo: 2,
-        new_starts_per_pass: 5,
     }
 }
 

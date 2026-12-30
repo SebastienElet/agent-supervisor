@@ -17,7 +17,7 @@ use agent_supervisor_planning::{
 };
 use agent_supervisor_runtime::{
     observations::Observations,
-    plan::{Plan, PlanInput, PlanPolicy, PlanSnapshot, ResolvedCap},
+    plan::{Plan, PlanInput, PlanPolicy, PlanSnapshot},
 };
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
@@ -147,7 +147,6 @@ fn seed_state(
         plan: Some(Plan {
             items: Vec::new(),
             capacity: CapacityCounters::default(),
-            new_starts_per_pass: ResolvedCap::default(),
             input: Some(PlanInput {
                 snapshot: PlanSnapshot {
                     candidates: vec![base_candidate(at)?],
@@ -162,7 +161,6 @@ fn seed_state(
                 policy: base_policy()?,
                 state: stored_plan_state,
                 evaluated_at: ts(at)?,
-                new_starts_per_pass_origin: None,
             }),
         }),
         ..Observations::default()

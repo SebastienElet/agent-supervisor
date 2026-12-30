@@ -41,7 +41,6 @@ skills = ["implement"]
 active_agents = 5
 open_tasks = 10
 active_per_repo = 2
-new_starts_per_pass = 5
 
 [defaults]
 workflows = ["ticket"]
@@ -137,7 +136,6 @@ fn write_shared_pool_config(root: &Path) -> Result<PlanPolicy, Box<dyn Error>> {
             active_agents: 5,
             open_tasks: 10,
             active_per_repo: 2,
-            new_starts_per_pass: 5,
         },
         provider_pools: loaded.provider_pools().clone(),
         ..PlanPolicy::default()

@@ -3,8 +3,8 @@ use std::error::Error;
 use crate::{Forge, NonEmptyText, RepositoryId};
 
 use super::{
-    BatchBudget, BatchWorkItem, EscalationQuestion, EscalationReason, LifecycleError, Observation,
-    ObservedCheckout, Repository, WorkItemCommand, WorkItemLifecycle, WorkItemOutcome,
+    BatchBudget, BatchWorkItem, EscalationQuestion, EscalationReason, LifecycleError, NoOpReason,
+    Observation, ObservedCheckout, Repository, WorkItemCommand, WorkItemLifecycle, WorkItemOutcome,
     reconcile_batch,
     test_support::{ready_observations, sha, ts, work_item},
 };
@@ -31,7 +31,6 @@ fn issue_321_stale_checkout_escalates_and_does_not_starve_lower_priority_work()
 
     let budget = BatchBudget {
         active_limit: 2,
-        new_starts_per_pass: 1,
         now: now.clone(),
         completion_confirm_secs: 300,
     };
@@ -126,7 +125,6 @@ fn issue_323_worktree_conflict_and_item_error_are_isolated_to_that_work_item()
     let obs_42 = ready_observations(&now)?;
     let budget = BatchBudget {
         active_limit: 2,
-        new_starts_per_pass: 2,
         now,
         completion_confirm_secs: 300,
     };
@@ -194,6 +192,83 @@ fn issue_323_worktree_conflict_and_item_error_are_isolated_to_that_work_item()
             WorkItemOutcome::Reconciled {
                 work_item_id: id_42,
                 command: WorkItemCommand::StartSession,
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn three_eligible_items_with_three_free_slots_start_in_one_pass_and_enforce_active_limit()
+-> Result<(), Box<dyn Error>> {
+    let now = ts("2026-12-28T13:00:00Z")?;
+    let ids = [
+        work_item("acme-corp/service", "1", 1)?,
+        work_item("acme-corp/service", "2", 1)?,
+        work_item("acme-corp/service", "3", 1)?,
+        work_item("acme-corp/service", "4", 1)?,
+    ];
+    let lifecycles: Vec<_> = ids.iter().cloned().map(WorkItemLifecycle::new).collect();
+    let obs = ready_observations(&now)?;
+    let budget = BatchBudget {
+        active_limit: 3,
+        now,
+        completion_confirm_secs: 300,
+    };
+
+    let three_items: Vec<_> = lifecycles
+        .iter()
+        .take(3)
+        .map(|lifecycle| BatchWorkItem {
+            lifecycle,
+            observations: Ok(&obs),
+        })
+        .collect();
+    assert_eq!(
+        reconcile_batch(&three_items, &budget),
+        vec![
+            WorkItemOutcome::Reconciled {
+                work_item_id: ids[0].clone(),
+                command: WorkItemCommand::StartSession,
+            },
+            WorkItemOutcome::Reconciled {
+                work_item_id: ids[1].clone(),
+                command: WorkItemCommand::StartSession,
+            },
+            WorkItemOutcome::Reconciled {
+                work_item_id: ids[2].clone(),
+                command: WorkItemCommand::StartSession,
+            },
+        ]
+    );
+
+    let four_items: Vec<_> = lifecycles
+        .iter()
+        .map(|lifecycle| BatchWorkItem {
+            lifecycle,
+            observations: Ok(&obs),
+        })
+        .collect();
+    assert_eq!(
+        reconcile_batch(&four_items, &budget),
+        vec![
+            WorkItemOutcome::Reconciled {
+                work_item_id: ids[0].clone(),
+                command: WorkItemCommand::StartSession,
+            },
+            WorkItemOutcome::Reconciled {
+                work_item_id: ids[1].clone(),
+                command: WorkItemCommand::StartSession,
+            },
+            WorkItemOutcome::Reconciled {
+                work_item_id: ids[2].clone(),
+                command: WorkItemCommand::StartSession,
+            },
+            WorkItemOutcome::Reconciled {
+                work_item_id: ids[3].clone(),
+                command: WorkItemCommand::NoOp {
+                    reason: NoOpReason::CapacityExhausted,
+                },
             },
         ]
     );

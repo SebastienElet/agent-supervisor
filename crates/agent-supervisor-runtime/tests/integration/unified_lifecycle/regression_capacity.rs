@@ -36,7 +36,7 @@ fn issue_327_capacity_slot_is_held_until_completion_confirmed_and_reheld_on_newe
 
     let id1 = work_item(REPO, "51", 1)?;
     let id2 = work_item(REPO, "52", 1)?;
-    let config = pass_config(1, 1)?;
+    let config = pass_config(1)?;
     let port = RecordingPort::default();
 
     let mut state = MachineState::empty(RunMode::Live, t0.clone());

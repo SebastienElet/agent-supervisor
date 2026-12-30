@@ -8,10 +8,9 @@ use serde_json::{Value, json};
 use super::*;
 
 #[test]
-fn dispatch_honors_configured_new_starts_per_pass_and_starts_up_to_three_agents() -> TestResult {
+fn dispatch_starts_all_three_eligible_agents_within_active_capacity() -> TestResult {
     let mut h = Harness::new(false)?;
     configure_multi_start_caps(&mut h, 3)?;
-    assert_eq!(h.policy.caps.new_starts_per_pass, 3);
 
     let source = Source(four_issue_adapter(&h)?);
     let dispatcher = dispatcher_with(h.config()?, MultiAgentCommands::default());
@@ -34,13 +33,11 @@ fn dispatch_honors_configured_new_starts_per_pass_and_starts_up_to_three_agents(
     assert_eq!(dispatcher.commands.start_count(), 3);
     assert_eq!(dispatcher.commands.prompt_count(), 3);
     let plan = report.plan.ok_or("plan")?;
-    assert_eq!(plan.new_starts_per_pass.value, 3);
-    assert_eq!(plan.new_starts_per_pass.origin, "global.caps");
     assert_eq!(plan.selected().count(), 3);
     assert_eq!(
         plan.items
             .iter()
-            .filter(|item| item.reason == Reason::PassCapacity)
+            .filter(|item| item.reason == Reason::ActiveCapacity)
             .count(),
         1
     );
@@ -84,7 +81,6 @@ fn start_other_tickets(at: &str) -> TestResult {
     h.policy.caps.active_agents = 3;
     h.policy.caps.active_per_repo = 3;
     h.policy.caps.open_tasks = 6;
-    h.policy.caps.new_starts_per_pass = 2;
     let mut adapter = serde_json::to_value(four_issue_adapter(&h)?)?;
     *adapter
         .pointer_mut("/tickets/1/scheduling/priority")
@@ -195,7 +191,6 @@ profiles = ["claude", "codex"]
         ),
     )?;
     h.config()?.configure_policy(&mut h.policy)?;
-    h.policy.caps.new_starts_per_pass = 1;
     let mut adapter = serde_json::to_value(four_issue_adapter(&h)?)?;
     let tickets = adapter
         .get_mut("tickets")

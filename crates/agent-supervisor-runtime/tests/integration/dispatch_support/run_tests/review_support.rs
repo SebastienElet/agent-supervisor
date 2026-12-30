@@ -26,12 +26,11 @@ pub(super) fn configure_review_workflow(
     repo_settings: &str,
     profile: Option<&str>,
     active_per_repo: usize,
-    new_starts_per_pass: usize,
 ) -> TestResult {
     let path = h.root.join("config.toml");
     let base = std::fs::read_to_string(&path)?;
     let mut config = format!(
-        "{base}\n{repo_settings}\n[caps]\nactive_agents = 1\nactive_per_repo = {active_per_repo}\nnew_starts_per_pass = {new_starts_per_pass}\n"
+        "{base}\n{repo_settings}\n[caps]\nactive_agents = 1\nactive_per_repo = {active_per_repo}\n"
     );
     if let Some(harness) = profile {
         write!(

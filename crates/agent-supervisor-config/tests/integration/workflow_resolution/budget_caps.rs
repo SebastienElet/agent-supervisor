@@ -72,33 +72,33 @@ fn budget_grok_bot_limit_is_optional_accepts_up_to_100_and_rejects_invalid()
 fn omitted_global_caps_record_default_origin_while_explicit_caps_record_global_caps()
 -> Result<(), Box<dyn Error>> {
     let harness = Harness::new()?;
-    harness.write(&BASE.replace("new_starts_per_pass = 1\n", ""))?;
+    harness.write(&BASE.replace("active_per_repo = 1\n", ""))?;
     let omitted = harness.load()?.resolve_with_origins(
         "work",
         WorkflowForge::Github,
         "acme-corp/api",
         None,
     )?;
-    assert_eq!(omitted.resolved.caps.new_starts_per_pass, 1);
+    assert_eq!(omitted.resolved.caps.active_per_repo, 1);
     let field = omitted
         .fields
-        .get("caps.new_starts_per_pass")
-        .ok_or("caps.new_starts_per_pass")?;
+        .get("caps.active_per_repo")
+        .ok_or("caps.active_per_repo")?;
     assert_eq!(field.value, json!(1));
     assert_eq!(field.winner, "default");
 
-    harness.write(&BASE.replace("new_starts_per_pass = 1", "new_starts_per_pass = 3"))?;
+    harness.write(&BASE.replace("active_per_repo = 1", "active_per_repo = 3"))?;
     let explicit = harness.load()?.resolve_with_origins(
         "work",
         WorkflowForge::Github,
         "acme-corp/api",
         None,
     )?;
-    assert_eq!(explicit.resolved.caps.new_starts_per_pass, 3);
+    assert_eq!(explicit.resolved.caps.active_per_repo, 3);
     let field = explicit
         .fields
-        .get("caps.new_starts_per_pass")
-        .ok_or("caps.new_starts_per_pass")?;
+        .get("caps.active_per_repo")
+        .ok_or("caps.active_per_repo")?;
     assert_eq!(field.value, json!(3));
     assert_eq!(field.winner, "global.caps");
     Ok(())

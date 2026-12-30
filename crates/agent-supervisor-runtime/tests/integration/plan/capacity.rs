@@ -54,7 +54,7 @@ fn capacity_counts_supervisor_workloads_and_open_tasks_without_manual_blocking()
         .active_cap = Some(2);
     assert_eq!(
         plan(&snapshot, &policy, &PlanState::default(), &now()?)?.items[1].reason,
-        Reason::PassCapacity
+        Reason::Selected
     );
     snapshot.workload = (0..6)
         .map(|id| Workload {
@@ -158,5 +158,63 @@ fn manual_sessions_above_limits_do_not_block_dispatch() -> Result<(), Box<dyn Er
         serde_json::from_str::<Reason>("\"MANUAL_OVERFLOW\"")?,
         Reason::ManualOverflow
     );
+    Ok(())
+}
+
+#[test]
+fn three_eligible_tickets_with_three_free_slots_all_start_in_one_pass_and_respect_caps()
+-> Result<(), Box<dyn Error>> {
+    let mut policy = policy()?;
+    policy.caps = CapacityCaps {
+        active_agents: 3,
+        open_tasks: 6,
+        active_per_repo: 3,
+    };
+
+    let three = snapshot(vec![candidate("1")?, candidate("2")?, candidate("3")?]);
+    let three_plan = plan(&three, &policy, &PlanState::default(), &now()?)?;
+    assert_eq!(
+        three_plan
+            .selected()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "2", "3"]
+    );
+
+    let four = snapshot(vec![
+        candidate("1")?,
+        candidate("2")?,
+        candidate("3")?,
+        candidate("4")?,
+    ]);
+
+    policy.caps = CapacityCaps {
+        active_agents: 3,
+        open_tasks: 6,
+        active_per_repo: 4,
+    };
+    let active_capped = plan(&four, &policy, &PlanState::default(), &now()?)?;
+    assert_eq!(active_capped.selected().count(), 3);
+    assert_eq!(active_capped.items[3].reason, Reason::ActiveCapacity);
+
+    policy.caps = CapacityCaps {
+        active_agents: 4,
+        open_tasks: 6,
+        active_per_repo: 2,
+    };
+    let repo_capped = plan(&four, &policy, &PlanState::default(), &now()?)?;
+    assert_eq!(repo_capped.selected().count(), 2);
+    assert_eq!(repo_capped.items[2].reason, Reason::RepositoryCapacity);
+    assert_eq!(repo_capped.items[3].reason, Reason::RepositoryCapacity);
+
+    policy.caps = CapacityCaps {
+        active_agents: 4,
+        open_tasks: 2,
+        active_per_repo: 4,
+    };
+    let open_capped = plan(&four, &policy, &PlanState::default(), &now()?)?;
+    assert_eq!(open_capped.selected().count(), 2);
+    assert_eq!(open_capped.items[2].reason, Reason::OpenTaskCapacity);
+    assert_eq!(open_capped.items[3].reason, Reason::OpenTaskCapacity);
     Ok(())
 }

@@ -44,7 +44,6 @@ fn single_repo_policy(mode: GithubLifecycleMode) -> Result<PlanPolicy, Box<dyn s
     };
     policy.caps.active_per_repo = 1;
     policy.caps.active_agents = 3;
-    policy.caps.new_starts_per_pass = 1;
     if !mode.is_legacy() {
         policy.github_lifecycle_modes.insert(repo_id, mode);
     }

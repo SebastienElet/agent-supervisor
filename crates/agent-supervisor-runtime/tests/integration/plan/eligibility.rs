@@ -114,7 +114,6 @@ fn rank_is_p0_then_ci_then_resume_then_new_priority_and_age() -> Result<(), Box<
         active_agents: 20,
         open_tasks: 20,
         active_per_repo: 20,
-        new_starts_per_pass: 20,
     };
     let mut items = vec![
         candidate("p3")?,

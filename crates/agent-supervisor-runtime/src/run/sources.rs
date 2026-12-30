@@ -168,10 +168,6 @@ impl RunSources {
             repository_forges: extracted.repository_forges,
             github_lifecycle_modes: extracted.github_lifecycle_modes,
             caps: doc.effective_caps(),
-            new_starts_per_pass_origin: doc
-                .caps
-                .new_starts_per_pass
-                .map(|_| "global.caps".to_owned()),
             provider_pools: doc.provider_pools.clone(),
             step_scores: doc.step_scores,
             workflow_resolutions: BTreeMap::new(),

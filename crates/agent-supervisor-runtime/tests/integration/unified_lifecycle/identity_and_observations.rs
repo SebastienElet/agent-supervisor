@@ -25,7 +25,7 @@ fn identity_replay_and_cross_repo_mismatch_never_duplicate_launches() -> TestRes
     let t0 = ts("2026-12-28T10:00:00Z")?;
     let t1 = ts("2026-12-28T10:01:00Z")?;
     let policy = trusted_policy(REPO)?;
-    let config = pass_config(2, 2)?;
+    let config = pass_config(2)?;
     let github = StaticAdapter::ok(github_issues_adapter(REPO, &[1], t0.clone())?);
     let herdr = StaticHerdr::ok()?;
     let inspector = MapCheckoutInspector::absent();
@@ -128,7 +128,7 @@ fn missing_or_lost_session_resumes_only_when_no_published_pr_exists() -> TestRes
     let lock = acquire_lock(&store)?;
     let t0 = ts("2026-12-28T10:00:00Z")?;
     let t1 = ts("2026-12-28T10:05:00Z")?;
-    let config = pass_config(2, 2)?;
+    let config = pass_config(2)?;
     let port = RecordingPort::default();
 
     let id_lost = work_item(REPO, "10", 1)?;

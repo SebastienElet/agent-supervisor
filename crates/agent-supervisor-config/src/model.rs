@@ -52,17 +52,12 @@ pub struct CapOverrides {
     pub open_tasks: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_per_repo: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub new_starts_per_pass: Option<usize>,
 }
 
 impl CapOverrides {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.active_agents.is_none()
-            && self.open_tasks.is_none()
-            && self.active_per_repo.is_none()
-            && self.new_starts_per_pass.is_none()
+        self.active_agents.is_none() && self.open_tasks.is_none() && self.active_per_repo.is_none()
     }
 
     pub const fn apply(&self, caps: &mut CapacityCaps) {
@@ -74,9 +69,6 @@ impl CapOverrides {
         }
         if let Some(value) = self.active_per_repo {
             caps.active_per_repo = value;
-        }
-        if let Some(value) = self.new_starts_per_pass {
-            caps.new_starts_per_pass = value;
         }
     }
 }

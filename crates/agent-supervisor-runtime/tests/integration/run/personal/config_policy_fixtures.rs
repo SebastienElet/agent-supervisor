@@ -91,7 +91,6 @@ pub(super) fn load_mixed_policy_config(root: &Path) -> Result<RunPolicies, Box<d
         r#"version = 1
 
 [caps]
-new_starts_per_pass = 3
 active_per_repo = 2
 
 [linear]

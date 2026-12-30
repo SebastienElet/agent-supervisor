@@ -99,7 +99,6 @@ pub(crate) fn execute_github_pilot_pass(
 
     let non_pilot_active = count_non_pilot_active_slots(state, herdr, &pilot_repo_set);
     let mut global_remaining = policy.caps.active_agents.saturating_sub(non_pilot_active);
-    let mut remaining_starts = policy.caps.new_starts_per_pass.min(1);
     let fallback_port = MultiRepoLiveGithubPort {
         repo_checkouts: &rt.repo_checkouts,
         policy,
@@ -127,7 +126,6 @@ pub(crate) fn execute_github_pilot_pass(
             port,
             dry_run,
             global_remaining,
-            &mut remaining_starts,
             retention,
             &mut report,
         )?;
@@ -152,7 +150,6 @@ fn execute_pilot_repo(
     port: &dyn LifecycleExecutionPort,
     dry_run: bool,
     global_remaining: usize,
-    remaining_starts: &mut usize,
     retention: LifecycleRetentionPolicy,
     report: &mut GithubLifecyclePilotReport,
 ) -> Result<usize, RunError> {
@@ -171,7 +168,6 @@ fn execute_pilot_repo(
             repo,
             &batch_inputs,
             active_limit,
-            remaining_starts,
             rt.completion_confirm_secs,
             ctx.now,
             report,
@@ -181,7 +177,6 @@ fn execute_pilot_repo(
     let config = LifecyclePassConfig {
         owner: owner.clone(),
         active_limit,
-        new_starts_per_pass: *remaining_starts,
         completion_confirm_secs: rt.completion_confirm_secs,
         lease_ttl_secs: DEFAULT_INTENTION_LEASE_TTL_SECS,
         retention,
@@ -192,7 +187,6 @@ fn execute_pilot_repo(
         state,
         repo,
         batch_report.outcomes,
-        remaining_starts,
         report,
     ))
 }
@@ -220,7 +214,6 @@ fn record_live_batch_outcomes(
     state: &MachineState,
     repo: &RepositoryId,
     outcomes: Vec<ExecutedItemOutcome>,
-    remaining_starts: &mut usize,
     report: &mut GithubLifecyclePilotReport,
 ) -> usize {
     let mut consumed_in_repo = 0usize;
@@ -246,7 +239,6 @@ fn record_live_batch_outcomes(
                     &work_item_id,
                     command,
                     external_effect_attempted,
-                    remaining_starts,
                 );
             }
             ExecutedItemOutcome::Failed {
@@ -260,16 +252,11 @@ fn record_live_batch_outcomes(
     consumed_in_repo
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "reconciles pilot batch purely in dry-run or observation-only mode without external effects"
-)]
 fn evaluate_pilot_dry_run(
     state: &MachineState,
     repo: &RepositoryId,
     batch_inputs: &[BatchItemInput],
     active_limit: usize,
-    remaining_starts: &mut usize,
     completion_confirm_secs: u64,
     now: &Timestamp,
     report: &mut GithubLifecyclePilotReport,
@@ -301,7 +288,6 @@ fn evaluate_pilot_dry_run(
         .collect();
     let budget = BatchBudget {
         active_limit,
-        new_starts_per_pass: *remaining_starts,
         now: now.clone(),
         completion_confirm_secs,
     };
@@ -312,14 +298,7 @@ fn evaluate_pilot_dry_run(
                 work_item_id,
                 command,
             } => {
-                record_pilot_reconciled(
-                    report,
-                    repo,
-                    &work_item_id,
-                    command,
-                    false,
-                    remaining_starts,
-                );
+                record_pilot_reconciled(report, repo, &work_item_id, command, false);
             }
             WorkItemOutcome::Failed {
                 work_item_id,
@@ -337,11 +316,7 @@ fn record_pilot_reconciled(
     work_item_id: &WorkItemId,
     command: WorkItemCommand,
     external_effect_attempted: bool,
-    remaining_starts: &mut usize,
 ) {
-    if command.consumes_start_budget() {
-        *remaining_starts = remaining_starts.saturating_sub(1);
-    }
     report.reconciled_items += 1;
     if external_effect_attempted {
         report.external_effects_attempted += 1;

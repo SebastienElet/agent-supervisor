@@ -89,12 +89,13 @@ fn incompatible_or_unverified_session_parks_in_awaiting_human_and_unblocks_next_
         );
         assert!(
             plan1.items.iter().any(|item| {
-                item.candidate.work_id == format!("{REPO}#2") && item.reason == Reason::PassCapacity
+                item.candidate.work_id == format!("{REPO}#2") && item.reason == Reason::Selected
             }),
-            "{mode}: expected lower-priority ticket in PASS_CAPACITY on pass 1"
+            "{mode}: expected lower-priority ticket selected on pass 1"
         );
-        assert!(pass1.sent_decisions.is_empty(), "{mode}");
+        assert_eq!(pass1.sent_decisions.len(), 1, "{mode}");
         assert_eq!(dispatcher.commands.prompts_for_pane("pane-1"), 0, "{mode}");
+        assert_eq!(dispatcher.commands.prompt_count(), 1, "{mode}");
         let state_after_pass1 = h.store.load_state()?.ok_or("state after pass 1")?;
         let ci_decision = state_after_pass1
             .decisions()
@@ -127,7 +128,7 @@ fn incompatible_or_unverified_session_parks_in_awaiting_human_and_unblocks_next_
             &dispatcher,
         )?;
         assert_eq!(dispatcher.commands.prompts_for_pane("pane-1"), 0, "{mode}");
-        assert_eq!(pass2.sent_decisions.len(), 1, "{mode}");
+        assert!(pass2.sent_decisions.is_empty(), "{mode}");
         assert_eq!(dispatcher.commands.prompt_count(), 1, "{mode}");
     }
     Ok(())
@@ -169,7 +170,6 @@ skills = ["code-review"]
 active_agents = 3
 open_tasks = 6
 active_per_repo = 3
-new_starts_per_pass = 1
 
 [profiles.worker]
 harness = "codex"

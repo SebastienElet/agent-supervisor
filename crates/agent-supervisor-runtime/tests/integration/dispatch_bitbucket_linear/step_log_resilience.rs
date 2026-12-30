@@ -126,7 +126,6 @@ fn bitbucket_step_snapshot(
 
 fn multi_start_policies(mut planning: PlanPolicy) -> RunPolicies {
     planning.caps.active_per_repo = 2;
-    planning.caps.new_starts_per_pass = 2;
     for rule in planning.repositories.values_mut() {
         rule.active_cap = Some(2);
     }

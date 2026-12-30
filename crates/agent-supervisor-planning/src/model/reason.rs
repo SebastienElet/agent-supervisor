@@ -90,12 +90,12 @@ pub enum Reason {
     Debounce,
     HourlyCap,
     ManualOverflow,
+    #[serde(alias = "PASS_CAPACITY")]
     ActiveCapacity,
     OpenTaskCapacity,
     RepositoryCapacity,
     ProviderCapacity,
     ProviderOutage,
-    PassCapacity,
 }
 
 impl Reason {
@@ -143,7 +143,6 @@ impl Reason {
             Self::RepositoryCapacity => "REPOSITORY_CAPACITY",
             Self::ProviderCapacity => "PROVIDER_CAPACITY",
             Self::ProviderOutage => "PROVIDER_OUTAGE",
-            Self::PassCapacity => "PASS_CAPACITY",
         }
     }
 }

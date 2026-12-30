@@ -33,7 +33,6 @@ pub(crate) fn policy() -> PlanPolicy {
             active_agents: 128,
             open_tasks: 128,
             active_per_repo: 128,
-            new_starts_per_pass: 1,
         },
         ..PlanPolicy::default()
     }

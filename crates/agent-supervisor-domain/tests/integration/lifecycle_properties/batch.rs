@@ -46,7 +46,6 @@ fn verify_batch_pass(
         .collect();
     let budget = BatchBudget {
         active_limit: rng.next_usize(5),
-        new_starts_per_pass: rng.next_usize(4),
         now: ts(now_secs)?,
         completion_confirm_secs: 300,
     };
@@ -58,7 +57,6 @@ fn verify_batch_pass(
     assert_eq!(outcomes.len(), items.len());
 
     let mut rem_active = budget.active_limit.saturating_sub(used_slots);
-    let mut rem_starts = budget.new_starts_per_pass;
     let mut starts_emitted = 0_usize;
 
     for ((sim, obs), outcome) in items.iter_mut().zip(obs_list.iter()).zip(outcomes.iter()) {
@@ -73,7 +71,7 @@ fn verify_batch_pass(
                 assert_eq!(work_item_id, sim.lifecycle.id());
                 assert_step_invariants(seed, step, &sim.lifecycle, obs, command);
                 if is_eligible_for_batch_start(&sim.lifecycle, obs) {
-                    if rem_active > 0 && rem_starts > 0 {
+                    if rem_active > 0 {
                         assert!(matches!(
                             command,
                             WorkItemCommand::StartSession | WorkItemCommand::ResumeSession
@@ -89,16 +87,14 @@ fn verify_batch_pass(
                 }
                 if command.consumes_start_budget() {
                     starts_emitted += 1;
-                    assert!(rem_active > 0 && rem_starts > 0);
+                    assert!(rem_active > 0);
                     rem_active -= 1;
-                    rem_starts -= 1;
                 }
                 sim.apply_command(rng, command, obs, now_secs)?;
                 let _ = sim.maybe_reopen(rng)?;
             }
         }
     }
-    assert!(starts_emitted <= budget.new_starts_per_pass);
     assert!(used_slots + starts_emitted <= budget.active_limit.max(used_slots));
     Ok(())
 }

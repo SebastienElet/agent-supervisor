@@ -38,7 +38,6 @@ skills = ["implement", "tdd"]
 active_agents = 3
 open_tasks = 6
 active_per_repo = 3
-new_starts_per_pass = 1
 
 [profiles.worker]
 harness = "codex"
@@ -74,7 +73,6 @@ policy = "assigned"
     h.config()?.configure_policy(&mut h.policy)?;
     h.policy.caps.active_agents = 3;
     h.policy.caps.active_per_repo = 3;
-    h.policy.caps.new_starts_per_pass = 1;
     for rule in h.policy.repositories.values_mut() {
         rule.active_cap = Some(3);
     }

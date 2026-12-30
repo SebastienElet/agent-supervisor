@@ -42,7 +42,6 @@ fn issue_327_completion_pending_holds_capacity_slot_until_confirmed() -> Result<
             ],
             &BatchBudget {
                 active_limit: 1,
-                new_starts_per_pass: 1,
                 now,
                 completion_confirm_secs: 300,
             },

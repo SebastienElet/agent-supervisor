@@ -1,8 +1,7 @@
 use std::collections::BTreeSet;
 
 use agent_supervisor_domain::NonEmptyText;
-use agent_supervisor_planning::{Reason, budget::BudgetPolicy};
-use agent_supervisor_runtime::run::sources::RunSources;
+use agent_supervisor_planning::Reason;
 use agent_supervisor_store::{
     derive_decision_id,
     store::{DecisionId, DecisionKind, DecisionRecord, MachineState, RunMode},
@@ -111,7 +110,7 @@ fn unresolved_ticket_comments_allow_multiple_starts_in_one_pass() -> TestResult 
     let deferred = plan
         .items
         .iter()
-        .find(|item| item.reason == Reason::PassCapacity)
+        .find(|item| item.reason == Reason::ActiveCapacity)
         .ok_or("deferred start")?;
     assert_eq!(deferred.candidate.work_id, format!("{REPO}#4"));
     let state = h.store.load_state()?.ok_or("state")?;
@@ -126,13 +125,20 @@ fn unresolved_ticket_comments_allow_multiple_starts_in_one_pass() -> TestResult 
         );
     }
 
-    let config = fs::read_to_string(&config_path)?;
+    let config = fs::read_to_string(&config_path)?
+        .replace("active_agents = 3", "active_agents = 4")
+        .replace("active_per_repo = 3", "active_per_repo = 4");
     fs::write(
         config_path,
         format!(
             "{config}\n[workflows.ticket.steps.resume]\non = [\"resume\"]\npriority = 10\naction = \"agent\"\nprompt = \"prompts/start.md\"\nvariables = [\"repo\", \"ticket.id\", \"ticket.description\", \"pr.head\"]\n"
         ),
     )?;
+    h.policy.caps.active_agents = 4;
+    h.policy.caps.active_per_repo = 4;
+    for rule in h.policy.repositories.values_mut() {
+        rule.active_cap = Some(4);
+    }
     dispatcher.config.configure_policy(&mut h.policy)?;
     let resumed_source = source_with_resumed_ticket_comment(&source.0)?;
     let next = run_pass_at(
@@ -152,133 +158,5 @@ fn unresolved_ticket_comments_allow_multiple_starts_in_one_pass() -> TestResult 
     let branches: BTreeSet<_> = sessions.iter().map(|session| &session.branch).collect();
     assert_eq!(branches.len(), 4);
     assert_eq!(dispatcher.commands.start_count(), 4);
-    Ok(())
-}
-
-struct NewStartsCase<'a> {
-    global_caps: &'a str,
-    context_caps: &'a str,
-    service_caps: &'a str,
-    web_caps: Option<&'a str>,
-    expected_value: usize,
-    expected_origin: &'a str,
-}
-
-fn assert_new_starts_resolution(case: &NewStartsCase<'_>) -> TestResult {
-    let h = Harness::new(false)?;
-    let web_section = case.web_caps.map_or_else(String::new, |caps| {
-        format!(
-            r#"
-[contexts.work.repositories."acme-corp/web"]
-forge = "github"
-checkout = "/tmp/acme-corp/web"
-{caps}
-"#
-        )
-    });
-    let config_toml = format!(
-        r#"version = 1
-skills = ["implement", "tdd"]
-{}
-[defaults]
-workflows = ["ticket"]
-[workflows.ticket.steps.start]
-on = ["ticket_ready"]
-priority = 60
-action = "agent"
-prompt = "prompts/start.md"
-skills = ["implement"]
-variables = ["repo", "ticket.id", "ticket.description", "pr.head"]
-[contexts.work]
-bot = "work-bot"
-{}
-[contexts.work.repositories."acme-corp/service"]
-forge = "github"
-checkout = "/tmp/acme-corp/service"
-{}
-{web_section}
-"#,
-        case.global_caps, case.context_caps, case.service_caps,
-    );
-    fs::write(h.root.join("config.toml"), config_toml)?;
-
-    let mut sources = RunSources::load_file(&h.root.join("config.toml"))?;
-    let mut budget = BudgetPolicy::default();
-    sources.configure_workflow_policies(&mut budget)?;
-    assert_eq!(
-        sources.planning.caps.new_starts_per_pass, case.expected_value,
-        "global={:?} context={:?} service={:?} web={:?}",
-        case.global_caps, case.context_caps, case.service_caps, case.web_caps,
-    );
-    assert_eq!(
-        sources.planning.effective_new_starts_per_pass_origin(),
-        case.expected_origin,
-        "global={:?} context={:?} service={:?} web={:?}",
-        case.global_caps,
-        case.context_caps,
-        case.service_caps,
-        case.web_caps,
-    );
-    Ok(())
-}
-
-#[test]
-fn dispatch_honors_planning_caps_context_and_repo_overrides_and_default() -> TestResult {
-    let cases = [
-        NewStartsCase {
-            global_caps: "",
-            context_caps: "",
-            service_caps: "",
-            web_caps: None,
-            expected_value: 1,
-            expected_origin: "default",
-        },
-        NewStartsCase {
-            global_caps: "[caps]\nnew_starts_per_pass = 3\n",
-            context_caps: "",
-            service_caps: "",
-            web_caps: None,
-            expected_value: 3,
-            expected_origin: "global.caps",
-        },
-        NewStartsCase {
-            global_caps: "[caps]\nnew_starts_per_pass = 4\n",
-            context_caps: "[contexts.work.caps]\nnew_starts_per_pass = 2\n",
-            service_caps: "",
-            web_caps: None,
-            expected_value: 2,
-            expected_origin: "contexts.work",
-        },
-        NewStartsCase {
-            global_caps: "[caps]\nnew_starts_per_pass = 4\n",
-            context_caps: "[contexts.work.caps]\nnew_starts_per_pass = 2\n",
-            service_caps: "[contexts.work.repositories.\"acme-corp/service\".caps]\nnew_starts_per_pass = 3\n",
-            web_caps: None,
-            expected_value: 3,
-            expected_origin: "contexts.work.repositories.acme-corp/service",
-        },
-        NewStartsCase {
-            global_caps: "[caps]\nnew_starts_per_pass = 1\n",
-            context_caps: "",
-            service_caps: "",
-            web_caps: None,
-            expected_value: 1,
-            expected_origin: "global.caps",
-        },
-        NewStartsCase {
-            global_caps: "[caps]\nnew_starts_per_pass = 4\n",
-            context_caps: "",
-            service_caps: "",
-            web_caps: Some(
-                "[contexts.work.repositories.\"acme-corp/web\".caps]\nnew_starts_per_pass = 2\n",
-            ),
-            expected_value: 2,
-            expected_origin: "contexts.work.repositories.acme-corp/web",
-        },
-    ];
-
-    for case in &cases {
-        assert_new_starts_resolution(case)?;
-    }
     Ok(())
 }

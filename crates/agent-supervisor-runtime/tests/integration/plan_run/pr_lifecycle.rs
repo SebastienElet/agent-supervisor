@@ -6,8 +6,7 @@ use agent_supervisor_domain::{EventId, NonEmptyText};
 use agent_supervisor_store::store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus};
 
 #[test]
-fn obsolete_pr_alerts_release_repository_and_pass_capacity_immediately()
--> Result<(), Box<dyn Error>> {
+fn obsolete_pr_alerts_release_repository_capacity_immediately() -> Result<(), Box<dyn Error>> {
     for pr_state in ["absent", "CLOSED", "MERGED"] {
         for sent in [false, true] {
             let mut h = Harness::new()?;

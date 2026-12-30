@@ -38,13 +38,6 @@ pub(super) fn format_human_summary(report: &RunReport) -> String {
         route_agent,
     );
     if let Some(plan) = &report.plan {
-        let _ = write!(
-            summary,
-            " new_starts_per_pass={} ({})",
-            plan.new_starts_per_pass.value, plan.new_starts_per_pass.origin,
-        );
-    }
-    if let Some(plan) = &report.plan {
         for item in &plan.items {
             if item.profile.is_some() || !item.skipped_profiles.is_empty() {
                 let selected = item

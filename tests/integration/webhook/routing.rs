@@ -52,7 +52,6 @@ prohibited = ["merge"]
 active_agents = 3
 open_tasks = 6
 active_per_repo = 1
-new_starts_per_pass = 2
 
 [defaults]
 workflows = ["ticket"]
