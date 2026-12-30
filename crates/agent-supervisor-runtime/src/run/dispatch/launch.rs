@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use agent_supervisor_config::{Action, ResolvedProfile, WorkflowForge};
-use agent_supervisor_domain::{Forge, RepositoryId};
+use agent_supervisor_domain::{Forge, PartialError, RepositoryId};
 use agent_supervisor_forge::dispatch::{
     BitbucketDispatchAdapter, DispatchForgePort, GithubDispatchAdapter, LinearDispatchAdapter,
 };
@@ -28,6 +28,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         batch: &WakeupBatch,
         candidate: &Candidate,
         planned: Option<&ResolvedProfile>,
+        diagnostics: &mut Vec<PartialError>,
     ) -> Result<WakeupOutcome, RunError> {
         let (repo, entry) = workflow::resolve_checkout(&self.config, candidate)?;
         let bridge = CommandRunnerBridge(&self.commands);
@@ -59,7 +60,17 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         {
             return Ok(WakeupOutcome::Skipped);
         }
-        self.launch_with_ports(ports, repo, entry, lock, state, batch, candidate, planned)
+        self.launch_with_ports(
+            ports,
+            repo,
+            entry,
+            lock,
+            state,
+            batch,
+            candidate,
+            planned,
+            diagnostics,
+        )
     }
 
     #[expect(
@@ -77,6 +88,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         batch: &WakeupBatch,
         candidate: &Candidate,
         planned: Option<&ResolvedProfile>,
+        diagnostics: &mut Vec<PartialError>,
     ) -> Result<WakeupOutcome, RunError> {
         let cwd = entry.checkout.as_path();
         let forge_kind = Forge::from(entry.forge);
@@ -128,7 +140,15 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             Some(snapshot) => snapshot,
             None => ports.herdr.snapshot().map_err(error)?,
         };
-        let existing = herdr::find(ports.git, &snapshot, candidate, forge_kind, &launch.branch)?;
+        let existing = herdr::find(
+            ports.git,
+            &snapshot,
+            candidate,
+            forge_kind,
+            &launch.branch,
+            diagnostics,
+        )?
+        .session;
         if existing.as_ref().is_some_and(|session| {
             ["working", "blocked", "unknown"].contains(&session.status.as_str())
         }) {
@@ -167,6 +187,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             cwd,
             state,
             expected_local_head.as_ref(),
+            diagnostics,
         )? {
             herdr::WorkspacePreparation::Ready(prepared) => prepared,
             herdr::WorkspacePreparation::IncompatibleProfile => {

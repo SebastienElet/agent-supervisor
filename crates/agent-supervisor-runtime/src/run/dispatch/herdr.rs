@@ -1,8 +1,10 @@
 mod checkout;
+mod checkout_state;
 mod lookup;
 mod prepare;
 mod start;
 pub(super) use checkout::{sanitize_reason_value, verify_colliding_checkout};
+pub(crate) use checkout_state::{WorkspaceCheckoutInspection, inspect_workspace_checkout};
 use lookup::{PreparedSessionLookup, prepared_session};
 pub(super) use lookup::{TerminalCheckoutLookup, find, terminal_checkout};
 pub(super) use prepare::{WorkspacePreparation, prepare_workspace};

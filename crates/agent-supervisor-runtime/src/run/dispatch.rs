@@ -9,7 +9,10 @@ pub(super) use direct_review::{
 };
 mod finish_alerts;
 mod herdr;
-pub(crate) use herdr::{agent_name, legacy_workspace_label, workspace_label};
+pub(crate) use herdr::{
+    WorkspaceCheckoutInspection, agent_name, inspect_workspace_checkout, legacy_workspace_label,
+    workspace_label,
+};
 mod launch;
 mod model;
 mod notifications;

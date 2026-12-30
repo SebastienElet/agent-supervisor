@@ -83,6 +83,24 @@ impl RealGitHerdr {
             .position(|(p, args)| p == program && predicate(args))
     }
 
+    pub(in super::super) fn workspace_entry(
+        workspace_id: &str,
+        checkout_path: PathBuf,
+        agent: Option<&str>,
+        status: &str,
+    ) -> SimWorkspace {
+        SimWorkspace {
+            workspace_id: workspace_id.to_owned(),
+            terminal_id: format!("term-{workspace_id}"),
+            pane_id: format!("pane-{workspace_id}"),
+            checkout_path,
+            agent: agent.map(str::to_owned),
+            status: status.to_owned(),
+            seq: 1,
+            issue_key: None,
+        }
+    }
+
     pub(super) fn alloc_workspace(&self, checkout_path: PathBuf) -> SimWorkspace {
         let mut st = self.state.borrow_mut();
         let id = st.next_id;
@@ -207,17 +225,20 @@ impl HerdrSource for RealGitHerdr {
         let mut active_issue_sessions = Vec::new();
         let mut idle = 0usize;
         let mut working = 0usize;
+        let mut done = 0usize;
         for ws in &st.workspaces {
             let Some(agent) = ws.agent.as_deref() else {
                 continue;
             };
-            if ws.status == "working" {
-                working += 1;
-                if let Some(key) = &ws.issue_key {
-                    active_issue_sessions.push(key.clone());
+            match ws.status.as_str() {
+                "working" => {
+                    working += 1;
+                    if let Some(key) = &ws.issue_key {
+                        active_issue_sessions.push(key.clone());
+                    }
                 }
-            } else {
-                idle += 1;
+                "done" => done += 1,
+                _ => idle += 1,
             }
             agents.push(json!({
                 "terminal_id": ws.terminal_id,
@@ -246,7 +267,7 @@ impl HerdrSource for RealGitHerdr {
                 "idle": idle,
                 "working": working,
                 "blocked": 0,
-                "done": 0,
+                "done": done,
                 "unknown": 0
             },
             "agents": agents,

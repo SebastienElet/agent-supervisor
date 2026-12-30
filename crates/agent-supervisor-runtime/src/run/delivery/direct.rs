@@ -38,12 +38,13 @@ pub(super) fn dispatch_direct_batch(
             route: route.clone(),
             decisions: vec![decision.clone()],
         };
-        let (outcome, receipt) = match dispatcher.dispatch_planned(
+        let (outcome, receipt) = match dispatcher.dispatch_planned_with_diagnostics(
             lock,
             state,
             &batch,
             std::slice::from_ref(candidate),
             policy,
+            &mut result.partial_errors,
         ) {
             Ok(delivery) => delivery,
             Err(error) => {
