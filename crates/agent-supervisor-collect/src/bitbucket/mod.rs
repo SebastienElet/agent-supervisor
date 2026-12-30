@@ -184,7 +184,7 @@ pub fn digest_bitbucket_with_hints(
         }
     }
     let merged = collect::lookup_merges(&mut pass, previous, hints);
-    let pull_requests = collect::collect_details(&mut pass, cores, merged, &mut errors)?;
+    let pull_requests = collect::collect_details(&mut pass, cores, merged, &deferred, &mut errors)?;
     result(config, collected_at, pass.consumed, pull_requests, errors)
 }
 

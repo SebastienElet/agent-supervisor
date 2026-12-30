@@ -52,14 +52,84 @@ pub(super) fn lookup_merges<T: BktTransport>(
     merged
 }
 
+type DetailSlot<'a> = Option<(&'a schedule::PendingPullRequest, pass::CorePullRequest)>;
+
 pub(super) fn collect_details<T: BktTransport>(
     pass: &mut pass::Pass<'_, T>,
     cores: Vec<(&schedule::PendingPullRequest, pass::CorePullRequest)>,
     merged: BTreeMap<PullRequestKey, PullRequest>,
+    deferred: &schedule::DeferredScopes,
     errors: &mut Vec<PartialError>,
 ) -> Result<Vec<PullRequest>, BitbucketError> {
-    let mut with_discussion = Vec::new();
-    for (candidate, mut core) in cores {
+    let mut slots: Vec<DetailSlot<'_>> = cores.into_iter().map(Some).collect();
+    let discussion_order = detail_order(&slots, |candidate| {
+        deferred.discussion_deferred_rank(&candidate.repository, candidate.number)
+    });
+    let steps_order = detail_order(&slots, |candidate| {
+        deferred.steps_deferred_rank(&candidate.repository, candidate.number)
+    });
+    let remaining = pass.budget.saturating_sub(pass.consumed);
+    let total_discussion_requests = slots
+        .iter()
+        .flatten()
+        .fold(0_u64, |acc, (candidate, core)| {
+            let (need_comments, need_tasks) = pass.discussion_needs(&core.input, &candidate.raw);
+            acc.saturating_add(u64::from(need_comments) + u64::from(need_tasks))
+        });
+    let total_step_requests = slots.iter().flatten().fold(0_u64, |acc, (_, core)| {
+        acc.saturating_add(u64::try_from(core.pipelines.len()).unwrap_or(u64::MAX))
+    });
+    let step_reserve = reserved_steps_budget(
+        remaining,
+        deferred.steps_more_deferred(),
+        total_discussion_requests,
+        total_step_requests,
+    );
+    let discussion_limit = pass.budget.saturating_sub(step_reserve);
+
+    collect_discussions(pass, &mut slots, discussion_order, discussion_limit, errors)?;
+    collect_all_steps(pass, &mut slots, steps_order, errors)?;
+
+    let mut pull_requests = Vec::new();
+    for (_, core) in slots.into_iter().flatten() {
+        let pr = PullRequest::new(core.input)?;
+        if !merged.contains_key(&pr.key()) {
+            pull_requests.push(pr);
+        }
+    }
+    pull_requests.extend(
+        merged
+            .into_values()
+            .filter(|pr| !errors.iter().any(|error| error_blocks_merged_pr(error, pr))),
+    );
+    Ok(pull_requests)
+}
+
+fn collect_discussions<T: BktTransport>(
+    pass: &mut pass::Pass<'_, T>,
+    slots: &mut [DetailSlot<'_>],
+    order: Vec<usize>,
+    discussion_limit: u64,
+    errors: &mut Vec<PartialError>,
+) -> Result<(), BitbucketError> {
+    for idx in order {
+        let Some(slot) = slots.get_mut(idx) else {
+            continue;
+        };
+        let Some((candidate, core)) = slot.as_mut() else {
+            continue;
+        };
+        let (need_comments, need_tasks) = pass.discussion_needs(&core.input, &candidate.raw);
+        let cost = u64::from(need_comments) + u64::from(need_tasks);
+        if cost > discussion_limit.saturating_sub(pass.consumed) {
+            errors.push(details_error(
+                candidate,
+                pass.edition,
+                agent_supervisor_domain::BITBUCKET_DISCUSSION_PARTIAL,
+                &BitbucketError::BudgetExhausted,
+            )?);
+            continue;
+        }
         match pass.collect_discussion(&core.input, &candidate.raw) {
             Ok((comments, tasks)) => {
                 core.input.comments = comments;
@@ -78,14 +148,27 @@ pub(super) fn collect_details<T: BktTransport>(
                     error.partial_code(),
                     &error,
                 )?);
-                continue;
+                *slot = None;
             }
         }
-        with_discussion.push((candidate, core));
     }
-    let mut pull_requests = Vec::new();
-    for (candidate, mut core) in with_discussion {
-        match pass.collect_steps(&core) {
+    Ok(())
+}
+
+fn collect_all_steps<T: BktTransport>(
+    pass: &mut pass::Pass<'_, T>,
+    slots: &mut [DetailSlot<'_>],
+    order: Vec<usize>,
+    errors: &mut Vec<PartialError>,
+) -> Result<(), BitbucketError> {
+    for idx in order {
+        let Some(slot) = slots.get_mut(idx) else {
+            continue;
+        };
+        let Some((candidate, core)) = slot.as_mut() else {
+            continue;
+        };
+        match pass.collect_steps(core) {
             Ok(steps) => core.input.ci_runs.extend(steps),
             Err(error @ BitbucketError::BudgetExhausted) => errors.push(details_error(
                 candidate,
@@ -100,20 +183,53 @@ pub(super) fn collect_details<T: BktTransport>(
                     error.partial_code(),
                     &error,
                 )?);
-                continue;
+                *slot = None;
             }
         }
-        let pr = PullRequest::new(core.input)?;
-        if !merged.contains_key(&pr.key()) {
-            pull_requests.push(pr);
-        }
     }
-    pull_requests.extend(
-        merged
-            .into_values()
-            .filter(|pr| !errors.iter().any(|error| error_blocks_merged_pr(error, pr))),
-    );
-    Ok(pull_requests)
+    Ok(())
+}
+
+fn detail_order(
+    slots: &[DetailSlot<'_>],
+    rank_of: impl Fn(&schedule::PendingPullRequest) -> Option<usize>,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by(|&left, &right| {
+        let left_rank = slots
+            .get(left)
+            .and_then(Option::as_ref)
+            .and_then(|(candidate, _)| rank_of(candidate));
+        let right_rank = slots
+            .get(right)
+            .and_then(Option::as_ref)
+            .and_then(|(candidate, _)| rank_of(candidate));
+        schedule::cmp_deferred_rank(left_rank, right_rank)
+    });
+    order
+}
+
+fn reserved_steps_budget(
+    remaining: u64,
+    steps_more_deferred: bool,
+    total_discussion_requests: u64,
+    total_step_requests: u64,
+) -> u64 {
+    if total_step_requests == 0 || remaining == 0 {
+        return 0;
+    }
+    if total_discussion_requests == 0 {
+        return remaining.min(total_step_requests);
+    }
+    let base = remaining.div_euclid(3);
+    let share = if base > 0 {
+        base
+    } else if steps_more_deferred {
+        remaining.div_ceil(2)
+    } else {
+        0
+    };
+    share.min(total_step_requests)
 }
 
 fn error_blocks_merged_pr(error: &PartialError, pr: &PullRequest) -> bool {

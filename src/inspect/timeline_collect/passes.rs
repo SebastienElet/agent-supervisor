@@ -78,13 +78,12 @@ pub(super) fn collect_passes(
 }
 
 fn is_quiet_pass(pass: &PassObservation) -> bool {
-    pass.outcome != "failed"
-        && pass.errors.is_empty()
+    !pass.is_failed()
+        && !pass.is_partial()
         && pass.deferred_by.is_none()
         && pass.events.is_empty()
         && pass.sent_decisions.is_empty()
         && pass.deliveries().is_empty()
-        && !pass.failed_wakeup
         && pass
             .self_update
             .as_ref()
@@ -131,7 +130,7 @@ fn collect_pass_status(
     index: &DecisionIndex,
     entries: &mut Vec<TimelineEntry>,
 ) {
-    if !pass.failed_wakeup && pass.errors.is_empty() && pass.deferred_by.is_none() {
+    if !pass.is_failed() && !pass.is_partial() && pass.deferred_by.is_none() {
         return;
     }
     let decision_ids: Vec<String> = pass
@@ -150,20 +149,30 @@ fn collect_pass_status(
             TimelineSeverity::Error,
             format!("wake-up failed: {status}"),
         )
-    } else if !pass.errors.is_empty() {
+    } else if pass.is_failed() {
         (
             EntryCategory::Pass,
             "PASS",
             TimelineSeverity::Error,
             format!("{} · errors: {}", pass.outcome, pass.errors.join(", ")),
         )
-    } else {
-        let reason = pass.deferred_by.as_deref().unwrap_or("deferred");
+    } else if let Some(reason) = pass.deferred_by.as_deref() {
         (
             EntryCategory::Pass,
             "DEFER",
             TimelineSeverity::Warning,
             format!("deferred by {reason}"),
+        )
+    } else {
+        (
+            EntryCategory::Pass,
+            "PARTIAL",
+            TimelineSeverity::Warning,
+            format!(
+                "{} · partial: {}",
+                pass.outcome,
+                super::super::pipeline::summarize_error_counts(&pass.errors)
+            ),
         )
     };
     let mut entry = TimelineEntry::new(pass.at.to_string(), category, severity, tag, summary);

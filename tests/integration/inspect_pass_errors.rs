@@ -266,3 +266,302 @@ fn wakeup_failures_empty_error_code_and_clock_skew_format_cleanly() -> Result<()
     );
     Ok(())
 }
+
+struct SimulatedBitbucketTransport(serde_json::Map<String, serde_json::Value>);
+
+impl agent_supervisor_collect::bitbucket::BktTransport for SimulatedBitbucketTransport {
+    fn get(
+        &self,
+        path: &str,
+    ) -> Result<String, agent_supervisor_collect::bitbucket::BitbucketError> {
+        self.0
+            .get(path)
+            .map(std::string::ToString::to_string)
+            .ok_or_else(|| {
+                agent_supervisor_collect::bitbucket::BitbucketError::Transport(format!(
+                    "missing fixture path: {path}"
+                ))
+            })
+    }
+}
+
+fn simulated_70_pr_bitbucket_transport(repo: &str) -> SimulatedBitbucketTransport {
+    let page1 = format!("/repositories/{repo}/pullrequests?state=OPEN&pagelen=50");
+    let page2 = format!("{page1}&page=2");
+    let mut responses = serde_json::Map::new();
+    let mut first_page = Vec::with_capacity(50);
+    let mut second_page = Vec::with_capacity(20);
+    for id in 1..=70_u64 {
+        let sha = format!("{id:040x}");
+        let pr = serde_json::json!({
+            "id": id,
+            "title": format!("PR #{id}"),
+            "state": "OPEN",
+            "draft": false,
+            "comment_count": 1,
+            "task_count": 1,
+            "source": { "commit": { "hash": sha } },
+            "author": { "uuid": "{alice}" },
+            "updated_on": "2026-12-16T11:00:00Z"
+        });
+        if id <= 50 {
+            first_page.push(pr);
+        } else {
+            second_page.push(pr);
+        }
+        responses.insert(
+            format!("/repositories/{repo}/commit/{sha}/statuses?pagelen=100"),
+            serde_json::json!({ "values": [] }),
+        );
+        let uuid = format!("pipeline-{id}");
+        responses.insert(
+            format!("/repositories/{repo}/pipelines?target.commit.hash={sha}&pagelen=100"),
+            serde_json::json!({
+                "values": [{
+                    "uuid": uuid,
+                    "build_number": id,
+                    "state": { "name": "COMPLETED", "result": { "name": "FAILED" } },
+                    "target": { "commit": { "hash": sha } },
+                    "created_on": "2026-12-16T11:00:00Z",
+                    "completed_on": "2026-12-16T11:01:00Z"
+                }]
+            }),
+        );
+        responses.insert(
+            format!("/repositories/{repo}/pipelines/{uuid}/steps?pagelen=100"),
+            serde_json::json!({
+                "values": [{
+                    "uuid": format!("step-{id}"),
+                    "name": "test",
+                    "run_number": 1,
+                    "state": { "name": "COMPLETED", "result": { "name": "FAILED" } },
+                    "started_on": "2026-12-16T11:00:00Z",
+                    "completed_on": "2026-12-16T11:01:00Z"
+                }]
+            }),
+        );
+        responses.insert(
+            format!("/repositories/{repo}/pullrequests/{id}/comments?pagelen=100"),
+            serde_json::json!({
+                "values": [{
+                    "id": id,
+                    "user": { "uuid": "{bob}" },
+                    "created_on": "2026-12-16T11:00:00Z",
+                    "updated_on": "2026-12-16T11:00:00Z",
+                    "deleted": false
+                }]
+            }),
+        );
+        responses.insert(
+            format!("/repositories/{repo}/pullrequests/{id}/tasks?pagelen=100"),
+            serde_json::json!({
+                "values": [{
+                    "id": id,
+                    "state": "UNRESOLVED",
+                    "content": { "raw": "fix" },
+                    "updated_on": "2026-12-16T11:00:00Z"
+                }]
+            }),
+        );
+    }
+    responses.insert(
+        page1,
+        serde_json::json!({
+            "values": first_page,
+            "next": format!("https://api.bitbucket.org/2.0{page2}")
+        }),
+    );
+    responses.insert(
+        page2,
+        serde_json::json!({ "values": second_page, "next": null }),
+    );
+    SimulatedBitbucketTransport(responses)
+}
+
+fn collect_partial_pass_entries(repo: &str) -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
+    use agent_supervisor_collect::bitbucket::{
+        BitbucketConfig, DEFAULT_MAX_REQUESTS_PER_PASS, digest_bitbucket,
+    };
+    use agent_supervisor_domain::RepositoryId;
+
+    let config = BitbucketConfig::cloud_sources(vec![RepositoryId::parse(repo)?], false)?;
+    let transport = simulated_70_pr_bitbucket_transport(repo);
+    let mut previous = None;
+    let mut pass_entries = Vec::new();
+    for (at, expects_collect) in [
+        ("2026-12-16T12:00:00Z", true),
+        ("2026-12-16T12:05:00Z", false),
+        ("2026-12-16T12:10:00Z", true),
+    ] {
+        let result = digest_bitbucket(
+            &config,
+            previous.as_ref(),
+            Timestamp::parse(at)?,
+            &transport,
+        )?;
+        let expected_consumed = if expects_collect {
+            DEFAULT_MAX_REQUESTS_PER_PASS
+        } else {
+            0
+        };
+        assert_eq!(result.api_consumption().consumed(), expected_consumed);
+        let errors: Vec<String> = result
+            .partial_errors()
+            .iter()
+            .filter_map(|error| error.code().map(ToString::to_string))
+            .collect();
+        assert!(!errors.is_empty());
+        assert!(
+            errors
+                .iter()
+                .all(|code| agent_supervisor_domain::is_non_error_partial_code(code)),
+            "unexpected non-deferred error codes: {errors:?}"
+        );
+        pass_entries.push(serde_json::json!({
+            "at": at,
+            "outcome": "evaluated",
+            "errors": errors,
+            "failed_wakeup": false,
+            "counters": null,
+            "deferred_by": null
+        }));
+        previous = Some(result);
+    }
+    Ok(pass_entries)
+}
+
+#[test]
+fn budget_exhausted_bitbucket_passes_report_partial_not_failed_in_status()
+-> Result<(), Box<dyn Error>> {
+    let pass_entries = collect_partial_pass_entries("demo/repo")?;
+
+    let root = TempDir::new("inspect-pass-errors-bitbucket-partial")?;
+    let mut passes = vec![serde_json::json!({
+        "at": "2026-12-16T11:55:00Z",
+        "outcome": "failed",
+        "errors": ["session_snapshot_failed"],
+        "failed_wakeup": false,
+        "counters": null,
+        "deferred_by": null
+    })];
+    passes.extend(pass_entries.clone());
+    write_pass_history(
+        root.path(),
+        &serde_json::Value::Array(passes),
+        "2026-12-16T12:10:00Z",
+    )?;
+    let with_resolved_failure = run_inspect(root.path(), &["status"], "2026-12-16T12:11:00Z")?;
+    assert!(
+        with_resolved_failure.contains("Alerts     none"),
+        "{with_resolved_failure}"
+    );
+    assert!(
+        with_resolved_failure.contains("Activity   passes 4 (1 err, 3 partial)"),
+        "{with_resolved_failure}"
+    );
+    assert!(
+        with_resolved_failure.contains("Passes     4 recorded, 1 failed/errors, 3 partial"),
+        "{with_resolved_failure}"
+    );
+    assert!(
+        !with_resolved_failure.contains("ERROR"),
+        "{with_resolved_failure}"
+    );
+
+    write_pass_history(
+        root.path(),
+        &serde_json::Value::Array(pass_entries),
+        "2026-12-16T12:10:00Z",
+    )?;
+    let digest = run_inspect(root.path(), &["status"], "2026-12-16T12:11:00Z")?;
+    assert!(digest.contains("Alerts     none"), "{digest}");
+    assert!(
+        digest.contains("Activity   passes 3 (0 err, 3 partial)"),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("Passes     3 recorded, 3 partial"),
+        "{digest}"
+    );
+    assert!(digest.contains("PART"), "{digest}");
+    assert!(!digest.contains("ERROR"), "{digest}");
+    assert!(!digest.contains("Supervisor pass ·"), "{digest}");
+
+    let log = run_inspect(
+        root.path(),
+        &["top", "--snapshot", "--view", "log"],
+        "2026-12-16T12:11:00Z",
+    )?;
+    assert!(log.contains("PARTIAL"), "{log}");
+    assert!(!log.contains("errors:"), "{log}");
+    Ok(())
+}
+
+#[test]
+fn mixed_and_non_budget_errors_with_deferred_codes_still_count_as_failed()
+-> Result<(), Box<dyn Error>> {
+    let root = TempDir::new("inspect-pass-errors-mixed-deferred")?;
+    let passes = serde_json::json!([
+        {
+            "at": "2026-12-01T10:00:00Z",
+            "outcome": "evaluated",
+            "errors": ["poll_interval"],
+            "failed_wakeup": false,
+            "counters": null,
+            "deferred_by": null
+        },
+        {
+            "at": "2026-12-01T10:02:00Z",
+            "outcome": "evaluated",
+            "errors": ["bitbucket_discussion_partial", "bitbucket_steps_partial", "poll_interval"],
+            "failed_wakeup": false,
+            "counters": null,
+            "deferred_by": null
+        },
+        {
+            "at": "2026-12-01T10:04:00Z",
+            "outcome": "evaluated",
+            "errors": ["bitbucket_steps_partial", "bitbucket_partial"],
+            "failed_wakeup": false,
+            "counters": null,
+            "deferred_by": null
+        },
+        {
+            "at": "2026-12-01T10:06:00Z",
+            "outcome": "evaluated",
+            "errors": ["bitbucket_discussion_partial", "github_adapter_failed"],
+            "failed_wakeup": false,
+            "counters": null,
+            "deferred_by": null
+        },
+        {
+            "at": "2026-12-01T10:08:00Z",
+            "outcome": "failed",
+            "errors": ["bitbucket_budget_exhausted"],
+            "failed_wakeup": false,
+            "counters": null,
+            "deferred_by": null
+        },
+        {
+            "at": "2026-12-01T10:10:00Z",
+            "outcome": "evaluated",
+            "errors": ["bitbucket_steps_partial"],
+            "failed_wakeup": true,
+            "counters": null,
+            "deferred_by": null
+        }
+    ]);
+    write_pass_history(root.path(), &passes, "2026-12-01T10:10:00Z")?;
+
+    let digest = run_inspect(root.path(), &["status"], "2026-12-01T10:11:00Z")?;
+    assert!(
+        digest.contains("Activity   passes 6 (4 err, 1 partial)"),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("Passes     6 recorded, 4 failed/errors, 1 partial"),
+        "{digest}"
+    );
+    assert!(digest.contains("Alerts     4 error(s)"), "{digest}");
+    Ok(())
+}
