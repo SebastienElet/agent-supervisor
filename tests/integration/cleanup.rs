@@ -13,10 +13,7 @@ mod fixture;
 mod guards;
 mod human_questions;
 mod launch_questions;
-mod legacy_recovery;
-mod missing_worktree;
 mod ports;
-mod publication;
 mod recovery;
 mod review_followup;
 mod review_merge;
@@ -26,8 +23,6 @@ mod review_merge_guards;
 mod review_stop;
 mod review_stop_guards;
 mod review_verdict;
-mod squash;
-mod stale_decisions;
 mod working_branch;
 
 pub(crate) fn snapshot_with_seq(

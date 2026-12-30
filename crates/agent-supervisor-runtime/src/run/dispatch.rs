@@ -10,10 +10,7 @@ pub(super) use direct_review::{
 };
 mod finish_alerts;
 mod herdr;
-pub(crate) use herdr::{
-    WorkspaceCheckoutInspection, agent_name, inspect_workspace_checkout, legacy_workspace_label,
-    workspace_label,
-};
+pub(crate) use herdr::{WorkspaceCheckoutInspection, agent_name, inspect_workspace_checkout};
 mod launch;
 mod model;
 mod notifications;
@@ -28,7 +25,9 @@ mod recovery;
 pub(in crate::run) mod review_yield;
 mod scope;
 pub(super) use recovery::is_dispatch_human_wait;
-pub(in crate::run) use recovery::prune_bindings;
+pub(in crate::run) use recovery::{
+    WORKTREE_COLLISION_PREFIX, WORKTREE_DISPATCH_CONFLICT_PREFIX, prune_bindings,
+};
 pub(super) use review_yield::is_review_overlap_wait;
 pub(super) use scope::{PrScopeOutcome, direct_review_step, planning_pr_scope, target_scope};
 mod start_alerts;

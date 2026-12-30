@@ -101,6 +101,25 @@ impl MachineState {
         id: &DecisionId,
         question: NonEmptyText,
     ) -> Result<(), StoreError> {
+        self.record_agent_question_with_source(id, question, true)
+    }
+
+    /// # Errors
+    /// Returns an error when the decision is no longer bound to a submitted execution.
+    pub fn record_inferred_agent_question(
+        &mut self,
+        id: &DecisionId,
+        question: NonEmptyText,
+    ) -> Result<(), StoreError> {
+        self.record_agent_question_with_source(id, question, false)
+    }
+
+    fn record_agent_question_with_source(
+        &mut self,
+        id: &DecisionId,
+        question: NonEmptyText,
+        explicit: bool,
+    ) -> Result<(), StoreError> {
         let (work_id, _) = self
             .planning
             .executions
@@ -122,6 +141,7 @@ impl MachineState {
         origin.set_human_context(HumanDecisionContext {
             work_id,
             question: Some(question),
+            explicit,
         });
         Ok(())
     }

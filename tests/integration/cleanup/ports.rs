@@ -189,26 +189,6 @@ impl CleanupForgePort for Github {
     }
 }
 
-pub(super) struct Linear(pub Ticket);
-
-impl AdapterSource for Linear {
-    fn adapter_id(&self) -> AdapterId {
-        AdapterId::Linear
-    }
-
-    fn cleanup_ticket(&self, work: &str) -> Result<Option<Ticket>, RunError> {
-        Ok((self.0.key().as_str() == work).then(|| self.0.clone()))
-    }
-
-    fn collect(
-        &self,
-        _: Option<&ApiConsumption>,
-        at: Timestamp,
-    ) -> Result<AdapterResult, RunError> {
-        adapter(AdapterId::Linear, at, Vec::new(), Vec::new()).map_err(RunError::Validation)
-    }
-}
-
 pub(super) struct Bitbucket;
 
 impl AdapterSource for Bitbucket {

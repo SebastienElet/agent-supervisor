@@ -62,16 +62,3 @@ fn merged_pr_reconciliation_preserves_review_cleanup_across_state_reload() -> Te
     );
     Ok(())
 }
-
-#[test]
-fn non_review_workflow_retains_pull_request_author_check() -> TestResult {
-    let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
-    fixture.github_pr("MERGED", false, PR_AUTHOR)?;
-    fixture.pass_done()?;
-    assert!(fixture.herdr.closed.borrow().is_empty());
-    assert_eq!(
-        fixture.outcomes()?,
-        ["skipped:pull_request_owned_by_someone_else"]
-    );
-    Ok(())
-}

@@ -134,39 +134,6 @@ pub struct CloseRequest {
 
 impl SessionCleanup {
     #[must_use]
-    pub fn blocks_ticket_start(&self) -> bool {
-        if self
-            .request
-            .as_ref()
-            .is_some_and(|request| request.reason == "review_stopped")
-            || self.revision_resolution.as_ref().is_some_and(|resolution| {
-                resolution.resolution == CleanupRevisionResolutionKind::Rerun
-            })
-        {
-            return false;
-        }
-        if !self.closed {
-            return self.request.is_some();
-        }
-        self.request.as_ref().is_none_or(|request| {
-            !matches!(
-                request.reason.as_str(),
-                "delivered_without_pr" | "ticket_in_review"
-            )
-        })
-    }
-
-    #[must_use]
-    pub fn requires_publication_check(&self) -> bool {
-        self.closed
-            && !self.work_id.starts_with("pr:")
-            && self
-                .request
-                .as_ref()
-                .is_some_and(|request| request.reason == "pull_request_ready")
-    }
-
-    #[must_use]
     pub const fn new(work_id: String, launch: Option<WorkspaceLaunch>) -> Self {
         Self {
             work_id,

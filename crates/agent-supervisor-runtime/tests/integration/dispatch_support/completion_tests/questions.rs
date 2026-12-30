@@ -19,40 +19,6 @@ fn adapter_with_dependency(
 }
 
 #[test]
-fn blocked_session_notification_can_include_its_last_agent_question() -> TestResult {
-    let f = CompletionFixture::launched(None, true)?;
-    f.mark_status("blocked", 3);
-    f.dispatcher
-        .commands
-        .pane_output
-        .set(Some("• The local build is still running."));
-    let waiting = f.pass_at("2026-12-15T14:12:00Z")?;
-    assert!(waiting.sent_decisions.is_empty());
-    assert!(f.sent_webhooks.borrow().is_empty());
-    let pane = PaneOutput {
-        commands: &f.dispatcher.commands,
-        output: Some("• Which validation step is required?"),
-        reads: Cell::new(0),
-    };
-    f.pass_with_pane(&pane, "2026-12-15T14:14:00Z")?;
-    let state = f.h.store.load_state()?.ok_or("state")?;
-    let decision = state
-        .decisions()
-        .iter()
-        .find(|decision| decision.kind().as_str() == "declared_blocked")
-        .ok_or("blocked notification")?;
-    let question = decision
-        .human_context()
-        .and_then(|context| context.question.as_ref());
-    assert_eq!(
-        question.map(NonEmptyText::as_str),
-        Some("Which validation step is required?")
-    );
-    assert_eq!(pane.reads.get(), 1);
-    Ok(())
-}
-
-#[test]
 fn a_question_on_a_handled_launch_creates_one_operator_notification() -> TestResult {
     let f = CompletionFixture::launched(None, true)?;
     let lock = f.h.lock()?;
@@ -96,10 +62,12 @@ fn a_question_on_a_handled_launch_creates_one_operator_notification() -> TestRes
 #[test]
 fn closing_a_session_with_an_unanswered_question_does_not_restart_the_ticket() -> TestResult {
     let f = CompletionFixture::launched(None, true)?;
+    save_origin_question(
+        &f.h.store,
+        WORK,
+        "The options use different inputs. Which input should I use?",
+    )?;
     f.mark_done(1, 3);
-    f.dispatcher.commands.pane_output.set(Some(
-        "• The options use different inputs. Which input should I use?",
-    ));
     f.pass_at("2026-12-15T14:15:00Z")?;
     assert_eq!(*f.sent_webhooks.borrow(), vec!["agent_question"]);
 
@@ -133,6 +101,7 @@ fn a_question_recorded_on_the_completion_alert_survives_loss_of_the_agent() -> T
         HumanDecisionContext {
             work_id: NonEmptyText::parse(WORK)?,
             question: Some(NonEmptyText::parse("Can you validate the result?")?),
+            explicit: true,
         },
     )?;
     lock.save_state(&state)?;
@@ -225,10 +194,12 @@ fn unrelated_question_on_blocked_ticket_is_still_sent_to_the_operator() -> TestR
     let f = CompletionFixture::launched(None, true)?;
     let initial = f.source.0.borrow().clone();
     f.source.set(adapter_with_dependency(&initial, "open")?);
+    save_origin_question(
+        &f.h.store,
+        WORK,
+        "Should we drop the legacy v1 endpoint or keep it deprecated?",
+    )?;
     f.mark_done(1, 3);
-    f.dispatcher.commands.pane_output.set(Some(
-        "• Should we drop the legacy v1 endpoint or keep it deprecated?",
-    ));
     f.pass_at("2026-12-15T14:15:00Z")?;
     assert_eq!(*f.sent_webhooks.borrow(), vec!["agent_question"]);
     Ok(())

@@ -1,13 +1,16 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_domain::{EventId, HerdrId};
+use agent_supervisor_domain::{AdapterId, EventId, HerdrId, PartialErrorScope};
+use agent_supervisor_process::herdr::{AgentSnapshot, WorkspaceSummary};
 use agent_supervisor_store::{
-    cleanup::{CloseRequest, SessionCleanup},
+    cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
+    control::work_key,
+    planning::CompletionConfirmation,
     store::{DecisionId, MachineState},
 };
 
 use super::{
-    CleanupInputs, CleanupPorts, binding, legacy, publication,
+    CleanupInputs, CleanupPorts, binding, review,
     workspace::{
         PresentCheckout, VerifiedCheckout, eligible_workspace, require_done, verify_checkout,
     },
@@ -17,6 +20,7 @@ pub(super) struct PreparedClose {
     pub workspace: HerdrId,
     pub request: CloseRequest,
     pub stale_decisions: Vec<DecisionId>,
+    pub clear_origin_question: Option<DecisionId>,
     pub observed_review_event: Option<EventId>,
 }
 
@@ -33,8 +37,212 @@ pub(super) fn prepare(
         return Err("workspace_ownership_unverified".to_owned());
     }
     let agent = matching_agent(inputs, record, terminal)?;
+    let launch = record
+        .launch
+        .as_ref()
+        .or_else(|| inherited_launch(state, work, agent))
+        .ok_or("workspace_ownership_unverified")?
+        .clone();
+    if record.launch.is_none() {
+        record.launch = Some(launch.clone());
+    }
     require_done(agent.status())?;
-    let basis = completion_basis(state, record, work, terminal, agent.completion_seq())?;
+    let bound = binding::bound_execution(state, record, work, terminal)
+        .ok_or("workspace_ownership_unverified")?;
+    let is_direct_review = DecisionId::parse(bound.decision_id)
+        .ok()
+        .and_then(|id| state.find_decision(&id))
+        .is_some_and(|decision| decision.kind().as_str() == crate::run::REVIEW_REQUESTED);
+    if is_direct_review {
+        return prepare_review(
+            state, inputs, ports, work, terminal, record, agent, &bound, ignored,
+        );
+    }
+    prepare_ticket(
+        state, inputs, ports, work, terminal, &launch, agent, &bound, ignored,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "ticket cleanup checks confirmed completion, Herdr workspace integrity and explicit open questions"
+)]
+fn prepare_ticket(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    ports: &CleanupPorts<'_>,
+    work: &str,
+    terminal: &str,
+    launch: &WorkspaceLaunch,
+    agent: &AgentSnapshot,
+    bound: &binding::BoundExecution<'_>,
+    ignored: &BTreeSet<String>,
+) -> Result<PreparedClose, String> {
+    let completion = confirmed_completion(bound, agent.completion_seq())?;
+    let workspaces = ports.herdr.list_workspaces()?;
+    let workspace = verified_herdr_workspace(
+        &workspaces,
+        agent,
+        terminal,
+        Some(completion.completion_seq),
+    )?;
+    if state
+        .planning()
+        .paused_repositories
+        .contains(&launch.repository)
+    {
+        return Err("repository_paused".to_owned());
+    }
+    if is_work_excluded(state, inputs, work, terminal, ignored) {
+        return Err("work_excluded".to_owned());
+    }
+    let (stale_decisions, clear_origin_question) =
+        check_explicit_ticket_questions(state, inputs, work, bound, completion)?;
+    reverify_fresh_workspace(ports, workspace, terminal, Some(completion.completion_seq))?;
+    Ok(PreparedClose {
+        workspace: workspace.id.clone(),
+        request: CloseRequest {
+            reason: "session_completed".to_owned(),
+            merged_pull_request: None,
+        },
+        stale_decisions,
+        clear_origin_question,
+        observed_review_event: None,
+    })
+}
+
+fn check_explicit_ticket_questions(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    work: &str,
+    bound: &binding::BoundExecution<'_>,
+    completion: &CompletionConfirmation,
+) -> Result<(Vec<DecisionId>, Option<DecisionId>), String> {
+    let ticket_closed = ticket_is_closed(inputs, work);
+    let mut stale_decisions = Vec::new();
+    for decision in state.decisions() {
+        if decision.kind().as_str() != "agent_question" {
+            continue;
+        }
+        let Some(context) = decision
+            .human_context()
+            .filter(|ctx| ctx.explicit && ctx.question.is_some() && ctx.work_id.as_str() == work)
+        else {
+            continue;
+        };
+        let _ = context;
+        if ticket_closed || decision.created_at() < &completion.observed_at {
+            stale_decisions.push(decision.id().clone());
+        } else {
+            return Err("pending_human_decision".to_owned());
+        }
+    }
+    let mut clear_origin_question = None;
+    if let Some(origin) = DecisionId::parse(bound.decision_id)
+        .ok()
+        .and_then(|id| state.active_decision(&id))
+        && let Some(context) = origin
+            .human_context()
+            .filter(|ctx| ctx.explicit && ctx.question.is_some())
+    {
+        let already_resolved_in_history = state.history().iter().any(|decision| {
+            decision.kind().as_str() == "agent_question"
+                && decision.event_ids() == origin.event_ids()
+                && decision
+                    .human_context()
+                    .is_some_and(|existing| existing.question == context.question)
+        });
+        if ticket_closed || !stale_decisions.is_empty() || already_resolved_in_history {
+            clear_origin_question = Some(origin.id().clone());
+        } else {
+            return Err("pending_human_decision".to_owned());
+        }
+    }
+    Ok((stale_decisions, clear_origin_question))
+}
+
+fn inherited_launch<'a>(
+    state: &'a MachineState,
+    work: &str,
+    agent: &AgentSnapshot,
+) -> Option<&'a WorkspaceLaunch> {
+    state
+        .planning()
+        .session_cleanups
+        .values()
+        .find_map(|prior| {
+            let launch = prior.launch.as_ref()?;
+            (!prior.closed && prior.work_id == work && launch.root_pane == *agent.pane_id())
+                .then_some(launch)
+        })
+}
+
+fn ticket_is_closed(inputs: &CleanupInputs<'_>, work: &str) -> bool {
+    for adapter in inputs.adapters {
+        if let Some(ticket) = adapter
+            .tickets()
+            .iter()
+            .find(|ticket| ticket.key().as_str() == work)
+        {
+            return matches!(
+                ticket.state().as_str(),
+                "done" | "completed" | "closed" | "canceled" | "cancelled"
+            );
+        }
+    }
+    if inputs.policy.linear_target(work).is_some()
+        && let Some(linear) = inputs
+            .adapters
+            .iter()
+            .find(|adapter| adapter.adapter() == AdapterId::Linear)
+    {
+        return linear.partial_errors().iter().all(|error| {
+            !matches!(
+                error.scope(),
+                PartialErrorScope::Adapter | PartialErrorScope::Ticket { .. }
+            )
+        });
+    }
+    false
+}
+
+fn is_work_excluded(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    work: &str,
+    terminal: &str,
+    ignored: &BTreeSet<String>,
+) -> bool {
+    let mut keys = BTreeSet::from([work.to_owned(), format!("herdr:{terminal}")]);
+    for adapter in inputs.adapters {
+        if let Some(ticket) = adapter
+            .tickets()
+            .iter()
+            .find(|ticket| ticket.key().as_str() == work)
+        {
+            keys.insert(work_key(&ticket.event_id()));
+        }
+    }
+    keys.iter()
+        .any(|key| ignored.contains(key) || state.planning().ignored_work.contains(key))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "direct review cleanup keeps its full forge, git cleanliness, verdict and stop verification"
+)]
+fn prepare_review(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    ports: &CleanupPorts<'_>,
+    work: &str,
+    terminal: &str,
+    record: &SessionCleanup,
+    agent: &AgentSnapshot,
+    bound: &binding::BoundExecution<'_>,
+    ignored: &BTreeSet<String>,
+) -> Result<PreparedClose, String> {
+    let basis = review_completion_basis(state, bound, terminal, agent.completion_seq())?;
     if basis.is_explicit_review_stop() && record.launch.is_none() {
         return Err("workspace_ownership_unverified".to_owned());
     }
@@ -42,160 +250,68 @@ pub(super) fn prepare(
         return Err("work_item_changed".to_owned());
     }
     let workspaces = ports.herdr.list_workspaces()?;
-    let workspace = eligible_workspace(&workspaces, agent.workspace_id(), terminal)?;
-    if workspace.completion_seq != basis.expected_completion_seq() {
-        return Err("completion_unconfirmed".to_owned());
-    }
-    if workspace.pane_id.as_ref() != Some(agent.pane_id()) {
-        return Err("workspace_unknown".to_owned());
-    }
-    let reused_launch = legacy::reused_launch(state, record, agent, workspace);
-    let legacy_name = if reused_launch.is_none()
-        && record
-            .launch
-            .as_ref()
-            .is_none_or(|launch| launch.legacy_agent_name.is_some())
-    {
-        Some(legacy::verify_identity(state, record, terminal, workspace)?)
-    } else {
-        None
-    };
-    let checkout = verify_checkout(
-        ports.git,
-        inputs.policy,
-        workspace,
-        record,
-        reused_launch,
-        legacy_name,
-    )?;
-    let (outcome, working_branch) = match checkout {
-        VerifiedCheckout::Present { path, branch } => (
-            verify_present_checkout(
-                state,
-                inputs,
-                ports,
-                record,
-                agent,
-                ignored,
-                &path,
-                &branch,
-                basis.is_explicit_review_stop(),
-            )?,
-            Some(branch),
-        ),
-        VerifiedCheckout::Missing => (
-            publication::completion(
-                state,
-                inputs,
-                ports,
-                record,
-                agent,
-                ignored,
-                None,
-                basis.is_explicit_review_stop(),
-            )?,
-            None,
-        ),
-    };
-    let fresh = ports.herdr.list_workspaces()?;
-    let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
-    if fresh_workspace.completion_seq != basis.expected_completion_seq() {
-        return Err("completion_unconfirmed".to_owned());
-    }
-    if fresh_workspace != workspace {
-        return Err("workspace_changed".to_owned());
-    }
-    record_close_metadata(
-        state,
-        inputs,
-        record,
-        work,
+    let workspace = verified_herdr_workspace(
+        &workspaces,
+        agent,
         terminal,
-        working_branch,
-        &outcome.request.reason,
-    );
+        basis.expected_completion_seq(),
+    )?;
+    let checkout = verify_checkout(ports.git, workspace, record)?;
+    let outcome = match checkout {
+        VerifiedCheckout::Present { path, branch } => verify_present_review_checkout(
+            state,
+            inputs,
+            ports,
+            record,
+            agent,
+            ignored,
+            &path,
+            &branch,
+            basis.is_explicit_review_stop(),
+        )?,
+        VerifiedCheckout::Missing => review::completion(
+            state,
+            inputs,
+            ports,
+            record,
+            agent,
+            ignored,
+            None,
+            basis.is_explicit_review_stop(),
+        )?,
+    };
+    reverify_fresh_workspace(ports, workspace, terminal, basis.expected_completion_seq())?;
     Ok(PreparedClose {
         workspace: workspace.id.clone(),
         request: outcome.request,
         stale_decisions: outcome.stale_decisions,
+        clear_origin_question: None,
         observed_review_event: outcome.observed_review_event,
     })
 }
 
-fn record_close_metadata(
-    state: &MachineState,
-    inputs: &CleanupInputs<'_>,
-    record: &mut SessionCleanup,
-    work: &str,
-    terminal: &str,
-    working_branch: Option<String>,
-    reason: &str,
-) {
-    if let Some(branch) = working_branch
-        && matches!(reason, "pull_request_ready" | "pull_request_merged")
-        && let Some(launch) = record.launch.as_mut()
-    {
-        launch.branch = branch;
-    }
-    if !work.starts_with("pr:")
-        && !matches!(reason, "review_stopped" | "delivered_without_pr")
-        && let Some(delivered_event) =
-            resolve_delivered_ticket_event(state, inputs, record, work, terminal)
-    {
-        record.delivered_event = Some(delivered_event);
-    }
-}
-
-fn resolve_delivered_ticket_event(
-    state: &MachineState,
-    inputs: &CleanupInputs<'_>,
-    record: &SessionCleanup,
-    work: &str,
-    terminal: &str,
-) -> Option<agent_supervisor_domain::EventId> {
-    let bound = binding::bound_execution(state, record, work, terminal);
-    let live_ticket = inputs
-        .adapters
-        .iter()
-        .flat_map(agent_supervisor_domain::AdapterResult::tickets)
-        .find(|ticket| ticket.key().as_str() == work);
-    if let Some(ticket) = live_ticket
-        && ticket.state().is_open_for_work()
-        && bound
-            .as_ref()
-            .and_then(|execution| execution.completion)
-            .is_some_and(|completion| ticket.updated_at() <= &completion.observed_at)
-    {
-        return Some(ticket.event_id());
-    }
-    bound
-        .and_then(|execution| crate::run::ticket_event_from_decision(state, execution.decision_id))
-        .or_else(|| record.delivered_event.clone())
-        .or_else(|| live_ticket.map(agent_supervisor_domain::Ticket::event_id))
-}
-
 #[expect(
     clippy::too_many_arguments,
-    reason = "present checkout verification joins forge proof, git cleanliness, squash fallback and exclusions"
+    reason = "present review checkout verification joins forge proof, git cleanliness and exclusions"
 )]
-fn verify_present_checkout(
+fn verify_present_review_checkout(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
     ports: &CleanupPorts<'_>,
     record: &SessionCleanup,
-    agent: &agent_supervisor_process::herdr::AgentSnapshot,
+    agent: &AgentSnapshot,
     ignored: &BTreeSet<String>,
     checkout: &std::path::Path,
     branch: &str,
     explicit_review_stop: bool,
-) -> Result<publication::CompletionOutcome, String> {
+) -> Result<review::ReviewCompletionOutcome, String> {
     let head = ports.git.head(checkout)?;
     let present = PresentCheckout {
         path: checkout,
         branch,
         head: &head,
     };
-    let outcome = publication::completion(
+    let outcome = review::completion(
         state,
         inputs,
         ports,
@@ -219,11 +335,59 @@ fn verify_present_checkout(
     Ok(outcome)
 }
 
+fn confirmed_completion<'a>(
+    bound: &binding::BoundExecution<'a>,
+    live_completion_seq: Option<u64>,
+) -> Result<&'a CompletionConfirmation, String> {
+    let Some(completion) = bound.completion.filter(|completion| completion.confirmed) else {
+        return Err("completion_unconfirmed".to_owned());
+    };
+    if live_completion_seq <= bound.before_completion
+        || live_completion_seq != Some(completion.completion_seq)
+    {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    Ok(completion)
+}
+
+fn verified_herdr_workspace<'a>(
+    workspaces: &'a [WorkspaceSummary],
+    agent: &AgentSnapshot,
+    terminal: &str,
+    expected_completion_seq: Option<u64>,
+) -> Result<&'a WorkspaceSummary, String> {
+    let workspace = eligible_workspace(workspaces, agent.workspace_id(), terminal)?;
+    if workspace.completion_seq != expected_completion_seq {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    if workspace.pane_id.as_ref() != Some(agent.pane_id()) {
+        return Err("workspace_unknown".to_owned());
+    }
+    Ok(workspace)
+}
+
+fn reverify_fresh_workspace(
+    ports: &CleanupPorts<'_>,
+    workspace: &WorkspaceSummary,
+    terminal: &str,
+    expected_completion_seq: Option<u64>,
+) -> Result<(), String> {
+    let fresh = ports.herdr.list_workspaces()?;
+    let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
+    if fresh_workspace.completion_seq != expected_completion_seq {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    if fresh_workspace != workspace {
+        return Err("workspace_changed".to_owned());
+    }
+    Ok(())
+}
+
 fn matching_agent<'a>(
     inputs: &CleanupInputs<'a>,
     record: &SessionCleanup,
     terminal: &str,
-) -> Result<&'a agent_supervisor_process::herdr::AgentSnapshot, String> {
+) -> Result<&'a AgentSnapshot, String> {
     let mut matching = inputs
         .snapshot
         .agents()
@@ -253,14 +417,14 @@ fn matching_agent<'a>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CompletionBasis {
+enum ReviewCompletionBasis {
     ConfirmedSeq(u64),
     ExplicitReviewStop {
         expected_completion_seq: Option<u64>,
     },
 }
 
-impl CompletionBasis {
+impl ReviewCompletionBasis {
     const fn expected_completion_seq(self) -> Option<u64> {
         match self {
             Self::ConfirmedSeq(seq) => Some(seq),
@@ -275,22 +439,18 @@ impl CompletionBasis {
     }
 }
 
-fn completion_basis(
+fn review_completion_basis(
     state: &MachineState,
-    record: &SessionCleanup,
-    work: &str,
+    bound: &binding::BoundExecution<'_>,
     terminal: &str,
     live_completion_seq: Option<u64>,
-) -> Result<CompletionBasis, String> {
-    let Some(execution) = binding::bound_execution(state, record, work, terminal) else {
-        return Err("workspace_ownership_unverified".to_owned());
-    };
-    match binding::explicit_review_stop_match(state, &execution, terminal) {
+) -> Result<ReviewCompletionBasis, String> {
+    match binding::explicit_review_stop_match(state, bound, terminal) {
         binding::StopMatch::Matching => {
-            if live_completion_seq.is_some() && live_completion_seq < execution.before_completion {
+            if live_completion_seq.is_some() && live_completion_seq < bound.before_completion {
                 return Err("completion_unconfirmed".to_owned());
             }
-            return Ok(CompletionBasis::ExplicitReviewStop {
+            return Ok(ReviewCompletionBasis::ExplicitReviewStop {
                 expected_completion_seq: live_completion_seq,
             });
         }
@@ -299,16 +459,8 @@ fn completion_basis(
         }
         binding::StopMatch::None => {}
     }
-    let Some(completion) = execution
-        .completion
-        .filter(|completion| completion.confirmed)
-    else {
-        return Err("completion_unconfirmed".to_owned());
-    };
-    if live_completion_seq <= execution.before_completion
-        || live_completion_seq != Some(completion.completion_seq)
-    {
-        return Err("completion_unconfirmed".to_owned());
-    }
-    Ok(CompletionBasis::ConfirmedSeq(completion.completion_seq))
+    let completion = confirmed_completion(bound, live_completion_seq)?;
+    Ok(ReviewCompletionBasis::ConfirmedSeq(
+        completion.completion_seq,
+    ))
 }

@@ -231,8 +231,6 @@ pub struct PlanState<'a> {
     pub paused_repositories: &'a BTreeSet<RepositoryId>,
     pub handled_events: &'a BTreeSet<String>,
     pub handled_guards: &'a BTreeMap<String, HandledGuard>,
-    pub closed_ticket_starts: &'a BTreeSet<String>,
-    pub closed_ticket_guards: &'a BTreeMap<String, HandledGuard>,
     pub ignored_work: &'a BTreeSet<String>,
     pub wakeups: &'a [Timestamp],
 }

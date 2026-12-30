@@ -1,12 +1,9 @@
 use std::{fs, path::Path, process::Command, time::Duration};
 
-use agent_supervisor_collect::bitbucket::{
-    BitbucketConfig, BitbucketEdition, BitbucketError, BktTransport,
-};
 use agent_supervisor_domain::{
-    ActorId, AdapterId, CommitSha, ExternalId, Forge, HerdrId, NonEmptyText, PullRequest,
-    PullRequestInput, PullRequestNumber, PullRequestState, RepositoryId, SchedulingMetadata,
-    Ticket, TicketInput, TicketKey, TicketState, Timestamp, Tracker,
+    ActorId, AdapterId, CommitSha, EventId, ExternalId, Forge, HerdrId, NonEmptyText,
+    PullRequestNumber, SchedulingMetadata, Ticket, TicketInput, TicketKey, TicketState, Timestamp,
+    Tracker,
 };
 use agent_supervisor_forge::cleanup::{
     CleanupAuthor, CleanupPullRequest, CleanupPullRequestSummary,
@@ -14,14 +11,18 @@ use agent_supervisor_forge::cleanup::{
 use agent_supervisor_process::{git::SystemGitAdapter, herdr::AgentStatus};
 use agent_supervisor_runtime::{
     cleanup::{CleanupInputs, CleanupPorts, run_with_ports},
-    run::{AdapterSource, BitbucketAdapterSource},
+    run::AdapterSource,
 };
-use agent_supervisor_store::store::{DecisionStatus, RunMode};
-use serde_json::json;
+use agent_supervisor_store::{
+    planning::CompletionConfirmation,
+    store::{
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, HumanDecisionContext, RunMode,
+    },
+};
 
 use super::{
     fixture::Fixture,
-    ports::{ACTOR, BRANCH, Bitbucket, Linear, NOW, REPO, TestResult, adapter},
+    ports::{ACTOR, BRANCH, NOW, REPO, TestResult, adapter},
     review_merge::{PR_AUTHOR, seed_direct_review},
 };
 
@@ -162,325 +163,167 @@ fn run_real_git_cleanup(
     Ok(())
 }
 
-fn bitbucket_pr_for_branch(
-    branch: &str,
-    destination: Option<&str>,
-    state: PullRequestState,
-    head: CommitSha,
-    author: &str,
-) -> TestResult<PullRequest> {
-    Ok(PullRequest::new(PullRequestInput {
-        forge: Forge::Bitbucket,
-        repository: RepositoryId::parse(REPO)?,
-        number: PullRequestNumber::new(2)?,
-        title: NonEmptyText::parse("Working branch PR")?,
-        source_branch: Some(NonEmptyText::parse(branch)?),
-        destination_branch: destination.map(NonEmptyText::parse).transpose()?,
-        state,
-        is_draft: false,
-        head_sha: head,
-        author: ActorId::parse(author)?,
-        updated_at: Timestamp::parse(NOW)?,
-        ci_runs: Vec::new(),
-        reviews: Vec::new(),
-        requested_reviewers: None,
-        reviewer_assignments: None,
-        review_viewer: None,
-        comments: Vec::new(),
-        threads: Vec::new(),
-        tasks: Vec::new(),
-    })?)
-}
-
-struct SquashResponse(String);
-
-impl BktTransport for SquashResponse {
-    fn get(&self, path: &str) -> Result<String, BitbucketError> {
-        match path {
-            "/user" => Ok(r#"{"uuid":"forge-bot"}"#.to_owned()),
-            "/repositories/example/service/pullrequests/2" => Ok(self.0.clone()),
-            _ => Err(BitbucketError::InvalidResponse(format!(
-                "unexpected {path}"
-            ))),
-        }
-    }
-}
-
 #[test]
-fn switched_working_branch_with_ready_or_merged_github_pr_closes_workspace() -> TestResult {
-    for (pr_state, pushed, expected_outcome) in [
-        ("OPEN", true, "closed:pull_request_ready"),
-        ("MERGED", false, "closed:pull_request_merged"),
+fn finished_ticket_closes_regardless_of_branch_local_commits_in_progress_or_missing_pr()
+-> TestResult {
+    for case in [
+        "different_branch",
+        "local_only_commits_and_dirty",
+        "ticket_still_in_progress",
+        "no_pr",
     ] {
         let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
-        let head = init_switched_worktree(&fixture, Forge::Github, pushed)?;
-        fixture.adapters.push(adapter(
-            AdapterId::Linear,
-            Timestamp::parse(NOW)?,
-            Vec::new(),
-            vec![fixture.linear_ticket("in_progress")?],
-        )?);
-        set_github_pr(&mut fixture, WORKING_BRANCH, pr_state, false, ACTOR, head)?;
+        let _head = init_switched_worktree(&fixture, Forge::Github, false)?;
+        if case == "local_only_commits_and_dirty" {
+            fs::write(fixture.git.tree.join("untracked.tmp"), "uncommitted\n")?;
+        }
+        if case == "ticket_still_in_progress" {
+            fixture.adapters.push(adapter(
+                AdapterId::Linear,
+                Timestamp::parse(NOW)?,
+                Vec::new(),
+                vec![fixture.linear_ticket("in_progress")?],
+            )?);
+        }
+        assert!(fixture.github.prs.is_empty());
 
         run_real_git_cleanup(&mut fixture, AgentStatus::Done, &[])?;
 
         assert_eq!(
             fixture.herdr.closed.borrow().as_slice(),
-            [HerdrId::parse("w1")?]
+            [HerdrId::parse("w1")?],
+            "case={case}"
         );
-        assert_eq!(fixture.outcomes()?, [expected_outcome]);
-        assert!(fixture.git.tree.is_dir());
         assert_eq!(
-            fixture
-                .state
-                .planning()
-                .session_cleanups
-                .get("terminal-1")
-                .and_then(|record| record.launch.as_ref())
-                .map(|launch| launch.branch.as_str()),
-            Some(WORKING_BRANCH)
+            fixture.outcomes()?,
+            ["closed:session_completed"],
+            "case={case}"
         );
     }
     Ok(())
 }
 
-#[test]
-fn switched_working_branch_closes_bitbucket_ready_and_squash_merged_prs() -> TestResult {
-    let mut ready = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
-    let head = init_switched_worktree(&ready, Forge::Bitbucket, true)?;
-    let time = Timestamp::parse(NOW)?;
-    let pr = bitbucket_pr_for_branch(
-        WORKING_BRANCH,
-        Some("main"),
-        PullRequestState::Open,
-        head,
-        "forge-bot",
-    )?;
-    ready.adapters = vec![
-        adapter(AdapterId::Bitbucket, time.clone(), vec![pr], Vec::new())?,
-        adapter(
-            AdapterId::Linear,
-            time,
-            Vec::new(),
-            vec![ready.linear_ticket("in_progress")?],
-        )?,
-    ];
-    run_real_git_cleanup(&mut ready, AgentStatus::Idle, &[&Bitbucket])?;
-    assert_eq!(
-        ready.herdr.closed.borrow().as_slice(),
-        [HerdrId::parse("w1")?]
-    );
-    assert_eq!(ready.outcomes()?, ["closed:pull_request_ready"]);
-
-    let mut squashed = Fixture::new(RunMode::Live, Forge::Bitbucket, "DEMO-1")?;
-    let root = squashed.git.root.clone();
-    let checkout = squashed.git.tree.clone();
-    fs::remove_dir_all(&checkout)?;
-    git_cmd(&root, &["init", "-b", "develop"])?;
-    git_cmd(
-        &root,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &format!("https://bitbucket.org/{REPO}.git"),
-        ],
-    )?;
-    fs::write(root.join("changed"), "before\n")?;
-    commit(&root, "base")?;
-    git_cmd(
-        &root,
-        &["worktree", "add", "-b", BRANCH, &checkout.to_string_lossy()],
-    )?;
-    git_cmd(&checkout, &["checkout", "-b", WORKING_BRANCH])?;
-    fs::write(checkout.join("changed"), "published\n")?;
-    let local = commit(&checkout, "local working branch commit")?;
-    fs::write(root.join("changed"), "published\n")?;
-    let merge = commit(&root, "squash from forge")?;
-    git_cmd(
-        &root,
-        &["update-ref", "refs/remotes/origin/develop", merge.as_str()],
-    )?;
-
-    let time = Timestamp::parse(NOW)?;
-    let pr = bitbucket_pr_for_branch(
-        WORKING_BRANCH,
-        Some("develop"),
-        PullRequestState::Merged,
-        CommitSha::parse("a".repeat(40))?,
-        "forge-bot",
-    )?;
-    squashed.adapters = vec![
-        adapter(AdapterId::Bitbucket, time.clone(), vec![pr], Vec::new())?,
-        adapter(
-            AdapterId::Linear,
-            time,
-            Vec::new(),
-            vec![squashed.linear_ticket("done")?],
-        )?,
-    ];
-    let response = json!({
-        "id": 2,
-        "state": "MERGED",
-        "author": { "uuid": "forge-bot" },
-        "source": {
-            "branch": { "name": WORKING_BRANCH },
-            "commit": { "hash": "a".repeat(12) },
-            "repository": { "full_name": REPO }
+fn seed_explicit_question(
+    fixture: &mut Fixture,
+    q_id: &DecisionId,
+    event: EventId,
+    at: &Timestamp,
+) -> TestResult {
+    fixture
+        .state
+        .insert_pending_decision(DecisionRecord::new_pending(
+            q_id.clone(),
+            DecisionKind::parse("agent_question")?,
+            vec![event],
+            NonEmptyText::parse("Agent recorded explicit question")?,
+            at.clone(),
+        )?)?;
+    fixture.state.set_decision_human_context(
+        q_id,
+        HumanDecisionContext {
+            work_id: NonEmptyText::parse("DEMO-1")?,
+            question: Some(NonEmptyText::parse("Which option should I pick?")?),
+            explicit: true,
         },
-        "destination": { "branch": { "name": "develop" }, "repository": { "full_name": REPO } },
-        "merge_commit": { "hash": &merge.as_str()[..12] }
-    });
-    let forge = BitbucketAdapterSource::new(
-        BitbucketConfig::new(vec![RepositoryId::parse(REPO)?], BitbucketEdition::Cloud)?,
-        SquashResponse(response.to_string()),
-    );
-    let linear = Linear(squashed.linear_ticket("done")?);
-    run_real_git_cleanup(&mut squashed, AgentStatus::Done, &[&linear, &forge])?;
-
-    assert_eq!(
-        squashed.herdr.closed.borrow().as_slice(),
-        [HerdrId::parse("w1")?]
-    );
-    assert_eq!(squashed.outcomes()?, ["closed:pull_request_merged"]);
-    assert_eq!(git_cmd(&checkout, &["rev-parse", "HEAD"])?, local.as_str());
+    )?;
+    fixture.state.await_decision_human(
+        q_id,
+        at.clone(),
+        NonEmptyText::parse("Awaiting operator")?,
+    )?;
     Ok(())
 }
 
 #[test]
-fn switched_working_branch_still_refuses_lock_detached_head_and_missing_pr() -> TestResult {
-    let mut locked = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
-    let head = init_switched_worktree(&locked, Forge::Github, true)?;
-    git_cmd(
-        &locked.git.root,
-        &["worktree", "lock", &locked.git.tree.to_string_lossy()],
-    )?;
-    locked.adapters.push(adapter(
-        AdapterId::Linear,
-        Timestamp::parse(NOW)?,
-        Vec::new(),
-        vec![locked.linear_ticket("in_progress")?],
-    )?);
-    set_github_pr(&mut locked, WORKING_BRANCH, "OPEN", false, ACTOR, head)?;
-    run_real_git_cleanup(&mut locked, AgentStatus::Done, &[])?;
-    assert!(locked.herdr.closed.borrow().is_empty());
-    assert_eq!(locked.outcomes()?, ["skipped:locked_or_changed_worktree"]);
-
-    let mut detached = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
-    let head = init_switched_worktree(&detached, Forge::Github, true)?;
-    git_cmd(&detached.git.tree, &["checkout", "--detach", head.as_str()])?;
-    detached.adapters.push(adapter(
-        AdapterId::Linear,
-        Timestamp::parse(NOW)?,
-        Vec::new(),
-        vec![detached.linear_ticket("in_progress")?],
-    )?);
-    set_github_pr(&mut detached, WORKING_BRANCH, "OPEN", false, ACTOR, head)?;
-    run_real_git_cleanup(&mut detached, AgentStatus::Done, &[])?;
-    assert!(detached.herdr.closed.borrow().is_empty());
-    assert_eq!(detached.outcomes()?, ["skipped:locked_or_changed_worktree"]);
-
-    let mut unpublished = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
-    let head = init_switched_worktree(&unpublished, Forge::Github, true)?;
-    unpublished.adapters.push(adapter(
-        AdapterId::Linear,
-        Timestamp::parse(NOW)?,
-        Vec::new(),
-        vec![unpublished.linear_ticket("in_progress")?],
-    )?);
-    set_github_pr(&mut unpublished, BRANCH, "OPEN", false, ACTOR, head)?;
-    run_real_git_cleanup(&mut unpublished, AgentStatus::Done, &[])?;
-    assert!(unpublished.herdr.closed.borrow().is_empty());
-    assert_eq!(
-        unpublished.outcomes()?,
-        ["skipped:work_not_published_or_completed"]
-    );
-    Ok(())
-}
-
-#[test]
-fn switched_working_branch_still_refuses_foreign_author_and_changed_target() -> TestResult {
-    let mut foreign_author = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
-    let head = init_switched_worktree(&foreign_author, Forge::Github, true)?;
-    foreign_author.adapters.push(adapter(
-        AdapterId::Linear,
-        Timestamp::parse(NOW)?,
-        Vec::new(),
-        vec![foreign_author.linear_ticket("in_progress")?],
-    )?);
-    set_github_pr(
-        &mut foreign_author,
-        WORKING_BRANCH,
-        "OPEN",
-        false,
-        "someone-else",
-        head,
-    )?;
-    run_real_git_cleanup(&mut foreign_author, AgentStatus::Done, &[])?;
-    assert!(foreign_author.herdr.closed.borrow().is_empty());
-    assert_eq!(
-        foreign_author.outcomes()?,
-        ["skipped:pull_request_owned_by_someone_else"]
-    );
-
-    let mut changed_checkout = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
-    let head = init_switched_worktree(&changed_checkout, Forge::Github, true)?;
-    changed_checkout
+fn explicit_question_keeps_workspace_open_until_resumed_finish_or_ticket_close() -> TestResult {
+    let earlier = Timestamp::parse("2026-01-02T03:00:00Z")?;
+    let mut resumed = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
+    resumed
         .state
         .planning_mut()
-        .session_cleanups
-        .get_mut("terminal-1")
-        .ok_or("cleanup")?
-        .launch
-        .as_mut()
-        .ok_or("launch")?
-        .checkout = changed_checkout.dir.join("other-checkout");
-    changed_checkout.adapters.push(adapter(
+        .executions
+        .get_mut("DEMO-1")
+        .ok_or("execution")?
+        .completion = Some(CompletionConfirmation {
+        observed_at: earlier.clone(),
+        completion_seq: 1,
+        confirmed: true,
+    });
+    resumed.adapters.push(adapter(
         AdapterId::Linear,
         Timestamp::parse(NOW)?,
         Vec::new(),
-        vec![changed_checkout.linear_ticket("in_progress")?],
+        vec![resumed.linear_ticket("in_progress")?],
     )?);
-    set_github_pr(
-        &mut changed_checkout,
-        WORKING_BRANCH,
-        "OPEN",
-        false,
-        ACTOR,
-        head,
-    )?;
-    run_real_git_cleanup(&mut changed_checkout, AgentStatus::Done, &[])?;
-    assert!(changed_checkout.herdr.closed.borrow().is_empty());
-    assert_eq!(changed_checkout.outcomes()?, ["skipped:checkout_changed"]);
+    let q_id = DecisionId::parse("agent-question-explicit")?;
+    let event = EventId::Ticket {
+        tracker: Tracker::Linear,
+        ticket_id: ExternalId::parse("linear-1")?,
+        state: TicketState::parse("in_progress")?,
+        updated_at: earlier.clone(),
+    };
+    seed_explicit_question(&mut resumed, &q_id, event.clone(), &earlier)?;
 
-    let mut changed_origin = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
-    let head = init_switched_worktree(&changed_origin, Forge::Github, true)?;
-    git_cmd(
-        &changed_origin.git.root,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/other/repo.git",
-        ],
-    )?;
-    changed_origin.adapters.push(adapter(
+    resumed.pass_done()?;
+    assert!(resumed.herdr.closed.borrow().is_empty());
+    assert_eq!(resumed.outcomes()?, ["skipped:pending_human_decision"]);
+
+    resumed
+        .state
+        .planning_mut()
+        .executions
+        .get_mut("DEMO-1")
+        .ok_or("execution")?
+        .completion = Some(CompletionConfirmation {
+        observed_at: Timestamp::parse(NOW)?,
+        completion_seq: 2,
+        confirmed: true,
+    });
+    resumed
+        .herdr
+        .workspaces
+        .get_mut()
+        .first_mut()
+        .ok_or("workspace")?
+        .completion_seq = Some(2);
+    resumed.pass_with_seq(AgentStatus::Done, false, Some(2), &[])?;
+    assert_eq!(
+        resumed.herdr.closed.borrow().as_slice(),
+        [HerdrId::parse("w1")?]
+    );
+    assert_eq!(
+        resumed.outcomes()?,
+        ["skipped:pending_human_decision", "closed:session_completed"]
+    );
+    assert_eq!(
+        resumed
+            .state
+            .historical_decision(&q_id)
+            .map(DecisionRecord::status),
+        Some(DecisionStatus::Obsolete)
+    );
+
+    let mut closed_ticket = Fixture::new(RunMode::Live, Forge::Github, "DEMO-1")?;
+    closed_ticket.adapters.push(adapter(
         AdapterId::Linear,
         Timestamp::parse(NOW)?,
         Vec::new(),
-        vec![changed_origin.linear_ticket("in_progress")?],
+        vec![closed_ticket.linear_ticket("done")?],
     )?);
-    set_github_pr(
-        &mut changed_origin,
-        WORKING_BRANCH,
-        "OPEN",
-        false,
-        ACTOR,
-        head,
-    )?;
-    run_real_git_cleanup(&mut changed_origin, AgentStatus::Done, &[])?;
-    assert!(changed_origin.herdr.closed.borrow().is_empty());
-    assert_eq!(changed_origin.outcomes()?, ["skipped:repository_changed"]);
+    seed_explicit_question(&mut closed_ticket, &q_id, event, &Timestamp::parse(NOW)?)?;
+    closed_ticket.pass_done()?;
+    assert_eq!(
+        closed_ticket.herdr.closed.borrow().as_slice(),
+        [HerdrId::parse("w1")?]
+    );
+    assert_eq!(closed_ticket.outcomes()?, ["closed:session_completed"]);
+    assert_eq!(
+        closed_ticket
+            .state
+            .historical_decision(&q_id)
+            .map(DecisionRecord::status),
+        Some(DecisionStatus::Obsolete)
+    );
     Ok(())
 }
 
@@ -517,7 +360,7 @@ fn switched_working_branch_closes_open_github_issue_and_keeps_switched_direct_re
         gh_issue.herdr.closed.borrow().as_slice(),
         [HerdrId::parse("w1")?]
     );
-    assert_eq!(gh_issue.outcomes()?, ["closed:pull_request_ready"]);
+    assert_eq!(gh_issue.outcomes()?, ["closed:session_completed"]);
 
     let mut review = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
     let head = init_switched_worktree(&review, Forge::Github, true)?;

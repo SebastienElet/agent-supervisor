@@ -389,6 +389,7 @@ fn direct_review_continuation_survives_sqlite_wal_and_compaction() -> Result<(),
         HumanDecisionContext {
             work_id: NonEmptyText::parse("github:acme-corp/service#7")?,
             question: Some(NonEmptyText::parse("Label A or B?")?),
+            explicit: false,
         },
     )?;
     state.planning_mut().direct_reviews.insert(
@@ -544,7 +545,6 @@ fn direct_review_stop_is_protected_until_cleanup_closes_and_does_not_block_ticke
         reason: "review_stopped".to_owned(),
         merged_pull_request: None,
     });
-    assert!(!cleanup.blocks_ticket_start());
 
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
         return Err("expected lock acquisition".into());

@@ -3,7 +3,6 @@ mod redact;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::run) use extract::can_resume_stopped_agent;
 pub(crate) use extract::redact_question;
 
 use std::collections::BTreeMap;
@@ -15,10 +14,12 @@ use agent_supervisor_store::{
     store::{DecisionId, DecisionRecord, DecisionStatus, MachineState},
 };
 
-use crate::run::{HerdrSource, KIND_FINISHED_WITHOUT_PR, PassInputs, RunError};
+use crate::run::{
+    HerdrSource, KIND_DECLARED_BLOCKED, KIND_FINISHED_WITHOUT_PR, PassInputs, RunError,
+};
 use extract::{AgentKind, asks_for_input, extract_message};
 
-pub(in crate::run) fn backfill_questions(
+pub(in crate::run) fn backfill_manual_blocked_questions(
     state: &mut MachineState,
     inputs: &PassInputs,
     herdr: &dyn HerdrSource,
@@ -26,8 +27,7 @@ pub(in crate::run) fn backfill_questions(
     let mut messages = BTreeMap::new();
     let mut updates = Vec::new();
     for decision in state.decisions() {
-        if !decision.is_operator_notification()
-            || decision.kind().as_str() == super::REVIEW_REQUESTED
+        if decision.kind().as_str() != KIND_DECLARED_BLOCKED
             || !matches!(
                 decision.status(),
                 DecisionStatus::Pending | DecisionStatus::Sent | DecisionStatus::AwaitingHuman
@@ -44,26 +44,25 @@ pub(in crate::run) fn backfill_questions(
         let Some(agent) = linked_agent(state, &inputs.herdr_snapshot, decision) else {
             continue;
         };
+        let terminal = agent.terminal_id().as_str();
+        let is_managed = state
+            .planning()
+            .executions
+            .values()
+            .any(|exec| exec.terminal_id == terminal)
+            || state.planning().session_cleanups.contains_key(terminal);
+        if is_managed {
+            continue;
+        }
         let Some(kind) = agent
             .agent()
             .and_then(|kind| AgentKind::from_name(kind.as_str()))
         else {
             continue;
         };
-        let cached = state
-            .planning()
-            .executions
-            .values()
-            .find(|exec| exec.terminal_id == agent.terminal_id().as_str())
-            .and_then(|exec| DecisionId::parse(&exec.decision_id).ok())
-            .and_then(|id| state.find_decision(&id))
-            .and_then(DecisionRecord::human_context)
-            .and_then(|context| context.question.clone());
         let question = messages.entry(agent.pane_id()).or_insert_with(|| {
-            cached.or_else(|| {
-                let output = herdr.read_recent_agent_output(agent)?;
-                extract_message(kind, &output).filter(|question| asks_for_input(question.as_str()))
-            })
+            let output = herdr.read_recent_agent_output(agent)?;
+            extract_message(kind, &output).filter(|question| asks_for_input(question.as_str()))
         });
         if let Some(question) = question.as_ref().filter(|question| {
             !super::is_known_prerequisite_wait_question(
@@ -164,9 +163,10 @@ pub(in crate::run) fn observe_questions(
         .filter_map(|(work, execution)| {
             let id = DecisionId::parse(&execution.decision_id).ok()?;
             let _ = state.find_decision(&id).filter(|decision| {
-                decision
-                    .human_context()
-                    .is_none_or(|context| context.question.is_none())
+                decision.kind().as_str() == super::REVIEW_REQUESTED
+                    && decision
+                        .human_context()
+                        .is_none_or(|context| context.question.is_none())
             })?;
             let agent = inputs.herdr_snapshot.agents().iter().find(|agent| {
                 agent.terminal_id().as_str() == execution.terminal_id
@@ -186,7 +186,7 @@ pub(in crate::run) fn observe_questions(
         .collect();
     for (id, question) in questions {
         state
-            .record_agent_question(&id, question)
+            .record_inferred_agent_question(&id, question)
             .map_err(RunError::Store)?;
     }
     Ok(())

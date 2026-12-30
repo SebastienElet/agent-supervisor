@@ -189,11 +189,16 @@ pub(in crate::run) fn surface_questions(
         else {
             continue;
         };
+        let is_review = origin.kind().as_str() == super::REVIEW_REQUESTED;
         let Some((context, question)) = origin.human_context().and_then(|context| {
-            context
-                .question
-                .as_ref()
-                .map(|question| (context, question))
+            (is_review || context.explicit)
+                .then(|| {
+                    context
+                        .question
+                        .as_ref()
+                        .map(|question| (context, question))
+                })
+                .flatten()
         }) else {
             continue;
         };
@@ -260,6 +265,64 @@ pub(in crate::run) fn surface_questions(
         ids.push(id);
     }
     Ok(ids)
+}
+
+pub(in crate::run) fn retire_answered_ticket_questions(
+    state: &mut MachineState,
+    now: &Timestamp,
+) -> Result<Vec<DecisionId>, RunError> {
+    let mut obsolete = Vec::new();
+    let mut clear_origins = Vec::new();
+    for (work, execution) in state
+        .planning()
+        .executions
+        .iter()
+        .filter(|(_, execution)| execution.verified && execution.submitted)
+    {
+        let Some(completion) = execution.completion.as_ref() else {
+            continue;
+        };
+        let Ok(origin_id) = DecisionId::parse(&execution.decision_id) else {
+            continue;
+        };
+        let Some(origin) = state.find_decision(&origin_id) else {
+            continue;
+        };
+        if origin.kind().as_str() == super::REVIEW_REQUESTED {
+            continue;
+        }
+        let origin_question = origin.human_context().and_then(|ctx| ctx.question.as_ref());
+        let mut matched_origin_question = false;
+        for decision in state.decisions() {
+            if decision.kind().as_str() != AGENT_QUESTION {
+                continue;
+            }
+            let same_work = decision
+                .human_context()
+                .is_some_and(|ctx| ctx.work_id.as_str() == work)
+                || decision.event_ids() == origin.event_ids();
+            if same_work && decision.created_at() < &completion.observed_at {
+                if decision
+                    .human_context()
+                    .and_then(|ctx| ctx.question.as_ref())
+                    == origin_question
+                {
+                    matched_origin_question = true;
+                }
+                obsolete.push((
+                    decision.id().clone(),
+                    "Agent resumed and finished".to_owned(),
+                ));
+            }
+        }
+        if matched_origin_question {
+            clear_origins.push(origin_id);
+        }
+    }
+    for origin_id in clear_origins {
+        let _ = state.take_agent_question(&origin_id);
+    }
+    mark_decisions_obsolete(state, now, obsolete)
 }
 
 pub(in crate::run) fn work_has_ended(

@@ -128,24 +128,15 @@ pub(super) fn collect_inputs(
 pub(super) fn collect_for_dispatch(
     source: &dyn AdapterSource,
     state: &MachineState,
-    herdr: &HerdrSnapshot,
+    _herdr: &HerdrSnapshot,
     policy: &PlanPolicy,
     now: &Timestamp,
 ) -> Result<AdapterResult, RunError> {
     let adapter = source.adapter_id();
     let results: Vec<_> = state.adapters().values().cloned().collect();
     if adapter == AdapterId::Bitbucket {
-        let mut targets =
+        let targets =
             super::pr_links::merge_targets(&results, Some(state), policy, Forge::Bitbucket);
-        if state.planning().session_cleanups.values().any(|record| {
-            record.requires_publication_check()
-                && record
-                    .launch
-                    .as_ref()
-                    .is_some_and(|launch| launch.forge == Forge::Bitbucket)
-        }) {
-            add_workspace_merge_targets(&mut targets, state, herdr, policy);
-        }
         if !targets.is_empty() {
             return source.collect_for_pass(state.adapter_memory(adapter), now.clone(), &targets);
         }
@@ -212,9 +203,7 @@ fn add_workspace_merge_targets(
             .agents()
             .iter()
             .find(|agent| agent.terminal_id().as_str() == terminal);
-        if agent.is_some_and(|agent| agent.status() == AgentStatus::Working)
-            || record.blocks_ticket_start() && !record.requires_publication_check()
-        {
+        if agent.is_some_and(|agent| agent.status() == AgentStatus::Working) || record.closed {
             continue;
         }
         let keys = targets.entry(launch.repository.clone()).or_default();

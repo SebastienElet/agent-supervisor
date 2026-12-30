@@ -131,10 +131,7 @@ fn confirmation_expiry_records_completion_and_closes_workspace() -> TestResult {
     );
     assert_eq!(
         fixture.outcomes()?,
-        [
-            "skipped:completion_unconfirmed",
-            "closed:pull_request_ready"
-        ]
+        ["skipped:completion_unconfirmed", "closed:session_completed"]
     );
     assert!(
         fixture

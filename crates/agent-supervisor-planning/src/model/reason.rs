@@ -11,8 +11,6 @@ pub enum HandledGuard {
     DecisionClaimed,
     PostMergeValidation,
     MergedPr,
-    CleanupPending,
-    CleanupClosed,
     PersistedEvent,
     StoredPlan,
 }
@@ -27,8 +25,6 @@ impl HandledGuard {
             Self::DecisionClaimed => "decision_claimed",
             Self::PostMergeValidation => "post_merge_validation",
             Self::MergedPr => "merged_pr",
-            Self::CleanupPending => "cleanup_pending",
-            Self::CleanupClosed => "cleanup_closed",
             Self::PersistedEvent => "persisted_event",
             Self::StoredPlan => "stored_plan",
         }

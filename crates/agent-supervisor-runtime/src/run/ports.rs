@@ -78,17 +78,6 @@ pub trait AdapterSource {
         Ok(false)
     }
 
-    /// Reads an individual ticket outside an active-only collection window.
-    ///
-    /// # Errors
-    /// Returns an error if the source cannot verify the ticket.
-    fn cleanup_ticket(
-        &self,
-        _work: &str,
-    ) -> Result<Option<agent_supervisor_domain::Ticket>, RunError> {
-        Ok(None)
-    }
-
     fn adapter_id(&self) -> AdapterId;
 
     /// # Errors
@@ -349,14 +338,6 @@ impl<T: LinearTransport> LinearAdapterSource<T> {
 impl<T: LinearTransport> AdapterSource for LinearAdapterSource<T> {
     fn adapter_id(&self) -> AdapterId {
         AdapterId::Linear
-    }
-
-    fn cleanup_ticket(
-        &self,
-        work: &str,
-    ) -> Result<Option<agent_supervisor_domain::Ticket>, RunError> {
-        agent_supervisor_collect::linear::read_cleanup_issue(&self.config, work, &self.transport)
-            .map_err(RunError::Linear)
     }
 
     fn collect_with_previous(

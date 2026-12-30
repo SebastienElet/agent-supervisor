@@ -19,7 +19,6 @@ mod merged_pr_dependency;
 mod multi_source;
 mod operator_controls;
 mod queueing;
-mod ready_cleanup;
 mod surviving_shell;
 
 fn codex_with_cursor_extra_window() -> StubCodexbar {

@@ -1,13 +1,9 @@
 mod binding;
 mod decisions;
-mod legacy;
 mod prepare;
-mod publication;
 mod pull_requests;
 mod review;
 mod review_followup;
-mod squash;
-mod ticket;
 mod workspace;
 
 use std::{collections::BTreeSet, time::Duration};
@@ -146,6 +142,9 @@ pub fn run_with_ports(
         {
             review.verdict_observed = true;
         }
+        if let Some(origin_id) = prepared.clear_origin_question {
+            let _ = state.take_agent_question(&origin_id);
+        }
         for id in prepared.stale_decisions {
             state
                 .mark_decision_obsolete(
@@ -185,25 +184,15 @@ fn collect_candidates(state: &mut MachineState) -> Vec<(String, String)> {
         .executions
         .iter()
         .filter(|(_, execution)| execution.submitted && execution.verified)
-        .map(|(work, execution)| {
-            (
-                work.clone(),
-                execution.terminal_id.clone(),
-                crate::run::ticket_event_for_decision(state, &execution.decision_id, work),
-            )
-        })
+        .map(|(work, execution)| (work.clone(), execution.terminal_id.clone()))
         .collect();
     let mut candidates = Vec::with_capacity(candidates_with_decisions.len());
-    for (work, terminal, delivered_event) in candidates_with_decisions {
+    for (work, terminal) in candidates_with_decisions {
         state
             .planning_mut()
             .session_cleanups
             .entry(terminal.clone())
-            .or_insert_with(|| {
-                let mut cleanup = SessionCleanup::new(work.clone(), None);
-                cleanup.delivered_event = delivered_event;
-                cleanup
-            });
+            .or_insert_with(|| SessionCleanup::new(work.clone(), None));
         candidates.push((work, terminal));
     }
     let execution_terminals: BTreeSet<String> = state

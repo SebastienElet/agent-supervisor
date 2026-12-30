@@ -10,14 +10,14 @@ use super::{
     ports::{ACTOR, TestResult},
 };
 
-fn assert_closed_pr_ready(fixture: &Fixture) -> TestResult {
+fn assert_closed_session(fixture: &Fixture) -> TestResult {
     assert_eq!(
         fixture.herdr.closed.borrow().as_slice(),
         [HerdrId::parse("w1")?]
     );
     assert_eq!(
         fixture.outcomes()?.last().map(String::as_str),
-        Some("closed:pull_request_ready")
+        Some("closed:session_completed")
     );
     Ok(())
 }
@@ -91,12 +91,44 @@ fn working_resume_resets_confirmation_until_reconfirmed() -> TestResult {
         4,
         Some(2),
     )?;
-    assert_closed_pr_ready(&fixture)
+    assert_closed_session(&fixture)
 }
 
 #[test]
 fn newer_turn_invalidates_prior_confirmation_until_reconfirmed() -> TestResult {
-    let (mut fixture, _) = unconfirmed_fixture_with_launch(true)?;
+    let (mut fixture, launch_id) = unconfirmed_fixture_with_launch(true)?;
+    let q_id = agent_supervisor_store::store::DecisionId::parse("agent-question-turn-1")?;
+    let launch_events = fixture
+        .state
+        .find_decision(&launch_id)
+        .ok_or("launch")?
+        .event_ids()
+        .to_vec();
+    let q_at = agent_supervisor_domain::Timestamp::parse("2026-01-02T03:04:05Z")?;
+    fixture.state.insert_pending_decision(
+        agent_supervisor_store::store::DecisionRecord::new_pending(
+            q_id.clone(),
+            agent_supervisor_store::store::DecisionKind::parse("agent_question")?,
+            launch_events,
+            agent_supervisor_domain::NonEmptyText::parse("Agent question")?,
+            q_at.clone(),
+        )?,
+    )?;
+    fixture.state.set_decision_human_context(
+        &q_id,
+        agent_supervisor_store::store::HumanDecisionContext {
+            work_id: agent_supervisor_domain::NonEmptyText::parse(&fixture.work)?,
+            question: Some(agent_supervisor_domain::NonEmptyText::parse(
+                "Which option should I pick?",
+            )?),
+            explicit: true,
+        },
+    )?;
+    fixture.state.await_decision_human(
+        &q_id,
+        q_at,
+        agent_supervisor_domain::NonEmptyText::parse("Awaiting operator")?,
+    )?;
     let dispatcher = recovery_dispatcher(&fixture, 300)?;
 
     for at in ["2026-01-02T03:04:05Z", "2026-01-02T03:09:05Z"] {
@@ -157,7 +189,7 @@ fn newer_turn_invalidates_prior_confirmation_until_reconfirmed() -> TestResult {
         4,
         Some(2),
     )?;
-    assert_closed_pr_ready(&fixture)
+    assert_closed_session(&fixture)
 }
 
 #[test]

@@ -46,18 +46,12 @@ pub(crate) fn decision_metadata(
     let context = decision.human_context().filter(|_| {
         matches!(
             decision.kind().as_str(),
-            "agent_question" | "declared_blocked" | crate::run::KIND_CLEANUP_REVISION_AMBIGUOUS
+            "agent_question" | "declared_blocked"
         )
     });
     let question = context
         .and_then(|context| context.question.as_ref())
-        .map(|question| {
-            if decision.kind().as_str() == crate::run::KIND_CLEANUP_REVISION_AMBIGUOUS {
-                question.to_string()
-            } else {
-                crate::run::redact_question(question.as_str())
-            }
-        });
+        .map(|question| crate::run::redact_question(question.as_str()));
     Ok(WebhookDecisionMeta {
         id: decision.id().to_string(),
         kind: decision.kind().to_string(),

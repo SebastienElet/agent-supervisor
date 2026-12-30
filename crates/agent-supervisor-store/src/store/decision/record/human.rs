@@ -10,6 +10,8 @@ use agent_supervisor_domain::Timestamp;
 pub struct HumanDecisionContext {
     pub work_id: NonEmptyText,
     pub question: Option<NonEmptyText>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit: bool,
 }
 
 impl DecisionRecord {
@@ -84,7 +86,9 @@ impl DecisionRecord {
     }
 
     pub(in crate::store) fn take_agent_question(&mut self) -> Option<NonEmptyText> {
-        self.human_context.as_mut()?.question.take()
+        let context = self.human_context.as_mut()?;
+        context.explicit = false;
+        context.question.take()
     }
 
     #[must_use]
@@ -94,7 +98,6 @@ impl DecisionRecord {
             "agent_question"
                 | "workflow_human"
                 | "finished_without_pr"
-                | "cleanup_revision_ambiguous"
                 | "review_requested"
                 | "ci_intervention"
                 | "dispatch_start_unverified"

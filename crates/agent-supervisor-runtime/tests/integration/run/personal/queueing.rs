@@ -16,14 +16,13 @@ use crate::{
 
 use super::super::{adapter_result, github_ticket, run_with_result};
 
-#[test]
-fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twice()
--> Result<(), Box<dyn Error>> {
-    let tmp = TempRoot::new("run", "all-personal-issues")?;
-    let store = tmp.store(RunMode::Live);
-    let at = "2026-12-15T14:00:00Z";
-    let snapshot = adapter_result(
-        at,
+fn two_issue_snapshot(
+    collected_at: &str,
+    issue_11_updated: &str,
+    issue_12_updated: &str,
+) -> Result<agent_supervisor_domain::AdapterResult, Box<dyn Error>> {
+    adapter_result(
+        collected_at,
         Vec::new(),
         vec![
             github_ticket(
@@ -31,7 +30,7 @@ fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twic
                 "11",
                 "Unlabelled open issue",
                 "open",
-                at,
+                issue_11_updated,
                 false,
             )?,
             github_ticket(
@@ -39,12 +38,21 @@ fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twic
                 "12",
                 "Unlabelled open issue",
                 "open",
-                at,
+                issue_12_updated,
                 true,
             )?,
         ],
         Vec::new(),
-    )?;
+    )
+}
+
+#[test]
+fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twice()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempRoot::new("run", "all-personal-issues")?;
+    let store = tmp.store(RunMode::Live);
+    let at = "2026-12-15T14:00:00Z";
+    let snapshot = two_issue_snapshot(at, at, at)?;
     let dispatcher = RecordingDispatcher::accepting();
     let baseline = run_with_result(
         &store,
@@ -84,10 +92,20 @@ fn all_open_personal_issues_are_queued_and_in_progress_work_is_not_launched_twic
         std::slice::from_ref(id),
         &ts("2026-12-15T14:15:00Z")?,
     )?;
-    let next = run_with_result(
+    let same_revision = run_with_result(
         &store,
         "2026-12-15T14:16:00Z",
         snapshot,
+        &StubCodexbar::all_unavailable(),
+        &dispatcher,
+    )?;
+    assert!(same_revision.created_decisions.is_empty());
+
+    let updated_snapshot = two_issue_snapshot("2026-12-15T14:17:00Z", "2026-12-15T14:17:00Z", at)?;
+    let next = run_with_result(
+        &store,
+        "2026-12-15T14:18:00Z",
+        updated_snapshot,
         &StubCodexbar::all_unavailable(),
         &dispatcher,
     )?;

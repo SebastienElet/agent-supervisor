@@ -490,6 +490,7 @@ fn pending_question_from_prior_pass_is_delivered_after_pr_merges_and_state_reloa
         agent_supervisor_store::store::HumanDecisionContext {
             work_id: NonEmptyText::parse(WORK)?,
             question: Some(NonEmptyText::parse(question)?),
+            explicit: true,
         },
     )?;
     if let Some(exec) = state.planning_mut().executions.get_mut(WORK) {
@@ -567,6 +568,7 @@ fn question_superseded_by_later_completion_does_not_notify_and_closes_when_publi
         agent_supervisor_store::store::HumanDecisionContext {
             work_id: NonEmptyText::parse(WORK)?,
             question: Some(NonEmptyText::parse(question)?),
+            explicit: true,
         },
     )?;
     lock.save_state(&state)?;
@@ -583,17 +585,10 @@ fn question_superseded_by_later_completion_does_not_notify_and_closes_when_publi
         "superseded question must not notify"
     );
 
-    let dirty = f.run_cleanup("MERGED", false, false, false)?;
-    assert_eq!(
-        dirty.outcomes.last().map(String::as_str),
-        Some("skipped:dirty_worktree")
-    );
-    assert!(dirty.closed.is_empty());
-
-    let cleanup = f.run_cleanup("MERGED", false, true, false)?;
+    let cleanup = f.run_cleanup("MERGED", false, false, false)?;
     assert_eq!(
         cleanup.outcomes.last().map(String::as_str),
-        Some("closed:pull_request_merged")
+        Some("closed:session_completed")
     );
     assert_eq!(cleanup.closed, vec![HerdrId::parse("w1")?]);
     assert_eq!(
@@ -639,7 +634,7 @@ fn question_invalidated_by_ticket_closure_does_not_notify_and_allows_cleanup() -
     let cleanup = f.run_cleanup("MERGED", false, true, false)?;
     assert_eq!(
         cleanup.outcomes.last().map(String::as_str),
-        Some("closed:pull_request_merged")
+        Some("closed:session_completed")
     );
     assert_eq!(cleanup.closed, vec![HerdrId::parse("w1")?]);
     Ok(())
@@ -700,7 +695,7 @@ fn answered_question_stops_blocking_workspace_closure_when_published() -> TestRe
     let cleanup = f.run_cleanup("OPEN", false, true, true)?;
     assert_eq!(
         cleanup.outcomes.last().map(String::as_str),
-        Some("closed:pull_request_ready")
+        Some("closed:session_completed")
     );
     assert_eq!(cleanup.closed, vec![HerdrId::parse("w1")?]);
     Ok(())

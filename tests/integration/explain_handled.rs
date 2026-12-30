@@ -254,6 +254,7 @@ fn seed_finished_without_pr(
         HumanDecisionContext {
             work_id: NonEmptyText::parse("acme/service#7")?,
             question: None,
+            explicit: false,
         },
     )?;
     state
@@ -356,18 +357,6 @@ fn seed_guard(
             );
         }
         HandledGuard::MergedPr => seed_merged_pr(event, at, state)?,
-        HandledGuard::CleanupPending => {
-            state
-                .planning_mut()
-                .session_cleanups
-                .insert("term-1".to_owned(), cleanup_record(false)?);
-        }
-        HandledGuard::CleanupClosed => {
-            state
-                .planning_mut()
-                .session_cleanups
-                .insert("term-1".to_owned(), cleanup_record(true)?);
-        }
         HandledGuard::PersistedEvent => {
             state
                 .planning_mut()
@@ -394,8 +383,6 @@ fn explain_json_names_every_handled_guard_distinctly() -> Result<(), Box<dyn Err
         HandledGuard::DecisionClaimed,
         HandledGuard::PostMergeValidation,
         HandledGuard::MergedPr,
-        HandledGuard::CleanupPending,
-        HandledGuard::CleanupClosed,
         HandledGuard::PersistedEvent,
         HandledGuard::StoredPlan,
     ];

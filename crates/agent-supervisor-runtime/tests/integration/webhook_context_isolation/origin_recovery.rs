@@ -96,6 +96,7 @@ fn missing_herdr_agent_recovers_origin_from_human_context_and_history() -> TestR
         HumanDecisionContext {
             work_id: NonEmptyText::parse("example/work-api#77")?,
             question: None,
+            explicit: false,
         },
     )?;
     let human_decision = state_with_human

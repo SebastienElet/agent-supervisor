@@ -105,13 +105,6 @@ impl PlanState {
             linear_status_reservations: Vec::new(),
         }
     }
-
-    #[must_use]
-    pub fn ticket_start_already_closed(&self, work_id: &str) -> bool {
-        self.session_cleanups
-            .values()
-            .any(|record| record.work_id == work_id && record.blocks_ticket_start())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

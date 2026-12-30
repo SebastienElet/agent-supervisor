@@ -3,7 +3,7 @@ use std::{
     sync::atomic::Ordering,
 };
 
-use agent_supervisor_domain::{NonEmptyText, Timestamp};
+use agent_supervisor_domain::Timestamp;
 use agent_supervisor_planning::wakeup::WakeupPolicy;
 use agent_supervisor_runtime::{
     control,
@@ -72,7 +72,7 @@ fn assert_conflicting_checkout_preserved(wt: &Path, expected_head: &str) -> Test
     Ok(())
 }
 
-fn assert_first_parked_and_second_verified(h: &Harness) -> TestResult {
+fn assert_first_skipped_without_parking_and_second_verified(h: &Harness) -> TestResult {
     let persisted = h.store.load_state()?.ok_or("state")?;
     assert!(
         !persisted
@@ -87,18 +87,12 @@ fn assert_first_parked_and_second_verified(h: &Harness) -> TestResult {
             .get(&format!("{REPO}#42"))
             .is_some_and(|exec| exec.verified)
     );
-    let parked = persisted
-        .decisions()
-        .iter()
-        .find(|d| d.status() == DecisionStatus::AwaitingHuman)
-        .ok_or("parked #41 decision")?;
-    let reason = parked
-        .transitions()
-        .last()
-        .and_then(|t| t.reason())
-        .map(NonEmptyText::as_str)
-        .ok_or("reason")?;
-    assert!(reason.contains("fix/demo-41-follow-up"), "{reason}");
+    assert!(
+        persisted
+            .decisions()
+            .iter()
+            .all(|d| d.status() != DecisionStatus::AwaitingHuman)
+    );
     Ok(())
 }
 
@@ -183,7 +177,15 @@ fn assert_two_ticket_same_pass_case(reopen_in_herdr: bool) -> TestResult {
             .all(|ws| ws.checkout_path != conflicting_wt && ws.agent.is_some())
     );
     assert_conflicting_checkout_preserved(&conflicting_wt, &head_before)?;
-    assert_first_parked_and_second_verified(&h)?;
+    assert!(
+        report
+            .partial_errors
+            .iter()
+            .any(|err| err.message().as_str().contains("fix/demo-41-follow-up")),
+        "{:?}",
+        report.partial_errors
+    );
+    assert_first_skipped_without_parking_and_second_verified(&h)?;
 
     assert!(!updater.observed_run_lock_busy.load(Ordering::SeqCst));
     assert!(updater.observed_update_lock_busy.load(Ordering::SeqCst));

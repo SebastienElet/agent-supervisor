@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, DegradedScopes, Forge, PartialErrorScope, PullRequestKey,
-    PullRequestState, RepositoryId,
+    AdapterId, AdapterResult, DegradedScopes, Forge, PullRequestState, RepositoryId,
 };
 
 use crate::plan::PlanPolicy;
@@ -93,71 +92,14 @@ pub(in crate::run) fn has_open_linked_pr(
         })
 }
 
-pub(in crate::run) fn ready_cleanup_merged_with_results(
-    state: &agent_supervisor_store::store::MachineState,
-    results: &[AdapterResult],
-    record: &agent_supervisor_store::cleanup::SessionCleanup,
-) -> bool {
-    if !record.requires_publication_check() {
-        return false;
-    }
-    let work = record.work_id.as_str();
-    let ticket = results
-        .iter()
-        .flat_map(AdapterResult::tickets)
-        .find(|ticket| ticket.key().as_str() == work)
-        .or_else(|| find_state_ticket(state, work));
-    let ticket_updated = ticket.map(agent_supervisor_domain::Ticket::updated_at);
-    let closed_at = record
-        .events
-        .iter()
-        .rev()
-        .find(|event| event.outcome == "closed:pull_request_ready")
-        .map(|event| &event.at);
-    if ticket.is_some_and(|ticket| {
-        ticket.tracker() == agent_supervisor_domain::Tracker::GithubIssues
-            && !ticket.has_open_pull_request()
-            && !ticket.scheduling().linked_pull_requests.is_empty()
-            && closed_at.is_none_or(|closed| ticket.updated_at() <= closed)
-    }) {
-        return true;
-    }
-    let Some(launch) = record.launch.as_ref() else {
-        return false;
-    };
-    state
-        .adapters()
-        .values()
-        .chain(results.iter())
-        .flat_map(AdapterResult::pull_requests)
-        .chain(known_linear_merges(state, ticket))
-        .any(|pr| {
-            pr.state() == PullRequestState::Merged
-                && launch.forge == pr.forge()
-                && same_repository(&launch.repository, pr.repository())
-                && pr
-                    .source_branch()
-                    .is_some_and(|branch| branch.as_str() == launch.branch)
-                && ticket_updated.is_none_or(|updated| updated <= pr.updated_at())
-        })
-}
-
 pub(in crate::run) fn work_is_published(
     state: &agent_supervisor_store::store::MachineState,
     work: &str,
     policy: &PlanPolicy,
 ) -> bool {
     let ticket = find_state_ticket(state, work);
-    let check_historical_publication = state
-        .planning()
-        .session_cleanups
-        .values()
-        .any(|record| record.work_id == work && record.requires_publication_check());
     if ticket.is_some_and(|ticket| {
         ticket.has_open_pull_request()
-            || check_historical_publication
-                && ticket.tracker() == agent_supervisor_domain::Tracker::GithubIssues
-                && !ticket.scheduling().linked_pull_requests.is_empty()
             || matches!(
                 ticket.state().as_str(),
                 "done" | "completed" | "closed" | "in_review"
@@ -183,30 +125,8 @@ pub(in crate::run) fn apply_ticket_publication(
     candidate: &mut agent_supervisor_planning::Candidate,
     state: &agent_supervisor_store::store::MachineState,
     policy: &PlanPolicy,
-    refreshed: &BTreeMap<AdapterId, DegradedScopes>,
+    _refreshed: &BTreeMap<AdapterId, DegradedScopes>,
 ) {
     let work = &candidate.work_id;
     candidate.linked_pr |= has_open_linked_pr(state, work, policy);
-    candidate.available &= !state.planning().session_cleanups.values().any(|record| {
-        &record.work_id == work
-            && record.requires_publication_check()
-            && record.launch.as_ref().is_some_and(|launch| {
-                refreshed
-                    .iter()
-                    .find(|(adapter, _)| adapter.supports_forge(launch.forge))
-                    .is_none_or(|(adapter, scopes)| {
-                        scopes.covers_repository(launch.forge, &launch.repository)
-                            || state.adapter(*adapter).is_some_and(|result| {
-                                result.degrading_partial_errors().any(|error| {
-                                    matches!(error.scope(),
-                                        PartialErrorScope::PullRequest { forge, repository, number }
-                                            if *forge == launch.forge
-                                                && same_repository(repository, &launch.repository)
-                                                && scopes.covers_pr(&PullRequestKey::new(*forge, repository.clone(), *number))
-                                    )
-                                })
-                            })
-                    })
-            })
-    });
 }

@@ -59,7 +59,7 @@ fn restarted_terminal_keeps_supervisor_workspace_ownership() -> TestResult {
         fixture.state = fixture.store.load_state()?.ok_or("state")?;
         fixture.pass_done()?;
         if same_pane {
-            assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+            assert_eq!(fixture.outcomes()?, ["closed:session_completed"]);
             assert_eq!(
                 fixture.herdr.closed.borrow().as_slice(),
                 [HerdrId::parse("w1")?]
@@ -165,7 +165,9 @@ fn interrupted_close_recovers_from_persisted_request_without_replaying() -> Test
         fixture
             .state
             .planning()
-            .ticket_start_already_closed(&fixture.work)
+            .session_cleanups
+            .get("terminal-1")
+            .is_some_and(|record| record.closed)
     );
     Ok(())
 }

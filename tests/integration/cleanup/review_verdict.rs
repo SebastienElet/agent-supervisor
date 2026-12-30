@@ -177,6 +177,7 @@ fn closing_finished_review_head_preserves_pending_review_request_for_newer_head(
         HumanDecisionContext {
             work_id: NonEmptyText::parse(&fixture.work)?,
             question: None,
+            explicit: false,
         },
     )?;
     fixture.github_pr("OPEN", false, PR_AUTHOR)?;

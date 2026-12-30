@@ -29,6 +29,7 @@ fn seed_parked_direct_review(h: &Harness) -> Result<(), Box<dyn Error>> {
         HumanDecisionContext {
             work_id: NonEmptyText::parse("github:acme-corp/service#7")?,
             question: Some(NonEmptyText::parse("Use label A or B?")?),
+            explicit: false,
         },
     )?;
     state.planning_mut().direct_reviews.insert(

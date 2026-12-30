@@ -147,7 +147,7 @@ pub(super) fn guard_dispatch(
     snapshot: &mut PlanSnapshot,
     state: &MachineState,
     herdr: &HerdrSnapshot,
-    source: &dyn super::HerdrSource,
+    _source: &dyn super::HerdrSource,
     justified_pending: &[DecisionRecord],
     uses_webhook: bool,
 ) {
@@ -155,7 +155,6 @@ pub(super) fn guard_dispatch(
         .iter()
         .map(|decision| decision.id().as_str())
         .collect();
-    let mut can_resume = BTreeMap::new();
     for candidate in &mut snapshot.candidates {
         if candidate.readiness != Readiness::Ready
             || !candidate.available
@@ -170,24 +169,40 @@ pub(super) fn guard_dispatch(
         let live_review_blocked = state.mode() == RunMode::Live
             && uses_webhook
             && candidate.kind == CandidateKind::Review;
-        let check_resume = state.mode() == RunMode::Live
+        let blocked_by_stopped_session = state.mode() == RunMode::Live
             && candidate.issue
             && candidate.open
             && !candidate.linked_pr
-            && !candidate.resume_authorized;
-        let blocked_by_stopped_agent = check_resume
-            && !*can_resume
-                .entry(candidate.work_id.clone())
-                .or_insert_with(|| {
-                    super::human::can_resume_stopped_agent(state, herdr, source, candidate)
-                });
+            && !candidate.resume_authorized
+            && has_stopped_session(state, herdr, &candidate.work_id);
         if !queued.contains(candidate.id.as_str())
             || live_review_blocked
-            || blocked_by_stopped_agent
+            || blocked_by_stopped_session
         {
             candidate.readiness = Readiness::DispatchBlocked;
         }
     }
+}
+
+fn has_stopped_session(state: &MachineState, herdr: &HerdrSnapshot, work_id: &str) -> bool {
+    let execution = state.planning().executions.get(work_id);
+    herdr.agents().iter().any(|agent| {
+        let owned_by_work =
+            execution.is_some_and(|exec| agent.terminal_id().as_str() == exec.terminal_id);
+        let matches_work =
+            owned_by_work || agent.issue_key().is_some_and(|key| key.as_str() == work_id);
+        if !matches_work {
+            return false;
+        }
+        if agent.status() == AgentStatus::Blocked {
+            return true;
+        }
+        agent.completion_seq().is_some()
+            && !(owned_by_work
+                && execution.is_some_and(
+                    agent_supervisor_store::planning::Execution::is_completion_confirmed,
+                ))
+    })
 }
 
 fn add_unrepresented_tickets(

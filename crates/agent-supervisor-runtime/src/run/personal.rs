@@ -1,16 +1,8 @@
-mod cleanup_guard;
 mod policy;
 mod post_merge;
 
-pub(super) use cleanup_guard::{TicketCleanupBlock, classify_ticket_cleanup_block};
-pub(crate) use cleanup_guard::{
-    retain_blocking_session_cleanups, ticket_event_for_decision, ticket_event_from_decision,
-};
-pub(super) use policy::{
-    completed_ticket_revision, delivered_ticket_revision, has_handled_ticket_revision,
-    may_dispatch as may_dispatch_for_policy, preserve_uncertain_ticket_submissions,
-};
 pub(crate) use policy::{has_active_session, is_personal, may_dispatch};
+pub(super) use policy::{has_handled_ticket_revision, preserve_uncertain_ticket_submissions};
 pub(super) use post_merge::{
     decision_matches_post_merge_request, handled_post_merge_validation,
     reconcile_post_merge_validations, reset_prelaunch_obsolete,
@@ -25,16 +17,12 @@ use agent_supervisor_process::herdr::HerdrSnapshot;
 use agent_supervisor_store::{
     derive_decision_id,
     planning::Execution,
-    store::{
-        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel,
-        HumanDecisionContext, MachineState, StatePaths,
-    },
+    store::{DecisionId, DecisionKind, DecisionRecord, DecisionStatus, MachineState, StatePaths},
 };
 
 use super::{
-    DegradedScopes, KIND_CLEANUP_REVISION_AMBIGUOUS, RunError,
+    DegradedScopes, RunError,
     evaluate::{KIND_ISSUE_START, KIND_TICKET_COMMENT},
-    hashed_decision_id,
 };
 use crate::plan::PlanPolicy;
 
@@ -107,8 +95,7 @@ pub(super) fn enqueue_open_issues(
             || crate::lifecycle::legacy_ticket_excluded_by_lifecycle(state, &ticket, policy)
             || sessions.contains(ticket.key())
             || execution.is_some_and(|exec| !exec.verified || !exec.is_completion_confirmed())
-            || completed_ticket_revision(state, work, std::slice::from_ref(&event))
-            || delivered_ticket_revision(state, work, std::slice::from_ref(&event), policy)
+            || has_handled_ticket_revision(state, std::slice::from_ref(&event))
             || candidate
                 .dependencies
                 .iter()
@@ -119,18 +106,6 @@ pub(super) fn enqueue_open_issues(
             })
         {
             continue;
-        }
-        match classify_ticket_cleanup_block(state, &[], &ticket) {
-            TicketCleanupBlock::None => {}
-            TicketCleanupBlock::Pending | TicketCleanupBlock::Closed => continue,
-            TicketCleanupBlock::LegacyAmbiguous { terminals } => {
-                if let Some(id) =
-                    insert_cleanup_ambiguity_decision(state, &ticket, event, &terminals, now)?
-                {
-                    created.push(id);
-                }
-                continue;
-            }
         }
         let Some(attempt) = next_ticket_start(state, &ticket, execution, |decision| {
             !is_unresolved_pending_comment(decision, state, herdr, policy)
@@ -167,63 +142,6 @@ fn insert_issue_start_decision(
         )
         .map_err(RunError::Store)?;
     Ok(id)
-}
-
-fn insert_cleanup_ambiguity_decision(
-    state: &mut MachineState,
-    ticket: &Ticket,
-    event: agent_supervisor_domain::EventId,
-    terminals: &[String],
-    now: &Timestamp,
-) -> Result<Option<DecisionId>, RunError> {
-    let work = ticket.key().as_str();
-    let mut payload = Vec::new();
-    payload.extend_from_slice(KIND_CLEANUP_REVISION_AMBIGUOUS.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(work.as_bytes());
-    for terminal in terminals {
-        payload.push(0);
-        payload.extend_from_slice(terminal.as_bytes());
-    }
-    let id = hashed_decision_id("cleanup-revision-ambiguous-", &payload)?;
-    if state.find_decision(&id).is_some()
-        || state.decisions().iter().any(|decision| {
-            decision.kind().as_str() == KIND_CLEANUP_REVISION_AMBIGUOUS
-                && decision
-                    .human_context()
-                    .is_some_and(|context| context.work_id.as_str() == work)
-        })
-    {
-        return Ok(None);
-    }
-    let kind = DecisionKind::parse(KIND_CLEANUP_REVISION_AMBIGUOUS).map_err(RunError::Store)?;
-    let resolve_command = format!(
-        "agent-supervisor events resolve-cleanup-ambiguity --decision {id} --resolution <rerun|delivered>"
-    );
-    let reason = NonEmptyText::parse(format!(
-        "Legacy closed cleanup record for {work} lacks the delivered ticket revision; run `{resolve_command}`"
-    ))
-    .map_err(RunError::Validation)?;
-    let question = NonEmptyText::parse(format!(
-        "Legacy closed cleanup record for {work} lacks the delivered ticket revision. Confirm whether this ticket revision needs a new run or is already delivered by running `{resolve_command}`."
-    ))
-    .map_err(RunError::Validation)?;
-    state
-        .insert_pending_decision(
-            DecisionRecord::new_pending(id.clone(), kind, vec![event], reason, now.clone())
-                .map_err(RunError::Store)?,
-        )
-        .map_err(RunError::Store)?;
-    state
-        .set_decision_human_context(
-            &id,
-            HumanDecisionContext {
-                work_id: NonEmptyText::parse(work).map_err(RunError::Validation)?,
-                question: Some(question),
-            },
-        )
-        .map_err(RunError::Store)?;
-    Ok(Some(id))
 }
 
 fn is_unresolved_pending_comment(
@@ -280,13 +198,15 @@ fn next_ticket_start(
         super::human::blocks_ticket_restart(state, decision, work, &event, terminal)
     }) || related.iter().any(|decision| {
         decision.kind().as_str() == KIND_ISSUE_START
+            && decision.event_ids().contains(&event)
             && decision
                 .human_context()
-                .is_some_and(|context| context.question.is_some())
+                .is_some_and(|context| context.explicit && context.question.is_some())
     }) || related
         .iter()
         .filter(|decision| {
             decision.kind().as_str() == KIND_ISSUE_START
+                && decision.event_ids().contains(&event)
                 && decision.transitions().iter().any(|transition| {
                     matches!(
                         transition.to(),
@@ -295,14 +215,7 @@ fn next_ticket_start(
                 })
         })
         .count()
-        >= MAX_TICKET_STARTS
-        || related.iter().any(|decision| {
-            decision.kind().as_str() == KIND_ISSUE_START
-                && decision.delivery_channel() != Some(DeliveryChannel::Direct)
-                && decision.event_ids().contains(&event)
-                && decision.last_claim_number().is_some()
-                && decision.status() == DecisionStatus::Handled
-        });
+        >= MAX_TICKET_STARTS;
     (!blocked).then_some(related.len())
 }
 

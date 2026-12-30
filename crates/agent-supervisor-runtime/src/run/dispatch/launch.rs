@@ -193,6 +193,23 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             herdr::WorkspacePreparation::IncompatibleProfile => {
                 return park_incompatible_session_profile(lock, state, batch, candidate);
             }
+            herdr::WorkspacePreparation::Skip
+            | herdr::WorkspacePreparation::DeferRemoteHeadMoved => {
+                return Ok(WakeupOutcome::Skipped);
+            }
+            herdr::WorkspacePreparation::SkipWithBackoff => {
+                let until = agent_supervisor_domain::add_duration(
+                    &batch.evaluated_at,
+                    std::time::Duration::from_secs(300),
+                )
+                .map_err(RunError::Validation)?;
+                state
+                    .planning_mut()
+                    .retry_after
+                    .insert(candidate.id.clone(), until);
+                lock.save_state(state).map_err(RunError::Store)?;
+                return Ok(WakeupOutcome::Skipped);
+            }
             herdr::WorkspacePreparation::ParkForHuman { reason, collision } => {
                 return park_decision_for_human_with_collision(
                     lock,
@@ -202,9 +219,6 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                     &reason,
                     collision.as_ref(),
                 );
-            }
-            herdr::WorkspacePreparation::DeferRemoteHeadMoved => {
-                return Ok(WakeupOutcome::Skipped);
             }
         };
         let started = match herdr::verify_and_start_session(
@@ -266,11 +280,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             && batch.decisions.first().is_some_and(|decision| {
                 state.history().iter().any(|previous| {
                     previous.kind().as_str() == crate::run::evaluate::KIND_ISSUE_START
-                        && previous.event_ids().iter().any(|event| {
-                            decision.event_ids().iter().any(|current| {
-                                crate::control::work_key(event) == crate::control::work_key(current)
-                            })
-                        })
+                        && previous
+                            .event_ids()
+                            .iter()
+                            .any(|event| decision.event_ids().contains(event))
                 })
             });
         if !previously_started {

@@ -179,8 +179,6 @@ pub(super) struct StateFixture {
     paused_repositories: BTreeSet<RepositoryId>,
     pub handled_events: BTreeSet<String>,
     pub handled_guards: BTreeMap<String, agent_supervisor_planning::HandledGuard>,
-    pub closed_ticket_starts: BTreeSet<String>,
-    pub closed_ticket_guards: BTreeMap<String, agent_supervisor_planning::HandledGuard>,
     pub ignored_work: BTreeSet<String>,
 }
 
@@ -193,8 +191,6 @@ impl StateFixture {
             paused_repositories: &self.paused_repositories,
             handled_events: &self.handled_events,
             handled_guards: &self.handled_guards,
-            closed_ticket_starts: &self.closed_ticket_starts,
-            closed_ticket_guards: &self.closed_ticket_guards,
             ignored_work: &self.ignored_work,
             wakeups: &[],
         }
