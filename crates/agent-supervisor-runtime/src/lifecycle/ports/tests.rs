@@ -1,3 +1,5 @@
+mod launch;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -23,7 +25,10 @@ use agent_supervisor_process::{
 use agent_supervisor_store::lifecycle::IntentionTarget;
 use serde_json::{Value, json};
 
-use super::{LifecycleExecutionPort, LiveGithubLifecyclePort, ProbeRequest};
+use super::{
+    LaunchEffectOutcome, LaunchEffectRequest, LifecycleExecutionPort, LiveGithubLifecyclePort,
+    ProbeRequest,
+};
 
 struct TempDir(PathBuf);
 
@@ -231,6 +236,7 @@ fn probe_skips_missing_checkout_and_still_finds_later_valid_workspace()
             pane_id: Some("pane-valid".to_owned()),
         }],
         agents: vec![DispatchSession {
+            name: None,
             terminal_id: "term-valid".to_owned(),
             pane_id: "pane-valid".to_owned(),
             agent: Some("codex".to_owned()),

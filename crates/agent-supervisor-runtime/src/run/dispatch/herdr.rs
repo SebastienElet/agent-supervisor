@@ -14,7 +14,7 @@ pub(super) use start::{
     verify_and_start_session,
 };
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use agent_supervisor_config::ResolvedProfile;
 use agent_supervisor_domain::Forge;
@@ -28,7 +28,7 @@ use agent_supervisor_store::cleanup::WorkspaceLaunch;
 
 use super::{Session, error};
 use crate::{
-    naming::agent_name,
+    naming::{MAX_AGENT_NAME_START_ATTEMPTS, is_herdr_agent_name_taken, resolve_agent_name},
     run::{RunError, WakeupBatch},
 };
 
@@ -87,12 +87,39 @@ pub(super) enum StartAgentOutcome {
     NotReady(String),
 }
 
+pub(crate) fn start_agent_with_unique_name(
+    herdr_port: &dyn HerdrControlPort,
+    work_id: &str,
+    live_agent_names: &BTreeSet<String>,
+    template: AgentStartRequest<'_>,
+) -> Result<String, String> {
+    let mut taken = live_agent_names.clone();
+    let mut last_error = String::new();
+    for _ in 0..MAX_AGENT_NAME_START_ATTEMPTS {
+        let name = resolve_agent_name(work_id, taken.iter().map(String::as_str));
+        let request = AgentStartRequest {
+            name: &name,
+            ..template
+        };
+        match herdr_port.start_agent(&request) {
+            Ok(()) => return Ok(name),
+            Err(err) if is_herdr_agent_name_taken(&err) => {
+                taken.insert(name);
+                last_error = err;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_error)
+}
+
 pub(super) fn start_agent(
     herdr_port: &dyn HerdrControlPort,
     candidate: &Candidate,
     batch: &WakeupBatch,
     session: &Session,
     profile: Option<&ResolvedProfile>,
+    live_agent_names: &BTreeSet<String>,
     options: StartAgentOptions<'_>,
 ) -> Result<StartAgentOutcome, RunError> {
     let kind = if let Some(profile) = profile {
@@ -110,24 +137,28 @@ pub(super) fn start_agent(
             "existing session uses a different agent; quota must be verified for that agent",
         ));
     }
-    if session.agent.is_none() {
-        let name = agent_name(&candidate.id);
-        if let Err(err) = herdr_port.start_agent(&AgentStartRequest {
-            name: &name,
-            kind,
-            pane_id: &session.pane_id,
-            model: profile.and_then(|profile| profile.definition.model.as_deref()),
-            settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
-            session_id: options.session_id,
-            append_system_prompt_file: options.append_system_prompt_file,
-        }) {
-            if let Some(reason) =
-                start_not_ready_reason(&err, &["agent_not_ready", "agent_blocked", "timeout"])
-            {
-                return Ok(StartAgentOutcome::NotReady(reason));
-            }
-            return Err(error(err));
+    if session.agent.is_none()
+        && let Err(err) = start_agent_with_unique_name(
+            herdr_port,
+            &candidate.work_id,
+            live_agent_names,
+            AgentStartRequest {
+                name: "",
+                kind,
+                pane_id: &session.pane_id,
+                model: profile.and_then(|profile| profile.definition.model.as_deref()),
+                settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
+                session_id: options.session_id,
+                append_system_prompt_file: options.append_system_prompt_file,
+            },
+        )
+    {
+        if let Some(reason) =
+            start_not_ready_reason(&err, &["agent_not_ready", "agent_blocked", "timeout"])
+        {
+            return Ok(StartAgentOutcome::NotReady(reason));
         }
+        return Err(error(err));
     }
     let snapshot = herdr_port.snapshot().map_err(error)?;
     let Some(observed) = self::session(&snapshot, &session.terminal_id) else {

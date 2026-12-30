@@ -144,3 +144,74 @@ fn herdr_cli_adapter_close_workspace_runs_exact_command_and_checks_confirmation(
     );
     Ok(())
 }
+
+#[test]
+fn herdr_cli_adapter_snapshot_parses_live_agent_names() -> Result<(), Box<dyn std::error::Error>> {
+    let runner = StubJsonRunner {
+        response: json!({
+            "result": {
+                "snapshot": {
+                    "workspaces": [],
+                    "panes": [],
+                    "agents": [
+                        {
+                            "name": "issue-42",
+                            "terminal_id": "term-1",
+                            "pane_id": "w1:p1",
+                            "agent": "codex",
+                            "agent_status": "working",
+                            "state_change_seq": 3
+                        },
+                        {
+                            "name": null,
+                            "terminal_id": "term-2",
+                            "pane_id": "w2:p1",
+                            "agent": "claude",
+                            "agent_status": "idle",
+                            "state_change_seq": 1
+                        },
+                        {
+                            "name": "",
+                            "terminal_id": "term-3",
+                            "pane_id": "w3:p1",
+                            "agent": "codex",
+                            "agent_status": "done",
+                            "state_change_seq": 2
+                        },
+                        {
+                            "terminal_id": "term-4",
+                            "pane_id": "w4:p1",
+                            "agent": "agy",
+                            "agent_status": "idle",
+                            "state_change_seq": 4
+                        }
+                    ]
+                }
+            }
+        }),
+        calls: std::cell::RefCell::new(Vec::new()),
+    };
+    let snapshot = HerdrCliAdapter { commands: &runner }.snapshot()?;
+    assert_eq!(snapshot.agents.len(), 4);
+    assert_eq!(
+        snapshot.session("term-1").and_then(|session| session.name),
+        Some("issue-42".to_owned())
+    );
+    assert_eq!(
+        snapshot.session("term-2").and_then(|session| session.name),
+        None
+    );
+    assert_eq!(
+        snapshot.session("term-3").and_then(|session| session.name),
+        None
+    );
+    assert_eq!(
+        snapshot.session("term-4").and_then(|session| session.name),
+        None
+    );
+    assert_eq!(
+        snapshot.live_agent_names().collect::<Vec<_>>(),
+        vec!["issue-42"]
+    );
+    Ok(())
+}

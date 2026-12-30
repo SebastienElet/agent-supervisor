@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use agent_supervisor_domain::{
     AgentStatus, Forge, HerdrId, NonEmptyText, SessionId,
@@ -10,14 +10,19 @@ use agent_supervisor_domain::{
 use agent_supervisor_forge::dispatch::GithubDispatchAdapter;
 use agent_supervisor_process::{
     git::GitDispatchPort,
-    herdr::{AgentStartRequest, HerdrControlPort, WorktreeCreateOutcome, WorktreeTarget},
+    herdr::{
+        AgentStartRequest, HerdrControlPort, PreparedWorktree, WorktreeCreateOutcome,
+        WorktreeTarget,
+    },
 };
 use agent_supervisor_store::lifecycle::IntentionTarget;
 
 use super::observe::{default_github_branch, github_ticket_work_key};
 use crate::{
-    naming::{agent_name, item_workspace_label},
-    run::dispatch::{WorkspaceCheckoutInspection, inspect_workspace_checkout},
+    naming::item_workspace_label,
+    run::dispatch::{
+        WorkspaceCheckoutInspection, inspect_workspace_checkout, start_agent_with_unique_name,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,7 +225,7 @@ impl LiveGithubLifecyclePort<'_> {
     fn acquire_launch_pane(
         &self,
         request: &LaunchEffectRequest,
-    ) -> Result<String, LaunchEffectOutcome> {
+    ) -> Result<(PreparedWorktree, String), LaunchEffectOutcome> {
         let label = item_workspace_label(request.work_item_id.ticket().id().as_str());
         let exists = self
             .git
@@ -254,13 +259,14 @@ impl LiveGithubLifecyclePort<'_> {
                 }
             }
         };
-        prepared
-            .root_pane_id
-            .ok_or_else(|| LaunchEffectOutcome::Uncertain {
+        let Some(pane_id) = prepared.root_pane_id.clone() else {
+            return Err(LaunchEffectOutcome::Uncertain {
                 reason: parse_non_empty("prepared workspace has no root pane", "missing root pane"),
                 terminal_id: None,
                 pane_id: None,
-            })
+            });
+        };
+        Ok((prepared, pane_id))
     }
 }
 
@@ -317,22 +323,48 @@ impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
     }
 
     fn execute_launch(&self, request: &LaunchEffectRequest) -> LaunchEffectOutcome {
-        let pane_id = match self.acquire_launch_pane(request) {
-            Ok(pane_id) => pane_id,
+        let (prepared, pane_id) = match self.acquire_launch_pane(request) {
+            Ok(acquired) => acquired,
             Err(outcome) => return outcome,
         };
-        let agent_name = agent_name(request.idempotency_key.as_str());
-        if let Err(err) = self.herdr.start_agent(&AgentStartRequest {
-            name: &agent_name,
-            kind: self.agent_kind,
-            pane_id: &pane_id,
-            model: None,
-            settings: None,
-            session_id: None,
-            append_system_prompt_file: None,
-        }) {
+        let live_names = self
+            .herdr
+            .snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .live_agent_names()
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+            })
+            .unwrap_or_default();
+        let work_id = github_ticket_work_key(&request.work_item_id);
+        if let Err(err) = start_agent_with_unique_name(
+            self.herdr,
+            &work_id,
+            &live_names,
+            AgentStartRequest {
+                name: "",
+                kind: self.agent_kind,
+                pane_id: &pane_id,
+                model: None,
+                settings: None,
+                session_id: None,
+                append_system_prompt_file: None,
+            },
+        ) {
+            let reason = if prepared.created_checkout {
+                match self.herdr.remove_worktree(&prepared.workspace_id) {
+                    Ok(()) => err,
+                    Err(cleanup) => format!(
+                        "{err}. Cleanup of {} failed: {cleanup}",
+                        prepared.workspace_id
+                    ),
+                }
+            } else {
+                err
+            };
             return LaunchEffectOutcome::Uncertain {
-                reason: parse_non_empty(&err, "agent start failed"),
+                reason: parse_non_empty(&reason, "agent start failed"),
                 terminal_id: None,
                 pane_id: Some(pane_id),
             };

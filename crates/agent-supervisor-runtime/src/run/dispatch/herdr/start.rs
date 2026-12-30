@@ -101,7 +101,15 @@ fn ensure_agent_ready(
     profile: Option<&ResolvedProfile>,
     options: StartAgentOptions<'_>,
 ) -> Result<StartAgentOutcome, RunError> {
-    match start_agent(herdr_port, candidate, batch, session, profile, options) {
+    match start_agent(
+        herdr_port,
+        candidate,
+        batch,
+        session,
+        profile,
+        &prepared.live_agent_names,
+        options,
+    ) {
         Ok(StartAgentOutcome::Ready(session)) => Ok(StartAgentOutcome::Ready(session)),
         Ok(StartAgentOutcome::NotReady(reason)) => Ok(StartAgentOutcome::NotReady(
             cleanup_ephemeral_for_parked_start(herdr_port, prepared, reason),

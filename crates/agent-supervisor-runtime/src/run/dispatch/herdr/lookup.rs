@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use agent_supervisor_domain::{Forge, PartialError, naming::branch_matches_github_issue_number};
 use agent_supervisor_planning::Candidate;
@@ -91,6 +94,7 @@ pub(super) enum PreparedSessionLookup {
     Found {
         session: Session,
         checkout: Option<PathBuf>,
+        live_agent_names: BTreeSet<String>,
     },
     Missing {
         checkout: Option<PathBuf>,
@@ -129,7 +133,15 @@ pub(super) fn prepared_session(
             checkout_missing,
         });
     };
-    Ok(PreparedSessionLookup::Found { session, checkout })
+    let live_agent_names = snapshot
+        .live_agent_names()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    Ok(PreparedSessionLookup::Found {
+        session,
+        checkout,
+        live_agent_names,
+    })
 }
 
 fn matches_work_branch(candidate: &Candidate, branch: &str, current: &str) -> bool {
