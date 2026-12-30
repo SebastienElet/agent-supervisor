@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use agent_supervisor_domain::{ErrorCode, PR_HEAD_CHANGED_CODE, Timestamp};
-use agent_supervisor_planning::{Candidate, Reason, Workload};
+use agent_supervisor_planning::{Candidate, CandidateKind, Reason, Workload};
 use agent_supervisor_process::{herdr::HerdrSnapshot, route::RouteDecision};
 use agent_supervisor_store::store::{
     DecisionRecord, DeliveryChannel, MachineState, RunLock, StatePaths,
@@ -156,13 +156,15 @@ pub(super) fn dispatch_direct_batch(
                 CandidateDispatch::Sent => {
                     any_sent = true;
                     sent_count += 1;
-                    backfill_snapshot.workload.push(Workload {
-                        work_id: item.candidate.work_id.clone(),
-                        repository: item.candidate.repository.clone(),
-                        active_slots: 1,
-                        manual_slots: 0,
-                        provider_pool: item.provider_pool.clone(),
-                    });
+                    if item.candidate.kind != CandidateKind::Cleanup {
+                        backfill_snapshot.workload.push(Workload {
+                            work_id: item.candidate.work_id.clone(),
+                            repository: item.candidate.repository.clone(),
+                            active_slots: 1,
+                            manual_slots: 0,
+                            provider_pool: item.provider_pool.clone(),
+                        });
+                    }
                 }
                 CandidateDispatch::Skipped { pr_head_changed } => {
                     any_skipped = true;
@@ -175,7 +177,10 @@ pub(super) fn dispatch_direct_batch(
         let has_capacity_waiting = current_plan.items.iter().any(|item| {
             matches!(
                 item.reason,
-                Reason::ActiveCapacity | Reason::RepositoryCapacity | Reason::OpenTaskCapacity
+                Reason::ActiveCapacity
+                    | Reason::RepositoryCapacity
+                    | Reason::OpenTaskCapacity
+                    | Reason::ProviderCapacity
             ) && !attempted_ids.contains(&item.candidate.id)
         });
         let remaining_limit = limit.saturating_sub(sent_count);

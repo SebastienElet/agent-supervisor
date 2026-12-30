@@ -8,7 +8,7 @@ use std::{
 use agent_supervisor_collect::linear::parse_response as parse_linear_response;
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, AdapterResultInput, ApiConsumption, ConsumptionUnit, ErrorCode,
-    Forge, PartialErrorScope, PullRequest, SCHEMA_VERSION, Timestamp,
+    Forge, PartialErrorScope, ProviderPoolPolicy, PullRequest, SCHEMA_VERSION, Timestamp,
 };
 use agent_supervisor_planning::{Reason, budget::BudgetPolicy};
 use agent_supervisor_process::herdr::{HerdrError, HerdrSnapshot};
@@ -477,12 +477,63 @@ fn assert_demo_inspection_healthy(store: &StateStore, at: &str) -> TestResult {
     Ok(())
 }
 
-fn assert_single_pass_head_moved_case(active_cap: usize) -> TestResult {
-    let (_root, store, dispatcher, policies) = setup_demo_env(
-        &format!("pr-head-moved-cap-{active_cap}"),
+fn assert_moved_head_pass_observations(store: &StateStore) -> TestResult {
+    let state = store.load_state()?.ok_or("state")?;
+    let pr_decision = state
+        .decisions()
+        .iter()
+        .find(|d| d.kind().as_str() == "pr_comment")
+        .ok_or("pr_comment decision")?;
+    assert_eq!(pr_decision.status(), DecisionStatus::Pending);
+    assert!(
+        state
+            .planning()
+            .executions
+            .get("DEMO-1")
+            .is_some_and(|exec| exec.verified)
+    );
+    let observations = Observations::load(store.paths())?;
+    let last_pass = observations.passes.last().ok_or("last pass")?;
+    assert_ne!(last_pass.outcome, "failed");
+    assert_eq!(last_pass.outcome, "evaluated");
+    assert!(!last_pass.failed_wakeup);
+    assert!(!last_pass.is_failed());
+    assert!(
+        last_pass
+            .errors
+            .iter()
+            .any(|code| code == "pr_head_changed")
+    );
+    assert!(
+        !last_pass
+            .errors
+            .iter()
+            .any(|code| code == "wakeup_delivery_failed")
+    );
+    Ok(())
+}
+
+fn assert_single_pass_head_moved_case(
+    active_cap: usize,
+    provider_pool_cap: Option<usize>,
+) -> TestResult {
+    let (_root, store, dispatcher, mut policies) = setup_demo_env(
+        &format!(
+            "pr-head-moved-cap-{active_cap}-pool-{}",
+            provider_pool_cap.unwrap_or(0)
+        ),
         active_cap,
         DemoCommands::new(PrViewBehavior::Head(SHA_B.to_owned())),
     )?;
+    if let Some(pool_cap) = provider_pool_cap {
+        policies.planning.provider_pools.insert(
+            "codex".to_owned(),
+            ProviderPoolPolicy {
+                active_agents: Some(pool_cap),
+                ..ProviderPoolPolicy::default()
+            },
+        );
+    }
 
     let baseline_gh = Source(github_pr_adapter(SHA_A, 0, minute_ts(14, 0)?)?);
     let baseline_lin = Source(linear_demo_adapter(false, minute_ts(14, 0)?)?);
@@ -510,6 +561,18 @@ fn assert_single_pass_head_moved_case(active_cap: usize) -> TestResult {
     )?;
 
     assert_eq!(report.status, RunStatus::Evaluated);
+    if provider_pool_cap == Some(1) {
+        let initial_demo = report
+            .plan
+            .as_ref()
+            .and_then(|plan| {
+                plan.items
+                    .iter()
+                    .find(|item| item.candidate.work_id == "DEMO-1")
+            })
+            .ok_or("expected DEMO-1 in initial plan")?;
+        assert_eq!(initial_demo.reason, Reason::ProviderCapacity);
+    }
     assert_eq!(report.sent_decisions.len(), 1, "active_cap={active_cap}");
     assert_eq!(
         *dispatcher.commands.prompted_branches.borrow(),
@@ -532,48 +595,16 @@ fn assert_single_pass_head_moved_case(active_cap: usize) -> TestResult {
         report.partial_errors
     );
 
-    let state = store.load_state()?.ok_or("state")?;
-    let pr_decision = state
-        .decisions()
-        .iter()
-        .find(|d| d.kind().as_str() == "pr_comment")
-        .ok_or("pr_comment decision")?;
-    assert_eq!(pr_decision.status(), DecisionStatus::Pending);
-    assert!(
-        state
-            .planning()
-            .executions
-            .get("DEMO-1")
-            .is_some_and(|exec| exec.verified)
-    );
-
-    let observations = Observations::load(store.paths())?;
-    let last_pass = observations.passes.last().ok_or("last pass")?;
-    assert_ne!(last_pass.outcome, "failed");
-    assert_eq!(last_pass.outcome, "evaluated");
-    assert!(!last_pass.failed_wakeup);
-    assert!(!last_pass.is_failed());
-    assert!(
-        last_pass
-            .errors
-            .iter()
-            .any(|code| code == "pr_head_changed")
-    );
-    assert!(
-        !last_pass
-            .errors
-            .iter()
-            .any(|code| code == "wakeup_delivery_failed")
-    );
-
+    assert_moved_head_pass_observations(&store)?;
     assert_demo_inspection_healthy(&store, "2026-12-15T14:02:30Z")
 }
 
 #[test]
 fn moved_pr_head_defers_pr_starts_independent_ticket_and_avoids_degraded_inspection() -> TestResult
 {
-    assert_single_pass_head_moved_case(1)?;
-    assert_single_pass_head_moved_case(2)
+    assert_single_pass_head_moved_case(1, None)?;
+    assert_single_pass_head_moved_case(2, None)?;
+    assert_single_pass_head_moved_case(3, Some(1))
 }
 
 #[test]
