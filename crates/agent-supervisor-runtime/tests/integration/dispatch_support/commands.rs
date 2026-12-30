@@ -1,12 +1,23 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    fs,
+    io::Write as _,
+    path::PathBuf,
 };
 
 use agent_supervisor_runtime::run::{RunError, dispatch::DispatchCommand};
 use serde_json::{Value, json};
 
 use super::{SHA, builders::flag_value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaudeTranscriptMode {
+    Confirmed,
+    PastedSkipSlash,
+    UnknownCommand,
+    SilentMissing,
+}
 
 pub(crate) struct Commands {
     pub pane_output: Cell<Option<&'static str>>,
@@ -44,6 +55,9 @@ pub(crate) struct Commands {
     pub evidence: RefCell<String>,
     pub check_details_url: RefCell<Option<String>>,
     pub failed_job_logs: RefCell<Option<Result<String, String>>>,
+    pub claude_transcript_dir: RefCell<Option<PathBuf>>,
+    pub claude_transcript_mode: Cell<ClaudeTranscriptMode>,
+    pub claude_session_id: RefCell<Option<String>>,
 }
 
 impl Default for Commands {
@@ -86,6 +100,9 @@ impl Default for Commands {
             evidence: RefCell::new("test failed: assertion mismatch".to_owned()),
             check_details_url: RefCell::new(None),
             failed_job_logs: RefCell::new(None),
+            claude_transcript_dir: RefCell::new(None),
+            claude_transcript_mode: Cell::new(ClaudeTranscriptMode::Confirmed),
+            claude_session_id: RefCell::new(None),
         }
     }
 }
@@ -156,13 +173,77 @@ impl Commands {
         if let Some(kind) = flag_value(words, "--kind") {
             kind.clone_into(&mut self.agent.borrow_mut());
         }
+        if let Some(session_id) = flag_value(words, "--session-id") {
+            *self.claude_session_id.borrow_mut() = Some(session_id.to_owned());
+        }
         Ok(json!({"result":{}}))
     }
 
-    fn handle_agent_prompt(&self) -> Result<Value, RunError> {
+    fn record_claude_transcript(&self, prompt: Option<&str>) {
+        let Some(config_dir) = self.claude_transcript_dir.borrow().clone() else {
+            return;
+        };
+        let Some(session_id) = self.claude_session_id.borrow().clone() else {
+            return;
+        };
+        let project_dir = config_dir.join("projects").join("-tmp-acme-corp-service");
+        let _ = fs::create_dir_all(&project_dir);
+        let transcript = project_dir.join(format!("{session_id}.jsonl"));
+        let line = match self.claude_transcript_mode.get() {
+            ClaudeTranscriptMode::Confirmed => {
+                let text = prompt.unwrap_or_default();
+                let first_token = text.split_whitespace().next().unwrap_or_default();
+                if !text.contains('\n') && first_token.starts_with('/') {
+                    let skill = first_token.trim_start_matches('/');
+                    let args = text.strip_prefix(first_token).unwrap_or_default().trim();
+                    json!({
+                        "type": "user",
+                        "message": {
+                            "content": format!("<command-message>{skill}</command-message>\n<command-name>/{skill}</command-name>\n<command-args>{args}</command-args>")
+                        }
+                    })
+                    .to_string()
+                } else {
+                    json!({
+                        "type": "user",
+                        "queueSkipSlashCommands": true,
+                        "message": {
+                            "content": format!("<pasted_content id=\"1\">{text}</pasted_content>")
+                        }
+                    })
+                    .to_string()
+                }
+            }
+            ClaudeTranscriptMode::PastedSkipSlash => json!({
+                "type": "user",
+                "queueSkipSlashCommands": true,
+                "message": {
+                    "content": format!("<pasted_content id=\"1\">{}</pasted_content>", prompt.unwrap_or_default())
+                }
+            })
+            .to_string(),
+            ClaudeTranscriptMode::UnknownCommand => json!({
+                "type": "system",
+                "subtype": "informational",
+                "content": "Unknown command: /pr-fix"
+            })
+            .to_string(),
+            ClaudeTranscriptMode::SilentMissing => return,
+        };
+        if let Ok(mut file) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&transcript)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+
+    fn handle_agent_prompt(&self, prompt: Option<&str>) -> Result<Value, RunError> {
         if self.start_effective.get() {
             self.seq.set(self.seq.get() + 1);
             "working".clone_into(&mut self.status.borrow_mut());
+            self.record_claude_transcript(prompt);
         }
         if self.disconnect.get() {
             Err(RunError::WakeupDispatch {
@@ -206,7 +287,10 @@ impl DispatchCommand for Commands {
                 Ok(json!({"result":{"type":"ok"}}))
             }
             ("herdr", ["agent", "start", ..]) => self.handle_agent_start(&words),
-            ("herdr", ["agent", "prompt", "pane-1", ..]) => self.handle_agent_prompt(),
+            ("herdr", ["agent", "prompt", "pane-1", rest @ ..]) => {
+                self.handle_agent_prompt(rest.first().copied())
+            }
+            ("herdr", ["agent", "send-keys", ..]) => Ok(json!({"result":{"type":"ok"}})),
             ("gh", ["api", ..]) => self.github_api_response(&words),
             ("bkt", ["api", ..]) => self
                 .bkt_responses

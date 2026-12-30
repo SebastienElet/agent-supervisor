@@ -22,12 +22,24 @@ use agent_supervisor_store::store::MachineState;
 use super::{DispatchConfig, DispatchPorts, DispatchRepository, error};
 use crate::run::{RunError, WakeupBatch};
 
+pub(super) struct EntrySkillDispatch {
+    pub harness: Harness,
+    pub skill: String,
+    pub invocation: String,
+    pub context: String,
+}
+
+pub(super) enum LaunchPrompt {
+    Direct(String),
+    EntrySkill(EntrySkillDispatch),
+}
+
 pub(super) struct Launch {
     pub profile: Option<ResolvedProfile>,
     pub workflow: String,
     pub step: String,
     pub definition: Step,
-    pub prompt: String,
+    pub prompt: LaunchPrompt,
     pub branch: String,
 }
 
@@ -36,7 +48,7 @@ impl Launch {
         self,
         candidate: &Candidate,
         terminal_id: &str,
-    ) -> (super::Execution, String) {
+    ) -> (super::Execution, LaunchPrompt) {
         let expects_pr = self.definition.next.contains_key("pr_opened");
         (
             super::Execution {
@@ -97,7 +109,7 @@ pub(super) fn resolve(
             workflow: name,
             step: id,
             definition: step,
-            prompt: String::new(),
+            prompt: LaunchPrompt::Direct(String::new()),
             branch: String::new(),
         };
         return Ok(Some((launch, resolved)));
@@ -139,24 +151,14 @@ pub(super) fn resolve(
             &values,
         )
         .map_err(|failure| error(failure.to_string()))?;
-    let mut prompt = if rendered.entry_skill().is_some() {
-        let harness = dispatch_harness(profile.as_ref(), batch.route.agent)?;
-        rendered.to_markdown_for_harness(harness)
-    } else {
-        rendered.to_markdown()
-    };
-    if candidate.kind == CandidateKind::Review {
-        super::direct_review::append_continuation_note(state, batch.decisions.first(), &mut prompt);
-    }
-    let scope = if candidate.kind != CandidateKind::Review
-        && super::ci::pull_request(batch, state).is_none()
-        && is_linear_ticket(batch.decisions.first(), candidate)
-    {
-        execution_context::ExecutionContextScope::LinearTicket
-    } else {
-        execution_context::ExecutionContextScope::Standard
-    };
-    execution_context::append_execution_context(&mut prompt, &candidate.id, state_root, scope)?;
+    let prompt = build_launch_prompt(
+        &rendered,
+        profile.as_ref(),
+        batch,
+        candidate,
+        state,
+        state_root,
+    )?;
     let launch = Launch {
         profile,
         workflow: name,
@@ -166,6 +168,40 @@ pub(super) fn resolve(
         branch,
     };
     Ok(Some((launch, resolved)))
+}
+
+fn build_launch_prompt(
+    rendered: &agent_supervisor_config::RenderedPrompt,
+    profile: Option<&ResolvedProfile>,
+    batch: &WakeupBatch,
+    candidate: &Candidate,
+    state: &MachineState,
+    state_root: &Path,
+) -> Result<LaunchPrompt, RunError> {
+    let mut body = rendered.to_markdown();
+    if candidate.kind == CandidateKind::Review {
+        super::direct_review::append_continuation_note(state, batch.decisions.first(), &mut body);
+    }
+    let scope = if candidate.kind != CandidateKind::Review
+        && super::ci::pull_request(batch, state).is_none()
+        && is_linear_ticket(batch.decisions.first(), candidate)
+    {
+        execution_context::ExecutionContextScope::LinearTicket
+    } else {
+        execution_context::ExecutionContextScope::Standard
+    };
+    execution_context::append_execution_context(&mut body, &candidate.id, state_root, scope)?;
+    if let Some(entry_skill) = rendered.entry_skill() {
+        let harness = dispatch_harness(profile, batch.route.agent)?;
+        Ok(LaunchPrompt::EntrySkill(EntrySkillDispatch {
+            harness,
+            skill: entry_skill.skill.clone(),
+            invocation: entry_skill.format_for_harness(harness),
+            context: body,
+        }))
+    } else {
+        Ok(LaunchPrompt::Direct(body))
+    }
 }
 
 fn dispatch_harness(profile: Option<&ResolvedProfile>, agent: Agent) -> Result<Harness, RunError> {

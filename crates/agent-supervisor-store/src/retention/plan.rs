@@ -49,6 +49,17 @@ pub(super) fn compact_plan_state(
         now,
         policy,
     ));
+    let active_terminals: BTreeSet<String> = planning
+        .executions
+        .values()
+        .map(|execution| execution.terminal_id.clone())
+        .chain(planning.session_cleanups.keys().cloned())
+        .collect();
+    plan_evicted = plan_evicted.saturating_add(cap_btree_map_lex(
+        &mut planning.claude_sessions,
+        policy.max_plan_entries,
+        &active_terminals,
+    ));
     plan_evicted = plan_evicted.saturating_add(cap_btree_set_lex(
         &mut planning.profiled_work,
         policy.max_plan_entries,
