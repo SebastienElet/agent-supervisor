@@ -126,12 +126,13 @@ impl<'a> CompletionDecisions<'a> {
         if resolution.work_terminal || resolution.review_verdict_published || decision_pr_merged {
             return true;
         }
-        let administrative_wait = matches!(
-            decision.kind().as_str(),
-            "finished_without_pr" | "workflow_human" | "dispatch_start_unverified"
-        ) && decision
-            .human_context()
-            .is_none_or(|context| context.question.is_none());
+        let administrative_wait = decision.kind().as_str() == "cleanup_revision_ambiguous"
+            || matches!(
+                decision.kind().as_str(),
+                "finished_without_pr" | "workflow_human" | "dispatch_start_unverified"
+            ) && decision
+                .human_context()
+                .is_none_or(|context| context.question.is_none());
         if administrative_wait {
             return true;
         }

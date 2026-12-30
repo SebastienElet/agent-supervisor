@@ -186,6 +186,9 @@ fn evaluate_plan(
         policy.new_starts_per_pass_origin = Some(origin);
     }
     let mut planning = state.map_or_else(PlanState::default, |state| state.planning().clone());
+    if let Some(state) = state {
+        crate::run::retain_blocking_session_cleanups(state, &mut planning);
+    }
     let handled_guards =
         collect_handled_guards(state, input, &policy, &snapshot, decisions, &mut planning);
     if let Some(state) = state {

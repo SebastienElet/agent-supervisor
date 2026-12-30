@@ -14,8 +14,9 @@ use agent_supervisor_store::store::{
 use crate::{
     plan::{Plan, PlanPolicy, PlanSnapshot, plan_with_guards},
     run::{
-        DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT,
-        KIND_TICKET_UPDATE, RunError, evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
+        DegradedScopes, KIND_CLEANUP_REVISION_AMBIGUOUS, KIND_FINISHED_WITHOUT_PR,
+        KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, RunError,
+        evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
     },
 };
 
@@ -53,6 +54,23 @@ pub(crate) fn record_state_handled_guards(
         }) {
             handled_events.insert(issue_key.clone());
             record_handled_guard(handled_guards, issue_key, HandledGuard::FinishedWithoutPr);
+        } else if let Some(guard) = state.decisions().iter().find_map(|decision| {
+            (decision.kind().as_str() == KIND_CLEANUP_REVISION_AMBIGUOUS
+                && decision
+                    .human_context()
+                    .is_some_and(|context| context.work_id.as_str() == ticket.key().as_str()))
+            .then(|| match decision.status() {
+                DecisionStatus::AwaitingHuman => Some(HandledGuard::AwaitingHuman),
+                DecisionStatus::Sent => Some(HandledGuard::DecisionSent),
+                DecisionStatus::Claimed => Some(HandledGuard::DecisionClaimed),
+                DecisionStatus::Pending | DecisionStatus::Handled | DecisionStatus::Obsolete => {
+                    None
+                }
+            })
+            .flatten()
+        }) {
+            handled_events.insert(issue_key.clone());
+            record_handled_guard(handled_guards, issue_key, guard);
         } else if crate::run::personal::delivered_ticket_revision(
             state,
             ticket.key().as_str(),
@@ -79,10 +97,7 @@ pub(in crate::run) fn evaluate_snapshot(
 ) -> Result<Plan, RunError> {
     let mut planning = state.planning().clone();
     let mut handled_guards = BTreeMap::new();
-    planning.session_cleanups.retain(|_, record| {
-        !record.requires_publication_check()
-            || crate::run::pr_links::ready_cleanup_merged(state, record)
-    });
+    crate::run::retain_blocking_session_cleanups(state, &mut planning);
     record_state_handled_guards(
         state,
         policy,

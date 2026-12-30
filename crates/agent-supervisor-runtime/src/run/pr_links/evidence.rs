@@ -6,9 +6,7 @@ use agent_supervisor_store::store::MachineState;
 
 use crate::plan::PlanPolicy;
 
-use super::{
-    dependency_repository, publication::ready_cleanup_merged_with_results, same_repository,
-};
+use super::{dependency_repository, same_repository};
 
 pub(super) fn prerequisite_allows_merge_proof(
     key: &str,
@@ -31,12 +29,15 @@ pub(super) fn prerequisite_allows_merge_proof(
                 super::super::personal::has_handled_ticket_revision(
                     previous,
                     std::slice::from_ref(&event),
-                ) || previous.planning().session_cleanups.values().any(|record| {
-                    record.work_id == key
-                        && record.blocks_ticket_start()
-                        && (!record.requires_publication_check()
-                            || ready_cleanup_merged_with_results(previous, results, record))
-                })
+                ) || matches!(
+                    super::super::personal::classify_ticket_cleanup_block(
+                        previous,
+                        results,
+                        prerequisite,
+                    ),
+                    super::super::personal::TicketCleanupBlock::Pending
+                        | super::super::personal::TicketCleanupBlock::Closed
+                )
             });
             (!delivered).then_some(false)
         }

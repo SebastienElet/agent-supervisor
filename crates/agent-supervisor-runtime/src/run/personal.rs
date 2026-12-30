@@ -1,6 +1,11 @@
+mod cleanup_guard;
 mod policy;
 mod post_merge;
 
+pub(super) use cleanup_guard::{TicketCleanupBlock, classify_ticket_cleanup_block};
+pub(crate) use cleanup_guard::{
+    retain_blocking_session_cleanups, ticket_event_for_decision, ticket_event_from_decision,
+};
 pub(super) use policy::{
     completed_ticket_revision, delivered_ticket_revision, has_handled_ticket_revision,
     may_dispatch as may_dispatch_for_policy, preserve_uncertain_ticket_submissions,
@@ -21,14 +26,15 @@ use agent_supervisor_store::{
     derive_decision_id,
     planning::Execution,
     store::{
-        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel, MachineState,
-        StatePaths,
+        DecisionId, DecisionKind, DecisionRecord, DecisionStatus, DeliveryChannel,
+        HumanDecisionContext, MachineState, StatePaths,
     },
 };
 
 use super::{
-    DegradedScopes, RunError,
+    DegradedScopes, KIND_CLEANUP_REVISION_AMBIGUOUS, RunError,
     evaluate::{KIND_ISSUE_START, KIND_TICKET_COMMENT},
+    hashed_decision_id,
 };
 use crate::plan::PlanPolicy;
 
@@ -99,12 +105,6 @@ pub(super) fn enqueue_open_issues(
         let event = ticket.event_id();
         if crate::plan::eligibility(&candidate, policy).is_some()
             || crate::lifecycle::legacy_ticket_excluded_by_lifecycle(state, &ticket, policy)
-            || state.planning().session_cleanups.values().any(|record| {
-                record.work_id == work
-                    && record.blocks_ticket_start()
-                    && (!record.requires_publication_check()
-                        || super::pr_links::ready_cleanup_merged(state, record))
-            })
             || sessions.contains(ticket.key())
             || execution.is_some_and(|exec| !exec.verified || !exec.is_completion_confirmed())
             || completed_ticket_revision(state, work, std::slice::from_ref(&event))
@@ -119,6 +119,18 @@ pub(super) fn enqueue_open_issues(
             })
         {
             continue;
+        }
+        match classify_ticket_cleanup_block(state, &[], &ticket) {
+            TicketCleanupBlock::None => {}
+            TicketCleanupBlock::Pending | TicketCleanupBlock::Closed => continue,
+            TicketCleanupBlock::LegacyAmbiguous { terminals } => {
+                if let Some(id) =
+                    insert_cleanup_ambiguity_decision(state, &ticket, event, &terminals, now)?
+                {
+                    created.push(id);
+                }
+                continue;
+            }
         }
         let Some(attempt) = next_ticket_start(state, &ticket, execution, |decision| {
             !is_unresolved_pending_comment(decision, state, herdr, policy)
@@ -155,6 +167,60 @@ fn insert_issue_start_decision(
         )
         .map_err(RunError::Store)?;
     Ok(id)
+}
+
+fn insert_cleanup_ambiguity_decision(
+    state: &mut MachineState,
+    ticket: &Ticket,
+    event: agent_supervisor_domain::EventId,
+    terminals: &[String],
+    now: &Timestamp,
+) -> Result<Option<DecisionId>, RunError> {
+    let work = ticket.key().as_str();
+    let mut payload = Vec::new();
+    payload.extend_from_slice(KIND_CLEANUP_REVISION_AMBIGUOUS.as_bytes());
+    payload.push(0);
+    payload.extend_from_slice(work.as_bytes());
+    for terminal in terminals {
+        payload.push(0);
+        payload.extend_from_slice(terminal.as_bytes());
+    }
+    let id = hashed_decision_id("cleanup-revision-ambiguous-", &payload)?;
+    if state.find_decision(&id).is_some()
+        || state.decisions().iter().any(|decision| {
+            decision.kind().as_str() == KIND_CLEANUP_REVISION_AMBIGUOUS
+                && decision
+                    .human_context()
+                    .is_some_and(|context| context.work_id.as_str() == work)
+        })
+    {
+        return Ok(None);
+    }
+    let kind = DecisionKind::parse(KIND_CLEANUP_REVISION_AMBIGUOUS).map_err(RunError::Store)?;
+    let reason = NonEmptyText::parse(format!(
+        "Legacy closed cleanup record for {work} lacks the delivered ticket revision; confirm whether this ticket revision needs a new run"
+    ))
+    .map_err(RunError::Validation)?;
+    let question = NonEmptyText::parse(format!(
+        "Legacy closed cleanup record for {work} lacks the delivered ticket revision. Confirm whether this ticket revision needs a new run or is already delivered."
+    ))
+    .map_err(RunError::Validation)?;
+    state
+        .insert_pending_decision(
+            DecisionRecord::new_pending(id.clone(), kind, vec![event], reason, now.clone())
+                .map_err(RunError::Store)?,
+        )
+        .map_err(RunError::Store)?;
+    state
+        .set_decision_human_context(
+            &id,
+            HumanDecisionContext {
+                work_id: NonEmptyText::parse(work).map_err(RunError::Validation)?,
+                question: Some(question),
+            },
+        )
+        .map_err(RunError::Store)?;
+    Ok(Some(id))
 }
 
 fn is_unresolved_pending_comment(

@@ -814,3 +814,67 @@ fn direct_review_disposition_round_trips_and_rejects_invalid_combinations()
     assert!(serde_json::from_value::<MachineState>(stop_and_disposition).is_err());
     Ok(())
 }
+
+#[test]
+fn session_cleanup_delivered_event_round_trips_and_rejects_invalid_bindings()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{
+        CommitSha, EventId, ExternalId, Forge, PullRequestKey, PullRequestNumber, RepositoryId,
+        TicketState, Tracker,
+    };
+
+    let ticket_event = EventId::Ticket {
+        tracker: Tracker::Linear,
+        ticket_id: ExternalId::parse("linear-uuid-42")?,
+        state: TicketState::parse("in_progress")?,
+        updated_at: ts("2026-12-15T14:00:00Z")?,
+    };
+    let pr_event = EventId::PullRequestHead {
+        pr: PullRequestKey::new(
+            Forge::Github,
+            RepositoryId::parse("acme/service")?,
+            PullRequestNumber::new(42)?,
+        ),
+        head_sha: CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?,
+    };
+    let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    let cleanup = raw
+        .pointer_mut("/planning/session_cleanups")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(Value::as_object_mut)
+        .ok_or("cleanup record")?;
+    cleanup.insert("work_id".to_owned(), json!("ACME-42"));
+    cleanup.insert(
+        "delivered_event".to_owned(),
+        serde_json::to_value(&ticket_event)?,
+    );
+    let loaded: MachineState = serde_json::from_value(raw.clone())?;
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+
+    let mut non_ticket = raw.clone();
+    non_ticket
+        .pointer_mut("/planning/session_cleanups")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(Value::as_object_mut)
+        .ok_or("cleanup record")?
+        .insert(
+            "delivered_event".to_owned(),
+            serde_json::to_value(&pr_event)?,
+        );
+    assert!(serde_json::from_value::<MachineState>(non_ticket).is_err());
+
+    let mut pr_work = raw;
+    pr_work
+        .pointer_mut("/planning/session_cleanups")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(Value::as_object_mut)
+        .ok_or("cleanup record")?
+        .insert("work_id".to_owned(), json!("pr:github:acme/service#42"));
+    assert!(serde_json::from_value::<MachineState>(pr_work).is_err());
+    Ok(())
+}

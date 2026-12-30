@@ -182,19 +182,23 @@ pub(super) fn record_launch(
     launch: super::workflow::Launch,
     created_workspace: Option<WorkspaceLaunch>,
 ) -> super::workflow::LaunchPrompt {
+    let delivered_event =
+        crate::run::ticket_event_for_decision(state, &candidate.id, &candidate.work_id);
     if let Some(workspace) = created_workspace.filter(|workspace| {
         !snapshot
             .workspaces
             .iter()
             .any(|existing| existing.workspace_id.as_deref() == Some(workspace.workspace.as_str()))
     }) {
-        state.planning_mut().session_cleanups.insert(
-            session.terminal_id.clone(),
-            agent_supervisor_store::cleanup::SessionCleanup::new(
-                candidate.work_id.clone(),
-                Some(workspace),
-            ),
+        let mut cleanup = agent_supervisor_store::cleanup::SessionCleanup::new(
+            candidate.work_id.clone(),
+            Some(workspace),
         );
+        cleanup.delivered_event = delivered_event;
+        state
+            .planning_mut()
+            .session_cleanups
+            .insert(session.terminal_id.clone(), cleanup);
     } else {
         let record = state
             .planning_mut()
@@ -207,6 +211,9 @@ pub(super) fn record_launch(
                 )
             });
         record.retained = None;
+        if delivered_event.is_some() {
+            record.delivered_event = delivered_event;
+        }
         if record.launch.is_none() {
             record.legacy_recovery_blocked = true;
         }

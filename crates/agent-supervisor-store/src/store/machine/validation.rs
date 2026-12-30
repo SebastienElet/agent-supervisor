@@ -85,15 +85,7 @@ fn validate_planning(
             });
         }
     }
-    for record in planning.session_cleanups.values() {
-        if let Some(retained) = &record.retained
-            && !retained.valid_binding(&record.work_id, updated_at)
-        {
-            return Err(StoreError::InvalidCombination {
-                reason: "invalid persisted retained cleanup execution",
-            });
-        }
-    }
+    validate_session_cleanups(&planning.session_cleanups, updated_at)?;
     if planning.wakeups.iter().any(|at| at > updated_at) {
         return Err(StoreError::InvalidCombination {
             reason: "planning wake-up cannot exceed machine state timestamp",
@@ -200,6 +192,30 @@ fn validate_dispatch_bindings(planning: &crate::planning::PlanState) -> Result<(
         if !execution.submitted || execution.verified {
             return Err(StoreError::InvalidCombination {
                 reason: "unconfirmed entry skill must reference a submitted unverified execution",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_session_cleanups(
+    cleanups: &std::collections::BTreeMap<String, crate::cleanup::SessionCleanup>,
+    updated_at: &Timestamp,
+) -> Result<(), StoreError> {
+    for record in cleanups.values() {
+        if let Some(event) = &record.delivered_event
+            && (!matches!(event, agent_supervisor_domain::EventId::Ticket { .. })
+                || record.work_id.starts_with("pr:"))
+        {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted cleanup delivered ticket event",
+            });
+        }
+        if let Some(retained) = &record.retained
+            && !retained.valid_binding(&record.work_id, updated_at)
+        {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted retained cleanup execution",
             });
         }
     }
