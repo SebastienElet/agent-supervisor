@@ -47,6 +47,18 @@ pub trait GitRepositoryPort {
     fn remote_contains(&self, path: &Path, head: &CommitSha) -> Result<bool, String>;
 
     /// # Errors
+    /// Returns a machine-readable reason if ancestry inspection fails.
+    fn is_ancestor(
+        &self,
+        path: &Path,
+        ancestor: &CommitSha,
+        descendant: &CommitSha,
+    ) -> Result<bool, String> {
+        let _ = path;
+        Ok(ancestor == descendant)
+    }
+
+    /// # Errors
     /// Returns a machine-readable reason if follow-up publication cannot be verified.
     fn verify_followup_publication(
         &self,
@@ -161,6 +173,18 @@ impl GitRepositoryPort for SystemGitAdapter {
             ],
         )?;
         Ok(refs.lines().any(|line| line.starts_with(" refs/remotes/")))
+    }
+
+    fn is_ancestor(
+        &self,
+        path: &Path,
+        ancestor: &CommitSha,
+        descendant: &CommitSha,
+    ) -> Result<bool, String> {
+        if ancestor == descendant {
+            return Ok(true);
+        }
+        followup::is_ancestor(self, path, ancestor.as_str(), descendant.as_str())
     }
 
     fn verify_followup_publication(

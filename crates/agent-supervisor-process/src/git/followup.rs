@@ -124,7 +124,7 @@ fn resolve_commit_prefix(adapter: &SystemGitAdapter, path: &Path, hash: &str) ->
     sha.as_str().starts_with(hash).then_some(sha)
 }
 
-fn is_ancestor(
+pub(super) fn is_ancestor(
     adapter: &SystemGitAdapter,
     path: &Path,
     ancestor: &str,

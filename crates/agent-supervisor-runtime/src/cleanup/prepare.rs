@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_domain::{AdapterId, EventId, HerdrId, PartialErrorScope};
+use agent_supervisor_domain::{AdapterId, HerdrId, PartialErrorScope};
 use agent_supervisor_process::herdr::{AgentSnapshot, WorkspaceSummary};
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
@@ -21,7 +21,7 @@ pub(super) struct PreparedClose {
     pub request: CloseRequest,
     pub stale_decisions: Vec<DecisionId>,
     pub clear_origin_question: Option<DecisionId>,
-    pub observed_review_event: Option<EventId>,
+    pub observed_review: Option<review::ObservedReviewVerdict>,
 }
 
 pub(super) fn prepare(
@@ -107,7 +107,7 @@ fn prepare_ticket(
         },
         stale_decisions,
         clear_origin_question,
-        observed_review_event: None,
+        observed_review: None,
     })
 }
 
@@ -286,7 +286,7 @@ fn prepare_review(
         request: outcome.request,
         stale_decisions: outcome.stale_decisions,
         clear_origin_question: None,
-        observed_review_event: outcome.observed_review_event,
+        observed_review: outcome.observed_review,
     })
 }
 

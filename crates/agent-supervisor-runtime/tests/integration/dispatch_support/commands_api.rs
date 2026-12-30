@@ -132,6 +132,21 @@ impl Commands {
                 .borrow()
                 .clone()
                 .map_err(|message| RunError::WakeupDispatch { message }),
+            ("git", ["-C", _, "merge-base", "--is-ancestor", ancestor, descendant]) => {
+                if ancestor == descendant
+                    || self
+                        .ancestor_pairs
+                        .borrow()
+                        .iter()
+                        .any(|(anc, desc)| anc == ancestor && desc == descendant)
+                {
+                    Ok(String::new())
+                } else {
+                    Err(RunError::WakeupDispatch {
+                        message: "not an ancestor".to_owned(),
+                    })
+                }
+            }
             ("git", ["-C", _, "cat-file", "-e", _] | ["-C", _, "status", "--porcelain"]) => {
                 Ok(String::new())
             }
