@@ -81,7 +81,7 @@ pub(super) fn collect_details<T: BktTransport>(
     });
     let step_reserve = reserved_steps_budget(
         remaining,
-        deferred.has_deferred_steps(),
+        deferred.steps_more_deferred(),
         total_discussion_requests,
         total_step_requests,
     );
@@ -211,7 +211,7 @@ fn detail_order(
 
 fn reserved_steps_budget(
     remaining: u64,
-    steps_deferred_before: bool,
+    steps_more_deferred: bool,
     total_discussion_requests: u64,
     total_step_requests: u64,
 ) -> u64 {
@@ -224,7 +224,7 @@ fn reserved_steps_budget(
     let base = remaining.div_euclid(3);
     let share = if base > 0 {
         base
-    } else if steps_deferred_before {
+    } else if steps_more_deferred {
         remaining.div_ceil(2)
     } else {
         0

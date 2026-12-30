@@ -950,3 +950,85 @@ fn tight_two_request_detail_budget_alternates_between_discussion_and_steps()
     assert_eq!(pr3.tasks().len(), 1);
     Ok(())
 }
+
+#[test]
+fn tight_two_request_detail_budget_across_three_prs_never_starves_discussions()
+-> Result<(), Box<dyn Error>> {
+    let repo = "demo/repo";
+    let mut responses = serde_json::Map::new();
+    let mut values = Vec::new();
+    let mut sample = FixtureTransport::cloud()?;
+    let template_pipeline = sample.first_mut(PIPELINES)?.clone();
+    let template_steps = sample.response_mut(STEPS)?.clone();
+    let template_comments = sample.response_mut(COMMENTS)?.clone();
+    let template_tasks = sample.response_mut(TASKS)?.clone();
+    for id in 1..=3_u64 {
+        let sha = format!("{id:040x}");
+        values.push(active_cloud_pr(id, &sha, "2026-12-16T11:00:00Z", 1, 1));
+        responses.insert(
+            format!("/repositories/{repo}/commit/{sha}/statuses?pagelen=100"),
+            serde_json::json!({ "values": [] }),
+        );
+        let uuid = format!("pipeline-{id}");
+        let mut pipeline = template_pipeline.clone();
+        *pipeline.get_mut("uuid").ok_or("pipeline uuid")? = serde_json::json!(uuid);
+        *pipeline
+            .pointer_mut("/target/commit/hash")
+            .ok_or("pipeline head")? = serde_json::json!(sha);
+        responses.insert(
+            format!("/repositories/{repo}/pipelines?target.commit.hash={sha}&pagelen=100"),
+            serde_json::json!({ "values": [pipeline] }),
+        );
+        responses.insert(
+            format!("/repositories/{repo}/pipelines/{uuid}/steps?pagelen=100"),
+            template_steps.clone(),
+        );
+        responses.insert(
+            format!("/repositories/{repo}/pullrequests/{id}/comments?pagelen=100"),
+            template_comments.clone(),
+        );
+        responses.insert(
+            format!("/repositories/{repo}/pullrequests/{id}/tasks?pagelen=100"),
+            template_tasks.clone(),
+        );
+    }
+    responses.insert(
+        format!("/repositories/{repo}/pullrequests?state=OPEN&pagelen=50"),
+        serde_json::json!({ "values": values, "next": null }),
+    );
+    let config = BitbucketConfig::cloud_sources(vec![RepositoryId::parse(repo)?], false)?
+        .with_polling(600, 1000, 9)?;
+    let transport = FixtureTransport {
+        responses: serde_json::Value::Object(responses),
+        calls: RefCell::new(Vec::new()),
+    };
+    let mut previous = None;
+    let mut seen_discussions = BTreeSet::new();
+    let mut seen_steps = BTreeSet::new();
+    for poll in 0..5_u64 {
+        let at = format!("2026-12-16T12:{:02}:00Z", poll * 10);
+        let result = digest_bitbucket(
+            &config,
+            previous.as_ref(),
+            Timestamp::parse(&at)?,
+            &transport,
+        )?;
+        assert!(result.api_consumption().consumed() <= 9);
+        for pr in result.pull_requests() {
+            if !pr.comments().is_empty() && !pr.tasks().is_empty() {
+                seen_discussions.insert(pr.key());
+            }
+            if pr
+                .ci_runs()
+                .iter()
+                .any(|run| run.id().as_str().starts_with("step/"))
+            {
+                seen_steps.insert(pr.key());
+            }
+        }
+        previous = Some(result);
+    }
+    assert_eq!(seen_discussions.len(), 3);
+    assert_eq!(seen_steps.len(), 3);
+    Ok(())
+}

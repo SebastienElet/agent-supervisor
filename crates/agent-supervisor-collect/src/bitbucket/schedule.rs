@@ -140,8 +140,8 @@ impl DeferredScopes {
             .copied()
     }
 
-    pub(super) fn has_deferred_steps(&self) -> bool {
-        !self.deferred_steps.is_empty()
+    pub(super) fn steps_more_deferred(&self) -> bool {
+        self.deferred_steps.len() > self.deferred_discussions.len()
     }
 }
 
