@@ -152,6 +152,9 @@ fn complete_confirmed_execution(
             )
             .map_err(RunError::Store)?;
     }
+    if !execution.is_completion_confirmed() {
+        absorb_current_ticket_revision(state, work, execution, &id, now)?;
+    }
     if execution.expects_pr && has_confirmed_missing_pr(state, work) {
         let Some(decision) = state.find_decision(&id).cloned() else {
             return Err(error("execution has no decision"));
@@ -164,6 +167,43 @@ fn complete_confirmed_execution(
             .unwrap_or_else(|| execution.clone());
         alert_finished_without_pr(state, work, &current, &decision, now)?;
     }
+    Ok(())
+}
+
+fn absorb_current_ticket_revision(
+    state: &mut MachineState,
+    work: &str,
+    execution: &Execution,
+    decision_id: &DecisionId,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    if work.starts_with("pr:")
+        || state
+            .find_decision(decision_id)
+            .is_some_and(|d| d.kind().as_str() == crate::run::KIND_POST_MERGE_VALIDATION)
+    {
+        return Ok(());
+    }
+    let Some(event) = state
+        .adapters()
+        .values()
+        .flat_map(agent_supervisor_domain::AdapterResult::tickets)
+        .find(|ticket| ticket.key().as_str() == work)
+        .map(agent_supervisor_domain::Ticket::event_id)
+    else {
+        return Ok(());
+    };
+    let record = state
+        .planning_mut()
+        .session_cleanups
+        .entry(execution.terminal_id.clone())
+        .or_insert_with(|| {
+            agent_supervisor_store::cleanup::SessionCleanup::new(work.to_owned(), None)
+        });
+    if !record.closed && record.work_id == work {
+        record.delivered_event = Some(event.clone());
+    }
+    let _ = crate::run::retire_absorbed_ticket_decisions(state, &event, now)?;
     Ok(())
 }
 

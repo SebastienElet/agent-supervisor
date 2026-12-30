@@ -1,7 +1,9 @@
 mod policy;
 mod post_merge;
 
-pub(crate) use policy::{has_active_session, is_personal, may_dispatch};
+pub(crate) use policy::{
+    has_active_session, is_personal, may_dispatch, retire_absorbed_ticket_decisions,
+};
 pub(super) use policy::{has_handled_ticket_revision, preserve_uncertain_ticket_submissions};
 pub(super) use post_merge::{
     decision_matches_post_merge_request, handled_post_merge_validation,

@@ -305,6 +305,17 @@ pub(in crate::run) fn filter_resolved_candidates(
     let mut kept = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         if candidate.kind().as_str() == KIND_TICKET_UPDATE
+            && crate::run::personal::has_handled_ticket_revision(state, candidate.event_ids())
+        {
+            for event_id in candidate.event_ids() {
+                event_reasons.insert(
+                    event_id.clone(),
+                    "Ticket revision already handled".to_owned(),
+                );
+            }
+            continue;
+        }
+        if candidate.kind().as_str() == KIND_TICKET_UPDATE
             && crate::run::personal::decision_matches_post_merge_request(&candidate, state, policy)
         {
             for event_id in candidate.event_ids() {
@@ -352,6 +363,15 @@ pub(in crate::run) fn discard_ineligible_pending(
                 return Some((
                     decision.id().clone(),
                     format!("No configured workflow step for `{event}`"),
+                ));
+            }
+            if decision.kind().as_str() == KIND_TICKET_UPDATE
+                && !decision.has_unverified_direct_submission()
+                && crate::run::personal::has_handled_ticket_revision(state, decision.event_ids())
+            {
+                return Some((
+                    decision.id().clone(),
+                    "Ticket revision already handled".to_owned(),
                 ));
             }
             if matches!(

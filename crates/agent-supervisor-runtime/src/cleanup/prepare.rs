@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_domain::{AdapterId, HerdrId, PartialErrorScope};
+use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, HerdrId, PartialErrorScope};
 use agent_supervisor_process::herdr::{AgentSnapshot, WorkspaceSummary};
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
@@ -19,6 +19,7 @@ use super::{
 pub(super) struct PreparedClose {
     pub workspace: HerdrId,
     pub request: CloseRequest,
+    pub delivered_event: Option<EventId>,
     pub stale_decisions: Vec<DecisionId>,
     pub clear_origin_question: Option<DecisionId>,
     pub observed_review: Option<review::ObservedReviewVerdict>,
@@ -105,10 +106,37 @@ fn prepare_ticket(
             reason: "session_completed".to_owned(),
             merged_pull_request: None,
         },
+        delivered_event: current_ticket_event(state, inputs, work, bound),
         stale_decisions,
         clear_origin_question,
         observed_review: None,
     })
+}
+
+fn current_ticket_event(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    work: &str,
+    bound: &binding::BoundExecution<'_>,
+) -> Option<EventId> {
+    if work.starts_with("pr:") {
+        return None;
+    }
+    let origin = DecisionId::parse(bound.decision_id)
+        .ok()
+        .and_then(|id| state.find_decision(&id))?;
+    if origin.status() != agent_supervisor_store::store::DecisionStatus::Handled
+        || origin.kind().as_str() == crate::run::KIND_POST_MERGE_VALIDATION
+    {
+        return None;
+    }
+    inputs
+        .adapters
+        .iter()
+        .chain(state.adapters().values())
+        .flat_map(AdapterResult::tickets)
+        .find(|ticket| ticket.key().as_str() == work)
+        .map(agent_supervisor_domain::Ticket::event_id)
 }
 
 fn check_explicit_ticket_questions(
@@ -284,6 +312,7 @@ fn prepare_review(
     Ok(PreparedClose {
         workspace: workspace.id.clone(),
         request: outcome.request,
+        delivered_event: None,
         stale_decisions: outcome.stale_decisions,
         clear_origin_question: None,
         observed_review: outcome.observed_review,

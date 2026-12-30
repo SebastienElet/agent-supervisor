@@ -95,7 +95,7 @@ pub fn run_with_ports(
     }
     let mut obsoleted = Vec::new();
     for terminal in pending {
-        recover_close(lock, state, ports, &terminal, None)?;
+        recover_close(lock, state, ports, &terminal, None, &mut obsoleted)?;
     }
     for (work, terminal) in candidates {
         if crate::lifecycle::legacy_cleanup_excluded_by_pilot(&work, inputs.policy) {
@@ -149,6 +149,7 @@ pub fn run_with_ports(
             &at,
             &mut obsoleted,
         )?;
+        record.delivered_event = prepared.delivered_event.or(record.delivered_event);
         record.request = Some(prepared.request);
         state
             .planning_mut()
@@ -165,7 +166,14 @@ pub fn run_with_ports(
             break;
         }
         let result = ports.herdr.close_workspace(&prepared.workspace);
-        recover_close(lock, state, ports, &terminal, result.err().as_deref())?;
+        recover_close(
+            lock,
+            state,
+            ports,
+            &terminal,
+            result.err().as_deref(),
+            &mut obsoleted,
+        )?;
     }
     lock.save_state(state).map_err(RunError::Store)?;
     Ok(obsoleted)
@@ -298,30 +306,40 @@ fn recover_close(
     ports: &CleanupPorts<'_>,
     terminal: &str,
     failure: Option<&str>,
+    obsoleted: &mut Vec<DecisionId>,
 ) -> Result<(), RunError> {
     let at = state.updated_at().clone();
-    let Some(record) = state.planning_mut().session_cleanups.get_mut(terminal) else {
-        return Ok(());
-    };
-    let (Some(launch), Some(request)) = (&record.launch, &record.request) else {
-        return Ok(());
-    };
-    match ports.herdr.list_workspaces() {
-        Ok(workspaces)
-            if workspaces
-                .iter()
-                .all(|workspace| workspace.id != launch.workspace) =>
-        {
-            record.closed = true;
-            record.retained = None;
-            record.event(&at, format!("closed:{}", request.reason));
+    let mut absorbed_event = None;
+    {
+        let Some(record) = state.planning_mut().session_cleanups.get_mut(terminal) else {
+            return Ok(());
+        };
+        let (Some(launch), Some(request)) = (&record.launch, &record.request) else {
+            return Ok(());
+        };
+        match ports.herdr.list_workspaces() {
+            Ok(workspaces)
+                if workspaces
+                    .iter()
+                    .all(|workspace| workspace.id != launch.workspace) =>
+            {
+                record.closed = true;
+                record.retained = None;
+                record.event(&at, format!("closed:{}", request.reason));
+                absorbed_event.clone_from(&record.delivered_event);
+            }
+            Ok(_) => {
+                record.request = None;
+                let reason = failure.unwrap_or("workspace_close_unconfirmed");
+                record.event(&at, format!("skipped:{reason}"));
+            }
+            Err(reason) => record.event(&at, format!("skipped:{reason}")),
         }
-        Ok(_) => {
-            record.request = None;
-            let reason = failure.unwrap_or("workspace_close_unconfirmed");
-            record.event(&at, format!("skipped:{reason}"));
-        }
-        Err(reason) => record.event(&at, format!("skipped:{reason}")),
+    }
+    if let Some(event) = absorbed_event {
+        obsoleted.extend(crate::run::retire_absorbed_ticket_decisions(
+            state, &event, &at,
+        )?);
     }
     lock.save_state(state).map_err(RunError::Store)
 }
