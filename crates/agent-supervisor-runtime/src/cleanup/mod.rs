@@ -137,25 +137,18 @@ pub fn run_with_ports(
             break;
         }
         let at = state.updated_at().clone();
-        if let Some(event) = prepared.observed_review_event
-            && let Some(review) = state.planning_mut().direct_reviews.get_mut(&event)
-        {
-            review.verdict_observed = true;
-        }
+        let descendant_verdict_event =
+            apply_observed_review(state, &work, prepared.observed_review);
         if let Some(origin_id) = prepared.clear_origin_question {
             let _ = state.take_agent_question(&origin_id);
         }
-        for id in prepared.stale_decisions {
-            state
-                .mark_decision_obsolete(
-                    &id,
-                    at.clone(),
-                    NonEmptyText::parse("Work already published or delivered")
-                        .map_err(RunError::Validation)?,
-                )
-                .map_err(RunError::Store)?;
-            obsoleted.push(id);
-        }
+        retire_prepared_decisions(
+            state,
+            prepared.stale_decisions,
+            descendant_verdict_event.as_ref(),
+            &at,
+            &mut obsoleted,
+        )?;
         record.request = Some(prepared.request);
         state
             .planning_mut()
@@ -176,6 +169,92 @@ pub fn run_with_ports(
     }
     lock.save_state(state).map_err(RunError::Store)?;
     Ok(obsoleted)
+}
+
+fn apply_observed_review(
+    state: &mut MachineState,
+    work: &str,
+    observed: Option<review::ObservedReviewVerdict>,
+) -> Option<agent_supervisor_domain::EventId> {
+    let observed = observed?;
+    let descendant =
+        (observed.verdict_event != observed.launch_event).then(|| observed.verdict_event.clone());
+    let settled = state
+        .planning_mut()
+        .direct_reviews
+        .get_mut(&observed.launch_event)
+        .map(|review| {
+            review.verdict_observed = true;
+            review.stopped = None;
+            (review.reviewer.clone(), review.step_result.clone())
+        });
+    if let Some((reviewer, step_result)) = settled {
+        state
+            .planning_mut()
+            .step_results
+            .entry(work.to_owned())
+            .or_default()
+            .insert(step_result.clone(), "completed".to_owned());
+        if observed.verdict_event != observed.launch_event {
+            let entry = state
+                .planning_mut()
+                .direct_reviews
+                .entry(observed.verdict_event)
+                .or_insert_with(|| agent_supervisor_store::planning::DirectReview {
+                    reviewer,
+                    attempts: 1,
+                    step_result,
+                    verdict_observed: true,
+                    continuation: None,
+                    stopped: None,
+                    disposition: None,
+                });
+            entry.verdict_observed = true;
+            entry.stopped = None;
+        }
+    }
+    descendant
+}
+
+fn retire_prepared_decisions(
+    state: &mut MachineState,
+    stale_decisions: Vec<DecisionId>,
+    descendant_verdict_event: Option<&agent_supervisor_domain::EventId>,
+    at: &agent_supervisor_domain::Timestamp,
+    obsoleted: &mut Vec<DecisionId>,
+) -> Result<(), RunError> {
+    for id in stale_decisions {
+        let is_settled_verdict_request = descendant_verdict_event.is_some_and(|event| {
+            state.active_decision(&id).is_some_and(|decision| {
+                decision.kind().as_str() == crate::run::REVIEW_REQUESTED
+                    && decision.event_ids() == std::slice::from_ref(event)
+                    && decision.delivery_channel()
+                        != Some(agent_supervisor_store::store::DeliveryChannel::Webhook)
+                    && decision.webhook_route().is_none()
+            })
+        });
+        if is_settled_verdict_request {
+            state
+                .mark_direct_decision_completed(
+                    &id,
+                    at.clone(),
+                    NonEmptyText::parse("Review verdict observed on the reviewed head")
+                        .map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
+        } else {
+            state
+                .mark_decision_obsolete(
+                    &id,
+                    at.clone(),
+                    NonEmptyText::parse("Work already published or delivered")
+                        .map_err(RunError::Validation)?,
+                )
+                .map_err(RunError::Store)?;
+        }
+        obsoleted.push(id);
+    }
+    Ok(())
 }
 
 fn collect_candidates(state: &mut MachineState) -> Vec<(String, String)> {

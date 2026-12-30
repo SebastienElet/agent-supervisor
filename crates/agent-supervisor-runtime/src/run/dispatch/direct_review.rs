@@ -287,17 +287,128 @@ fn finish_review(
         .or_default()
         .insert(step_result, "completed".to_owned());
     let reason = note("Review verdict observed on the reviewed head")?;
-    if decision.status() != DecisionStatus::Handled {
+    if decision.status() != DecisionStatus::Handled
+        && state.active_decision(decision.id()).is_some()
+    {
         state
             .mark_direct_decision_completed(decision.id(), now.clone(), reason.clone())
             .map_err(RunError::Store)?;
     }
+    retire_settled_review_decisions(state, event, work, now, &reason)
+}
+
+fn settle_descendant_review(
+    state: &mut MachineState,
+    launch_decision: &DecisionRecord,
+    launch_event: &EventId,
+    verdict_event: &EventId,
+    work: &str,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    let Some(review) = state.planning_mut().direct_reviews.get_mut(launch_event) else {
+        return Err(super::error(
+            "Verified review verdict has no matching review",
+        ));
+    };
+    if review
+        .stopped
+        .as_ref()
+        .is_some_and(|stop| stop.decision_id == *launch_decision.id())
+    {
+        return Err(super::error(
+            "Explicitly stopped direct review cannot claim a delivered verdict",
+        ));
+    }
+    review.stopped = None;
+    review.verdict_observed = true;
+    let reviewer = review.reviewer.clone();
+    let step_result = review.step_result.clone();
+    let descendant_entry = state
+        .planning_mut()
+        .direct_reviews
+        .entry(verdict_event.clone())
+        .or_insert_with(|| DirectReview {
+            reviewer,
+            attempts: 1,
+            step_result: step_result.clone(),
+            verdict_observed: true,
+            continuation: None,
+            stopped: None,
+            disposition: None,
+        });
+    descendant_entry.stopped = None;
+    descendant_entry.verdict_observed = true;
+    state
+        .planning_mut()
+        .step_results
+        .entry(work.to_owned())
+        .or_default()
+        .insert(step_result, "completed".to_owned());
+    let reason = note("Review verdict observed on the reviewed head")?;
+    if launch_decision.status() != DecisionStatus::Handled
+        && state.active_decision(launch_decision.id()).is_some()
+    {
+        state
+            .mark_direct_decision_completed(launch_decision.id(), now.clone(), reason.clone())
+            .map_err(RunError::Store)?;
+    }
+    let pending_verdict_ids: Vec<_> = state
+        .decisions()
+        .iter()
+        .filter(|other| {
+            other.kind().as_str() == human::REVIEW_REQUESTED
+                && other.event_ids() == std::slice::from_ref(verdict_event)
+                && !human::is_stopped_direct_review(state, other)
+                && other.delivery_channel() != Some(DeliveryChannel::Webhook)
+                && other.webhook_route().is_none()
+        })
+        .map(|other| other.id().clone())
+        .collect();
+    for id in pending_verdict_ids {
+        if state.active_decision(&id).is_some() {
+            state
+                .mark_direct_decision_completed(&id, now.clone(), reason.clone())
+                .map_err(RunError::Store)?;
+        }
+    }
+    retire_settled_review_decisions(state, launch_event, work, now, &reason)?;
+    retire_settled_review_decisions(state, verdict_event, work, now, &reason)
+}
+
+fn is_open_explicit_question_for_work(
+    state: &MachineState,
+    decision: &DecisionRecord,
+    work: &str,
+) -> bool {
+    if !decision
+        .human_context()
+        .is_some_and(|context| context.explicit && context.question.is_some())
+    {
+        return false;
+    }
+    let Some(execution) = state.planning().executions.get(work) else {
+        return false;
+    };
+    execution
+        .completion
+        .as_ref()
+        .is_none_or(|completion| decision.created_at() >= &completion.observed_at)
+}
+
+fn retire_settled_review_decisions(
+    state: &mut MachineState,
+    event: &EventId,
+    work: &str,
+    now: &Timestamp,
+    reason: &NonEmptyText,
+) -> Result<(), RunError> {
     let stale_ids: Vec<_> = state
         .decisions()
         .iter()
         .filter(|other| {
             (other.kind().as_str() == "agent_question"
-                && other.event_ids() == std::slice::from_ref(event))
+                && other.event_ids() == std::slice::from_ref(event)
+                && !is_open_explicit_question_for_work(state, other, work))
                 || (other.kind().as_str() == crate::run::KIND_DECLARED_BLOCKED
                     && other
                         .human_context()

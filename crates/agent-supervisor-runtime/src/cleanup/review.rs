@@ -19,10 +19,15 @@ use super::{
     workspace::PresentCheckout,
 };
 
+pub(super) struct ObservedReviewVerdict {
+    pub launch_event: EventId,
+    pub verdict_event: EventId,
+}
+
 pub(super) struct ReviewCompletionOutcome {
     pub request: CloseRequest,
     pub stale_decisions: Vec<DecisionId>,
-    pub observed_review_event: Option<EventId>,
+    pub observed_review: Option<ObservedReviewVerdict>,
 }
 
 #[derive(Default)]
@@ -32,6 +37,7 @@ struct ReviewEvidence {
     followup_reason: Option<&'static str>,
     stopped_review: bool,
     review_verdict_published: bool,
+    verdict_head: Option<CommitSha>,
 }
 
 impl ReviewEvidence {
@@ -166,27 +172,38 @@ pub(super) fn completion(
     let reason = evidence.close_reason();
     let work_terminal =
         evidence.merged.is_some() || evidence.followup_reason.is_some() || evidence.stopped_review;
+    let verdict_event = evidence
+        .verdict_head
+        .as_ref()
+        .map(|head_sha| EventId::PullRequestHead {
+            pr: review.pr.clone(),
+            head_sha: head_sha.clone(),
+        });
     let resolution = PublicationResolution {
         publication_verified: reason.is_some(),
         work_terminal,
         review_verdict_published: evidence.review_verdict_published,
         review_event: Some(review.event),
+        verdict_event: verdict_event.as_ref(),
         merged_pr: evidence.merged.as_ref(),
     };
     let stale_decisions = decisions.check(&keys, &resolution)?;
     let Some(reason) = reason else {
         return Err("work_not_published_or_completed".to_owned());
     };
-    let observed_review_event = evidence
+    let observed_review = evidence
         .review_verdict_published
-        .then(|| review.event.clone());
+        .then(|| ObservedReviewVerdict {
+            launch_event: review.event.clone(),
+            verdict_event: verdict_event.unwrap_or_else(|| review.event.clone()),
+        });
     Ok(ReviewCompletionOutcome {
         request: CloseRequest {
             reason: reason.to_owned(),
             merged_pull_request: evidence.merged,
         },
         stale_decisions,
-        observed_review_event,
+        observed_review,
     })
 }
 
@@ -246,17 +263,52 @@ fn open_reviewed_pr_matches_branch(
     }))
 }
 
+fn review_verdict_head<'a>(
+    inputs: &CleanupInputs<'_>,
+    ports: &CleanupPorts<'_>,
+    launch: &WorkspaceLaunch,
+    review: &binding::VerifiedReview<'a>,
+    open_pr_matches_checkout: bool,
+    checkout_head: Option<(&Path, &'a CommitSha)>,
+) -> Result<Option<&'a CommitSha>, String> {
+    if open_pr_matches_checkout {
+        return match checkout_head {
+            Some((checkout, head)) => {
+                let is_descendant = head == review.head_sha
+                    || ports.git.is_ancestor(checkout, review.head_sha, head)?;
+                Ok(is_descendant.then_some(head))
+            }
+            None => Ok(Some(review.head_sha)),
+        };
+    }
+    if checkout_head.is_none_or(|(_, head)| head == review.head_sha)
+        && open_reviewed_pr_matches_branch(inputs, ports.github, launch, review.pr)?
+    {
+        return Ok(Some(review.head_sha));
+    }
+    Ok(None)
+}
+
 fn review_verdict_verified(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
     ports: &CleanupPorts<'_>,
     launch: &WorkspaceLaunch,
     review: &binding::VerifiedReview<'_>,
+    verdict_head: &CommitSha,
 ) -> Result<bool, String> {
+    let verdict_event = if verdict_head == review.head_sha {
+        review.event.clone()
+    } else {
+        EventId::PullRequestHead {
+            pr: review.pr.clone(),
+            head_sha: verdict_head.clone(),
+        }
+    };
     if state
         .planning()
         .direct_reviews
-        .get(review.event)
+        .get(&verdict_event)
         .is_some_and(|entry| entry.verdict_observed)
     {
         return Ok(true);
@@ -267,7 +319,7 @@ fn review_verdict_verified(
         Forge::Github => ports.github.review_verdict_published(
             &launch.repository,
             review.pr.number(),
-            review.head_sha,
+            verdict_head,
             &aliases,
         ),
         Forge::Bitbucket => inputs
@@ -276,7 +328,7 @@ fn review_verdict_verified(
             .find(|source| source.adapter_id() == AdapterId::Bitbucket)
             .map_or(Ok(false), |source| {
                 source
-                    .cleanup_review_verdict_published(review.pr, review.head_sha, &aliases)
+                    .cleanup_review_verdict_published(review.pr, verdict_head, &aliases)
                     .map_err(|_| "review_verdict_unavailable".to_owned())
             }),
         Forge::Gitlab => Ok(false),
@@ -368,12 +420,20 @@ fn review_publication(
     if evidence.merged.is_some() {
         return Ok(evidence);
     }
-    let open_review_head_aligned = evidence.published.is_some()
-        || (checkout_head.is_none_or(|(_, head)| head == review.head_sha)
-            && open_reviewed_pr_matches_branch(inputs, ports.github, launch, review.pr)?);
+    let verdict_head = review_verdict_head(
+        inputs,
+        ports,
+        launch,
+        review,
+        evidence.published.is_some(),
+        checkout_head,
+    )?;
     evidence.published = None;
-    if open_review_head_aligned && review_verdict_verified(state, inputs, ports, launch, review)? {
+    if let Some(head) = verdict_head
+        && review_verdict_verified(state, inputs, ports, launch, review, head)?
+    {
         evidence.review_verdict_published = true;
+        evidence.verdict_head = Some(head.clone());
         return Ok(evidence);
     }
     let Some((checkout, head)) = checkout_head else {

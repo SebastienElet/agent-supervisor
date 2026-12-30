@@ -15,6 +15,7 @@ pub(super) struct PublicationResolution<'a> {
     pub work_terminal: bool,
     pub review_verdict_published: bool,
     pub review_event: Option<&'a EventId>,
+    pub verdict_event: Option<&'a EventId>,
     pub merged_pr: Option<&'a PullRequestKey>,
 }
 
@@ -85,6 +86,14 @@ impl<'a> CompletionDecisions<'a> {
             }
             stale.push(decision.id().clone());
         }
+        if let Some(launch) = self.launch
+            && launch.status().is_terminal()
+            && self.is_open_explicit_question(launch)
+            && !resolution.work_terminal
+            && !decision_pr_merged(launch, resolution.merged_pr)
+        {
+            return Err("pending_human_decision".to_owned());
+        }
         Ok(stale)
     }
 
@@ -107,9 +116,56 @@ impl<'a> CompletionDecisions<'a> {
         decision.kind().as_str() == crate::run::REVIEW_REQUESTED
             && !self.is_launch(decision)
             && decision.event_ids() != std::slice::from_ref(review_event)
+            && resolution
+                .verdict_event
+                .is_none_or(|verdict| decision.event_ids() != std::slice::from_ref(verdict))
             && self
                 .launch
                 .is_none_or(|launch| decision.created_at() >= launch.created_at())
+    }
+
+    fn is_open_explicit_question(&self, decision: &DecisionRecord) -> bool {
+        let Some(context) = decision
+            .human_context()
+            .filter(|ctx| ctx.explicit && ctx.question.is_some())
+        else {
+            return false;
+        };
+        if decision.kind().as_str() == "agent_question" {
+            return self
+                .completion
+                .is_none_or(|completion| decision.created_at() >= &completion.observed_at);
+        }
+        if self.is_launch(decision) {
+            let resolved_by_question_decision = self
+                .state
+                .decisions()
+                .iter()
+                .chain(self.state.history().iter())
+                .any(|other| {
+                    other.kind().as_str() == "agent_question"
+                        && other.event_ids() == decision.event_ids()
+                        && other
+                            .human_context()
+                            .is_some_and(|existing| existing.question == context.question)
+                        && (other.status().is_terminal()
+                            || self.completion.is_some_and(|completion| {
+                                other.created_at() < &completion.observed_at
+                            }))
+                });
+            if resolved_by_question_decision {
+                return false;
+            }
+            if decision.status() == DecisionStatus::AwaitingHuman
+                && self
+                    .completion
+                    .is_some_and(|completion| decision.updated_at() < &completion.observed_at)
+            {
+                return false;
+            }
+            return true;
+        }
+        false
     }
 
     fn is_superseded(
@@ -117,13 +173,10 @@ impl<'a> CompletionDecisions<'a> {
         decision: &DecisionRecord,
         resolution: &PublicationResolution<'_>,
     ) -> bool {
-        let decision_pr_merged = resolution.merged_pr.is_some_and(|merged| {
-            decision
-                .event_ids()
-                .iter()
-                .any(|event| event.pull_request() == Some(merged))
-        });
-        if resolution.work_terminal || resolution.review_verdict_published || decision_pr_merged {
+        if resolution.work_terminal || decision_pr_merged(decision, resolution.merged_pr) {
+            return true;
+        }
+        if resolution.review_verdict_published && !self.is_open_explicit_question(decision) {
             return true;
         }
         let administrative_wait = matches!(
@@ -144,6 +197,15 @@ impl<'a> CompletionDecisions<'a> {
         self.completion
             .is_some_and(|completion| decision.created_at() < &completion.observed_at)
     }
+}
+
+fn decision_pr_merged(decision: &DecisionRecord, merged_pr: Option<&PullRequestKey>) -> bool {
+    merged_pr.is_some_and(|merged| {
+        decision
+            .event_ids()
+            .iter()
+            .any(|event| event.pull_request() == Some(merged))
+    })
 }
 
 fn blocks_cleanup(decision: &DecisionRecord, keys: &BTreeSet<String>) -> bool {
