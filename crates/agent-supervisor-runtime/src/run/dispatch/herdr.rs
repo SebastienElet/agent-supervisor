@@ -1,11 +1,10 @@
 mod checkout;
 mod checkout_state;
 mod lookup;
+mod managed_worktree;
 mod prepare;
 mod start;
-pub(super) use checkout::{
-    CheckoutAlignment, align_existing_checkout, sanitize_reason_value, verify_colliding_checkout,
-};
+pub(super) use checkout::{CheckoutAlignment, align_existing_checkout, sanitize_reason_value};
 pub(crate) use checkout_state::{WorkspaceCheckoutInspection, inspect_workspace_checkout};
 use lookup::{PreparedSessionLookup, prepared_session};
 pub(super) use lookup::{TerminalCheckoutLookup, find, terminal_checkout};
@@ -67,7 +66,7 @@ fn short_work_label(work_id: &str) -> Option<&str> {
         })
 }
 
-pub(crate) fn workspace_label(work_id: &str) -> &str {
+pub(super) fn workspace_label(work_id: &str) -> &str {
     let Some(short) = short_work_label(work_id) else {
         return "work";
     };
@@ -83,10 +82,6 @@ pub(crate) fn workspace_label(work_id: &str) -> &str {
         }
     }
     short
-}
-
-pub(crate) fn legacy_workspace_label(work_id: &str) -> &str {
-    short_work_label(work_id).unwrap_or("work")
 }
 
 pub(crate) fn agent_name(decision_id: &str) -> String {
@@ -182,24 +177,32 @@ pub(super) fn record_launch(
     launch: super::workflow::Launch,
     created_workspace: Option<WorkspaceLaunch>,
 ) -> super::workflow::LaunchPrompt {
-    let delivered_event =
-        crate::run::ticket_event_for_decision(state, &candidate.id, &candidate.work_id);
     if let Some(workspace) = created_workspace.filter(|workspace| {
         !snapshot
             .workspaces
             .iter()
             .any(|existing| existing.workspace_id.as_deref() == Some(workspace.workspace.as_str()))
     }) {
-        let mut cleanup = agent_supervisor_store::cleanup::SessionCleanup::new(
+        let cleanup = agent_supervisor_store::cleanup::SessionCleanup::new(
             candidate.work_id.clone(),
             Some(workspace),
         );
-        cleanup.delivered_event = delivered_event;
         state
             .planning_mut()
             .session_cleanups
             .insert(session.terminal_id.clone(), cleanup);
     } else {
+        let inherited_launch = state
+            .planning()
+            .session_cleanups
+            .values()
+            .find_map(|prior| {
+                let launch = prior.launch.as_ref()?;
+                (!prior.closed
+                    && prior.work_id == candidate.work_id
+                    && launch.root_pane.as_str() == session.pane_id)
+                    .then(|| launch.clone())
+            });
         let record = state
             .planning_mut()
             .session_cleanups
@@ -207,15 +210,15 @@ pub(super) fn record_launch(
             .or_insert_with(|| {
                 agent_supervisor_store::cleanup::SessionCleanup::new(
                     candidate.work_id.clone(),
-                    None,
+                    inherited_launch.clone(),
                 )
             });
         record.retained = None;
-        if delivered_event.is_some() {
-            record.delivered_event = delivered_event;
-        }
         if record.launch.is_none() {
-            record.legacy_recovery_blocked = true;
+            record.launch = inherited_launch;
+            if record.launch.is_none() {
+                record.legacy_recovery_blocked = true;
+            }
         }
     }
     let (execution, prompt) = launch.into_execution(candidate, &session.terminal_id);

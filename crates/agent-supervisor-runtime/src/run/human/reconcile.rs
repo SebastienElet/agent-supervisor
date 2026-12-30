@@ -6,8 +6,8 @@ use agent_supervisor_store::store::{
 use crate::{
     plan::PlanPolicy,
     run::{
-        KIND_CI_INTERVENTION, KIND_CLEANUP_REVISION_AMBIGUOUS, KIND_DECLARED_BLOCKED,
-        KIND_FINISHED_WITHOUT_PR, PassInputs, ReevaluationOutcome, RunError,
+        KIND_CI_INTERVENTION, KIND_DECLARED_BLOCKED, KIND_FINISHED_WITHOUT_PR, PassInputs,
+        ReevaluationOutcome, RunError,
     },
 };
 
@@ -60,11 +60,23 @@ pub(in crate::run) fn reconcile(
     policy: &PlanPolicy,
 ) -> Result<Vec<DecisionId>, RunError> {
     let mut ids = reconcile_stopped_direct_reviews(state, inputs, policy)?;
+    ids.extend(questions::retire_answered_ticket_questions(
+        state,
+        &inputs.now,
+    )?);
     let mut obsolete = Vec::new();
     let mut contexts = Vec::new();
+    let mut clear_origin_works = Vec::new();
     for decision in state.decisions() {
         let reason = decision_obsolete_reason(state, decision, inputs, policy);
         if let Some(reason) = reason {
+            if decision.kind().as_str() == questions::AGENT_QUESTION
+                && let Some(work) = decision
+                    .human_context()
+                    .map(|ctx| ctx.work_id.as_str().to_owned())
+            {
+                clear_origin_works.push(work);
+            }
             obsolete.push((decision.id().clone(), text(reason)?));
         } else if decision.is_operator_notification() {
             let context = context_for(state, inputs, decision)?;
@@ -77,6 +89,16 @@ pub(in crate::run) fn reconcile(
         state
             .set_decision_human_context(&id, context)
             .map_err(RunError::Store)?;
+    }
+    for work in clear_origin_works {
+        if let Some(origin_id) = state
+            .planning()
+            .executions
+            .get(&work)
+            .and_then(|exec| DecisionId::parse(&exec.decision_id).ok())
+        {
+            let _ = state.take_agent_question(&origin_id);
+        }
     }
     ids.extend(questions::auto_resolve_dependency_wait_questions(
         state,
@@ -294,30 +316,9 @@ fn decision_obsolete_reason(
     }
     if !matches!(
         decision.kind().as_str(),
-        KIND_FINISHED_WITHOUT_PR | KIND_CI_INTERVENTION | KIND_CLEANUP_REVISION_AMBIGUOUS
+        KIND_FINISHED_WITHOUT_PR | KIND_CI_INTERVENTION
     ) {
         return None;
-    }
-    if decision.kind().as_str() == KIND_CLEANUP_REVISION_AMBIGUOUS
-        && let Some(work) = decision
-            .human_context()
-            .map(|context| context.work_id.as_str())
-    {
-        if crate::run::pr_links::has_open_linked_pr(state, work, policy) {
-            return Some("An open pull request covers the work".to_owned());
-        }
-        if let Some(ticket) = state
-            .adapters()
-            .values()
-            .flat_map(agent_supervisor_domain::AdapterResult::tickets)
-            .find(|ticket| ticket.key().as_str() == work)
-            && !matches!(
-                crate::run::personal::classify_ticket_cleanup_block(state, &[], ticket),
-                crate::run::personal::TicketCleanupBlock::LegacyAmbiguous { .. }
-            )
-        {
-            return Some("Legacy cleanup ambiguity is no longer active".to_owned());
-        }
     }
     if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR
         && decision.human_context().is_some_and(|context| {

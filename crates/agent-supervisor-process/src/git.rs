@@ -1,7 +1,6 @@
 mod dispatch;
 mod followup;
 mod remote;
-mod squash;
 
 use std::{
     path::{Path, PathBuf},
@@ -30,13 +29,6 @@ pub struct GitWorktree {
     pub locked: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SquashMergeEvidence<'a> {
-    pub destination: &'a str,
-    pub merge_hash: &'a str,
-    pub source_head: &'a CommitSha,
-}
-
 pub trait GitRepositoryPort {
     /// # Errors
     /// Returns a machine-readable reason if Git inspection fails.
@@ -53,17 +45,6 @@ pub trait GitRepositoryPort {
     /// # Errors
     /// Returns a machine-readable reason if reading remote-tracking refs fails.
     fn remote_contains(&self, path: &Path, head: &CommitSha) -> Result<bool, String>;
-
-    /// # Errors
-    /// Returns a machine-readable reason if the local changes cannot be proven in the squash.
-    fn verify_squash_publication(
-        &self,
-        _path: &Path,
-        _head: &CommitSha,
-        _evidence: SquashMergeEvidence<'_>,
-    ) -> Result<(), String> {
-        Err("squash_proof_unavailable".to_owned())
-    }
 
     /// # Errors
     /// Returns a machine-readable reason if follow-up publication cannot be verified.
@@ -180,15 +161,6 @@ impl GitRepositoryPort for SystemGitAdapter {
             ],
         )?;
         Ok(refs.lines().any(|line| line.starts_with(" refs/remotes/")))
-    }
-
-    fn verify_squash_publication(
-        &self,
-        path: &Path,
-        head: &CommitSha,
-        evidence: SquashMergeEvidence<'_>,
-    ) -> Result<(), String> {
-        squash::verify_squash_publication(self, path, head, evidence)
     }
 
     fn verify_followup_publication(

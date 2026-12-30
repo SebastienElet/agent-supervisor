@@ -119,6 +119,7 @@ fn changes_requested_verdict_on_reviewed_head_retires_active_reviewer_question()
         agent_supervisor_store::store::HumanDecisionContext {
             work_id: NonEmptyText::parse(format!("pr:{}", pr.key()))?,
             question: Some(question.clone()),
+            explicit: true,
         },
     )?;
     state.await_decision_human(

@@ -11,7 +11,6 @@ use super::{
 #[test]
 fn unsafe_workspaces_are_kept_with_one_event_per_reason() -> TestResult {
     let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
-    fixture.github_pr("OPEN", false, ACTOR)?;
     for (status, reason) in [
         (AgentStatus::Working, "agent_working"),
         (AgentStatus::Blocked, "agent_blocked"),
@@ -21,20 +20,6 @@ fn unsafe_workspaces_are_kept_with_one_event_per_reason() -> TestResult {
         assert!(fixture.outcomes()?.contains(&format!("skipped:{reason}")));
     }
     fixture.pass(AgentStatus::Done, true, &[])?;
-    fixture.git.clean = false;
-    fixture.pass_done()?;
-    fixture.pass_done()?;
-    fixture.git.clean = true;
-    fixture.git.pushed = false;
-    fixture.pass_done()?;
-    fixture.git.pushed = true;
-    fixture.git.linked = false;
-    fixture.pass_done()?;
-    fixture.git.linked = true;
-    fixture.github_pr("OPEN", true, ACTOR)?;
-    fixture.pass_done()?;
-    fixture.github_pr("OPEN", false, "another-user")?;
-    fixture.pass_done()?;
     assert_eq!(
         fixture.outcomes()?,
         [
@@ -42,11 +27,6 @@ fn unsafe_workspaces_are_kept_with_one_event_per_reason() -> TestResult {
             "skipped:agent_blocked",
             "skipped:agent_unknown",
             "skipped:workspace_unknown",
-            "skipped:dirty_worktree",
-            "skipped:unpushed_commits",
-            "skipped:not_linked_worktree",
-            "skipped:work_not_published_or_completed",
-            "skipped:pull_request_owned_by_someone_else",
         ]
     );
     assert!(fixture.herdr.closed.borrow().is_empty());
@@ -56,7 +36,6 @@ fn unsafe_workspaces_are_kept_with_one_event_per_reason() -> TestResult {
 #[test]
 fn manual_workspaces_and_old_execution_without_workspace_provenance_are_kept() -> TestResult {
     let mut fixture = Fixture::new(RunMode::Live, Forge::Github, "pr:github:example/service#1")?;
-    fixture.github_pr("OPEN", false, ACTOR)?;
     fixture.state.planning_mut().session_cleanups.clear();
     let execution = fixture
         .state
@@ -74,7 +53,10 @@ fn manual_workspaces_and_old_execution_without_workspace_provenance_are_kept() -
     fixture.save_and_release()?;
     fixture.state = fixture.store.load_state()?.ok_or("old state")?;
     fixture.pass_done()?;
-    assert_eq!(fixture.outcomes()?, ["skipped:legacy_agent_name_mismatch"]);
+    assert_eq!(
+        fixture.outcomes()?,
+        ["skipped:workspace_ownership_unverified"]
+    );
     assert!(fixture.herdr.closed.borrow().is_empty());
     Ok(())
 }

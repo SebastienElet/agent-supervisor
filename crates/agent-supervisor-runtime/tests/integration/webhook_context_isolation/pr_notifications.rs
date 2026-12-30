@@ -100,6 +100,7 @@ fn pr_operator_notifications_without_an_agent_question_stay_local() -> TestResul
         HumanDecisionContext {
             work_id: NonEmptyText::parse("bitbucket:example/work-bb#34")?,
             question: None,
+            explicit: false,
         },
     )?;
     let bb_decision = initial.active_decision(&bb_id).ok_or("bb decision")?;

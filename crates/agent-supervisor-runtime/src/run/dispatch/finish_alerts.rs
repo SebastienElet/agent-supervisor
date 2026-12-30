@@ -94,11 +94,11 @@ pub(super) fn alert_finished_without_pr(
         state
             .insert_pending_decision(decision)
             .map_err(RunError::Store)?;
+        let origin_context = origin.human_context().filter(|ctx| ctx.explicit);
         let context = HumanDecisionContext {
             work_id: NonEmptyText::parse(work).map_err(RunError::Validation)?,
-            question: origin
-                .human_context()
-                .and_then(|context| context.question.clone()),
+            question: origin_context.and_then(|context| context.question.clone()),
+            explicit: origin_context.is_some_and(|context| context.question.is_some()),
         };
         state
             .set_decision_human_context(&id, context)

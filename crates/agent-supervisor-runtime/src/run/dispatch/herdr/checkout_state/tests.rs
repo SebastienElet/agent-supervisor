@@ -43,12 +43,27 @@ struct StubGit {
 }
 
 impl GitDispatchPort for StubGit {
+    fn list_worktrees(
+        &self,
+        _cwd: &Path,
+    ) -> Result<Vec<agent_supervisor_process::git::GitWorktree>, String> {
+        Ok(Vec::new())
+    }
+
     fn worktree_path(&self, _cwd: &Path, _branch: &str) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }
 
     fn worktree_exists(&self, _cwd: &Path, _branch: &str) -> Result<bool, String> {
         Ok(false)
+    }
+
+    fn remove_worktree(&self, _cwd: &Path, _path: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn delete_branch(&self, _cwd: &Path, _branch: &str) -> Result<(), String> {
+        Ok(())
     }
 
     fn current_branch(&self, _path: &str) -> Result<String, String> {

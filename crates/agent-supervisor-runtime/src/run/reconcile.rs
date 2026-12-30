@@ -34,7 +34,7 @@ pub(super) fn prepare_pass(
 
     let new_events = collect_new_events(state, &inputs.adapter_results);
     state.set_live_adapters(&inputs.adapter_results);
-    let mut obsoleted_decisions = obsolete_closed_pr_decisions(state, inputs)?;
+    let mut obsoleted_decisions = obsolete_pre_pass_decisions(state, inputs)?;
     personal::preserve_uncertain_ticket_submissions(state, inputs)?;
     let pre_prune_works: BTreeSet<String> = state.planning().executions.keys().cloned().collect();
     obsoleted_decisions.extend(super::dispatch::prune_bindings(
@@ -211,6 +211,15 @@ fn escalate_if_unmarked_trace(
     Ok(false)
 }
 
+fn obsolete_pre_pass_decisions(
+    state: &mut MachineState,
+    inputs: &PassInputs,
+) -> Result<Vec<DecisionId>, RunError> {
+    let mut obsoleted = super::human::retire_legacy_ticket_decisions(state, &inputs.now)?;
+    obsoleted.extend(obsolete_closed_pr_decisions(state, inputs)?);
+    Ok(obsoleted)
+}
+
 fn obsolete_closed_pr_decisions(
     state: &mut MachineState,
     inputs: &PassInputs,
@@ -260,7 +269,6 @@ fn retain_obsoleted_cleanup_evidence(state: &mut MachineState, decision_id: &str
             (
                 work.clone(),
                 execution.terminal_id.clone(),
-                crate::run::ticket_event_for_decision(state, &execution.decision_id, work),
                 agent_supervisor_store::cleanup::RetainedExecution {
                     decision_id: execution.decision_id.clone(),
                     before_completion: execution.before_completion,
@@ -269,21 +277,15 @@ fn retain_obsoleted_cleanup_evidence(state: &mut MachineState, decision_id: &str
             )
         })
         .collect();
-    for (work, terminal, delivered_event, evidence) in retained {
+    for (work, terminal, evidence) in retained {
         let record = state
             .planning_mut()
             .session_cleanups
             .entry(terminal)
             .or_insert_with(|| {
-                let mut cleanup =
-                    agent_supervisor_store::cleanup::SessionCleanup::new(work.clone(), None);
-                cleanup.delivered_event.clone_from(&delivered_event);
-                cleanup
+                agent_supervisor_store::cleanup::SessionCleanup::new(work.clone(), None)
             });
         if !record.closed && record.work_id == work {
-            if record.delivered_event.is_none() {
-                record.delivered_event = delivered_event;
-            }
             record.retained = Some(evidence);
         }
     }

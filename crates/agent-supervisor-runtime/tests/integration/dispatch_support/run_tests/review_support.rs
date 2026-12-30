@@ -124,6 +124,7 @@ pub(super) fn park_review_decision(
             HumanDecisionContext {
                 work_id: NonEmptyText::parse(pr.key().to_string())?,
                 question: question.map(NonEmptyText::parse).transpose()?,
+                explicit: false,
             },
         )?;
     }

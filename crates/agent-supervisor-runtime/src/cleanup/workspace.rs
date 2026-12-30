@@ -10,9 +10,6 @@ use agent_supervisor_process::{
 };
 use agent_supervisor_store::cleanup::{SessionCleanup, WorkspaceLaunch};
 
-use super::legacy;
-use crate::plan::PlanPolicy;
-
 #[derive(Clone, Copy)]
 pub(super) struct PresentCheckout<'a> {
     pub path: &'a Path,
@@ -33,25 +30,25 @@ enum CheckoutLocation {
 
 pub(super) fn verify_checkout(
     git: &dyn GitRepositoryPort,
-    policy: &PlanPolicy,
     workspace: &WorkspaceSummary,
-    record: &mut SessionCleanup,
-    reused_launch: Option<&WorkspaceLaunch>,
-    legacy_name: Option<String>,
+    record: &SessionCleanup,
 ) -> Result<VerifiedCheckout, String> {
     let checkout_path = &workspace
         .worktree
         .as_ref()
         .ok_or("not_linked_worktree")?
         .checkout_path;
-    let recorded_launch = record.launch.as_ref().or(reused_launch);
-    if recorded_launch.is_some_and(|launch| &launch.checkout != checkout_path) {
+    let launch = record
+        .launch
+        .as_ref()
+        .ok_or("workspace_ownership_unverified")?;
+    if &launch.checkout != checkout_path {
         return Err("checkout_changed".to_owned());
     }
     let checkout = match checkout_location(checkout_path)? {
         CheckoutLocation::Present(checkout) => checkout,
         CheckoutLocation::Missing => {
-            return verify_missing_checkout(git, workspace, checkout_path, record, reused_launch);
+            return verify_missing_checkout(git, workspace, checkout_path, launch);
         }
     };
     let trees = git.worktrees(&checkout)?;
@@ -68,28 +65,7 @@ pub(super) fn verify_checkout(
         .as_ref()
         .filter(|_| !tree.locked)
         .ok_or("locked_or_changed_worktree")?;
-    let recovered;
-    let launch = if let Some(launch) = recorded_launch {
-        launch
-    } else {
-        let (forge, repository) =
-            legacy::target(policy, &record.work_id).ok_or("repository_excluded")?;
-        recovered = WorkspaceLaunch {
-            workspace: workspace.id.clone(),
-            root_pane: workspace.pane_id.clone().ok_or("workspace_unknown")?,
-            checkout: checkout_path.clone(),
-            legacy_agent_name: legacy_name,
-            repository,
-            forge,
-            branch: branch.clone(),
-        };
-        &recovered
-    };
     verify_origin(git, &checkout, launch.forge, &launch.repository)?;
-    if record.launch.is_none() {
-        record.launch = Some(launch.clone());
-        record.legacy_recovery_blocked = false;
-    }
     Ok(VerifiedCheckout::Present {
         path: checkout,
         branch: branch.clone(),
@@ -100,14 +76,8 @@ fn verify_missing_checkout(
     git: &dyn GitRepositoryPort,
     workspace: &WorkspaceSummary,
     checkout_path: &Path,
-    record: &mut SessionCleanup,
-    reused_launch: Option<&WorkspaceLaunch>,
+    launch: &WorkspaceLaunch,
 ) -> Result<VerifiedCheckout, String> {
-    let launch = record
-        .launch
-        .as_ref()
-        .or(reused_launch)
-        .ok_or("workspace_ownership_unverified")?;
     if workspace.id != launch.workspace
         || workspace.pane_id.as_ref() != Some(&launch.root_pane)
         || workspace.terminal_id.is_none()
@@ -146,11 +116,6 @@ fn verify_missing_checkout(
         return Err("locked_or_changed_worktree".to_owned());
     }
     verify_origin(git, &repo_root, launch.forge, &launch.repository)?;
-    if record.launch.is_none() {
-        let recovered = launch.clone();
-        record.launch = Some(recovered);
-        record.legacy_recovery_blocked = false;
-    }
     Ok(VerifiedCheckout::Missing)
 }
 

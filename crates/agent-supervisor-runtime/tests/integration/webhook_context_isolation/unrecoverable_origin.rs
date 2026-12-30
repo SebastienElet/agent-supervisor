@@ -23,6 +23,7 @@ fn unrecoverable_origin_blocks_delivery_preserves_decision_and_records_local_tra
         HumanDecisionContext {
             work_id: NonEmptyText::parse("session:term_unknown")?,
             question: Some(NonEmptyText::parse("Which option should I use?")?),
+            explicit: true,
         },
     )?;
     save_state(&store, &initial_state)?;

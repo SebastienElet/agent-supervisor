@@ -59,8 +59,9 @@ pub(super) fn recover_live_pass(
     completion_confirm_secs: u64,
 ) -> Result<crate::plan::Plan, RunError> {
     let recovery = dispatcher.recover(lock, state, &inputs.now);
+    super::human::retire_answered_ticket_questions(state, &inputs.now)?;
     super::human::observe_questions(state, inputs, herdr)?;
-    super::human::backfill_questions(state, inputs, herdr)?;
+    super::human::backfill_manual_blocked_questions(state, inputs, herdr)?;
     super::human::auto_resolve_dependency_wait_questions(state, &inputs.now)?;
     super::human::surface_questions(state, inputs, lock.paths(), policy)?;
     recovery?;

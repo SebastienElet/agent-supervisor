@@ -1,50 +1,38 @@
-use agent_supervisor_domain::NonEmptyText;
+use agent_supervisor_domain::PartialError;
 
 use super::*;
+
+type CollisionOutcome = (
+    WakeupOutcome,
+    WorkflowDispatcher<RealGitHerdrCommands>,
+    Vec<PartialError>,
+);
 
 fn dispatch_collision(
     h: &mut Harness,
     main_repo: PathBuf,
     create_error: String,
-) -> Result<
-    (
-        WakeupOutcome,
-        WorkflowDispatcher<RealGitHerdrCommands>,
-        String,
-    ),
-    Box<dyn std::error::Error>,
-> {
+) -> Result<CollisionOutcome, Box<dyn std::error::Error>> {
     let dispatcher = dispatcher_with(
         dispatch_config_with_checkout(h, main_repo)?,
         RealGitHerdrCommands::new(create_error),
     );
     let lock = h.lock()?;
-    let (outcome, _) = dispatcher.dispatch_planned(
+    let mut diagnostics = Vec::new();
+    let (outcome, _) = dispatcher.dispatch_planned_with_diagnostics(
         &lock,
         &mut h.state,
         &h.batch,
         std::slice::from_ref(&h.candidate),
         &h.policy,
+        &mut diagnostics,
     )?;
-    let reason = lock
-        .load_state()?
-        .and_then(|persisted| {
-            persisted
-                .decisions()
-                .iter()
-                .find(|decision| decision.id().as_str() == h.candidate.id)
-                .and_then(|decision| decision.transitions().last())
-                .and_then(|transition| transition.reason())
-                .map(NonEmptyText::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
     lock.release()?;
-    Ok((outcome, dispatcher, reason))
+    Ok((outcome, dispatcher, diagnostics))
 }
 
 #[test]
-fn colliding_checkout_on_different_branch_is_not_reopened_and_parks_ticket() -> TestResult {
+fn colliding_checkout_on_different_branch_is_not_reopened_and_never_parks_ticket() -> TestResult {
     let mut h = Harness::new(false)?;
     let main_repo = h.root.join("repo");
     init_repo(&main_repo, Some("git@github.com:acme-corp/service.git"))?;
@@ -62,7 +50,7 @@ fn colliding_checkout_on_different_branch_is_not_reopened_and_parks_ticket() -> 
     fs::write(colliding.join("local-note.txt"), "keep untouched\n")?;
     let before_head = run_git(&colliding, &["rev-parse", "HEAD"])?;
 
-    let (outcome, dispatcher, reason) = dispatch_collision(
+    let (outcome, dispatcher, diagnostics) = dispatch_collision(
         &mut h,
         main_repo,
         format!(
@@ -87,6 +75,10 @@ fn colliding_checkout_on_different_branch_is_not_reopened_and_parks_ticket() -> 
         fs::read_to_string(colliding.join("local-note.txt"))?,
         "keep untouched\n"
     );
+    let reason = diagnostics
+        .first()
+        .map(|d| d.message().as_str())
+        .unwrap_or_default();
     assert!(
         reason.contains(&colliding.to_string_lossy().into_owned()),
         "{reason}"
@@ -94,12 +86,12 @@ fn colliding_checkout_on_different_branch_is_not_reopened_and_parks_ticket() -> 
     assert!(reason.contains("fix/fixture-42-follow-up"), "{reason}");
     assert!(reason.contains("issue-1-workflow"), "{reason}");
     let persisted = h.store.load_state()?.ok_or("persisted state")?;
-    let decision = persisted
-        .decisions()
-        .iter()
-        .find(|decision| decision.id().as_str() == h.candidate.id)
-        .ok_or("parked decision")?;
-    assert_eq!(decision.status(), DecisionStatus::AwaitingHuman);
+    assert!(
+        persisted
+            .decisions()
+            .iter()
+            .all(|decision| decision.status() != DecisionStatus::AwaitingHuman)
+    );
     assert!(!persisted.planning().executions.contains_key(WORK));
     Ok(())
 }
@@ -167,7 +159,7 @@ fn colliding_checkout_rejects_wrong_repo_detached_head_unverifiable_origin_and_n
             }
         };
 
-        let (outcome, dispatcher, reason) = dispatch_collision(
+        let (outcome, dispatcher, diagnostics) = dispatch_collision(
             &mut h,
             main_repo,
             format!(
@@ -182,16 +174,17 @@ fn colliding_checkout_rejects_wrong_repo_detached_head_unverifiable_origin_and_n
             "mode={mode}"
         );
         let persisted = h.store.load_state()?.ok_or("persisted state")?;
-        let decision = persisted
-            .decisions()
-            .iter()
-            .find(|decision| decision.id().as_str() == h.candidate.id)
-            .ok_or("parked decision")?;
-        assert_eq!(
-            decision.status(),
-            DecisionStatus::AwaitingHuman,
+        assert!(
+            persisted
+                .decisions()
+                .iter()
+                .all(|decision| decision.status() != DecisionStatus::AwaitingHuman),
             "mode={mode}"
         );
+        let reason = diagnostics
+            .first()
+            .map(|d| d.message().as_str())
+            .unwrap_or_default();
         assert!(
             reason.contains(expected_reason_fragment),
             "mode={mode}: {reason}"

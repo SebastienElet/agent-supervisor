@@ -77,9 +77,7 @@ impl<'a> CompletionDecisions<'a> {
                         .human_context()
                         .is_some_and(|context| context.question.is_some()))
         }) {
-            if self.is_unrelated_newer_review_request(decision, resolution)
-                || self.is_unrelated_post_merge_validation(decision, resolution)
-            {
+            if self.is_unrelated_newer_review_request(decision, resolution) {
                 continue;
             }
             if !resolution.publication_verified || !self.is_superseded(decision, resolution) {
@@ -114,16 +112,6 @@ impl<'a> CompletionDecisions<'a> {
                 .is_none_or(|launch| decision.created_at() >= launch.created_at())
     }
 
-    fn is_unrelated_post_merge_validation(
-        &self,
-        decision: &DecisionRecord,
-        resolution: &PublicationResolution<'_>,
-    ) -> bool {
-        !resolution.work_terminal
-            && decision.kind().as_str() == crate::run::KIND_POST_MERGE_VALIDATION
-            && !self.is_launch(decision)
-    }
-
     fn is_superseded(
         &self,
         decision: &DecisionRecord,
@@ -138,13 +126,12 @@ impl<'a> CompletionDecisions<'a> {
         if resolution.work_terminal || resolution.review_verdict_published || decision_pr_merged {
             return true;
         }
-        let administrative_wait = decision.kind().as_str() == "cleanup_revision_ambiguous"
-            || matches!(
-                decision.kind().as_str(),
-                "finished_without_pr" | "workflow_human" | "dispatch_start_unverified"
-            ) && decision
-                .human_context()
-                .is_none_or(|context| context.question.is_none());
+        let administrative_wait = matches!(
+            decision.kind().as_str(),
+            "workflow_human" | "dispatch_start_unverified"
+        ) && decision
+            .human_context()
+            .is_none_or(|context| context.question.is_none());
         if administrative_wait {
             return true;
         }

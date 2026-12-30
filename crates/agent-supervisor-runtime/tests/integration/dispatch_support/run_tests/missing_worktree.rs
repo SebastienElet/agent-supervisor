@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use agent_supervisor_config::WorkflowForge;
-use agent_supervisor_domain::{ErrorCode, NonEmptyText, PartialErrorScope, RepositoryId};
+use agent_supervisor_domain::{ErrorCode, PartialErrorScope, RepositoryId};
 use agent_supervisor_planning::{RepositoryPolicy, RepositoryRule};
 use agent_supervisor_runtime::{
     observations::Observations,
@@ -361,23 +361,20 @@ fn target_ticket_with_prunable_deleted_worktree_parks_without_prompt_or_unpark_l
 
     let state1 = h.store.load_state()?.ok_or("state")?;
     assert!(state1.planning().worktree_collisions.is_empty());
-    let parked = state1
-        .decisions()
-        .iter()
-        .find(|d| d.status() == DecisionStatus::AwaitingHuman)
-        .ok_or("expected parked decision")?;
-    let reason = parked
-        .transitions()
-        .last()
-        .and_then(|t| t.reason())
-        .map(NonEmptyText::as_str)
-        .ok_or("reason")?;
     assert!(
-        reason.starts_with("worktree preparation conflict: "),
-        "{reason}"
+        state1
+            .decisions()
+            .iter()
+            .all(|d| d.status() != DecisionStatus::AwaitingHuman)
     );
-    assert!(reason.contains("missing checkout"), "{reason}");
-    let transitions_after_pass1 = parked.transitions().len();
+    assert!(
+        pass1
+            .partial_errors
+            .iter()
+            .any(|err| err.message().as_str().contains("missing checkout")),
+        "{:?}",
+        pass1.partial_errors
+    );
 
     let pass2 = run_pass_at(
         &h,
@@ -395,9 +392,12 @@ fn target_ticket_with_prunable_deleted_worktree_parks_without_prompt_or_unpark_l
         0
     );
     let state2 = h.store.load_state()?.ok_or("state")?;
-    let still_parked = state2.find_decision(parked.id()).ok_or("decision")?;
-    assert_eq!(still_parked.status(), DecisionStatus::AwaitingHuman);
-    assert_eq!(still_parked.transitions().len(), transitions_after_pass1);
+    assert!(
+        state2
+            .decisions()
+            .iter()
+            .all(|d| d.status() != DecisionStatus::AwaitingHuman)
+    );
     Ok(())
 }
 

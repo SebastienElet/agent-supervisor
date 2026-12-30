@@ -2,14 +2,13 @@ mod agent_output;
 mod questions;
 mod reconcile;
 mod reviews;
+mod upgrade;
 
 pub(crate) use agent_output::redact_question;
-pub(super) use agent_output::{
-    backfill_questions, can_resume_stopped_agent, linked_agent, observe_questions,
-};
+pub(super) use agent_output::{backfill_manual_blocked_questions, linked_agent, observe_questions};
 pub(super) use questions::{
     auto_resolve_dependency_wait_questions, is_known_prerequisite_wait_question,
-    is_prerequisite_wait_question, should_auto_resolve_wait_question, surface_questions,
+    retire_answered_ticket_questions, should_auto_resolve_wait_question, surface_questions,
     work_has_ended,
 };
 pub(super) use reconcile::{is_inactive_pr_decision, reconcile, terminal_linear_stall};
@@ -18,6 +17,7 @@ pub(super) use reviews::{
     awaits_review, is_stopped_direct_review, requested_reviews, resume_parked_reviews,
     review_account, review_is_justified,
 };
+pub(super) use upgrade::retire_legacy_ticket_decisions;
 
 use agent_supervisor_domain::{AdapterId, EventId, EventSubject, NonEmptyText, find_ticket};
 use agent_supervisor_store::store::{
@@ -60,16 +60,19 @@ fn context_for(
             ))
         }
     });
-    let question = decision
+    let (question, explicit) = decision
         .human_context()
-        .and_then(|context| context.question.clone())
+        .filter(|context| context.question.is_some())
+        .map(|context| (context.question.clone(), context.explicit))
         .or_else(|| {
             bound
                 .and_then(|(_, execution)| DecisionId::parse(&execution.decision_id).ok())
                 .and_then(|id| state.find_decision(&id))
                 .and_then(DecisionRecord::human_context)
-                .and_then(|context| context.question.clone())
-        });
+                .filter(|context| context.explicit && context.question.is_some())
+                .map(|context| (context.question.clone(), context.explicit))
+        })
+        .unwrap_or((None, false));
     let work_id = decision
         .event_ids()
         .iter()
@@ -92,6 +95,7 @@ fn context_for(
     Ok(HumanDecisionContext {
         work_id: text(work_id)?,
         question,
+        explicit,
     })
 }
 
@@ -133,9 +137,9 @@ pub(super) fn blocks_ticket_restart(
     event: &EventId,
     terminal: Option<&str>,
 ) -> bool {
-    let question = decision
+    let explicit_question = decision
         .human_context()
-        .is_some_and(|context| context.question.is_some());
+        .is_some_and(|context| context.explicit && context.question.is_some());
     let routine_alert = matches!(
         decision.kind().as_str(),
         "finished_without_pr" | "review_requested" | "ci_intervention"
@@ -144,13 +148,9 @@ pub(super) fn blocks_ticket_restart(
         && decision.status().is_active()
         && decision.event_ids().contains(event);
     let blocking = active_missing_pr_incident
-        || decision.status() == DecisionStatus::AwaitingHuman && (!routine_alert || question)
-        || decision.status().is_active()
-            && (question
-                || matches!(
-                    decision.kind().as_str(),
-                    "agent_question" | "declared_blocked"
-                ));
+        || decision.status() == DecisionStatus::AwaitingHuman
+            && (!routine_alert || explicit_question)
+        || decision.status().is_active() && explicit_question;
     blocking && (
         decision.human_context().is_some_and(|context| context.work_id.as_str() == work)
         || decision.event_ids().iter().any(|other|

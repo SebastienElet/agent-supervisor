@@ -134,15 +134,44 @@ pub(in crate::run) fn decision_candidate(
         candidate.kind = CandidateKind::Resume;
     }
     if candidate.is_ticket_start()
-        && crate::run::personal::completed_ticket_revision(
-            state,
-            &candidate.work_id,
-            decision.event_ids(),
-        )
+        && (crate::run::personal::has_handled_ticket_revision(state, decision.event_ids())
+            || has_confirmed_execution_for_revision(
+                state,
+                &candidate.work_id,
+                decision.id().as_str(),
+                decision.event_ids(),
+            ))
     {
         candidate.readiness = Readiness::DispatchBlocked;
     }
     Some(candidate)
+}
+
+fn has_confirmed_execution_for_revision(
+    state: &MachineState,
+    work_id: &str,
+    decision_id: &str,
+    events: &[EventId],
+) -> bool {
+    state
+        .planning()
+        .executions
+        .get(work_id)
+        .filter(|execution| {
+            execution.decision_id == decision_id
+                && execution.submitted
+                && execution.verified
+                && execution.is_completion_confirmed()
+        })
+        .and_then(|execution| {
+            agent_supervisor_store::store::DecisionId::parse(&execution.decision_id).ok()
+        })
+        .and_then(|id| state.find_decision(&id))
+        .is_some_and(|origin| {
+            events.iter().any(|event| {
+                matches!(event, EventId::Ticket { .. }) && origin.event_ids().contains(event)
+            })
+        })
 }
 
 fn pull_request_candidate(

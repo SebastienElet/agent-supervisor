@@ -4,9 +4,16 @@ use agent_supervisor_domain::{CommitSha, Forge};
 
 use crate::command::TextCommandRunner;
 
-use super::remote::{bitbucket_repository, github_repository, parse_porcelain_worktree_entries};
+use super::{
+    GitWorktree,
+    remote::{bitbucket_repository, github_repository, parse_porcelain_worktree_entries},
+};
 
 pub trait GitDispatchPort {
+    /// # Errors
+    /// Returns an error if listing worktrees fails or produces malformed output.
+    fn list_worktrees(&self, cwd: &Path) -> Result<Vec<GitWorktree>, String>;
+
     /// # Errors
     /// Returns an error if listing worktrees fails or produces malformed output.
     fn worktree_path(&self, cwd: &Path, branch: &str) -> Result<Option<PathBuf>, String>;
@@ -14,6 +21,14 @@ pub trait GitDispatchPort {
     /// # Errors
     /// Returns an error if listing worktrees fails or produces malformed output.
     fn worktree_exists(&self, cwd: &Path, branch: &str) -> Result<bool, String>;
+
+    /// # Errors
+    /// Returns an error if removing or pruning the linked worktree fails.
+    fn remove_worktree(&self, cwd: &Path, path: &Path) -> Result<(), String>;
+
+    /// # Errors
+    /// Returns an error if deleting the local branch fails for a reason other than absence.
+    fn delete_branch(&self, cwd: &Path, branch: &str) -> Result<(), String>;
 
     /// # Errors
     /// Returns an error if reading the current branch fails.
@@ -78,22 +93,45 @@ impl JsonGitAdapter<'_> {
 }
 
 impl GitDispatchPort for JsonGitAdapter<'_> {
-    fn worktree_path(&self, cwd: &Path, branch: &str) -> Result<Option<PathBuf>, String> {
+    fn list_worktrees(&self, cwd: &Path) -> Result<Vec<GitWorktree>, String> {
         let cwd_str = cwd.to_string_lossy();
         let listing = self.run_git(&cwd_str, &["worktree", "list", "--porcelain", "-z"])?;
         if !listing.starts_with("worktree ") || !listing.ends_with("\0\0") {
             return Err("invalid Git worktree listing".to_owned());
         }
-        let expected = format!("branch refs/heads/{branch}");
+        let mut worktrees = Vec::new();
         for parsed in parse_porcelain_worktree_entries(&listing) {
-            let (path, mut fields) = parsed.ok_or("invalid Git worktree entry")?;
-            let matches_branch = fields.any(|field| field == expected)
-                || (Path::new(path).is_dir()
+            let (path, fields) = parsed.ok_or("invalid Git worktree entry")?;
+            let mut worktree = GitWorktree {
+                path: PathBuf::from(path),
+                branch: None,
+                locked: false,
+            };
+            for field in fields {
+                if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+                    worktree.branch = Some(branch.to_owned());
+                }
+                if field == "locked" || field.starts_with("locked ") {
+                    worktree.locked = true;
+                }
+            }
+            worktrees.push(worktree);
+        }
+        if worktrees.is_empty() {
+            return Err("invalid Git worktree listing".to_owned());
+        }
+        Ok(worktrees)
+    }
+
+    fn worktree_path(&self, cwd: &Path, branch: &str) -> Result<Option<PathBuf>, String> {
+        for tree in self.list_worktrees(cwd)? {
+            let matches_branch = tree.branch.as_deref() == Some(branch)
+                || (tree.path.is_dir()
                     && self
-                        .current_branch(path)
+                        .current_branch(&tree.path.to_string_lossy())
                         .is_ok_and(|current| current == branch));
             if matches_branch {
-                return Ok(Some(PathBuf::from(path)));
+                return Ok(Some(tree.path));
             }
         }
         Ok(None)
@@ -101,6 +139,34 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
 
     fn worktree_exists(&self, cwd: &Path, branch: &str) -> Result<bool, String> {
         Ok(self.worktree_path(cwd, branch)?.is_some())
+    }
+
+    fn remove_worktree(&self, cwd: &Path, path: &Path) -> Result<(), String> {
+        let cwd_str = cwd.to_string_lossy();
+        let path_str = path.to_string_lossy();
+        if std::fs::symlink_metadata(path).is_ok() {
+            self.run_git(&cwd_str, &["worktree", "remove", "--force", &path_str])?;
+        }
+        self.run_git(&cwd_str, &["worktree", "prune"])?;
+        Ok(())
+    }
+
+    fn delete_branch(&self, cwd: &Path, branch: &str) -> Result<(), String> {
+        if branch.is_empty()
+            || branch.starts_with('-')
+            || branch.contains("..")
+            || branch
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return Err(format!("invalid local branch name '{branch}'"));
+        }
+        let cwd_str = cwd.to_string_lossy();
+        match self.run_git(&cwd_str, &["branch", "-D", branch]) {
+            Ok(_) => Ok(()),
+            Err(err) if err.contains("not found") => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     fn current_branch(&self, path: &str) -> Result<String, String> {

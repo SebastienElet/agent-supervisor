@@ -80,6 +80,7 @@ fn rejected_notification_stays_in_its_context_and_is_not_replayed_after_agent_cl
         HumanDecisionContext {
             work_id: NonEmptyText::parse("session:term_work_ephemeral")?,
             question: Some(NonEmptyText::parse("Which configuration should I use?")?),
+            explicit: true,
         },
     )?;
     save_state(&store, &initial)?;

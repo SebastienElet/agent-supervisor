@@ -36,6 +36,7 @@ fn direct_review_continuation_control_enforces_eligibility_and_idempotence()
         HumanDecisionContext {
             work_id: text("github:SebastienElet/agent-supervisor#7")?,
             question: Some(text("Use label A or B?")?),
+            explicit: false,
         },
     )?;
     state.planning_mut().direct_reviews.insert(

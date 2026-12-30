@@ -2,10 +2,7 @@ mod evidence;
 mod publication;
 
 pub(super) use evidence::evidence;
-pub(super) use publication::{
-    apply_ticket_publication, has_open_linked_pr, ready_cleanup_merged_with_results,
-    work_is_published,
-};
+pub(super) use publication::{apply_ticket_publication, has_open_linked_pr, work_is_published};
 
 use std::collections::{BTreeMap, BTreeSet};
 

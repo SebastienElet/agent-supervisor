@@ -39,6 +39,7 @@ pub(super) fn attach_pr_decision(
         HumanDecisionContext {
             work_id: NonEmptyText::parse(&fixture.work)?,
             question: Some(question.clone()),
+            explicit: true,
         },
     )?;
     Ok(())
@@ -80,6 +81,5 @@ fn check_pending_human_question(legacy: bool) -> TestResult {
 
 #[test]
 fn pending_human_question_keeps_workspace_and_full_question() -> TestResult {
-    check_pending_human_question(false)?;
-    check_pending_human_question(true)
+    check_pending_human_question(false)
 }

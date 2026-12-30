@@ -160,7 +160,15 @@ fn assert_live_pass_updater_case(dispatch_fails: bool) -> TestResult {
             persisted
                 .decisions()
                 .iter()
-                .any(|decision| decision.status() == DecisionStatus::AwaitingHuman)
+                .all(|decision| decision.status() != DecisionStatus::AwaitingHuman)
+        );
+        assert!(
+            report
+                .partial_errors
+                .iter()
+                .any(|err| err.message().as_str().contains("fix/fixture-42-follow-up")),
+            "{:?}",
+            report.partial_errors
         );
     }
     Ok(())

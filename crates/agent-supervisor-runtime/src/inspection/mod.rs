@@ -183,9 +183,6 @@ fn evaluate_plan(
     );
     let policy = input.map_or_else(PlanPolicy::default, |input| input.policy.clone());
     let mut planning = state.map_or_else(PlanState::default, |state| state.planning().clone());
-    if let Some(state) = state {
-        crate::run::retain_blocking_session_cleanups(state, &mut planning);
-    }
     let handled_guards =
         collect_handled_guards(state, input, &policy, &snapshot, decisions, &mut planning);
     if let Some(state) = state {

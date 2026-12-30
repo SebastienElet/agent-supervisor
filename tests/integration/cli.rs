@@ -172,6 +172,7 @@ fn seed_parked_review_state(
         HumanDecisionContext {
             work_id: NonEmptyText::parse("github:acme-corp/service#7")?,
             question: Some(NonEmptyText::parse("Label A or B?")?),
+            explicit: false,
         },
     )?;
     state.planning_mut().direct_reviews.insert(

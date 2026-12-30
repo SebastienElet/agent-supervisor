@@ -77,24 +77,10 @@ fn event_handled_guard(candidate: &Candidate, state: &PlanState) -> HandledGuard
 }
 
 fn handled_guard_for_candidate(candidate: &Candidate, state: &PlanState) -> Option<HandledGuard> {
-    let event_guard = state
+    state
         .handled_events
         .contains(&candidate.id)
-        .then(|| event_handled_guard(candidate, state));
-    let cleanup_guard = (candidate.is_ticket_start()
-        && state.closed_ticket_starts.contains(&candidate.work_id))
-    .then(|| {
-        state
-            .closed_ticket_guards
-            .get(&candidate.work_id)
-            .copied()
-            .unwrap_or(HandledGuard::CleanupClosed)
-    });
-    match (event_guard, cleanup_guard) {
-        (Some(event), Some(cleanup)) => Some(event.min(cleanup)),
-        (Some(guard), None) | (None, Some(guard)) => Some(guard),
-        (None, None) => None,
-    }
+        .then(|| event_handled_guard(candidate, state))
 }
 
 pub(crate) fn pre_provider_reason<P>(

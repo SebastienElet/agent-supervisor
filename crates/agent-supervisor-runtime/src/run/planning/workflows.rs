@@ -14,9 +14,8 @@ use agent_supervisor_store::store::{
 use crate::{
     plan::{Plan, PlanPolicy, PlanSnapshot, plan_with_guards},
     run::{
-        DegradedScopes, KIND_CLEANUP_REVISION_AMBIGUOUS, KIND_FINISHED_WITHOUT_PR,
-        KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE, RunError,
-        evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
+        DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT,
+        KIND_TICKET_UPDATE, RunError, evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
     },
 };
 
@@ -54,31 +53,18 @@ pub(crate) fn record_state_handled_guards(
         }) {
             handled_events.insert(issue_key.clone());
             record_handled_guard(handled_guards, issue_key, HandledGuard::FinishedWithoutPr);
-        } else if let Some(guard) = state.decisions().iter().find_map(|decision| {
-            (decision.kind().as_str() == KIND_CLEANUP_REVISION_AMBIGUOUS
-                && decision
-                    .human_context()
-                    .is_some_and(|context| context.work_id.as_str() == ticket.key().as_str()))
-            .then(|| match decision.status() {
-                DecisionStatus::AwaitingHuman => Some(HandledGuard::AwaitingHuman),
-                DecisionStatus::Sent => Some(HandledGuard::DecisionSent),
-                DecisionStatus::Claimed => Some(HandledGuard::DecisionClaimed),
-                DecisionStatus::Pending | DecisionStatus::Handled | DecisionStatus::Obsolete => {
-                    None
-                }
-            })
-            .flatten()
-        }) {
+        } else if crate::run::personal::has_handled_ticket_revision(
+            state,
+            std::slice::from_ref(&event),
+        ) {
+            let guard =
+                if crate::run::pr_links::work_is_published(state, ticket.key().as_str(), policy) {
+                    HandledGuard::MergedPr
+                } else {
+                    HandledGuard::PersistedEvent
+                };
             handled_events.insert(issue_key.clone());
             record_handled_guard(handled_guards, issue_key, guard);
-        } else if crate::run::personal::delivered_ticket_revision(
-            state,
-            ticket.key().as_str(),
-            std::slice::from_ref(&event),
-            policy,
-        ) {
-            handled_events.insert(issue_key.clone());
-            record_handled_guard(handled_guards, issue_key, HandledGuard::MergedPr);
         } else if crate::run::personal::handled_post_merge_validation(state, ticket.key().as_str())
         {
             handled_events.insert(issue_key.clone());
@@ -97,7 +83,6 @@ pub(in crate::run) fn evaluate_snapshot(
 ) -> Result<Plan, RunError> {
     let mut planning = state.planning().clone();
     let mut handled_guards = BTreeMap::new();
-    crate::run::retain_blocking_session_cleanups(state, &mut planning);
     record_state_handled_guards(
         state,
         policy,
@@ -144,16 +129,17 @@ pub(in crate::run) fn evaluate_snapshot(
                 decision.kind().as_str(),
                 KIND_ISSUE_START | KIND_TICKET_UPDATE
             )
-            && crate::run::personal::delivered_ticket_revision(
-                state,
-                &candidate.work_id,
-                decision.event_ids(),
-                policy,
-            )
+            && crate::run::personal::has_handled_ticket_revision(state, decision.event_ids())
         {
+            let guard =
+                if crate::run::pr_links::work_is_published(state, &candidate.work_id, policy) {
+                    HandledGuard::MergedPr
+                } else {
+                    HandledGuard::PersistedEvent
+                };
             let key = decision.id().to_string();
             planning.handled_events.insert(key.clone());
-            record_handled_guard(&mut handled_guards, key, HandledGuard::MergedPr);
+            record_handled_guard(&mut handled_guards, key, guard);
         }
     }
     plan_with_guards(snapshot, policy, &planning, &handled_guards, now)

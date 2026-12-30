@@ -29,14 +29,6 @@ pub(super) fn prerequisite_allows_merge_proof(
                 super::super::personal::has_handled_ticket_revision(
                     previous,
                     std::slice::from_ref(&event),
-                ) || matches!(
-                    super::super::personal::classify_ticket_cleanup_block(
-                        previous,
-                        results,
-                        prerequisite,
-                    ),
-                    super::super::personal::TicketCleanupBlock::Pending
-                        | super::super::personal::TicketCleanupBlock::Closed
                 )
             });
             (!delivered).then_some(false)

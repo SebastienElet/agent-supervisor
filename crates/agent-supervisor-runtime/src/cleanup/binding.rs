@@ -165,7 +165,7 @@ fn verify_reviewer_identity(
     recorded_reviewer: &str,
     configured_reviewer: &str,
 ) -> Result<(), String> {
-    let actor = super::publication::forge_actor(inputs, github, forge)?;
+    let actor = super::review::forge_actor(inputs, github, forge)?;
     let mut actor_id: Option<Option<String>> = None;
     let mut matches_live = |expected: &str| -> Result<bool, String> {
         if crate::run::same_actor(&actor, expected) {

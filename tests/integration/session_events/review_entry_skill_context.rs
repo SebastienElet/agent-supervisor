@@ -435,6 +435,7 @@ fn seed_parked_review(
         HumanDecisionContext {
             work_id: NonEmptyText::parse(pr.key().to_string())?,
             question: None,
+            explicit: false,
         },
     )?;
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {

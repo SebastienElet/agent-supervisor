@@ -56,7 +56,7 @@ fn terminal_launch_questions_allow_workspace_close() -> TestResult {
             Some(&question)
         );
         fixture.pass_done()?;
-        assert_eq!(fixture.outcomes()?, ["closed:pull_request_ready"]);
+        assert_eq!(fixture.outcomes()?, ["closed:session_completed"]);
         assert_eq!(*fixture.herdr.closed.borrow(), [HerdrId::parse("w1")?]);
     }
     Ok(())

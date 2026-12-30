@@ -1,12 +1,13 @@
 use std::path::Path;
 
 use agent_supervisor_domain::{
-    CommitSha, Forge, HerdrId, NonEmptyText, PartialError, RepositoryId,
+    CommitSha, ErrorCode, Forge, HerdrId, NonEmptyText, PartialError, PartialErrorScope,
+    RepositoryId,
 };
-use agent_supervisor_planning::Candidate;
+use agent_supervisor_planning::{Candidate, CandidateKind};
 use agent_supervisor_process::{
     git::GitDispatchPort,
-    herdr::{HerdrControlPort, PreparedWorktree, WorktreeCreateOutcome, WorktreeTarget},
+    herdr::{HerdrControlPort, PreparedWorktree},
 };
 use agent_supervisor_store::{
     cleanup::WorkspaceLaunch, planning::WorktreeCollision, store::MachineState,
@@ -14,17 +15,70 @@ use agent_supervisor_store::{
 
 use super::{
     PreparedSessionLookup,
-    checkout::{
-        BaseCommitCheck, CheckoutAlignment, align_existing_checkout, ensure_base_commit_available,
-        sanitize_reason_value, verify_colliding_checkout,
-    },
-    checkout_state::{WorkspaceCheckoutState, workspace_checkout_state},
+    checkout::{sanitize_reason_value, verify_colliding_checkout},
+    managed_worktree::{WorktreeOpenResult, WorktreeRequest, acquire_worktree},
     prepared_session, workspace_label,
 };
 use crate::run::{
     RunError, WakeupBatch,
     dispatch::{Session, error, recovery, workflow},
 };
+
+pub(super) fn worktree_collision(
+    path: &Path,
+    forge: Forge,
+    repository: &str,
+    expected_branch: &str,
+) -> Option<WorktreeCollision> {
+    if !path.is_absolute() {
+        return None;
+    }
+    Some(WorktreeCollision {
+        checkout_path: path.to_path_buf(),
+        forge,
+        repository: RepositoryId::parse(repository).ok()?,
+        expected_branch: NonEmptyText::parse(expected_branch).ok()?,
+    })
+}
+
+pub(super) fn missing_checkout_park_reason(
+    workspace_id: Option<&HerdrId>,
+    path: &Path,
+    repository: &str,
+    branch: &str,
+) -> String {
+    let display = sanitize_reason_value(&path.to_string_lossy());
+    let expected = sanitize_reason_value(branch);
+    let prefix = recovery::WORKTREE_DISPATCH_CONFLICT_PREFIX;
+    workspace_id.map_or_else(
+        || {
+            format!(
+                "{prefix}worktree checkout '{display}' for {repository} ('{expected}') does not exist; remove or recreate it before relaunch"
+            )
+        },
+        |id| {
+            format!(
+                "{prefix}workspace '{id}' points to missing checkout '{display}' for {repository} ('{expected}'); remove or recreate it before relaunch"
+            )
+        },
+    )
+}
+
+pub(super) fn record_worktree_conflict_diagnostic(
+    diagnostics: &mut Vec<PartialError>,
+    reason: &str,
+) {
+    if let (Ok(code), Ok(message)) = (
+        ErrorCode::parse("worktree_dispatch_conflict"),
+        NonEmptyText::parse(reason),
+    ) {
+        diagnostics.push(PartialError::new(
+            PartialErrorScope::Adapter,
+            Some(code),
+            message,
+        ));
+    }
+}
 
 pub(in crate::run::dispatch) struct PreparedSession {
     pub session: Session,
@@ -52,223 +106,13 @@ impl PreparedSession {
 pub(in crate::run::dispatch) enum WorkspacePreparation {
     Ready(Box<PreparedSession>),
     IncompatibleProfile,
+    Skip,
+    SkipWithBackoff,
     ParkForHuman {
         reason: String,
         collision: Option<WorktreeCollision>,
     },
     DeferRemoteHeadMoved,
-}
-
-enum WorktreeOpenResult {
-    Prepared(PreparedWorktree),
-    ParkForHuman {
-        reason: String,
-        collision: Option<WorktreeCollision>,
-    },
-    DeferRemoteHeadMoved,
-}
-
-fn worktree_collision(
-    path: &Path,
-    forge: Forge,
-    repository: &str,
-    expected_branch: &str,
-) -> Option<WorktreeCollision> {
-    if !path.is_absolute() {
-        return None;
-    }
-    Some(WorktreeCollision {
-        checkout_path: path.to_path_buf(),
-        forge,
-        repository: RepositoryId::parse(repository).ok()?,
-        expected_branch: NonEmptyText::parse(expected_branch).ok()?,
-    })
-}
-
-fn missing_checkout_park_reason(
-    workspace_id: Option<&HerdrId>,
-    path: &Path,
-    repository: &str,
-    branch: &str,
-) -> String {
-    let display = sanitize_reason_value(&path.to_string_lossy());
-    let expected = sanitize_reason_value(branch);
-    let prefix = recovery::WORKTREE_DISPATCH_CONFLICT_PREFIX;
-    workspace_id.map_or_else(
-        || {
-            format!(
-                "{prefix}worktree checkout '{display}' for {repository} ('{expected}') does not exist; remove or recreate it before relaunch"
-            )
-        },
-        |id| {
-            format!(
-                "{prefix}workspace '{id}' points to missing checkout '{display}' for {repository} ('{expected}'); remove or recreate it before relaunch"
-            )
-        },
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "verifies and optionally fast-forwards an existing checkout before opening Herdr"
-)]
-fn open_aligned_worktree(
-    herdr_port: &dyn HerdrControlPort,
-    git_port: &dyn GitDispatchPort,
-    cwd: &Path,
-    checkout_path: &Path,
-    target: WorktreeTarget<'_>,
-    forge: Forge,
-    repository: &str,
-    branch: &str,
-    label: &str,
-    expected_local_head: Option<&CommitSha>,
-) -> Result<WorktreeOpenResult, RunError> {
-    if let Some(expected_head) = expected_local_head {
-        match align_existing_checkout(
-            git_port,
-            checkout_path,
-            forge,
-            repository,
-            branch,
-            expected_head,
-        ) {
-            CheckoutAlignment::Aligned => {}
-            CheckoutAlignment::RemoteHeadMoved => {
-                return Ok(WorktreeOpenResult::DeferRemoteHeadMoved);
-            }
-            CheckoutAlignment::Unalignable(reason) => {
-                return Ok(WorktreeOpenResult::ParkForHuman {
-                    reason,
-                    collision: None,
-                });
-            }
-        }
-    }
-    match herdr_port.open_worktree(cwd, target, label) {
-        Ok(prepared) => Ok(WorktreeOpenResult::Prepared(prepared)),
-        Err(err) => {
-            if workspace_checkout_state(&checkout_path.to_string_lossy())
-                == WorkspaceCheckoutState::Missing
-            {
-                return Ok(WorktreeOpenResult::ParkForHuman {
-                    reason: missing_checkout_park_reason(None, checkout_path, repository, branch),
-                    collision: None,
-                });
-            }
-            Err(error(err))
-        }
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "acquires, aligns or verifies a worktree checkout against repository, branch and commit invariants"
-)]
-fn acquire_worktree(
-    herdr_port: &dyn HerdrControlPort,
-    git_port: &dyn GitDispatchPort,
-    cwd: &Path,
-    forge: Forge,
-    repository: &str,
-    branch: &str,
-    label: &str,
-    pr_number: Option<u64>,
-    base: Option<&CommitSha>,
-    expected_local_head: Option<&CommitSha>,
-) -> Result<WorktreeOpenResult, RunError> {
-    match git_port.worktree_path(cwd, branch) {
-        Ok(Some(existing_path)) => {
-            return open_aligned_worktree(
-                herdr_port,
-                git_port,
-                cwd,
-                &existing_path,
-                WorktreeTarget::Branch(branch),
-                forge,
-                repository,
-                branch,
-                label,
-                expected_local_head,
-            );
-        }
-        Err(_) => {
-            return herdr_port
-                .open_worktree(cwd, WorktreeTarget::Branch(branch), label)
-                .map(WorktreeOpenResult::Prepared)
-                .map_err(error);
-        }
-        Ok(None) => {}
-    }
-    if let Some(base_sha) = base {
-        match ensure_base_commit_available(
-            git_port, cwd, forge, repository, branch, pr_number, base_sha,
-        ) {
-            BaseCommitCheck::Available => {}
-            BaseCommitCheck::Unavailable(reason) => {
-                return Ok(WorktreeOpenResult::ParkForHuman {
-                    reason,
-                    collision: None,
-                });
-            }
-        }
-    }
-    match herdr_port
-        .create_worktree(cwd, branch, label, base.map(CommitSha::as_str))
-        .map_err(error)?
-    {
-        WorktreeCreateOutcome::Created(prepared) => Ok(WorktreeOpenResult::Prepared(prepared)),
-        WorktreeCreateOutcome::AlreadyExists {
-            checkout_path: Some(path),
-            ..
-        } => {
-            if workspace_checkout_state(&path.to_string_lossy()) == WorkspaceCheckoutState::Missing
-            {
-                return Ok(WorktreeOpenResult::ParkForHuman {
-                    reason: missing_checkout_park_reason(None, &path, repository, branch),
-                    collision: None,
-                });
-            }
-            if let Err(reason) =
-                verify_colliding_checkout(git_port, &path, forge, repository, branch)
-            {
-                return Ok(WorktreeOpenResult::ParkForHuman {
-                    reason,
-                    collision: worktree_collision(&path, forge, repository, branch),
-                });
-            }
-            open_aligned_worktree(
-                herdr_port,
-                git_port,
-                cwd,
-                &path,
-                WorktreeTarget::Path(&path),
-                forge,
-                repository,
-                branch,
-                label,
-                expected_local_head,
-            )
-        }
-        WorktreeCreateOutcome::AlreadyExists {
-            checkout_path: None,
-            failure,
-        } => match git_port.worktree_path(cwd, branch) {
-            Ok(Some(existing_path)) => open_aligned_worktree(
-                herdr_port,
-                git_port,
-                cwd,
-                &existing_path,
-                WorktreeTarget::Branch(branch),
-                forge,
-                repository,
-                branch,
-                label,
-                expected_local_head,
-            ),
-            _ => Err(error(failure)),
-        },
-    }
 }
 
 pub(super) fn cleanup_created_checkout(
@@ -294,7 +138,7 @@ fn cleanup_prepared_workspace(herdr_port: &dyn HerdrControlPort, prepared: &Prep
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "missing prepared session inspects checkout state before parking and closing ephemeral workspaces"
+    reason = "missing prepared session inspects checkout state before closing ephemeral workspaces"
 )]
 fn handle_missing_prepared_session(
     herdr_port: &dyn HerdrControlPort,
@@ -305,6 +149,8 @@ fn handle_missing_prepared_session(
     forge: Forge,
     repository: &str,
     branch: &str,
+    is_review: bool,
+    diagnostics: &mut Vec<PartialError>,
 ) -> Result<WorkspacePreparation, RunError> {
     if prepared.created_checkout {
         return Err(cleanup_created_checkout(
@@ -345,7 +191,12 @@ fn handle_missing_prepared_session(
             prepared.workspace_id
         )));
     }
-    Ok(WorkspacePreparation::ParkForHuman { reason, collision })
+    if is_review {
+        Ok(WorkspacePreparation::ParkForHuman { reason, collision })
+    } else {
+        record_worktree_conflict_diagnostic(diagnostics, &reason);
+        Ok(WorkspacePreparation::SkipWithBackoff)
+    }
 }
 
 fn build_prepared_session(
@@ -413,19 +264,22 @@ pub(in crate::run::dispatch) fn prepare_workspace(
     let pr = crate::run::dispatch::ci::pull_request(batch, state);
     let base = pr.map(agent_supervisor_domain::PullRequest::head_sha);
     let pr_number = pr.map(|pull_request| pull_request.number().get());
-    let prepared = match acquire_worktree(
-        herdr_port,
-        git_port,
+    let is_review = candidate.kind == CandidateKind::Review;
+    let request = WorktreeRequest {
         cwd,
         forge,
-        repository.as_str(),
-        &launch.branch,
-        workspace_label(&candidate.work_id),
+        repository: repository.as_str(),
+        branch: &launch.branch,
+        label: workspace_label(&candidate.work_id),
         pr_number,
         base,
         expected_local_head,
-    )? {
+        is_review,
+    };
+    let prepared = match acquire_worktree(herdr_port, git_port, state, &request, diagnostics)? {
         WorktreeOpenResult::Prepared(prepared) => prepared,
+        WorktreeOpenResult::Skip => return Ok(WorkspacePreparation::Skip),
+        WorktreeOpenResult::SkipWithBackoff => return Ok(WorkspacePreparation::SkipWithBackoff),
         WorktreeOpenResult::ParkForHuman { reason, collision } => {
             return Ok(WorkspacePreparation::ParkForHuman { reason, collision });
         }
@@ -456,6 +310,8 @@ pub(in crate::run::dispatch) fn prepare_workspace(
                 forge,
                 repository.as_str(),
                 &launch.branch,
+                is_review,
+                diagnostics,
             );
         }
         Err(failure) if prepared.created_checkout => {
