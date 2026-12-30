@@ -14,6 +14,7 @@ use agent_supervisor_domain::{
         EpochPullRequest, Observation, ObservedPullRequest, ObservedSession, Repository,
         SessionLifecycle, TicketIdentity, WorkItemEpoch, WorkItemId, WorkItemObservations,
     },
+    naming::default_github_issue_branch,
 };
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
 use agent_supervisor_store::lifecycle::{LifecycleEntry, LifecycleState, RetainedDimension};
@@ -57,7 +58,7 @@ impl GithubObservationContext<'_> {
 
 #[must_use]
 pub(super) fn default_github_branch(id: &WorkItemId) -> String {
-    format!("issue-{}-workflow", id.ticket().id().as_str())
+    default_github_issue_branch(id.ticket().id().as_str())
 }
 
 pub(super) fn expected_github_branch(entry: &LifecycleEntry) -> String {

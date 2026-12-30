@@ -15,7 +15,10 @@ use agent_supervisor_process::{
 use agent_supervisor_store::lifecycle::IntentionTarget;
 
 use super::observe::{default_github_branch, github_ticket_work_key};
-use crate::run::dispatch::{WorkspaceCheckoutInspection, inspect_workspace_checkout};
+use crate::{
+    naming::{agent_name, item_workspace_label},
+    run::dispatch::{WorkspaceCheckoutInspection, inspect_workspace_checkout},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeRequest {
@@ -218,7 +221,7 @@ impl LiveGithubLifecyclePort<'_> {
         &self,
         request: &LaunchEffectRequest,
     ) -> Result<String, LaunchEffectOutcome> {
-        let label = format!("#{}", request.work_item_id.ticket().id());
+        let label = item_workspace_label(request.work_item_id.ticket().id().as_str());
         let exists = self
             .git
             .worktree_exists(self.repo_root, &request.branch)
@@ -318,7 +321,7 @@ impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
             Ok(pane_id) => pane_id,
             Err(outcome) => return outcome,
         };
-        let agent_name = crate::run::dispatch::agent_name(request.idempotency_key.as_str());
+        let agent_name = agent_name(request.idempotency_key.as_str());
         if let Err(err) = self.herdr.start_agent(&AgentStartRequest {
             name: &agent_name,
             kind: self.agent_kind,

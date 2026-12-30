@@ -17,7 +17,7 @@ pub(super) use start::{
 use std::path::Path;
 
 use agent_supervisor_config::ResolvedProfile;
-use agent_supervisor_domain::{Forge, sha256};
+use agent_supervisor_domain::Forge;
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
@@ -27,7 +27,10 @@ use agent_supervisor_process::{
 use agent_supervisor_store::cleanup::WorkspaceLaunch;
 
 use super::{Session, error};
-use crate::run::{RunError, WakeupBatch};
+use crate::{
+    naming::agent_name,
+    run::{RunError, WakeupBatch},
+};
 
 pub(super) fn to_session(session: DispatchSession) -> Session {
     Session {
@@ -54,47 +57,6 @@ pub(super) fn session_status(
             .parse::<agent_supervisor_domain::AgentStatus>()
             .unwrap_or(agent_supervisor_domain::AgentStatus::Unknown)
     })
-}
-
-fn short_work_label(work_id: &str) -> Option<&str> {
-    work_id
-        .strip_prefix("pr:github:")
-        .or_else(|| work_id.strip_prefix("pr:bitbucket:"))
-        .unwrap_or(work_id)
-        .rsplit('/')
-        .next()
-        .map(str::trim)
-        .filter(|label| {
-            !label.is_empty() && !label.starts_with('-') && !label.contains(char::is_control)
-        })
-}
-
-pub(super) fn workspace_label(work_id: &str) -> &str {
-    let Some(short) = short_work_label(work_id) else {
-        return "work";
-    };
-    if let Some(hash) = short.rfind('#')
-        && let Some(item) = short.get(hash..)
-        && let Some(number) = item.strip_prefix('#')
-    {
-        if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
-            return item;
-        }
-        if number.is_empty() {
-            return "work";
-        }
-    }
-    short
-}
-
-pub(crate) fn agent_name(decision_id: &str) -> String {
-    use std::fmt::Write as _;
-
-    let mut name = String::from("work-bot-");
-    for byte in sha256(decision_id.as_bytes()).iter().take(11) {
-        let _ = write!(name, "{byte:02x}");
-    }
-    name
 }
 
 #[derive(Debug, Default, Clone, Copy)]

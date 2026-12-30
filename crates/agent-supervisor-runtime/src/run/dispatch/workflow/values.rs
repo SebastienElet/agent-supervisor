@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
 use agent_supervisor_config::WorkflowForge;
+use agent_supervisor_domain::naming::{
+    default_github_issue_branch, post_merge_validation_branch, workflow_branch,
+};
 use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchIssue, DispatchLinearPort};
 use agent_supervisor_planning::{Candidate, StepTrigger};
 use agent_supervisor_store::store::MachineState;
@@ -57,9 +60,9 @@ pub(super) fn resolve_values(
                 decision.kind().as_str() == crate::run::KIND_POST_MERGE_VALIDATION
             })
         {
-            format!("{}-post-merge-validation", candidate.work_id)
+            post_merge_validation_branch(&candidate.work_id)
         } else {
-            format!("{}-workflow", candidate.work_id)
+            workflow_branch(&candidate.work_id)
         }
     } else {
         let number = candidate
@@ -69,7 +72,7 @@ pub(super) fn resolve_values(
             .ok_or_else(|| error("ticket has no forge number"))?;
         let details = forge.view_issue(repo, number).map_err(error)?;
         insert_ticket_values(&mut values, &candidate.work_id, details);
-        format!("issue-{number}-workflow")
+        default_github_issue_branch(number)
     };
     Ok((values, branch))
 }

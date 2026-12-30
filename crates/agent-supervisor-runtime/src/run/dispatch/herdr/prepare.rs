@@ -17,11 +17,14 @@ use super::{
     PreparedSessionLookup,
     checkout::{sanitize_reason_value, verify_colliding_checkout},
     managed_worktree::{WorktreeOpenResult, WorktreeRequest, acquire_worktree},
-    prepared_session, workspace_label,
+    prepared_session,
 };
-use crate::run::{
-    RunError, WakeupBatch,
-    dispatch::{Session, error, recovery, workflow},
+use crate::{
+    naming::workspace_label,
+    run::{
+        RunError, WakeupBatch,
+        dispatch::{Session, error, recovery, workflow},
+    },
 };
 
 pub(super) fn worktree_collision(

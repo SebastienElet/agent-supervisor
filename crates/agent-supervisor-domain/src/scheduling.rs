@@ -109,14 +109,7 @@ pub fn mentions_ticket_key(text: &str, key: &str) -> bool {
     })
 }
 
-#[must_use]
-pub fn branch_matches_github_issue(branch: &str, key: &str) -> bool {
-    key.rsplit_once('#').is_some_and(|(_, number)| {
-        branch.starts_with(&format!("issue-{number}-"))
-            || branch == format!("issue/{number}")
-            || branch.starts_with(&format!("issue/{number}/"))
-    })
-}
+pub use crate::naming::branch_matches_github_issue;
 
 #[must_use]
 pub fn pr_matches_github_issue(pr: &crate::PullRequest, key: &str) -> bool {

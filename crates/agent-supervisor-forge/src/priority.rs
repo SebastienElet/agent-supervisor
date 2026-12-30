@@ -1,5 +1,6 @@
 mod native;
 
+use agent_supervisor_domain::naming::PR_GITHUB_WORK_ID_PREFIX;
 use agent_supervisor_planning::{Candidate, CandidateKind, Priority};
 use agent_supervisor_process::command::JsonCommandRunner;
 
@@ -33,7 +34,7 @@ pub fn github_target(candidate: &Candidate) -> Result<(String, u64)> {
     }
     let work = candidate
         .work_id
-        .strip_prefix("pr:github:")
+        .strip_prefix(PR_GITHUB_WORK_ID_PREFIX)
         .unwrap_or(&candidate.work_id);
     let (repo, number) = work
         .rsplit_once('#')

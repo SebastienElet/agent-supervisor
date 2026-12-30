@@ -4,6 +4,7 @@ pub mod config_tools;
 pub use agent_supervisor_store::control;
 pub mod inspection;
 pub mod lifecycle;
+pub mod naming;
 pub mod observations;
 mod path;
 pub mod plan;
