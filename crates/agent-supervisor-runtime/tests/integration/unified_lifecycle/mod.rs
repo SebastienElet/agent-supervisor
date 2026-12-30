@@ -1,3 +1,4 @@
+mod closed_ticket_capacity;
 mod crash_and_probing;
 mod degraded_observations;
 mod identity_and_observations;

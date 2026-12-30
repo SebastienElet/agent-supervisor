@@ -58,7 +58,7 @@ impl LifecycleState {
         compaction::is_protected_entry(entry)
     }
 
-    pub(crate) const fn is_entry_terminal(entry: &LifecycleEntry) -> bool {
+    pub(crate) fn is_entry_terminal(entry: &LifecycleEntry) -> bool {
         compaction::is_terminal_entry(entry)
     }
 

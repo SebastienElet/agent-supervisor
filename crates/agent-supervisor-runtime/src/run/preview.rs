@@ -33,7 +33,13 @@ pub fn preview_pass(
     state.set_updated_at(now.clone()).map_err(RunError::Store)?;
     let mut policy = policies.planning.clone();
     policy.wakeup = policies.wakeup;
-    let prepared = super::prepare_pass(&mut state, &inputs, store.paths(), &policy)?;
+    let prepared = super::prepare_pass(
+        &mut state,
+        &inputs,
+        store.paths(),
+        &policy,
+        u64::from(super::dispatch::DEFAULT_COMPLETION_CONFIRM_SECS),
+    )?;
     let (justified, deferred) = super::classify_pending_decisions(
         &state,
         &inputs.degraded,

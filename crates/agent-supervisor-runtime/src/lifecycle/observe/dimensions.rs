@@ -4,8 +4,9 @@ pub(super) use local::{project_checkout, project_session};
 
 use agent_supervisor_collect::{github::is_rate_limit_skipped, polling::POLL_INTERVAL_CODE};
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, DependencyResolution, ErrorCode, Forge, PartialErrorScope,
-    PullRequest, PullRequestState, RepositoryId, Ticket, Tracker,
+    AdapterId, AdapterResult, DegradedScopes, DependencyResolution, ErrorCode, Forge,
+    PartialErrorScope, PullRequest, PullRequestState, RepositoryId, Ticket, TicketKey, TicketState,
+    Tracker,
     lifecycle::{
         EpochPullRequest, Observation, ObservationCoverage, ObservedPullRequest,
         ObservedPullRequestState, ObservedTicket, PullRequestLifecycle, UnknownReason, WorkItemId,
@@ -71,10 +72,16 @@ pub(super) fn project_ticket(
         Err(observation) => return observation,
     };
     let found = find_github_ticket(adapter, id);
-    if ctx.degraded.is_some_and(|scopes| {
-        scopes.covers_repository(Forge::Github, id.repository().id())
-            || scopes.covers_ticket(Tracker::GithubIssues, id.ticket().id(), found)
-    }) {
+    let mut computed_degraded = None;
+    let degraded = effective_degraded(ctx, adapter, &mut computed_degraded);
+    let ticket_key = TicketKey::parse(github_ticket_work_key(id)).ok();
+    if degraded.covers_repository(Forge::Github, id.repository().id())
+        || degraded.covers_ticket_key(
+            Tracker::GithubIssues,
+            id.ticket().id(),
+            found.map(Ticket::key).or(ticket_key.as_ref()),
+        )
+    {
         return retain_or_unknown(
             retained.ticket.as_ref(),
             ctx.now,
@@ -96,15 +103,24 @@ pub(super) fn project_ticket(
             },
         );
     }
-    let Some(ticket) = found else {
+    if !ctx.covers_repository(id.repository().id()) {
         return retain_or_unknown(
             retained.ticket.as_ref(),
             ctx.now,
             ctx.stale_budget_secs,
-            Some("github:issue_not_in_window"),
+            Some("github:repo_not_in_scope"),
             UnknownReason::PartialRead {
-                scope: text_or_fallback("github:issue_not_in_window"),
+                scope: text_or_fallback("github:repo_not_in_scope"),
             },
+        );
+    }
+    let Some(ticket) = found else {
+        return Observation::fresh(
+            ObservedTicket {
+                state: TicketState::closed(),
+                assigned_to_supervisor: false,
+            },
+            adapter.collected_at().clone(),
         );
     };
     Observation::fresh(
@@ -131,10 +147,16 @@ pub(super) fn project_pull_request(
         Err(observation) => return observation,
     };
     let found_ticket = find_github_ticket(adapter, id);
-    let degraded_pr = ctx.degraded.is_some_and(|scopes| {
-        scopes.covers_repository(Forge::Github, id.repository().id())
-            || found_ticket.is_some_and(|ticket| scopes.covers_ticket_pull_requests(ticket))
-    });
+    let mut computed_degraded = None;
+    let degraded = effective_degraded(ctx, adapter, &mut computed_degraded);
+    let known_pr_degraded = entry
+        .lifecycle
+        .pull_request()
+        .published()
+        .is_some_and(|published| degraded.covers_pr(published.key()));
+    let degraded_pr = degraded.covers_repository(Forge::Github, id.repository().id())
+        || known_pr_degraded
+        || found_ticket.is_some_and(|ticket| degraded.covers_ticket_pull_requests(ticket));
     let ticket_pr_unavailable = found_ticket.is_some_and(|ticket| {
         ticket.forge_pull_requests_unavailable()
             || !ticket.scheduling().unresolved_pull_requests.is_empty()
@@ -147,6 +169,17 @@ pub(super) fn project_pull_request(
             Some("github:pull_request_degraded"),
             UnknownReason::PartialRead {
                 scope: text_or_fallback("github:pull_request_degraded"),
+            },
+        );
+    }
+    if !ctx.covers_repository(id.repository().id()) {
+        return retain_or_unknown(
+            retained.pull_request.as_ref(),
+            ctx.now,
+            ctx.stale_budget_secs,
+            Some("github:repo_not_in_scope"),
+            UnknownReason::PartialRead {
+                scope: text_or_fallback("github:repo_not_in_scope"),
             },
         );
     }
@@ -176,12 +209,64 @@ pub(super) fn project_pull_request(
             scope: text_or_fallback("github:linked_pr_unresolved"),
         });
     }
-    if let PullRequestLifecycle::Open { pr, .. } = entry.lifecycle.pull_request() {
-        return Observation::unknown(UnknownReason::PartialRead {
-            scope: text_or_fallback(&format!("github:known_pr_missing:{}", pr.key())),
-        });
+    project_absent_pull_request(entry, adapter.collected_at())
+}
+
+fn effective_degraded<'a>(
+    ctx: &'a GithubObservationContext<'_>,
+    adapter: &AdapterResult,
+    computed: &'a mut Option<DegradedScopes>,
+) -> &'a DegradedScopes {
+    ctx.degraded
+        .unwrap_or_else(|| computed.insert(DegradedScopes::from_adapter_result(adapter)))
+}
+
+fn project_absent_pull_request(
+    entry: &LifecycleEntry,
+    collected_at: &agent_supervisor_domain::Timestamp,
+) -> Observation<ObservedPullRequest> {
+    let epoch = entry.lifecycle.id().epoch();
+    match entry.lifecycle.pull_request() {
+        PullRequestLifecycle::Open { pr, .. } => Observation::fresh(
+            ObservedPullRequest::Present(EpochPullRequest::new(
+                pr.key().clone(),
+                epoch,
+                ObservedPullRequestState::Closed {
+                    head_sha: pr.head_sha().clone(),
+                    closed_at: collected_at.clone(),
+                },
+                pr.source_branch().cloned(),
+            )),
+            collected_at.clone(),
+        ),
+        PullRequestLifecycle::MergedInEpoch { pr, merged_at } => Observation::fresh(
+            ObservedPullRequest::Present(EpochPullRequest::new(
+                pr.key().clone(),
+                epoch,
+                ObservedPullRequestState::Merged {
+                    head_sha: pr.head_sha().clone(),
+                    merged_at: merged_at.clone(),
+                },
+                pr.source_branch().cloned(),
+            )),
+            collected_at.clone(),
+        ),
+        PullRequestLifecycle::ClosedInEpoch { pr, closed_at } => Observation::fresh(
+            ObservedPullRequest::Present(EpochPullRequest::new(
+                pr.key().clone(),
+                epoch,
+                ObservedPullRequestState::Closed {
+                    head_sha: pr.head_sha().clone(),
+                    closed_at: closed_at.clone(),
+                },
+                pr.source_branch().cloned(),
+            )),
+            collected_at.clone(),
+        ),
+        PullRequestLifecycle::None => {
+            Observation::fresh(ObservedPullRequest::None, collected_at.clone())
+        }
     }
-    Observation::fresh(ObservedPullRequest::None, adapter.collected_at().clone())
 }
 
 fn is_poll_interval_only(adapter: &AdapterResult) -> bool {

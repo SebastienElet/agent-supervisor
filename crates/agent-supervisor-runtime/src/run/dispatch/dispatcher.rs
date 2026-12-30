@@ -27,6 +27,10 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         false
     }
 
+    fn completion_confirm_secs(&self) -> u64 {
+        u64::from(self.config.completion_confirm_secs.get())
+    }
+
     fn dispatch_supervisor_failure(
         &self,
         now: &agent_supervisor_domain::Timestamp,

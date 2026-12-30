@@ -22,15 +22,37 @@ use crate::plan::PlanPolicy;
 
 use dimensions::{project_checkout, project_pull_request, project_session, project_ticket};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubAdapterScope {
+    pub repositories: BTreeSet<RepositoryId>,
+    pub include_issues: bool,
+}
+
 pub struct GithubObservationContext<'a> {
     pub github_adapter: Option<&'a AdapterResult>,
     pub degraded: Option<&'a DegradedScopes>,
     pub include_issues: bool,
+    pub scoped_repositories: Option<&'a BTreeSet<RepositoryId>>,
     pub herdr: &'a HerdrSnapshot,
     pub active_worktrees: &'a [ActiveWorktree],
     pub policy: &'a PlanPolicy,
     pub now: &'a Timestamp,
     pub stale_budget_secs: u64,
+}
+
+impl GithubObservationContext<'_> {
+    #[must_use]
+    pub(super) fn covers_repository(&self, repository: &RepositoryId) -> bool {
+        if let Some(repos) = self.scoped_repositories {
+            return repos
+                .iter()
+                .any(|repo| repo.as_str().eq_ignore_ascii_case(repository.as_str()));
+        }
+        self.policy
+            .repositories
+            .keys()
+            .any(|repo| repo.as_str().eq_ignore_ascii_case(repository.as_str()))
+    }
 }
 
 #[must_use]
