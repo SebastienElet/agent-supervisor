@@ -7,7 +7,7 @@ use agent_supervisor_store::{
 };
 
 use super::{
-    CleanupInputs, CleanupPorts, binding, legacy, publication, squash,
+    CleanupInputs, CleanupPorts, binding, legacy, publication,
     workspace::{VerifiedCheckout, eligible_workspace, require_done, verify_checkout},
 };
 
@@ -157,7 +157,7 @@ fn verify_present_checkout(
     explicit_review_stop: bool,
 ) -> Result<publication::CompletionOutcome, String> {
     let head = ports.git.head(checkout)?;
-    let mut outcome = publication::completion(
+    let outcome = publication::completion(
         state,
         inputs,
         ports,
@@ -176,28 +176,7 @@ fn verify_present_checkout(
     if outcome.request.merged_pull_request.is_none()
         && !ports.git.remote_contains(checkout, &head)?
     {
-        if outcome.request.reason != "ticket_completed" {
-            return Err("unpushed_commits".to_owned());
-        }
-        let (merged, superseded) = squash::publication(
-            state,
-            inputs,
-            ports,
-            record,
-            agent,
-            ignored,
-            (checkout, &head),
-        )?;
-        outcome.request = merged;
-        outcome.stale_decisions.extend(superseded);
-        outcome.stale_decisions.sort_unstable();
-        outcome.stale_decisions.dedup();
-        if ports.git.head(checkout)? != head {
-            return Err("checkout_head_changed".to_owned());
-        }
-        if !ports.git.is_worktree_clean(checkout)? {
-            return Err("dirty_worktree".to_owned());
-        }
+        return Err("unpushed_commits".to_owned());
     }
     Ok(outcome)
 }

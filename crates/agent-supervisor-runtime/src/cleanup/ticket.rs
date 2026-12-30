@@ -1,5 +1,6 @@
 use agent_supervisor_domain::{
-    AdapterId, DegradedScopes, Forge, PartialErrorScope, PullRequestNumber, Ticket, Tracker,
+    AdapterId, DegradedScopes, Forge, PartialErrorScope, PullRequestNumber, Ticket, Timestamp,
+    Tracker,
 };
 use agent_supervisor_forge::cleanup::CleanupForgePort;
 use agent_supervisor_planning::RepositoryPolicy;
@@ -7,10 +8,21 @@ use agent_supervisor_store::{cleanup::WorkspaceLaunch, control::work_key};
 
 use super::CleanupInputs;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum TicketDeliveryState {
+    #[default]
+    Active,
+    InReview,
+    Completed,
+}
+
 pub(super) struct TicketEvidence {
     pub tracker: Tracker,
     pub key: String,
-    pub completed: bool,
+    pub delivery_state: TicketDeliveryState,
+    pub has_open_pull_request: bool,
+    pub forge_pull_requests_unavailable: bool,
+    pub updated_at: Option<Timestamp>,
     pub author: Option<String>,
     pub assignees: Vec<String>,
     pub labels: Vec<String>,
@@ -50,13 +62,20 @@ impl TicketEvidence {
 impl From<&Ticket> for TicketEvidence {
     fn from(ticket: &Ticket) -> Self {
         let metadata = ticket.scheduling();
+        let delivery_state = match (ticket.tracker(), ticket.state().as_str()) {
+            (Tracker::Linear, "done" | "completed") | (Tracker::GithubIssues, "closed") => {
+                TicketDeliveryState::Completed
+            }
+            (Tracker::Linear, "in_review") => TicketDeliveryState::InReview,
+            _ => TicketDeliveryState::Active,
+        };
         Self {
             tracker: ticket.tracker(),
             key: work_key(&ticket.event_id()),
-            completed: matches!(
-                (ticket.tracker(), ticket.state().as_str()),
-                (Tracker::Linear, "done" | "completed") | (Tracker::GithubIssues, "closed")
-            ),
+            delivery_state,
+            has_open_pull_request: ticket.has_open_pull_request(),
+            forge_pull_requests_unavailable: ticket.forge_pull_requests_unavailable(),
+            updated_at: Some(ticket.updated_at().clone()),
             author: metadata.author.clone(),
             assignees: metadata.assignees.clone(),
             labels: metadata.labels.clone(),
@@ -126,10 +145,18 @@ pub(super) fn ticket_evidence(
             .and_then(|number| PullRequestNumber::new(number).ok())
             .ok_or("invalid_ticket_number")?;
         let issue = github.view_issue(&launch.repository, number)?;
+        let delivery_state = if issue.state == "CLOSED" && issue.state_reason == "COMPLETED" {
+            TicketDeliveryState::Completed
+        } else {
+            TicketDeliveryState::Active
+        };
         return Ok(TicketEvidence {
             tracker: Tracker::GithubIssues,
             key: format!("{}:{}", Tracker::GithubIssues, issue.id),
-            completed: issue.state == "CLOSED" && issue.state_reason == "COMPLETED",
+            delivery_state,
+            has_open_pull_request: false,
+            forge_pull_requests_unavailable: false,
+            updated_at: None,
             author: Some(issue.author.login.to_string()),
             assignees: issue
                 .assignees

@@ -4,6 +4,7 @@ mod legacy;
 mod prepare;
 mod publication;
 mod pull_requests;
+mod review;
 mod review_followup;
 mod squash;
 mod ticket;
