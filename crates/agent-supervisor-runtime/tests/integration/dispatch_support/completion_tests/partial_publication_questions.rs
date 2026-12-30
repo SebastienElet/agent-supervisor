@@ -260,6 +260,7 @@ impl PartialPubFixture {
                 completion_seq,
                 worktree: Some(WorkspaceWorktree {
                     checkout_path: self.checkout.clone(),
+                    repo_root: None,
                     is_linked_worktree: true,
                 }),
             }]),
