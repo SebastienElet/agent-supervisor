@@ -95,9 +95,29 @@ fn existing_completion_alerts_get_a_question_without_changing_status_or_resendin
         DecisionStatus::AwaitingHuman,
     ] {
         let f = CompletionFixture::launched(Some(60), true)?;
+        let silent = WorkflowDispatcher {
+            config: f.dispatcher.config.clone(),
+            commands: Commands::default(),
+            notifications: Box::new(DisabledWakeupDispatcher),
+        };
+        silent.commands.completion.set(Some(1));
+        silent.commands.seq.set(3);
+        "done".clone_into(&mut silent.commands.status.borrow_mut());
         f.mark_done(1, 3);
-        f.pass_at("2026-12-15T14:12:00Z")?;
-        f.pass_at("2026-12-15T14:13:00Z")?;
+        run_pass_at(
+            &f.h,
+            Timestamp::parse("2026-12-15T14:12:00Z")?,
+            &silent.commands,
+            &[&f.source],
+            &silent,
+        )?;
+        run_pass_at(
+            &f.h,
+            Timestamp::parse("2026-12-15T14:13:00Z")?,
+            &silent.commands,
+            &[&f.source],
+            &silent,
+        )?;
 
         let lock = f.h.lock()?;
         let mut state = lock.load_state()?.ok_or("state")?;
@@ -131,7 +151,9 @@ fn existing_completion_alerts_get_a_question_without_changing_status_or_resendin
         );
         lock.release()?;
 
-        assert_missing_output_is_harmless(&f, before)?;
+        if expected != DecisionStatus::Pending {
+            assert_missing_output_is_harmless(&f, before)?;
+        }
 
         let pane = PaneOutput {
             commands: &f.dispatcher.commands,

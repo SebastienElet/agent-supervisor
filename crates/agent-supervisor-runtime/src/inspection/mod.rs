@@ -5,10 +5,12 @@ pub use actions::{check_start_candidate, is_writable, join_session, write_priori
 use events::collect_events;
 pub use events::self_update_summary;
 
+use std::collections::BTreeMap;
+
 use agent_supervisor_domain::{
     AdapterResult, Timestamp, current_build, elapsed_seconds, now_utc_timestamp,
 };
-use agent_supervisor_planning::CandidateKind;
+use agent_supervisor_planning::{CandidateKind, HandledGuard, record_handled_guard};
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
     planning::PlanState,
@@ -20,7 +22,7 @@ use serde_json::{Value, json};
 use crate::{
     control,
     observations::{Observations, PassObservation, SelfUpdateObservation},
-    plan::{Plan, PlanPolicy, PlanSnapshot, plan},
+    plan::{Plan, PlanPolicy, PlanSnapshot, plan_with_guards},
     projection::{DecisionRow, decision_rows},
     run::{DEFAULT_POLL_INTERVAL_SECS, extract_wakeup_timestamps},
 };
@@ -184,35 +186,8 @@ fn evaluate_plan(
         policy.new_starts_per_pass_origin = Some(origin);
     }
     let mut planning = state.map_or_else(PlanState::default, |state| state.planning().clone());
-    if let Some(input) = input {
-        planning
-            .handled_events
-            .extend(input.state.handled_events.iter().cloned());
-    }
-    for decision in decisions.iter().filter(|decision| {
-        matches!(
-            decision.status.as_str(),
-            "sent" | "claimed" | "awaiting_human"
-        )
-    }) {
-        if snapshot
-            .candidates
-            .iter()
-            .any(|candidate| candidate.id == decision.id)
-        {
-            planning.handled_events.insert(decision.id.clone());
-        }
-        for source in &decision.sources {
-            if let Some(key) = source
-                .reference
-                .strip_prefix("github_issues:")
-                .or_else(|| source.reference.strip_prefix("gitlab_issues:"))
-                .or_else(|| source.reference.strip_prefix("linear:"))
-            {
-                planning.handled_events.insert(format!("issue:{key}"));
-            }
-        }
-    }
+    let handled_guards =
+        collect_handled_guards(state, input, &policy, &snapshot, decisions, &mut planning);
     if let Some(state) = state {
         planning.wakeups = extract_wakeup_timestamps(state).map_err(|error| error.to_string())?;
     }
@@ -257,7 +232,108 @@ fn evaluate_plan(
             }
         }
     }
-    plan(&snapshot, &policy, &planning, now).map_err(|error| error.to_string())
+    plan_with_guards(&snapshot, &policy, &planning, &handled_guards, now)
+        .map_err(|error| error.to_string())
+}
+
+fn collect_handled_guards(
+    state: Option<&MachineState>,
+    input: Option<&crate::plan::PlanInput>,
+    policy: &PlanPolicy,
+    snapshot: &PlanSnapshot,
+    decisions: &[DecisionRow],
+    planning: &mut PlanState,
+) -> BTreeMap<String, HandledGuard> {
+    let mut handled_guards = BTreeMap::new();
+    if let Some(state) = state {
+        crate::run::record_state_handled_guards(
+            state,
+            policy,
+            &mut planning.handled_events,
+            &mut handled_guards,
+        );
+    }
+    if let Some(input) = input {
+        for key in &input.state.handled_events {
+            planning.handled_events.insert(key.clone());
+            record_handled_guard(&mut handled_guards, key.clone(), HandledGuard::StoredPlan);
+        }
+    }
+    for decision in decisions.iter().filter(|decision| {
+        matches!(
+            decision.status.as_str(),
+            "sent" | "claimed" | "awaiting_human"
+        ) || (decision.kind == "finished_without_pr"
+            && !matches!(decision.status.as_str(), "handled" | "expired" | "obsolete"))
+    }) {
+        let Some(guard) = decision_row_handled_guard(state, decision) else {
+            continue;
+        };
+        if snapshot
+            .candidates
+            .iter()
+            .any(|candidate| candidate.id == decision.id)
+        {
+            planning.handled_events.insert(decision.id.clone());
+            record_handled_guard(&mut handled_guards, decision.id.clone(), guard);
+        }
+        if let Some(state) = state
+            && decision.kind == "finished_without_pr"
+            && let Some(work_id) = state
+                .decisions()
+                .iter()
+                .find(|record| record.id().as_str() == decision.id)
+                .and_then(|record| record.human_context())
+                .map(|context| context.work_id.as_str())
+        {
+            let event_key = format!("issue:{work_id}");
+            planning.handled_events.insert(event_key.clone());
+            record_handled_guard(&mut handled_guards, event_key, guard);
+        }
+        for source in &decision.sources {
+            if let Some(key) = source
+                .reference
+                .strip_prefix("github_issues:")
+                .or_else(|| source.reference.strip_prefix("gitlab_issues:"))
+                .or_else(|| source.reference.strip_prefix("linear:"))
+            {
+                let event_key = format!("issue:{key}");
+                planning.handled_events.insert(event_key.clone());
+                record_handled_guard(&mut handled_guards, event_key, guard);
+            }
+        }
+    }
+    handled_guards
+}
+
+fn decision_row_handled_guard(
+    state: Option<&MachineState>,
+    decision: &DecisionRow,
+) -> Option<HandledGuard> {
+    if decision.kind == "finished_without_pr" {
+        let stale_revision = state.is_some_and(|state| {
+            state
+                .decisions()
+                .iter()
+                .find(|record| record.id().as_str() == decision.id)
+                .is_some_and(|record| {
+                    record.event_ids().iter().any(|event| {
+                        let Some((tracker, ticket_id)) = event.ticket() else {
+                            return false;
+                        };
+                        agent_supervisor_domain::find_ticket(state.adapters(), tracker, ticket_id)
+                            .is_some_and(|ticket| ticket.event_id() != *event)
+                    })
+                })
+        });
+        return (!stale_revision).then_some(HandledGuard::FinishedWithoutPr);
+    }
+    match decision.status.as_str() {
+        "awaiting_human" => Some(HandledGuard::AwaitingHuman),
+        "claimed" => Some(HandledGuard::DecisionClaimed),
+        "sent" => Some(HandledGuard::DecisionSent),
+        _ => None,
+    }
 }
 
 fn countdown(last: Option<&Timestamp>, now: &Timestamp) -> String {

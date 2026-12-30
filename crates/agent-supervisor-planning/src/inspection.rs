@@ -242,6 +242,10 @@ fn base_explanation<P>(
         Reason::NeedsTriage => "NEEDS_TRIAGE".to_owned(),
         Reason::WaitingForCi => "REVIEW · WAIT CI".to_owned(),
         Reason::ReviewNotRequested => "REVIEW · WAIT review request".to_owned(),
+        Reason::Handled => item.handled_guard.map_or_else(
+            || "EXCLUDED HANDLED".to_owned(),
+            |guard| format!("EXCLUDED HANDLED {}", guard.as_str()),
+        ),
         reason @ (Reason::Observe
         | Reason::NotAssigned
         | Reason::AssignedElsewhere
@@ -252,7 +256,6 @@ fn base_explanation<P>(
         | Reason::ActiveSession
         | Reason::Degraded
         | Reason::Paused
-        | Reason::Handled
         | Reason::Ignored
         | Reason::Reserved
         | Reason::Cooldown

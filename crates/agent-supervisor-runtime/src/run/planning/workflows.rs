@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use agent_supervisor_config::Action;
 use agent_supervisor_domain::{AdapterId, AdapterResult, DependencyResolution, EventId, Timestamp};
 use agent_supervisor_planning::{
-    CandidateKind, NonLaunchingAction, NonLaunchingStep, Readiness, Reason,
+    CandidateKind, HandledGuard, NonLaunchingAction, NonLaunchingStep, Readiness, Reason,
+    record_handled_guard,
 };
 use agent_supervisor_process::{herdr::HerdrSnapshot, route::RouteDecision};
 use agent_supervisor_store::store::{
@@ -11,10 +12,10 @@ use agent_supervisor_store::store::{
 };
 
 use crate::{
-    plan::{Plan, PlanPolicy, PlanSnapshot, plan},
+    plan::{Plan, PlanPolicy, PlanSnapshot, plan_with_guards},
     run::{
-        DegradedScopes, KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE,
-        RunError, evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
+        DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT,
+        KIND_TICKET_UPDATE, RunError, evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
     },
 };
 
@@ -33,6 +34,41 @@ pub(in crate::run) fn evaluate(
     evaluate_snapshot(state, herdr, policy, now, paths, &snapshot)
 }
 
+pub(crate) fn record_state_handled_guards(
+    state: &MachineState,
+    policy: &PlanPolicy,
+    handled_events: &mut BTreeSet<String>,
+    handled_guards: &mut BTreeMap<String, HandledGuard>,
+) {
+    for key in &state.planning().handled_events {
+        record_handled_guard(handled_guards, key.clone(), HandledGuard::PersistedEvent);
+    }
+    for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
+        let event = ticket.event_id();
+        let issue_key = format!("issue:{}", ticket.key());
+        if state.decisions().iter().any(|decision| {
+            decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR
+                && decision.status().is_active()
+                && decision.event_ids().contains(&event)
+        }) {
+            handled_events.insert(issue_key.clone());
+            record_handled_guard(handled_guards, issue_key, HandledGuard::FinishedWithoutPr);
+        } else if crate::run::personal::delivered_ticket_revision(
+            state,
+            ticket.key().as_str(),
+            std::slice::from_ref(&event),
+            policy,
+        ) {
+            handled_events.insert(issue_key.clone());
+            record_handled_guard(handled_guards, issue_key, HandledGuard::MergedPr);
+        } else if crate::run::personal::handled_post_merge_validation(state, ticket.key().as_str())
+        {
+            handled_events.insert(issue_key.clone());
+            record_handled_guard(handled_guards, issue_key, HandledGuard::PostMergeValidation);
+        }
+    }
+}
+
 pub(in crate::run) fn evaluate_snapshot(
     state: &MachineState,
     herdr: &HerdrSnapshot,
@@ -42,36 +78,52 @@ pub(in crate::run) fn evaluate_snapshot(
     snapshot: &PlanSnapshot,
 ) -> Result<Plan, RunError> {
     let mut planning = state.planning().clone();
+    let mut handled_guards = BTreeMap::new();
     planning.session_cleanups.retain(|_, record| {
         !record.requires_publication_check()
             || crate::run::pr_links::ready_cleanup_merged(state, record)
     });
-    for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
-        let event = ticket.event_id();
-        if crate::run::personal::delivered_ticket_revision(
-            state,
-            ticket.key().as_str(),
-            std::slice::from_ref(&event),
-            policy,
-        ) || crate::run::personal::handled_post_merge_validation(state, ticket.key().as_str())
-        {
-            planning
-                .handled_events
-                .insert(format!("issue:{}", ticket.key()));
-        }
-    }
+    record_state_handled_guards(
+        state,
+        policy,
+        &mut planning.handled_events,
+        &mut handled_guards,
+    );
     planning.wakeups = crate::run::extract_wakeup_timestamps(state)?;
     for decision in state.decisions() {
         let Some(candidate) = decision_candidate(decision, state, herdr) else {
             continue;
         };
-        if matches!(
-            decision.status(),
-            DecisionStatus::Sent | DecisionStatus::Claimed | DecisionStatus::AwaitingHuman
-        ) {
-            planning
-                .handled_events
-                .insert(format!("issue:{}", candidate.work_id));
+        if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR && decision.status().is_active() {
+            let matches_current_ticket = decision.event_ids().iter().all(|event| {
+                let Some((tracker, ticket_id)) = event.ticket() else {
+                    return true;
+                };
+                agent_supervisor_domain::find_ticket(state.adapters(), tracker, ticket_id)
+                    .is_none_or(|ticket| ticket.event_id() == *event)
+            });
+            if matches_current_ticket {
+                let key = format!("issue:{}", candidate.work_id);
+                planning.handled_events.insert(key.clone());
+                record_handled_guard(&mut handled_guards, key, HandledGuard::FinishedWithoutPr);
+                planning.handled_events.insert(decision.id().to_string());
+                record_handled_guard(
+                    &mut handled_guards,
+                    decision.id().to_string(),
+                    HandledGuard::FinishedWithoutPr,
+                );
+            }
+            continue;
+        }
+        if let Some(guard) = match decision.status() {
+            DecisionStatus::AwaitingHuman => Some(HandledGuard::AwaitingHuman),
+            DecisionStatus::Claimed => Some(HandledGuard::DecisionClaimed),
+            DecisionStatus::Sent => Some(HandledGuard::DecisionSent),
+            DecisionStatus::Pending | DecisionStatus::Handled | DecisionStatus::Obsolete => None,
+        } {
+            let key = format!("issue:{}", candidate.work_id);
+            planning.handled_events.insert(key.clone());
+            record_handled_guard(&mut handled_guards, key, guard);
         } else if decision.status() == DecisionStatus::Pending
             && matches!(
                 decision.kind().as_str(),
@@ -84,10 +136,12 @@ pub(in crate::run) fn evaluate_snapshot(
                 policy,
             )
         {
-            planning.handled_events.insert(decision.id().to_string());
+            let key = decision.id().to_string();
+            planning.handled_events.insert(key.clone());
+            record_handled_guard(&mut handled_guards, key, HandledGuard::MergedPr);
         }
     }
-    plan(snapshot, policy, &planning, now)
+    plan_with_guards(snapshot, policy, &planning, &handled_guards, now)
 }
 
 pub(super) fn resolve_candidate_workflows(

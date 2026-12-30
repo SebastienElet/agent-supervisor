@@ -51,6 +51,7 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
             PlannedItem {
                 candidate: candidate.clone(),
                 reason: Reason::Selected,
+                handled_guard: None,
                 explanation: "READY (agent codex; skipped agy: QUOTA_EXCEEDED)".to_owned(),
                 next_retry_at: None,
                 provider_pool: Some("codex".to_owned()),
@@ -75,6 +76,7 @@ fn human_summary_reports_fallback_selection_and_exhausted_list()
             PlannedItem {
                 candidate,
                 reason: Reason::QuotaExceeded,
+                handled_guard: None,
                 explanation: "WAIT QUOTA_EXCEEDED (no agent available)".to_owned(),
                 next_retry_at: None,
                 provider_pool: None,

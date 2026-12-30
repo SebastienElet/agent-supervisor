@@ -1,8 +1,10 @@
 mod model;
 
+use std::collections::BTreeMap;
+
 use agent_supervisor_config::ResolvedProfile;
 use agent_supervisor_domain::Timestamp;
-use agent_supervisor_planning::{Candidate, Reason};
+use agent_supervisor_planning::{Candidate, HandledGuard, Reason, record_handled_guard};
 use agent_supervisor_store::planning::PlanState;
 use serde::{Deserialize, Serialize};
 
@@ -40,19 +42,40 @@ pub fn plan(
     state: &PlanState,
     now: &Timestamp,
 ) -> Result<Plan, RunError> {
-    let closed_ticket_starts = state
+    plan_with_guards(snapshot, policy, state, &BTreeMap::new(), now)
+}
+
+pub(crate) fn plan_with_guards(
+    snapshot: &PlanSnapshot,
+    policy: &PlanPolicy,
+    state: &PlanState,
+    handled_guards: &BTreeMap<String, HandledGuard>,
+    now: &Timestamp,
+) -> Result<Plan, RunError> {
+    let mut closed_ticket_starts = std::collections::BTreeSet::new();
+    let mut closed_ticket_guards = BTreeMap::new();
+    for record in state
         .session_cleanups
         .values()
         .filter(|record| record.blocks_ticket_start())
-        .map(|record| record.work_id.clone())
-        .collect();
+    {
+        closed_ticket_starts.insert(record.work_id.clone());
+        let guard = if record.closed {
+            HandledGuard::CleanupClosed
+        } else {
+            HandledGuard::CleanupPending
+        };
+        record_handled_guard(&mut closed_ticket_guards, record.work_id.clone(), guard);
+    }
     let planning_state = agent_supervisor_planning::PlanState {
         cooldowns: &state.cooldowns,
         retry_after: &state.retry_after,
         provider_circuits: &state.provider_circuits,
         paused_repositories: &state.paused_repositories,
         handled_events: &state.handled_events,
+        handled_guards,
         closed_ticket_starts: &closed_ticket_starts,
+        closed_ticket_guards: &closed_ticket_guards,
         ignored_work: &state.ignored_work,
         wakeups: &state.wakeups,
     };

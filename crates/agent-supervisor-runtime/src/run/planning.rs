@@ -5,6 +5,7 @@ mod workload;
 
 pub(super) use candidates::{decision_candidate, decision_work_id, issue_candidate, pr_work_id};
 pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_dispatch_target};
+pub(crate) use workflows::record_state_handled_guards;
 pub(super) use workflows::{
     discard_ineligible_pending, evaluate, evaluate_snapshot, filter_resolved_candidates,
     refresh_ignored,

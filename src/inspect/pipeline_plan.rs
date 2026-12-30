@@ -192,6 +192,7 @@ mod tests {
                 available: false,
             },
             reason: Reason::Degraded,
+            handled_guard: None,
             explanation: "WAIT DEGRADED".to_owned(),
             next_retry_at: None,
             provider_pool: None,

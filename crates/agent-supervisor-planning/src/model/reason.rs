@@ -1,4 +1,54 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandledGuard {
+    FinishedWithoutPr,
+    AwaitingHuman,
+    DecisionSent,
+    DecisionClaimed,
+    PostMergeValidation,
+    MergedPr,
+    CleanupPending,
+    CleanupClosed,
+    PersistedEvent,
+    StoredPlan,
+}
+
+impl HandledGuard {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FinishedWithoutPr => "finished_without_pr",
+            Self::AwaitingHuman => "awaiting_human",
+            Self::DecisionSent => "decision_sent",
+            Self::DecisionClaimed => "decision_claimed",
+            Self::PostMergeValidation => "post_merge_validation",
+            Self::MergedPr => "merged_pr",
+            Self::CleanupPending => "cleanup_pending",
+            Self::CleanupClosed => "cleanup_closed",
+            Self::PersistedEvent => "persisted_event",
+            Self::StoredPlan => "stored_plan",
+        }
+    }
+}
+
+pub fn record_handled_guard(
+    guards: &mut BTreeMap<String, HandledGuard>,
+    key: String,
+    guard: HandledGuard,
+) {
+    guards
+        .entry(key)
+        .and_modify(|existing| {
+            if guard < *existing {
+                *existing = guard;
+            }
+        })
+        .or_insert(guard);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
