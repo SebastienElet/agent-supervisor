@@ -358,11 +358,13 @@ impl GitRepositoryPort for StubCleanupGit {
                 path: self.root.clone(),
                 branch: Some("main".to_owned()),
                 locked: false,
+                prunable: false,
             },
             GitWorktree {
                 path: self.tree.clone(),
                 branch: Some(self.branch.clone()),
                 locked: false,
+                prunable: false,
             },
         ])
     }

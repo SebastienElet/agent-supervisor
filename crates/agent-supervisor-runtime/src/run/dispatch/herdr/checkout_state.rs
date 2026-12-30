@@ -1,4 +1,7 @@
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use agent_supervisor_domain::{
     ErrorCode, Forge, HerdrId, NonEmptyText, PartialError, PartialErrorScope,
@@ -92,6 +95,50 @@ pub(super) fn missing_checkout_partial_error(
     ))
     .map_err(|err| error(format!("invalid missing checkout diagnostic: {err}")))?;
     Ok(PartialError::new(scope, Some(code), message))
+}
+
+pub(super) fn is_prunable_linked_worktree(
+    git_port: &dyn GitDispatchPort,
+    cwd: &Path,
+    path: &Path,
+) -> bool {
+    git_port.list_worktrees(cwd).is_ok_and(|trees| {
+        trees
+            .iter()
+            .skip(1)
+            .any(|tree| tree.prunable && !tree.locked && same_path(&tree.path, path))
+    })
+}
+
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (normalize_path(left), normalize_path(right)) {
+        (Some(l), Some(r)) => l == r,
+        _ => false,
+    }
+}
+
+fn normalize_path(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut current = path;
+    loop {
+        match current.canonicalize() {
+            Ok(mut resolved) => {
+                for component in missing.into_iter().rev() {
+                    resolved.push(component);
+                }
+                return Some(resolved);
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let name = current.file_name()?;
+                missing.push(name);
+                current = current.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 #[cfg(test)]

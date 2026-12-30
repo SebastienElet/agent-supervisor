@@ -290,3 +290,68 @@ fn runner_error_as_code_maps_all_variants() {
         "command_unavailable"
     );
 }
+
+#[test]
+fn git_worktree_remove_is_not_cut_by_short_runner_timeout() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDirGuard::new("worktree-remove-timeout")?;
+    let slow_git = dir.path.join("slow-git");
+    fs::write(&slow_git, "#!/bin/sh\nsleep 0.3\nprintf 'removed\\n'\n")?;
+    fs::set_permissions(&slow_git, fs::Permissions::from_mode(0o755))?;
+
+    let runner = super::SystemJsonCommandRunner {
+        timeout: Duration::from_millis(100),
+    };
+    let remove_args = vec![
+        "-C".to_owned(),
+        "/repo".to_owned(),
+        "worktree".to_owned(),
+        "remove".to_owned(),
+        "--force".to_owned(),
+        "/wt".to_owned(),
+    ];
+    let list_args = vec![
+        "-C".to_owned(),
+        "/repo".to_owned(),
+        "worktree".to_owned(),
+        "list".to_owned(),
+        "--porcelain".to_owned(),
+        "-z".to_owned(),
+    ];
+    let prune_args = vec![
+        "-C".to_owned(),
+        "/repo".to_owned(),
+        "worktree".to_owned(),
+        "prune".to_owned(),
+    ];
+
+    assert!(runner.effective_timeout("git", &remove_args) >= Duration::from_secs(600));
+    assert_eq!(
+        runner.effective_timeout("git", &list_args),
+        Duration::from_millis(100)
+    );
+    assert_eq!(
+        runner.effective_timeout("git", &prune_args),
+        Duration::from_millis(100)
+    );
+    assert_eq!(
+        runner.effective_timeout("herdr", &remove_args),
+        Duration::from_millis(100)
+    );
+
+    let removed = runner
+        .execute_program(&slow_git, "git", &remove_args)
+        .map_err(std::io::Error::other)?;
+    assert_eq!(removed.stdout.trim(), "removed");
+
+    let list_err = runner
+        .execute_program(&slow_git, "git", &list_args)
+        .err()
+        .ok_or("expected short timeout on git worktree list")?;
+    assert!(
+        list_err.contains("TimedOut { timeout_ms: 100 }"),
+        "unexpected timeout error: {list_err}"
+    );
+    Ok(())
+}

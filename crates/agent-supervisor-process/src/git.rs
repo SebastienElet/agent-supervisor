@@ -27,6 +27,7 @@ pub struct GitWorktree {
     pub path: PathBuf,
     pub branch: Option<String>,
     pub locked: bool,
+    pub prunable: bool,
 }
 
 pub trait GitRepositoryPort {
@@ -139,6 +140,7 @@ impl GitRepositoryPort for SystemGitAdapter {
                 path: PathBuf::from(path),
                 branch: None,
                 locked: false,
+                prunable: false,
             };
             for field in fields {
                 if let Some(branch) = field.strip_prefix("branch refs/heads/") {
@@ -146,6 +148,9 @@ impl GitRepositoryPort for SystemGitAdapter {
                 }
                 if field == "locked" || field.starts_with("locked ") {
                     worktree.locked = true;
+                }
+                if field == "prunable" || field.starts_with("prunable ") {
+                    worktree.prunable = true;
                 }
             }
             worktrees.push(worktree);

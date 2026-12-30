@@ -102,9 +102,14 @@ pub(super) enum PreparedSessionLookup {
     },
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "prepared session lookup checks Herdr snapshot workspaces against the repo worktree list"
+)]
 pub(super) fn prepared_session(
     herdr: &dyn HerdrControlPort,
     git: &dyn GitDispatchPort,
+    cwd: &Path,
     prepared: &PreparedWorktree,
     candidate: &Candidate,
     forge: Forge,
@@ -119,7 +124,7 @@ pub(super) fn prepared_session(
         .and_then(|workspace| workspace.checkout_path.as_deref())
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
-    let lookup = find(git, &snapshot, candidate, forge, branch, diagnostics)?;
+    let lookup = find(git, cwd, &snapshot, candidate, forge, branch, diagnostics)?;
     let checkout_missing = lookup
         .missing_workspace_ids
         .iter()
@@ -175,6 +180,7 @@ pub(in crate::run::dispatch) struct FindOutcome {
 
 pub(in crate::run::dispatch) fn find(
     git: &dyn GitDispatchPort,
+    cwd: &Path,
     snapshot: &DispatchSnapshot,
     candidate: &Candidate,
     forge: Forge,
@@ -186,6 +192,7 @@ pub(in crate::run::dispatch) fn find(
     };
     let mut matches = Vec::new();
     let mut missing_workspace_ids = Vec::new();
+    let mut prunable_worktrees: Option<Vec<PathBuf>> = None;
     for workspace in &snapshot.workspaces {
         let Some(path) = workspace.checkout_path.as_deref() else {
             continue;
@@ -206,7 +213,31 @@ pub(in crate::run::dispatch) fn find(
                 }
                 continue;
             }
-            WorkspaceCheckoutInspection::Error { detail, .. } => {
+            WorkspaceCheckoutInspection::Error { path, detail } => {
+                let prunable = prunable_worktrees.get_or_insert_with(|| {
+                    git.list_worktrees(cwd)
+                        .map(|trees| {
+                            trees
+                                .into_iter()
+                                .skip(1)
+                                .filter(|tree| tree.prunable && !tree.locked)
+                                .map(|tree| tree.path)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                });
+                if prunable.iter().any(|prunable_path| {
+                    super::checkout_state::same_path(prunable_path, Path::new(&path))
+                }) {
+                    let partial = missing_checkout_partial_error(workspace_id, &path)?;
+                    if !diagnostics.contains(&partial) {
+                        diagnostics.push(partial);
+                    }
+                    if let Some(id) = workspace_id {
+                        missing_workspace_ids.push(id.to_owned());
+                    }
+                    continue;
+                }
                 return Err(error(detail));
             }
         }

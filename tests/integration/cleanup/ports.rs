@@ -51,11 +51,13 @@ impl GitRepositoryPort for Git {
             path: self.root.clone(),
             branch: Some("main".to_owned()),
             locked: false,
+            prunable: false,
         };
         let checkout = GitWorktree {
             path: self.tree.clone(),
             branch: Some(BRANCH.to_owned()),
             locked: false,
+            prunable: false,
         };
         Ok(if self.linked {
             vec![primary, checkout]

@@ -1,11 +1,21 @@
-use agent_supervisor_domain::{Forge, HerdrId, NonEmptyText, RepositoryId};
+use agent_supervisor_domain::{ErrorCode, Forge, HerdrId, NonEmptyText, RepositoryId};
+use agent_supervisor_planning::Reason;
+use agent_supervisor_runtime::{
+    inspection::read_snapshot_at, observations::Observations, run::RunStatus,
+};
 use agent_supervisor_store::{
     cleanup::{SessionCleanup, WorkspaceLaunch},
     planning::WorktreeCollision,
     store::{DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, MachineState},
 };
 
-use super::*;
+use super::{
+    super::worktree_prep_support::{
+        RealGitHerdr, github_adapter_with_issues_and_prs, issue_json,
+        write_worktree_workflow_config,
+    },
+    *,
+};
 use crate::dispatch::dispatch_support::REPO;
 
 struct ManagedRecoveryCommands {
@@ -371,6 +381,233 @@ fn state_from_previous_version_with_parked_collision_and_inferred_question_recov
     assert_eq!(
         run_git(&leftover, &["branch", "--show-current"])?,
         "issue-1-workflow"
+    );
+    Ok(())
+}
+
+fn create_prunable_worktree(
+    main_repo: &std::path::Path,
+    worktrees: &std::path::Path,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let prunable_wt = worktrees.join("issue-1-workflow");
+    fs::create_dir_all(worktrees)?;
+    run_git(
+        main_repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "issue-1-workflow",
+            &prunable_wt.to_string_lossy(),
+        ],
+    )?;
+    fs::write(prunable_wt.join("leftover.txt"), "stale partial cleanup\n")?;
+    fs::remove_file(prunable_wt.join(".git"))?;
+    assert!(prunable_wt.is_dir() && !prunable_wt.join(".git").exists());
+    let before_list = run_git(main_repo, &["worktree", "list", "--porcelain"])?;
+    assert!(
+        before_list.contains("prunable"),
+        "expected prunable worktree before pass: {before_list}"
+    );
+    Ok(prunable_wt)
+}
+
+fn assert_prunable_worktree_recovery(keep_open_herdr_workspace: bool) -> TestResult {
+    let mut h = Harness::new(false)?;
+    let main_repo = h.root.join("repo");
+    let worktrees = h.root.join("worktrees");
+    init_repo(&main_repo, Some(&format!("git@github.com:{REPO}.git")))?;
+    let head = run_git(&main_repo, &["rev-parse", "HEAD"])?;
+    write_worktree_workflow_config(&mut h, 2, false, false)?;
+    let prunable_wt = create_prunable_worktree(&main_repo, &worktrees)?;
+
+    let herdr = RealGitHerdr::new(worktrees, "issue-1-workflow", &head);
+    if keep_open_herdr_workspace {
+        herdr
+            .state
+            .borrow_mut()
+            .workspaces
+            .push(RealGitHerdr::workspace_entry(
+                "w-old",
+                prunable_wt.clone(),
+                Some("codex"),
+                "done",
+            ));
+    }
+    let dispatcher = dispatcher_with(dispatch_config_with_checkout(&h, main_repo.clone())?, herdr);
+    let empty = Source(github_adapter_with_issues_and_prs(
+        &h,
+        json!([]),
+        json!([]),
+    )?);
+    let source = Source(github_adapter_with_issues_and_prs(
+        &h,
+        json!([issue_json(&h, 1)?]),
+        json!([]),
+    )?);
+    run_pass_at(
+        &h,
+        minute_ts(14, 0)?,
+        &dispatcher.commands,
+        &[&empty],
+        &dispatcher,
+    )?;
+
+    let lock = h.lock()?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    seed_managed_cleanup(&mut state, prunable_wt.clone(), "issue-1-workflow")?;
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let pass = run_pass_at(
+        &h,
+        minute_ts(14, 2)?,
+        &dispatcher.commands,
+        &[&source],
+        &dispatcher,
+    )?;
+    assert_eq!(pass.status, RunStatus::Evaluated);
+    assert_eq!(pass.sent_decisions.len(), 1);
+    assert!(prunable_wt.join(".git").exists() && !prunable_wt.join("leftover.txt").exists());
+    assert_eq!(
+        run_git(&prunable_wt, &["branch", "--show-current"])?,
+        "issue-1-workflow"
+    );
+    let after_list = run_git(&main_repo, &["worktree", "list", "--porcelain"])?;
+    assert!(
+        !after_list.contains("prunable"),
+        "unexpected prunable worktree: {after_list}"
+    );
+    let persisted = h.store.load_state()?.ok_or("state after recovery")?;
+    assert!(
+        persisted
+            .planning()
+            .executions
+            .get(WORK)
+            .is_some_and(|exec| exec.verified)
+    );
+    let observations = Observations::load(h.store.paths())?;
+    let last_pass = observations.passes.last().ok_or("last pass")?;
+    assert_eq!(last_pass.outcome, "evaluated");
+    assert!(!last_pass.failed_wakeup);
+    if keep_open_herdr_workspace {
+        assert_eq!(
+            dispatcher
+                .commands
+                .count_calls("herdr", &["workspace", "close"]),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn prunable_recorded_worktree_with_leftover_files_is_pruned_removed_and_recreated() -> TestResult {
+    assert_prunable_worktree_recovery(false)?;
+    assert_prunable_worktree_recovery(true)
+}
+
+#[test]
+fn worktree_removal_failure_isolates_candidate_without_failing_pass_or_degrading_other_candidates()
+-> TestResult {
+    let mut h = Harness::new(false)?;
+    let main_repo = h.root.join("repo");
+    let worktrees = h.root.join("worktrees");
+    init_repo(&main_repo, Some(&format!("git@github.com:{REPO}.git")))?;
+    let head = run_git(&main_repo, &["rev-parse", "HEAD"])?;
+    write_worktree_workflow_config(&mut h, 2, false, false)?;
+
+    let locked_wt = worktrees.join("issue-1-workflow");
+    fs::create_dir_all(&worktrees)?;
+    run_git(
+        &main_repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "issue-1-workflow",
+            &locked_wt.to_string_lossy(),
+        ],
+    )?;
+    fs::write(locked_wt.join("keep.txt"), "protected locked checkout\n")?;
+    run_git(
+        &main_repo,
+        &["worktree", "lock", &locked_wt.to_string_lossy()],
+    )?;
+
+    let herdr = RealGitHerdr::new(worktrees, "issue-1-workflow", &head);
+    let dispatcher = dispatcher_with(dispatch_config_with_checkout(&h, main_repo)?, herdr);
+    let empty = Source(github_adapter_with_issues_and_prs(
+        &h,
+        json!([]),
+        json!([]),
+    )?);
+    run_pass_at(
+        &h,
+        minute_ts(14, 0)?,
+        &dispatcher.commands,
+        &[&empty],
+        &dispatcher,
+    )?;
+
+    let lock = h.lock()?;
+    let mut state = lock.load_state()?.ok_or("state")?;
+    seed_managed_cleanup(&mut state, locked_wt.clone(), "issue-1-workflow")?;
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let mut issue_1 = issue_json(&h, 1)?;
+    *issue_1
+        .pointer_mut("/scheduling/priority")
+        .ok_or("priority")? = json!("P0");
+    let two_tickets = Source(github_adapter_with_issues_and_prs(
+        &h,
+        json!([issue_1, issue_json(&h, 2)?]),
+        json!([]),
+    )?);
+    let pass = run_pass_at(
+        &h,
+        minute_ts(14, 2)?,
+        &dispatcher.commands,
+        &[&two_tickets],
+        &dispatcher,
+    )?;
+
+    assert_eq!(pass.status, RunStatus::Evaluated);
+    assert_eq!(pass.sent_decisions.len(), 1);
+    assert!(locked_wt.join("keep.txt").exists());
+    assert!(
+        pass.partial_errors
+            .iter()
+            .any(|err| err.code().map(ErrorCode::as_str) == Some("worktree_dispatch_conflict")),
+        "{:?}",
+        pass.partial_errors
+    );
+    let persisted = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        persisted
+            .planning()
+            .executions
+            .get(&format!("{REPO}#2"))
+            .is_some_and(|exec| exec.verified)
+    );
+    assert!(!persisted.planning().executions.contains_key(WORK));
+    assert!(!persisted.planning().retry_after.is_empty());
+
+    let observations = Observations::load(h.store.paths())?;
+    let last_pass = observations.passes.last().ok_or("last pass")?;
+    assert_eq!(last_pass.outcome, "evaluated");
+    assert!(!last_pass.failed_wakeup);
+
+    let snapshot = read_snapshot_at(&h.store, Some("2026-12-15T14:03:00Z"))?;
+    assert!(
+        !snapshot
+            .planned
+            .items
+            .iter()
+            .any(|item| item.reason == Reason::Degraded),
+        "single-candidate worktree removal failure must not degrade supervisor: {:?}",
+        snapshot.planned.items
     );
     Ok(())
 }

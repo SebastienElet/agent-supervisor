@@ -295,6 +295,7 @@ pub(in crate::run::dispatch) fn prepare_workspace(
     let (session, checkout, live_agent_names) = match prepared_session(
         herdr_port,
         git_port,
+        cwd,
         &prepared,
         candidate,
         forge,
