@@ -14,7 +14,7 @@ use agent_supervisor_config::{
     Action, Harness, PromptRequest, ResolvedProfile, ResolvedWorkflowConfig, Step,
     StepProfileSelection, WorkflowConfig, WorkflowResolution,
 };
-use agent_supervisor_domain::RepositoryId;
+use agent_supervisor_domain::{CommitSha, RepositoryId};
 use agent_supervisor_planning::{Candidate, CandidateKind};
 use agent_supervisor_process::route::Agent;
 use agent_supervisor_store::store::MachineState;
@@ -69,6 +69,12 @@ impl Launch {
     }
 }
 
+pub(super) enum ResolveOutcome {
+    Ready(Box<(Launch, ResolvedWorkflowConfig)>),
+    Skip,
+    PrHeadChanged(CommitSha),
+}
+
 pub(super) fn resolve(
     config: &DispatchConfig,
     ports: DispatchPorts<'_>,
@@ -77,7 +83,7 @@ pub(super) fn resolve(
     state: &MachineState,
     planned: Option<&ResolvedProfile>,
     state_root: &Path,
-) -> Result<Option<(Launch, ResolvedWorkflowConfig)>, RunError> {
+) -> Result<ResolveOutcome, RunError> {
     let Some(repo) = candidate.repository.as_ref() else {
         return Err(error("missing repository"));
     };
@@ -112,17 +118,22 @@ pub(super) fn resolve(
             prompt: LaunchPrompt::Direct(String::new()),
             branch: String::new(),
         };
-        return Ok(Some((launch, resolved)));
+        return Ok(ResolveOutcome::Ready(Box::new((launch, resolved))));
     }
     let (mut values, branch) =
-        values::resolve_values(ports.forge, ports.linear, entry, batch, candidate, state)?;
+        match values::resolve_values(ports.forge, ports.linear, entry, batch, candidate, state)? {
+            values::ResolvedValues::Ready { values, branch } => (values, branch),
+            values::ResolvedValues::PrHeadChanged(live_head) => {
+                return Ok(ResolveOutcome::PrHeadChanged(live_head));
+            }
+        };
     if !super::scope::allows_target(
         &resolved,
         candidate.kind,
         values.get("pr.base").map(String::as_str),
         values.get("pr.author").map(String::as_str),
     ) {
-        return Ok(None);
+        return Ok(ResolveOutcome::Skip);
     }
     for (key, result) in state
         .planning()
@@ -167,7 +178,7 @@ pub(super) fn resolve(
         prompt,
         branch,
     };
-    Ok(Some((launch, resolved)))
+    Ok(ResolveOutcome::Ready(Box::new((launch, resolved))))
 }
 
 fn build_launch_prompt(

@@ -18,6 +18,8 @@ mod partial_errors;
 mod planning;
 #[path = "run_tests/pr_guards.rs"]
 mod pr_guards;
+#[path = "run_tests/pr_head_moved.rs"]
+mod pr_head_moved;
 #[path = "run_tests/review_support.rs"]
 mod review_support;
 #[path = "run_tests/review_yield.rs"]

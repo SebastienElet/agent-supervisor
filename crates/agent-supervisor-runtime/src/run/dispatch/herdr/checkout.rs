@@ -7,7 +7,7 @@ use crate::run::dispatch::recovery;
 
 pub(in crate::run::dispatch) enum CheckoutAlignment {
     Aligned,
-    RemoteHeadMoved,
+    RemoteHeadMoved(CommitSha),
     Unalignable(String),
 }
 
@@ -205,7 +205,7 @@ fn fast_forward_clean_checkout(
         }
     };
     if fetch_head != *expected_head {
-        return CheckoutAlignment::RemoteHeadMoved;
+        return CheckoutAlignment::RemoteHeadMoved(fetch_head);
     }
     match git_port.is_ancestor(&path_str, "HEAD", "FETCH_HEAD") {
         Ok(true) => {}

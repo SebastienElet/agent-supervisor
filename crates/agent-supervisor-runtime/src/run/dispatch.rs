@@ -41,7 +41,10 @@ pub use model::{
     DEFAULT_COMPLETION_CONFIRM_SECS, DispatchConfig, DispatchRepository, Execution, Session,
 };
 
-use agent_supervisor_domain::{Forge, Timestamp};
+use agent_supervisor_domain::{
+    CommitSha, ErrorCode, Forge, NonEmptyText, PR_HEAD_CHANGED_CODE, PartialError,
+    PartialErrorScope, PullRequest, Timestamp,
+};
 use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchLinearPort};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{git::GitDispatchPort, herdr::HerdrControlPort};
@@ -59,6 +62,59 @@ fn error(message: impl Into<String>) -> RunError {
     RunError::WakeupDispatch {
         message: message.into(),
     }
+}
+
+pub(super) enum HeadCheck {
+    Match,
+    Moved(CommitSha),
+    MissingOrInvalid,
+}
+
+pub(super) fn check_live_pr_head(expected: &CommitSha, actual: Option<&str>) -> HeadCheck {
+    let Some(actual) = actual else {
+        return HeadCheck::MissingOrInvalid;
+    };
+    if actual == expected.as_str() {
+        return HeadCheck::Match;
+    }
+    CommitSha::parse(actual).map_or(HeadCheck::MissingOrInvalid, HeadCheck::Moved)
+}
+
+pub(super) fn record_pr_head_changed_diagnostic(
+    diagnostics: &mut Vec<PartialError>,
+    pr: &PullRequest,
+    live_head: Option<&CommitSha>,
+) -> Result<(), RunError> {
+    let code = ErrorCode::parse(PR_HEAD_CHANGED_CODE).map_err(RunError::Validation)?;
+    let detail = live_head.map_or_else(
+        || {
+            format!(
+                "PR head changed before dispatch from {}; deferred",
+                pr.head_sha()
+            )
+        },
+        |live| {
+            format!(
+                "PR head changed before dispatch from {} to {}; deferred",
+                pr.head_sha(),
+                live
+            )
+        },
+    );
+    let message = NonEmptyText::parse(detail).map_err(RunError::Validation)?;
+    let entry = PartialError::new(
+        PartialErrorScope::PullRequest {
+            forge: pr.forge(),
+            repository: pr.repository().clone(),
+            number: pr.number(),
+        },
+        Some(code),
+        message,
+    );
+    if !diagnostics.contains(&entry) {
+        diagnostics.push(entry);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

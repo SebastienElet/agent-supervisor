@@ -156,6 +156,7 @@ fn dispatch_wakeups_if_allowed(
     let mut result = DispatchResult::default();
     let VerifiedDispatch {
         plan: planned,
+        snapshot: verified_snapshot,
         route,
         adapters: fresh_adapters,
         herdr: fresh_herdr,
@@ -171,12 +172,12 @@ fn dispatch_wakeups_if_allowed(
     if crate::control::is_paused(lock.paths()).map_err(RunError::Store)? {
         return Ok(result);
     }
-    let (selected_items, selected, decisions) =
+    let (selected_items, _selected, decisions) =
         select_dispatch_batch(&planned, justified_pending, dispatcher.batch_limit());
-    result.plan = Some(planned);
     result.herdr = Some(fresh_herdr.clone());
     result.adapters = Some(fresh_adapters.clone());
     if decisions.is_empty() {
+        result.plan = Some(planned);
         return Ok(result);
     }
     state.set_live_adapters(&fresh_adapters);
@@ -203,11 +204,13 @@ fn dispatch_wakeups_if_allowed(
                 state,
                 &inputs.now,
                 &route,
-                &selected_items,
-                &selected,
-                &decisions,
+                &planned,
+                &verified_snapshot,
+                &fresh_herdr,
+                justified_pending,
                 dispatcher,
                 options.planning,
+                lock.paths(),
                 &mut result,
             )?;
         }
@@ -229,6 +232,7 @@ fn dispatch_wakeups_if_allowed(
             )?;
         }
     }
+    result.plan = Some(planned);
     Ok(result)
 }
 

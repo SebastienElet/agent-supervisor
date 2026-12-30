@@ -9,6 +9,7 @@ pub const GRAPHQL_ISSUES_TRUNCATED_CODE: &str = "graphql_issues_truncated";
 pub const BITBUCKET_BUDGET_EXHAUSTED_CODE: &str = "bitbucket_budget_exhausted";
 pub const BITBUCKET_DISCUSSION_PARTIAL: &str = "bitbucket_discussion_partial";
 pub const BITBUCKET_STEPS_PARTIAL: &str = "bitbucket_steps_partial";
+pub const PR_HEAD_CHANGED_CODE: &str = "pr_head_changed";
 
 #[must_use]
 pub fn is_bitbucket_pr_detail_error(code: Option<&ErrorCode>) -> bool {
@@ -28,7 +29,7 @@ pub fn is_deferred_read_code(code: &str) -> bool {
 
 #[must_use]
 pub fn is_non_error_partial_code(code: &str) -> bool {
-    is_deferred_read_code(code) || code == POLL_INTERVAL_CODE
+    is_deferred_read_code(code) || matches!(code, POLL_INTERVAL_CODE | PR_HEAD_CHANGED_CODE)
 }
 
 impl AdapterResult {

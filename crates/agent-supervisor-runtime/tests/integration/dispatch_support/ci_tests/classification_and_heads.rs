@@ -43,14 +43,112 @@ fn stale_failure_never_launches_and_outages_do_not_consume_fix_attempts() -> Tes
             _ => *dispatcher.commands.evidence.borrow_mut() = "unknown failure".to_owned(),
         }
         let lock = h.lock()?;
-        let result = h.dispatch_once(&lock, &dispatcher);
-        if mode.ends_with("head") {
+        let mut diagnostics = Vec::new();
+        let result = dispatcher.dispatch_planned_with_diagnostics(
+            &lock,
+            &mut h.state,
+            &h.batch,
+            std::slice::from_ref(&h.candidate),
+            &h.policy,
+            &mut diagnostics,
+        );
+        if mode == "check_head" {
             assert!(result.is_err());
         } else {
-            assert_eq!(result?, WakeupOutcome::Skipped);
+            assert_eq!(result?.0, WakeupOutcome::Skipped);
+            if mode == "pr_head" {
+                assert!(diagnostics.iter().any(|err| {
+                    err.code().map(agent_supervisor_domain::ErrorCode::as_str)
+                        == Some(agent_supervisor_domain::PR_HEAD_CHANGED_CODE)
+                }));
+            }
         }
         assert!(h.state.planning().ci_attempts.is_empty());
         assert_eq!(dispatcher.commands.prompt_count(), 0);
+    }
+    Ok(())
+}
+
+fn has_pr_head_changed_diagnostic(diagnostics: &[agent_supervisor_domain::PartialError]) -> bool {
+    diagnostics.iter().any(|err| {
+        err.code().map(agent_supervisor_domain::ErrorCode::as_str)
+            == Some(agent_supervisor_domain::PR_HEAD_CHANGED_CODE)
+    })
+}
+
+struct ReusedSessionCiCase<'a> {
+    label: &'a str,
+    check: &'a str,
+    live_pr: &'a str,
+    local_head: &'a str,
+    expected_outcome: WakeupOutcome,
+    expects_local_head_query: bool,
+    expected_prompts: usize,
+    expected_attempts: u8,
+}
+
+fn assert_reused_session_ci_case(case: &ReusedSessionCiCase<'_>) -> TestResult {
+    let mut h = Harness::new(true)?;
+    let dispatcher = h.dispatcher()?;
+    case.check
+        .clone_into(&mut dispatcher.commands.check_head.borrow_mut());
+    case.live_pr
+        .clone_into(&mut dispatcher.commands.pr_head.borrow_mut());
+    *dispatcher.commands.local_head.borrow_mut() = Ok(case.local_head.to_owned());
+    *dispatcher.commands.checkout_path.borrow_mut() =
+        Some("/tmp/worktrees/service/issue-1-workflow".to_owned());
+    let lock = h.lock()?;
+    let mut diagnostics = Vec::new();
+    let (outcome, _) = dispatcher.dispatch_planned_with_diagnostics(
+        &lock,
+        &mut h.state,
+        &h.batch,
+        std::slice::from_ref(&h.candidate),
+        &h.policy,
+        &mut diagnostics,
+    )?;
+    assert_eq!(outcome, case.expected_outcome, "{}", case.label);
+    if case.label == "remote_pr_head_changed" {
+        assert!(
+            has_pr_head_changed_diagnostic(&diagnostics),
+            "{}",
+            case.label
+        );
+    }
+    assert_eq!(
+        dispatcher.commands.prompt_count(),
+        case.expected_prompts,
+        "{}",
+        case.label
+    );
+    assert_eq!(
+        h.state.planning().ci_attempts.values().copied().sum::<u8>(),
+        case.expected_attempts,
+        "{}",
+        case.label
+    );
+    let calls = dispatcher.commands.calls.borrow();
+    if case.expects_local_head_query {
+        assert!(
+            calls.iter().any(|(program, args)| {
+                program == "git"
+                    && args
+                        == &[
+                            "-C",
+                            "/tmp/worktrees/service/issue-1-workflow",
+                            "rev-parse",
+                            "--verify",
+                            "HEAD^{commit}",
+                        ]
+            }),
+            "{}: expected exact terminal checkout HEAD query",
+            case.label
+        );
+    }
+    if case.expected_outcome == WakeupOutcome::Skipped {
+        assert!(h.state.planning().ci_failures.is_empty(), "{}", case.label);
+        assert!(h.state.planning().step_visits.is_empty(), "{}", case.label);
+        assert_no_checkout_mutation(&calls, case.label);
     }
     Ok(())
 }
@@ -59,91 +157,39 @@ fn stale_failure_never_launches_and_outages_do_not_consume_fix_attempts() -> Tes
 fn reused_session_defers_ci_fix_when_local_head_differs_from_expected_pr_head() -> TestResult {
     let head_a = SHA;
     let head_b = "b".repeat(40);
-    let cases = [
-        (
-            "remote_pr_head_changed",
-            head_a,
-            head_b.as_str(),
-            head_a,
-            None,
-            0,
-            0,
-        ),
-        (
-            "matching_reused_checkout",
-            head_a,
-            head_a,
-            head_a,
-            Some(WakeupOutcome::Sent),
-            1,
-            1,
-        ),
-        (
-            "stale_reused_checkout",
-            head_a,
-            head_a,
-            head_b.as_str(),
-            Some(WakeupOutcome::Skipped),
-            0,
-            0,
-        ),
-    ];
-    for (
-        label,
-        check,
-        live_pr,
-        local_head,
-        expected_outcome,
-        expected_prompts,
-        expected_attempts,
-    ) in cases
-    {
-        let mut h = Harness::new(true)?;
-        let dispatcher = h.dispatcher()?;
-        check.clone_into(&mut dispatcher.commands.check_head.borrow_mut());
-        live_pr.clone_into(&mut dispatcher.commands.pr_head.borrow_mut());
-        *dispatcher.commands.local_head.borrow_mut() = Ok(local_head.to_owned());
-        *dispatcher.commands.checkout_path.borrow_mut() =
-            Some("/tmp/worktrees/service/issue-1-workflow".to_owned());
-        let lock = h.lock()?;
-        let result = h.dispatch_once(&lock, &dispatcher);
-        if let Some(outcome) = expected_outcome {
-            assert_eq!(result?, outcome, "{label}");
-        } else {
-            assert!(result.is_err(), "{label}");
-        }
-        assert_eq!(
-            dispatcher.commands.prompt_count(),
-            expected_prompts,
-            "{label}"
-        );
-        assert_eq!(
-            h.state.planning().ci_attempts.values().copied().sum::<u8>(),
-            expected_attempts,
-            "{label}"
-        );
-        let calls = dispatcher.commands.calls.borrow();
-        if expected_outcome.is_some() {
-            assert!(
-                calls.iter().any(|(program, args)| {
-                    program == "git"
-                        && args
-                            == &[
-                                "-C",
-                                "/tmp/worktrees/service/issue-1-workflow",
-                                "rev-parse",
-                                "--verify",
-                                "HEAD^{commit}",
-                            ]
-                }),
-                "{label}: expected exact terminal checkout HEAD query"
-            );
-        }
-        if expected_outcome == Some(WakeupOutcome::Skipped) {
-            assert!(h.state.planning().ci_failures.is_empty(), "{label}");
-            assert!(h.state.planning().step_visits.is_empty(), "{label}");
-            assert_no_checkout_mutation(&calls, label);
-        }
+    for case in [
+        ReusedSessionCiCase {
+            label: "remote_pr_head_changed",
+            check: head_a,
+            live_pr: head_b.as_str(),
+            local_head: head_a,
+            expected_outcome: WakeupOutcome::Skipped,
+            expects_local_head_query: false,
+            expected_prompts: 0,
+            expected_attempts: 0,
+        },
+        ReusedSessionCiCase {
+            label: "matching_reused_checkout",
+            check: head_a,
+            live_pr: head_a,
+            local_head: head_a,
+            expected_outcome: WakeupOutcome::Sent,
+            expects_local_head_query: true,
+            expected_prompts: 1,
+            expected_attempts: 1,
+        },
+        ReusedSessionCiCase {
+            label: "stale_reused_checkout",
+            check: head_a,
+            live_pr: head_a,
+            local_head: head_b.as_str(),
+            expected_outcome: WakeupOutcome::Skipped,
+            expects_local_head_query: true,
+            expected_prompts: 0,
+            expected_attempts: 0,
+        },
+    ] {
+        assert_reused_session_ci_case(&case)?;
     }
     Ok(())
 }
@@ -181,15 +227,25 @@ fn assert_new_ci_session_case(
     }
     let dispatcher = dispatcher_with(h.config()?, commands);
     let lock = h.lock()?;
-    let result = h.dispatch_once(&lock, &dispatcher);
-    if let Some(outcome) = expected_outcome {
-        assert_eq!(result?, outcome, "{label}");
+    let mut diagnostics = Vec::new();
+    let (outcome, _) = dispatcher.dispatch_planned_with_diagnostics(
+        &lock,
+        &mut h.state,
+        &h.batch,
+        std::slice::from_ref(&h.candidate),
+        &h.policy,
+        &mut diagnostics,
+    )?;
+    if let Some(expected) = expected_outcome {
+        assert_eq!(outcome, expected, "{label}");
     } else {
-        let err = result.err().ok_or("expected remote head error")?;
+        assert_eq!(outcome, WakeupOutcome::Skipped, "{label}");
         assert!(
-            err.to_string()
-                .contains("PR head changed before prompt submission"),
-            "{label}: {err}"
+            diagnostics.iter().any(|err| {
+                err.code().map(agent_supervisor_domain::ErrorCode::as_str)
+                    == Some(agent_supervisor_domain::PR_HEAD_CHANGED_CODE)
+            }),
+            "{label}: expected pr_head_changed diagnostic"
         );
     }
     let expected_count = usize::from(expected_outcome == Some(WakeupOutcome::Sent));

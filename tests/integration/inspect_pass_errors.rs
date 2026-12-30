@@ -565,3 +565,38 @@ fn mixed_and_non_budget_errors_with_deferred_codes_still_count_as_failed()
     assert!(digest.contains("Alerts     4 error(s)"), "{digest}");
     Ok(())
 }
+
+#[test]
+fn pr_head_changed_passes_do_not_trigger_error_alerts_or_degraded_status()
+-> Result<(), Box<dyn Error>> {
+    let root = TempDir::new("inspect-pass-errors-pr-head-changed")?;
+    let passes = serde_json::json!([
+        {
+            "at": "2026-12-01T10:00:00Z",
+            "outcome": "evaluated",
+            "errors": ["pr_head_changed"],
+            "failed_wakeup": false,
+            "counters": null,
+            "deferred_by": null
+        },
+        {
+            "at": "2026-12-01T10:02:00Z",
+            "outcome": "evaluated",
+            "errors": ["pr_head_changed"],
+            "failed_wakeup": false,
+            "counters": null,
+            "deferred_by": null
+        }
+    ]);
+    write_pass_history(root.path(), &passes, "2026-12-01T10:02:00Z")?;
+
+    let digest = run_inspect(root.path(), &["status"], "2026-12-01T10:03:00Z")?;
+    assert!(digest.contains("AGENT SUPERVISOR [LIVE]"), "{digest}");
+    assert!(!digest.contains("DEGRADED"), "{digest}");
+    assert!(digest.contains("Alerts     none"), "{digest}");
+    assert!(digest.contains("Activity   passes 2 (0 err)"), "{digest}");
+    assert!(digest.contains("Passes     2 recorded"), "{digest}");
+    assert!(!digest.contains("failed/errors"), "{digest}");
+    assert!(!digest.contains("ERROR"), "{digest}");
+    Ok(())
+}

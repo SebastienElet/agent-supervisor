@@ -80,6 +80,7 @@ pub(in crate::run) fn webhook_budget_deferral(
 
 pub(in crate::run) struct VerifiedDispatch {
     pub plan: Plan,
+    pub(super) snapshot: crate::plan::PlanSnapshot,
     pub(super) route: RouteDecision,
     pub(super) adapters: Vec<AdapterResult>,
     pub(super) herdr: HerdrSnapshot,
@@ -139,6 +140,7 @@ pub(in crate::run) fn verify_dispatch(
         planning::evaluate_snapshot(&verified, &fresh_herdr, policy, now, paths, &snapshot)?;
     Ok(VerifiedDispatch {
         plan: planned,
+        snapshot,
         route,
         adapters: results,
         herdr: fresh_herdr,

@@ -49,11 +49,16 @@ fn assert_early_pre_submit_exit_case(mode: &str) -> TestResult {
         &dispatcher.commands,
         &[&failing],
         &dispatcher,
-    );
+    )?;
+    assert!(pass1.sent_decisions.is_empty(), "{mode}");
     if mode == "remote_head_changed" {
-        assert!(pass1.is_err(), "{mode}");
-    } else {
-        assert!(pass1?.sent_decisions.is_empty(), "{mode}");
+        assert!(
+            pass1.partial_errors.iter().any(|err| {
+                err.code().map(agent_supervisor_domain::ErrorCode::as_str)
+                    == Some(agent_supervisor_domain::PR_HEAD_CHANGED_CODE)
+            }),
+            "{mode}: expected pr_head_changed diagnostic"
+        );
     }
     assert_eq!(dispatcher.commands.start_count(), 0, "{mode}");
     assert_eq!(dispatcher.commands.prompt_count(), 0, "{mode}");

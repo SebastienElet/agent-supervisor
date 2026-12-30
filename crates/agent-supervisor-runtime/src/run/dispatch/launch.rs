@@ -116,7 +116,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         } else {
             None
         };
-        let Some((launch, resolved)) = workflow::resolve(
+        let (launch, resolved) = match workflow::resolve(
             &self.config,
             ports,
             batch,
@@ -124,9 +124,15 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             state,
             planned,
             lock.paths().root(),
-        )?
-        else {
-            return Ok(WakeupOutcome::Skipped);
+        )? {
+            workflow::ResolveOutcome::Ready(ready) => *ready,
+            workflow::ResolveOutcome::Skip => return Ok(WakeupOutcome::Skipped),
+            workflow::ResolveOutcome::PrHeadChanged(live_head) => {
+                if let Some(pr) = ci::pull_request(batch, state) {
+                    super::record_pr_head_changed_diagnostic(diagnostics, pr, Some(&live_head))?;
+                }
+                return Ok(WakeupOutcome::Skipped);
+            }
         };
         if launch.definition.action != Some(Action::Agent) {
             if launch.definition.action == Some(Action::Human) {
@@ -142,6 +148,12 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         }
         let ci = match ci::gate(ports.forge, batch, candidate, state, &resolved)? {
             ci::CiGate::Skip => return Ok(WakeupOutcome::Skipped),
+            ci::CiGate::PrHeadChanged(live_head) => {
+                if let Some(pr) = ci::pull_request(batch, state) {
+                    super::record_pr_head_changed_diagnostic(diagnostics, pr, Some(&live_head))?;
+                }
+                return Ok(WakeupOutcome::Skipped);
+            }
             ci::CiGate::Launch(ci) => ci,
         };
         if !ports
@@ -210,8 +222,13 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             herdr::WorkspacePreparation::IncompatibleProfile => {
                 return park_incompatible_session_profile(lock, state, batch, candidate);
             }
-            herdr::WorkspacePreparation::Skip
-            | herdr::WorkspacePreparation::DeferRemoteHeadMoved => {
+            herdr::WorkspacePreparation::Skip => {
+                return Ok(WakeupOutcome::Skipped);
+            }
+            herdr::WorkspacePreparation::DeferRemoteHeadMoved(live_head) => {
+                if let Some(pr) = ci::pull_request(batch, state) {
+                    super::record_pr_head_changed_diagnostic(diagnostics, pr, Some(&live_head))?;
+                }
                 return Ok(WakeupOutcome::Skipped);
             }
             herdr::WorkspacePreparation::SkipWithBackoff => {
@@ -254,6 +271,12 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         )? {
             herdr::VerifyStartOutcome::Ready(started) => started,
             herdr::VerifyStartOutcome::Skipped => return Ok(WakeupOutcome::Skipped),
+            herdr::VerifyStartOutcome::PrHeadChanged(live_head) => {
+                if let Some(pr) = ci::pull_request(batch, state) {
+                    super::record_pr_head_changed_diagnostic(diagnostics, pr, Some(&live_head))?;
+                }
+                return Ok(WakeupOutcome::Skipped);
+            }
             herdr::VerifyStartOutcome::ParkForHuman(reason) => {
                 restore_pre_launch_state(
                     state,
