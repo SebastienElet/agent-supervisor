@@ -230,8 +230,25 @@ fn list_worktrees_parses_prunable_and_locked_flags() -> Result<(), String> {
 }
 
 #[test]
-fn remove_worktree_prunes_and_deletes_leftover_dir_only_when_linked_worktree_is_prunable()
+fn remove_worktree_deletes_leftover_dir_before_prune_only_when_unlocked_linked_worktree_is_prunable()
 -> Result<(), String> {
+    struct PruneOrderRunner {
+        inner: SequenceRunner,
+        watch_path: PathBuf,
+        existed_on_prune: std::cell::RefCell<Vec<bool>>,
+    }
+
+    impl TextCommandRunner for PruneOrderRunner {
+        fn run_text(&self, program: &str, args: &[String]) -> Result<String, String> {
+            if args.iter().any(|arg| arg == "prune") {
+                self.existed_on_prune
+                    .borrow_mut()
+                    .push(self.watch_path.exists());
+            }
+            self.inner.run_text(program, args)
+        }
+    }
+
     let base = std::env::temp_dir().join(format!(
         "agent-supervisor-git-prunable-{}",
         std::process::id()
@@ -239,62 +256,67 @@ fn remove_worktree_prunes_and_deletes_leftover_dir_only_when_linked_worktree_is_
     let _ = std::fs::remove_dir_all(&base);
     let repo = base.join("repo");
     let prunable_dir = base.join("wt-prunable");
-    let prune_fail_dir = base.join("wt-prune-fail");
-    let locked_dir = base.join("wt-locked");
-    let missing_dir = base.join("wt-missing");
+    let prune_retry_dir = base.join("wt-prune-retry");
+    let locked_prunable_dir = base.join("wt-locked-prunable");
     std::fs::create_dir_all(&repo).map_err(|err| err.to_string())?;
     std::fs::create_dir_all(&prunable_dir).map_err(|err| err.to_string())?;
     std::fs::write(prunable_dir.join("leftover.txt"), "stale").map_err(|err| err.to_string())?;
-    std::fs::create_dir_all(&prune_fail_dir).map_err(|err| err.to_string())?;
-    std::fs::write(prune_fail_dir.join("keep.txt"), "keep").map_err(|err| err.to_string())?;
-    std::fs::create_dir_all(&locked_dir).map_err(|err| err.to_string())?;
-    std::fs::write(locked_dir.join("locked.txt"), "locked").map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&prune_retry_dir).map_err(|err| err.to_string())?;
+    std::fs::write(prune_retry_dir.join("stale.txt"), "stale").map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&locked_prunable_dir).map_err(|err| err.to_string())?;
+    std::fs::write(locked_prunable_dir.join("locked.txt"), "locked")
+        .map_err(|err| err.to_string())?;
 
     let listing = format!(
         "worktree {}\0HEAD aaa\0branch refs/heads/main\0prunable\0\0\
          worktree {}\0HEAD bbb\0branch refs/heads/t1\0prunable gitdir file points to non-existent location\0\0\
          worktree {}\0HEAD ccc\0branch refs/heads/t2\0prunable\0\0\
-         worktree {}\0HEAD ddd\0branch refs/heads/t3\0locked\0\0\
-         worktree {}\0HEAD eee\0branch refs/heads/t4\0prunable\0\0",
+         worktree {}\0HEAD ddd\0branch refs/heads/t3\0locked\0prunable\0\0",
         repo.display(),
         prunable_dir.display(),
-        prune_fail_dir.display(),
-        locked_dir.display(),
-        missing_dir.display(),
+        prune_retry_dir.display(),
+        locked_prunable_dir.display(),
     );
 
-    let runner = SequenceRunner::new(vec![
-        Ok(listing.clone()),
-        Ok(String::new()),
-        Ok(listing.clone()),
-        Err("git rejected operation: prune failed".to_owned()),
-        Ok(listing.clone()),
-        Ok(String::new()),
-        Ok(listing.clone()),
-        Err("git rejected operation: cannot remove a locked working tree".to_owned()),
-        Ok(listing),
-        Err("git rejected operation: cannot remove primary worktree".to_owned()),
-    ]);
+    let runner = PruneOrderRunner {
+        inner: SequenceRunner::new(vec![
+            Ok(listing.clone()),
+            Ok(String::new()),
+            Ok(listing.clone()),
+            Err("git rejected operation: prune failed".to_owned()),
+            Ok(listing.clone()),
+            Ok(String::new()),
+            Ok(listing.clone()),
+            Err("git rejected operation: cannot remove a locked working tree".to_owned()),
+            Ok(listing),
+            Err("git rejected operation: cannot remove primary worktree".to_owned()),
+        ]),
+        watch_path: prunable_dir.clone(),
+        existed_on_prune: std::cell::RefCell::new(Vec::new()),
+    };
     let git = JsonGitAdapter { commands: &runner };
 
     git.remove_worktree(&repo, &prunable_dir)?;
     assert!(!prunable_dir.exists());
+    assert_eq!(
+        runner.existed_on_prune.borrow().first().copied(),
+        Some(false)
+    );
 
-    let prune_err = git.remove_worktree(&repo, &prune_fail_dir);
+    let prune_err = git.remove_worktree(&repo, &prune_retry_dir);
     assert!(prune_err.is_err());
-    assert!(prune_fail_dir.join("keep.txt").exists());
+    assert!(!prune_retry_dir.exists());
+    git.remove_worktree(&repo, &prune_retry_dir)?;
 
-    git.remove_worktree(&repo, &missing_dir)?;
-
-    let locked_err = git.remove_worktree(&repo, &locked_dir);
+    let locked_err = git.remove_worktree(&repo, &locked_prunable_dir);
     assert!(locked_err.is_err());
-    assert!(locked_dir.join("locked.txt").exists());
+    assert!(locked_prunable_dir.join("locked.txt").exists());
 
     let primary_err = git.remove_worktree(&repo, &repo);
     assert!(primary_err.is_err());
     assert!(repo.is_dir());
 
-    let calls = runner.calls.borrow();
+    let calls = runner.inner.calls.borrow();
     assert_eq!(
         calls.get(1).map(Vec::as_slice),
         Some(
@@ -317,6 +339,53 @@ fn remove_worktree_prunes_and_deletes_leftover_dir_only_when_linked_worktree_is_
             .get(9)
             .is_some_and(|args| args.iter().any(|arg| arg == "remove"))
     );
+
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_worktree_skips_prune_when_leftover_deletion_fails_so_next_pass_retries()
+-> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let base = std::env::temp_dir().join(format!(
+        "agent-supervisor-git-prunable-perm-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    let leftover = base.join("wt-prunable");
+    std::fs::create_dir_all(&repo).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&leftover).map_err(|err| err.to_string())?;
+    std::fs::write(leftover.join("leftover.txt"), "stale").map_err(|err| err.to_string())?;
+    std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o555))
+        .map_err(|err| err.to_string())?;
+
+    let listing = format!(
+        "worktree {}\0HEAD aaa\0branch refs/heads/main\0\0\
+         worktree {}\0HEAD bbb\0branch refs/heads/t1\0prunable\0\0",
+        repo.display(),
+        leftover.display(),
+    );
+    let runner = SequenceRunner::new(vec![Ok(listing.clone()), Ok(listing), Ok(String::new())]);
+    let git = JsonGitAdapter { commands: &runner };
+
+    let delete_err = git.remove_worktree(&repo, &leftover);
+    std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o755))
+        .map_err(|err| err.to_string())?;
+    if delete_err.is_err() {
+        assert_eq!(
+            runner.calls.borrow().len(),
+            1,
+            "prune must not run when leftover deletion fails"
+        );
+        assert!(leftover.join("leftover.txt").exists());
+        git.remove_worktree(&repo, &leftover)?;
+        assert!(!leftover.exists());
+        assert_eq!(runner.calls.borrow().len(), 3);
+    }
 
     let _ = std::fs::remove_dir_all(&base);
     Ok(())

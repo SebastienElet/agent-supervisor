@@ -1,8 +1,23 @@
-use std::{error::Error, fmt, process::Command, time::Duration};
+use std::{error::Error, fmt, path::Path, process::Command, time::Duration};
 
 use serde_json::Value;
 
 use super::{CommandOptions, ProcessError, duration_to_ms, execute_command_raw};
+
+const LONG_LOCAL_OPERATION_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn is_git_worktree_remove(program: &str, args: &[String]) -> bool {
+    if program != "git" {
+        return false;
+    }
+    let mut rest = args;
+    while let [flag, _, tail @ ..] = rest
+        && flag == "-C"
+    {
+        rest = tail;
+    }
+    matches!(rest, [cmd, sub, ..] if cmd == "worktree" && sub == "remove")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutput {
@@ -111,9 +126,29 @@ pub struct SystemJsonCommandRunner {
 }
 
 impl SystemJsonCommandRunner {
+    pub(super) fn effective_timeout(&self, program: &str, args: &[String]) -> Duration {
+        if is_git_worktree_remove(program, args) {
+            self.timeout.max(LONG_LOCAL_OPERATION_TIMEOUT)
+        } else {
+            self.timeout
+        }
+    }
+
     fn execute_checked(&self, program: &str, args: &[String]) -> Result<CommandOutput, String> {
-        let output = execute_command(Command::new(program).args(args), self.timeout)
-            .map_err(|failure| format!("{program} execution failed: {failure:?}"))?;
+        self.execute_program(Path::new(program), program, args)
+    }
+
+    pub(super) fn execute_program(
+        &self,
+        executable: &Path,
+        program: &str,
+        args: &[String],
+    ) -> Result<CommandOutput, String> {
+        let output = execute_command(
+            Command::new(executable).args(args),
+            self.effective_timeout(program, args),
+        )
+        .map_err(|failure| format!("{program} execution failed: {failure:?}"))?;
         if output.exit_code != Some(0) {
             if program == "herdr"
                 && args.first().is_some_and(|arg| arg == "worktree")

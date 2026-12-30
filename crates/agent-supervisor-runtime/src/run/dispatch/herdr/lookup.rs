@@ -220,7 +220,7 @@ pub(in crate::run::dispatch) fn find(
                             trees
                                 .into_iter()
                                 .skip(1)
-                                .filter(|tree| tree.prunable)
+                                .filter(|tree| tree.prunable && !tree.locked)
                                 .map(|tree| tree.path)
                                 .collect()
                         })

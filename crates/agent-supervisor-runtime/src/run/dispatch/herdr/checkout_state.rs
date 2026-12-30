@@ -106,7 +106,7 @@ pub(super) fn is_prunable_linked_worktree(
         trees
             .iter()
             .skip(1)
-            .any(|tree| tree.prunable && same_path(&tree.path, path))
+            .any(|tree| tree.prunable && !tree.locked && same_path(&tree.path, path))
     })
 }
 
