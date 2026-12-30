@@ -94,6 +94,7 @@ impl DecisionRecord {
             "agent_question"
                 | "workflow_human"
                 | "finished_without_pr"
+                | "cleanup_revision_ambiguous"
                 | "review_requested"
                 | "ci_intervention"
                 | "dispatch_start_unverified"

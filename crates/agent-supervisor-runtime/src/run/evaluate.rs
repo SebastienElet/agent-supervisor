@@ -13,8 +13,9 @@ use pull_request::{
     evaluate_pr_approved, evaluate_pr_comment, evaluate_pr_task, evaluate_review_changes_requested,
 };
 use ticket::{
-    evaluate_finished_without_pr, evaluate_post_merge_validation, evaluate_ticket_comment,
-    evaluate_ticket_update, is_terminal_ticket_state,
+    evaluate_cleanup_revision_ambiguous, evaluate_finished_without_pr,
+    evaluate_post_merge_validation, evaluate_ticket_comment, evaluate_ticket_update,
+    is_terminal_ticket_state,
 };
 
 use std::collections::BTreeMap;
@@ -37,6 +38,7 @@ pub const KIND_TICKET_UPDATE: &str = "ticket_update";
 pub const KIND_POST_MERGE_VALIDATION: &str = "post_merge_validation";
 pub(super) const KIND_ISSUE_START: &str = "issue_start";
 pub const KIND_FINISHED_WITHOUT_PR: &str = "finished_without_pr";
+pub const KIND_CLEANUP_REVISION_AMBIGUOUS: &str = "cleanup_revision_ambiguous";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReevaluationOutcome {
@@ -124,6 +126,9 @@ fn evaluate_decision_with_session(
         }
         KIND_FINISHED_WITHOUT_PR => {
             evaluate_finished_without_pr(decision.event_ids(), degraded, adapters, session_status)
+        }
+        KIND_CLEANUP_REVISION_AMBIGUOUS => {
+            evaluate_cleanup_revision_ambiguous(decision.event_ids(), degraded, adapters)
         }
         _ => ReevaluationOutcome::Justified,
     }

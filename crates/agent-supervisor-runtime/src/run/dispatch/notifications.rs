@@ -79,7 +79,9 @@ pub(in crate::run) fn notify(
                 ) && !crate::run::human::is_inactive_pr_decision(decision)
                     && question_is_current(state, inputs, decision, plan_policy))
                     || (decision.kind().as_str() == "finished_without_pr"
-                        && finished_without_pr_is_current(state, inputs, decision, plan_policy)))
+                        && finished_without_pr_is_current(state, inputs, decision, plan_policy))
+                    || (decision.kind().as_str() == crate::run::KIND_CLEANUP_REVISION_AMBIGUOUS
+                        && cleanup_revision_ambiguous_is_current(state, decision, plan_policy)))
         })
         .cloned()
         .collect();
@@ -141,9 +143,12 @@ fn verify_live_notifications(
     decisions: Vec<DecisionRecord>,
     summary: &mut NotificationDispatch,
 ) -> Result<Vec<DecisionRecord>, RunError> {
-    let needs_herdr_recheck = decisions
-        .iter()
-        .any(|decision| decision.kind().as_str() != "finished_without_pr");
+    let needs_herdr_recheck = decisions.iter().any(|decision| {
+        !matches!(
+            decision.kind().as_str(),
+            "finished_without_pr" | crate::run::KIND_CLEANUP_REVISION_AMBIGUOUS
+        )
+    });
     let fresh = if needs_herdr_recheck {
         Some(herdr_source.read_snapshot().map_err(RunError::Herdr)?)
     } else {
@@ -152,6 +157,10 @@ fn verify_live_notifications(
     let mut verified = Vec::new();
     let mut state_dirty = false;
     for decision in decisions {
+        if decision.kind().as_str() == crate::run::KIND_CLEANUP_REVISION_AMBIGUOUS {
+            verified.push(decision);
+            continue;
+        }
         if decision.kind().as_str() == "finished_without_pr" {
             match dispatcher.recheck_finished_without_pr(&decision, state, herdr_source)? {
                 FinishedWithoutPrAction::Deliver => {
@@ -307,6 +316,47 @@ fn finished_without_pr_is_current(
     !already_sent
         && !state.planning().ignored_work.contains(work)
         && !crate::run::human::work_has_ended(state, work, decision, inputs, policy)
+}
+
+fn cleanup_revision_ambiguous_is_current(
+    state: &MachineState,
+    decision: &DecisionRecord,
+    policy: &PlanPolicy,
+) -> bool {
+    let Some(context) = decision.human_context() else {
+        return false;
+    };
+    let work = context.work_id.as_str();
+    let already_sent = decision
+        .transitions()
+        .iter()
+        .any(|transition| transition.to() == DecisionStatus::Sent)
+        || state
+            .decisions()
+            .iter()
+            .chain(state.history())
+            .any(|previous| {
+                previous.id() != decision.id()
+                    && previous.kind().as_str() == crate::run::KIND_CLEANUP_REVISION_AMBIGUOUS
+                    && previous.origin_context() == decision.origin_context()
+                    && previous
+                        .transitions()
+                        .iter()
+                        .any(|transition| transition.to() == DecisionStatus::Sent)
+                    && previous
+                        .human_context()
+                        .is_some_and(|prev| prev.work_id == context.work_id)
+            });
+    let ticket_open = state
+        .adapters()
+        .values()
+        .flat_map(agent_supervisor_domain::AdapterResult::tickets)
+        .find(|ticket| ticket.key().as_str() == work)
+        .is_some_and(|ticket| ticket.state().is_open_for_work() && !ticket.has_open_pull_request());
+    !already_sent
+        && ticket_open
+        && !state.planning().ignored_work.contains(work)
+        && !crate::run::pr_links::has_open_linked_pr(state, work, policy)
 }
 
 fn question_is_current(

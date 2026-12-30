@@ -260,6 +260,7 @@ fn retain_obsoleted_cleanup_evidence(state: &mut MachineState, decision_id: &str
             (
                 work.clone(),
                 execution.terminal_id.clone(),
+                crate::run::ticket_event_for_decision(state, &execution.decision_id, work),
                 agent_supervisor_store::cleanup::RetainedExecution {
                     decision_id: execution.decision_id.clone(),
                     before_completion: execution.before_completion,
@@ -268,15 +269,21 @@ fn retain_obsoleted_cleanup_evidence(state: &mut MachineState, decision_id: &str
             )
         })
         .collect();
-    for (work, terminal, evidence) in retained {
+    for (work, terminal, delivered_event, evidence) in retained {
         let record = state
             .planning_mut()
             .session_cleanups
             .entry(terminal)
             .or_insert_with(|| {
-                agent_supervisor_store::cleanup::SessionCleanup::new(work.clone(), None)
+                let mut cleanup =
+                    agent_supervisor_store::cleanup::SessionCleanup::new(work.clone(), None);
+                cleanup.delivered_event.clone_from(&delivered_event);
+                cleanup
             });
         if !record.closed && record.work_id == work {
+            if record.delivered_event.is_none() {
+                record.delivered_event = delivered_event;
+            }
             record.retained = Some(evidence);
         }
     }

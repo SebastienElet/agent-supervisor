@@ -194,3 +194,43 @@ fn static_exclusions_and_handled_state_take_precedence_over_degraded_availabilit
     assert_eq!(by_id.get("issue:acme/service#9"), Some(&Reason::Degraded));
     Ok(())
 }
+
+#[test]
+fn open_linked_pr_takes_precedence_over_cleanup_closed_guard() -> TestResult {
+    let now = ts("2026-12-16T11:00:00Z")?;
+    let repository = repo("acme/service")?;
+    let mut policy_fixture = PolicyFixture::trusted(&["acme/service"])?.with_caps(wide_caps());
+    policy_fixture.repositories.insert(
+        repository.clone(),
+        RepositoryRule {
+            policy: RepositoryPolicy::Assigned,
+            user: Some("work-bot".to_owned()),
+            active_cap: None,
+        },
+    );
+    let mut linked = test_candidate("issue:acme/service#7", "acme/service#7", &repository, &now);
+    linked.assignees = vec!["work-bot".to_owned()];
+    linked.linked_pr = true;
+    let snapshot = base_snapshot::<()>(vec![linked]);
+    let mut state_fixture = StateFixture::default();
+    state_fixture.closed_ticket_starts = BTreeSet::from(["acme/service#7".to_owned()]);
+    state_fixture.closed_ticket_guards.insert(
+        "acme/service#7".to_owned(),
+        agent_supervisor_planning::HandledGuard::CleanupClosed,
+    );
+
+    let result = plan(
+        &snapshot,
+        &policy_fixture.as_policy(),
+        &state_fixture.as_state(),
+        &now,
+    )?;
+    let item = result
+        .items
+        .iter()
+        .find(|item| item.candidate.work_id == "acme/service#7")
+        .ok_or("candidate")?;
+    assert_eq!(item.reason, Reason::LinkedPr);
+    assert_eq!(item.handled_guard, None);
+    Ok(())
+}

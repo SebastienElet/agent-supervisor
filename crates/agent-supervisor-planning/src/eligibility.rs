@@ -76,25 +76,25 @@ fn event_handled_guard(candidate: &Candidate, state: &PlanState) -> HandledGuard
         .unwrap_or(HandledGuard::PersistedEvent)
 }
 
-fn pre_provider_handled(
-    candidate: &Candidate,
-    state: &PlanState,
-    event_guard: HandledGuard,
-) -> Option<(Reason, Option<HandledGuard>)> {
-    if event_guard == HandledGuard::FinishedWithoutPr
-        && state.handled_events.contains(&candidate.id)
-    {
-        return Some((Reason::Handled, Some(HandledGuard::FinishedWithoutPr)));
-    }
-    if candidate.is_ticket_start() && state.closed_ticket_starts.contains(&candidate.work_id) {
-        let guard = state
+fn handled_guard_for_candidate(candidate: &Candidate, state: &PlanState) -> Option<HandledGuard> {
+    let event_guard = state
+        .handled_events
+        .contains(&candidate.id)
+        .then(|| event_handled_guard(candidate, state));
+    let cleanup_guard = (candidate.is_ticket_start()
+        && state.closed_ticket_starts.contains(&candidate.work_id))
+    .then(|| {
+        state
             .closed_ticket_guards
             .get(&candidate.work_id)
             .copied()
-            .unwrap_or(HandledGuard::CleanupClosed);
-        return Some((Reason::Handled, Some(guard)));
+            .unwrap_or(HandledGuard::CleanupClosed)
+    });
+    match (event_guard, cleanup_guard) {
+        (Some(event), Some(cleanup)) => Some(event.min(cleanup)),
+        (Some(guard), None) | (None, Some(guard)) => Some(guard),
+        (None, None) => None,
     }
-    None
 }
 
 pub(crate) fn pre_provider_reason<P>(
@@ -104,10 +104,7 @@ pub(crate) fn pre_provider_reason<P>(
     state: &PlanState,
     now: &Timestamp,
 ) -> Option<(Reason, Option<HandledGuard>)> {
-    let event_guard = event_handled_guard(candidate, state);
-    if let Some(handled) = pre_provider_handled(candidate, state, event_guard) {
-        return Some(handled);
-    }
+    let handled_guard = handled_guard_for_candidate(candidate, state);
     let unresolved = candidate
         .dependencies
         .iter()
@@ -116,23 +113,15 @@ pub(crate) fn pre_provider_reason<P>(
         return Some((Reason::RunningDependencyConflict, None));
     }
     if let Some(reason) = eligibility(candidate, policy) {
-        let resolved = if reason == Reason::Degraded {
-            first_reason(&[
-                (
-                    state.ignored_work.contains(&candidate.work_id),
-                    Reason::Ignored,
-                ),
-                (
-                    state.handled_events.contains(&candidate.id),
-                    Reason::Handled,
-                ),
-            ])
-            .unwrap_or(reason)
-        } else {
-            reason
-        };
-        let guard = (resolved == Reason::Handled).then_some(event_guard);
-        return Some((resolved, guard));
+        if reason == Reason::Degraded {
+            if state.ignored_work.contains(&candidate.work_id) {
+                return Some((Reason::Ignored, None));
+            }
+            if let Some(guard) = handled_guard {
+                return Some((Reason::Handled, Some(guard)));
+            }
+        }
+        return Some((reason, None));
     }
     let has_open_dep = candidate
         .dependencies
@@ -177,10 +166,7 @@ pub(crate) fn pre_provider_reason<P>(
             state.ignored_work.contains(&candidate.work_id),
             Reason::Ignored,
         ),
-        (
-            state.handled_events.contains(&candidate.id),
-            Reason::Handled,
-        ),
+        (handled_guard.is_some(), Reason::Handled),
         (in_cooldown, Reason::Cooldown),
         (in_retry, Reason::Retry),
         (candidate.kind == CandidateKind::Cleanup, Reason::Selected),
@@ -191,7 +177,9 @@ pub(crate) fn pre_provider_reason<P>(
             Reason::UnresolvedWorkflowStep,
         ),
     ]) {
-        let guard = (reason == Reason::Handled).then_some(event_guard);
+        let guard = (reason == Reason::Handled)
+            .then_some(handled_guard)
+            .flatten();
         return Some((reason, guard));
     }
     if let Some(step) = snapshot.non_launching_steps.get(&candidate.id) {

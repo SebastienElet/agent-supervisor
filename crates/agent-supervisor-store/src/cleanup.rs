@@ -1,5 +1,5 @@
 use agent_supervisor_domain::{
-    CommitSha, Forge, HerdrId, PullRequestKey, PullRequestNumber, RepositoryId, Timestamp,
+    CommitSha, EventId, Forge, HerdrId, PullRequestKey, PullRequestNumber, RepositoryId, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -98,6 +98,8 @@ pub struct SessionCleanup {
     pub work_id: String,
     pub launch: Option<WorkspaceLaunch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_event: Option<EventId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained: Option<RetainedExecution>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub legacy_recovery_blocked: bool,
@@ -146,6 +148,7 @@ impl SessionCleanup {
         Self {
             work_id,
             launch,
+            delivered_event: None,
             retained: None,
             legacy_recovery_blocked: false,
             request: None,

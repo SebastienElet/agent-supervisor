@@ -96,12 +96,50 @@ pub(super) fn prepare(
     if fresh_workspace != workspace {
         return Err("workspace_changed".to_owned());
     }
+    if !work.starts_with("pr:")
+        && !matches!(
+            outcome.request.reason.as_str(),
+            "review_stopped" | "delivered_without_pr"
+        )
+        && let Some(delivered_event) =
+            resolve_delivered_ticket_event(state, inputs, record, work, terminal)
+    {
+        record.delivered_event = Some(delivered_event);
+    }
     Ok(PreparedClose {
         workspace: workspace.id.clone(),
         request: outcome.request,
         stale_decisions: outcome.stale_decisions,
         observed_review_event: outcome.observed_review_event,
     })
+}
+
+fn resolve_delivered_ticket_event(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    record: &SessionCleanup,
+    work: &str,
+    terminal: &str,
+) -> Option<agent_supervisor_domain::EventId> {
+    let bound = binding::bound_execution(state, record, work, terminal);
+    let live_ticket = inputs
+        .adapters
+        .iter()
+        .flat_map(agent_supervisor_domain::AdapterResult::tickets)
+        .find(|ticket| ticket.key().as_str() == work);
+    if let Some(ticket) = live_ticket
+        && ticket.state().is_open_for_work()
+        && bound
+            .as_ref()
+            .and_then(|execution| execution.completion)
+            .is_some_and(|completion| ticket.updated_at() <= &completion.observed_at)
+    {
+        return Some(ticket.event_id());
+    }
+    bound
+        .and_then(|execution| crate::run::ticket_event_from_decision(state, execution.decision_id))
+        .or_else(|| record.delivered_event.clone())
+        .or_else(|| live_ticket.map(agent_supervisor_domain::Ticket::event_id))
 }
 
 #[expect(
