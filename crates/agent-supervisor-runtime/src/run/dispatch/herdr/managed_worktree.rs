@@ -33,7 +33,7 @@ pub(super) enum WorktreeOpenResult {
         reason: String,
         collision: Option<WorktreeCollision>,
     },
-    DeferRemoteHeadMoved,
+    DeferRemoteHeadMoved(CommitSha),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,8 +87,8 @@ fn open_aligned_worktree(
             expected_head,
         ) {
             CheckoutAlignment::Aligned => {}
-            CheckoutAlignment::RemoteHeadMoved => {
-                return Ok(WorktreeOpenResult::DeferRemoteHeadMoved);
+            CheckoutAlignment::RemoteHeadMoved(live_head) => {
+                return Ok(WorktreeOpenResult::DeferRemoteHeadMoved(live_head));
             }
             CheckoutAlignment::Unalignable(reason) => {
                 return Ok(WorktreeOpenResult::ParkForHuman {

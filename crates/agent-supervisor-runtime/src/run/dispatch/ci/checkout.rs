@@ -6,7 +6,7 @@ use agent_supervisor_process::{git::GitDispatchPort, herdr::HerdrControlPort};
 use agent_supervisor_store::store::MachineState;
 
 use super::{
-    super::{Session, error, herdr, recovery},
+    super::{HeadCheck, Session, check_live_pr_head, error, herdr, recovery},
     pull_request,
 };
 use crate::run::{RunError, WakeupBatch};
@@ -15,16 +15,20 @@ pub(in crate::run::dispatch) fn verify_head(
     forge: &dyn DispatchForgePort,
     batch: &WakeupBatch,
     state: &MachineState,
-) -> Result<(), RunError> {
+) -> Result<Option<CommitSha>, RunError> {
     if let Some(pr) = pull_request(batch, state) {
         let current_head = forge
             .view_pull_request_head(pr.repository(), pr.number().get())
             .map_err(error)?;
-        if current_head.as_deref() != Some(pr.head_sha().as_str()) {
-            return Err(error("PR head changed before prompt submission"));
+        match check_live_pr_head(pr.head_sha(), current_head.as_deref()) {
+            HeadCheck::Match => {}
+            HeadCheck::Moved(live_head) => return Ok(Some(live_head)),
+            HeadCheck::MissingOrInvalid => {
+                return Err(error("PR head changed before prompt submission"));
+            }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(in crate::run::dispatch) enum LocalCheckoutCheck {
@@ -66,7 +70,7 @@ pub(in crate::run::dispatch) fn verify_local_checkout(
         expected_head,
     ) {
         herdr::CheckoutAlignment::Aligned => LocalCheckoutCheck::Verified(verified.session),
-        herdr::CheckoutAlignment::RemoteHeadMoved => LocalCheckoutCheck::TransientSkip,
+        herdr::CheckoutAlignment::RemoteHeadMoved(_) => LocalCheckoutCheck::TransientSkip,
         herdr::CheckoutAlignment::Unalignable(reason) => LocalCheckoutCheck::Mismatch(reason),
     }
 }

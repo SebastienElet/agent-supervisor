@@ -119,16 +119,24 @@ fn unverifiable_terminal_checkout_or_late_remote_change_defers_or_rejects_reused
             Some("/tmp/worktrees/service/issue-1-workflow".to_owned());
         configure_unverifiable_mode(&dispatcher.commands, mode);
         let lock = h.lock()?;
-        let result = h.dispatch_once(&lock, &dispatcher);
+        let mut diagnostics = Vec::new();
+        let (outcome, _) = dispatcher.dispatch_planned_with_diagnostics(
+            &lock,
+            &mut h.state,
+            &h.batch,
+            std::slice::from_ref(&h.candidate),
+            &h.policy,
+            &mut diagnostics,
+        )?;
+        assert_eq!(outcome, WakeupOutcome::Skipped, "{mode}");
         if mode == "late_remote_head_changed" {
-            let err = result.err().ok_or("expected remote head error")?;
             assert!(
-                err.to_string()
-                    .contains("PR head changed before prompt submission"),
-                "{mode}: {err}"
+                diagnostics.iter().any(|err| {
+                    err.code().map(agent_supervisor_domain::ErrorCode::as_str)
+                        == Some(agent_supervisor_domain::PR_HEAD_CHANGED_CODE)
+                }),
+                "{mode}: expected pr_head_changed diagnostic"
             );
-        } else {
-            assert_eq!(result?, WakeupOutcome::Skipped, "{mode}");
         }
         assert!(h.state.planning().ci_attempts.is_empty(), "{mode}");
         assert!(h.state.planning().ci_failures.is_empty(), "{mode}");

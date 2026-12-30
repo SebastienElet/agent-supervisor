@@ -127,12 +127,18 @@ struct CheckInspection {
     classification: CheckClassification,
 }
 
+enum CheckInspectOutcome {
+    Ready(CheckInspection),
+    Skip,
+    PrHeadChanged(CommitSha),
+}
+
 fn inspect(
     forge: &dyn DispatchForgePort,
     batch: &WakeupBatch,
     state: &MachineState,
     config: &agent_supervisor_config::ResolvedWorkflowConfig,
-) -> Result<Option<CheckInspection>, RunError> {
+) -> Result<CheckInspectOutcome, RunError> {
     let Some(pr) = pull_request(batch, state) else {
         return Err(error("CI failure has no current PR"));
     };
@@ -150,6 +156,11 @@ fn inspect(
     let current_head = forge
         .view_pull_request_head(pr.repository(), pr.number().get())
         .map_err(error)?;
+    if let super::HeadCheck::Moved(live_head) =
+        super::check_live_pr_head(expected_head, current_head.as_deref())
+    {
+        return Ok(CheckInspectOutcome::PrHeadChanged(live_head));
+    }
     if recorded_head.is_some_and(|head| head != expected_head.as_str())
         || check.head_sha.as_deref() != Some(expected_head.as_str())
         || current_head.as_deref() != Some(expected_head.as_str())
@@ -160,11 +171,11 @@ fn inspect(
         ));
     }
     if !super::scope::allows_check(config, check.key.as_deref()) {
-        return Ok(None);
+        return Ok(CheckInspectOutcome::Skip);
     }
     let fingerprint = check_fingerprint(pr, expected_head.as_str(), event.as_str());
     if state.planning().ci_failures.contains(&fingerprint) {
-        return Ok(None);
+        return Ok(CheckInspectOutcome::Skip);
     }
     let cached_diagnostic = state
         .planning()
@@ -172,7 +183,7 @@ fn inspect(
         .get(&fingerprint)
         .map(String::as_str);
     let classification = classify_check_run(forge, pr, event.as_str(), &check, cached_diagnostic);
-    Ok(Some(CheckInspection {
+    Ok(CheckInspectOutcome::Ready(CheckInspection {
         pr_key: pr.key().to_string(),
         fingerprint,
         expected_head: expected_head.clone(),
@@ -188,6 +199,7 @@ pub(super) struct CiFixContext {
 
 pub(super) enum CiGate {
     Skip,
+    PrHeadChanged(CommitSha),
     Launch(Option<CiFixContext>),
 }
 
@@ -201,14 +213,17 @@ pub(super) fn gate(
     if candidate.kind != CandidateKind::CiFix {
         return Ok(CiGate::Launch(None));
     }
-    let Some(CheckInspection {
+    let CheckInspection {
         pr_key,
         fingerprint,
         expected_head,
         classification,
-    }) = inspect(forge_port, batch, state, config)?
-    else {
-        return Ok(CiGate::Skip);
+    } = match inspect(forge_port, batch, state, config)? {
+        CheckInspectOutcome::Ready(inspection) => inspection,
+        CheckInspectOutcome::Skip => return Ok(CiGate::Skip),
+        CheckInspectOutcome::PrHeadChanged(live_head) => {
+            return Ok(CiGate::PrHeadChanged(live_head));
+        }
     };
     if let Some(diagnostic) = &classification.log_diagnostic {
         state

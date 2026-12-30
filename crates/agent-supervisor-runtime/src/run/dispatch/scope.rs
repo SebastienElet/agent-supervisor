@@ -1,10 +1,10 @@
 use agent_supervisor_config::{Action, ResolvedWorkflowConfig};
-use agent_supervisor_domain::{AdapterResult, EventId, Forge, NonEmptyText};
+use agent_supervisor_domain::{AdapterResult, CommitSha, EventId, Forge, NonEmptyText};
 use agent_supervisor_forge::dispatch::DispatchForgePort;
 use agent_supervisor_planning::{Candidate, CandidateKind};
 use agent_supervisor_store::store::{DecisionRecord, MachineState};
 
-use super::{ci, error};
+use super::{HeadCheck, check_live_pr_head, ci, error};
 use crate::run::{RunError, WakeupBatch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,25 +188,40 @@ pub(in crate::run) fn planning_pr_scope(
     target.combine(check_scope(config, key))
 }
 
+pub(super) enum PreSubmitVerification {
+    Proceed,
+    Skip,
+    PrHeadChanged(CommitSha),
+}
+
 pub(super) fn verify_before_submit(
     forge: &dyn DispatchForgePort,
     batch: &WakeupBatch,
     kind: CandidateKind,
     state: &MachineState,
     config: &ResolvedWorkflowConfig,
-) -> Result<bool, RunError> {
+) -> Result<PreSubmitVerification, RunError> {
     let Some(pr) = ci::pull_request(batch, state) else {
-        return Ok(!matches!(
-            kind,
-            CandidateKind::Review | CandidateKind::CiFix
-        ));
+        return Ok(
+            if matches!(kind, CandidateKind::Review | CandidateKind::CiFix) {
+                PreSubmitVerification::Skip
+            } else {
+                PreSubmitVerification::Proceed
+            },
+        );
     };
     if kind == CandidateKind::Review && config.review_yield.is_enabled() {
         let Ok(live) = forge.view_pull_request_reviewers(pr.repository(), pr.number().get()) else {
-            return Ok(false);
+            return Ok(PreSubmitVerification::Skip);
         };
-        if live.head_ref_oid.as_deref() != Some(pr.head_sha().as_str()) {
-            return Err(error("PR head changed before prompt submission"));
+        match check_live_pr_head(pr.head_sha(), live.head_ref_oid.as_deref()) {
+            HeadCheck::Match => {}
+            HeadCheck::Moved(live_head) => {
+                return Ok(PreSubmitVerification::PrHeadChanged(live_head));
+            }
+            HeadCheck::MissingOrInvalid => {
+                return Err(error("PR head changed before prompt submission"));
+            }
         }
         if !live.is_open
             || live.is_draft
@@ -217,7 +232,7 @@ pub(super) fn verify_before_submit(
                 live.author.as_deref(),
             )
         {
-            return Ok(false);
+            return Ok(PreSubmitVerification::Skip);
         }
         let Some(reviewer) = state
             .planning()
@@ -226,12 +241,18 @@ pub(super) fn verify_before_submit(
             .map(|review| review.reviewer.as_str())
             .or(config.forge_account.as_deref())
         else {
-            return Ok(false);
+            return Ok(PreSubmitVerification::Skip);
         };
-        return Ok(matches!(
-            super::review_yield::evaluate_live_snapshot(reviewer, &live),
-            super::review_yield::ReviewYieldEvaluation::SoleReviewer
-        ));
+        return Ok(
+            if matches!(
+                super::review_yield::evaluate_live_snapshot(reviewer, &live),
+                super::review_yield::ReviewYieldEvaluation::SoleReviewer
+            ) {
+                PreSubmitVerification::Proceed
+            } else {
+                PreSubmitVerification::Skip
+            },
+        );
     }
     if matches!(kind, CandidateKind::Review | CandidateKind::CiFix)
         && (!config.exclude_destination_branches.is_empty()
@@ -240,8 +261,14 @@ pub(super) fn verify_before_submit(
         let fresh = forge
             .view_pull_request(pr.repository(), pr.number().get())
             .map_err(error)?;
-        if fresh.head_ref_oid.as_deref() != Some(pr.head_sha().as_str()) {
-            return Err(error("PR head changed before prompt submission"));
+        match check_live_pr_head(pr.head_sha(), fresh.head_ref_oid.as_deref()) {
+            HeadCheck::Match => {}
+            HeadCheck::Moved(live_head) => {
+                return Ok(PreSubmitVerification::PrHeadChanged(live_head));
+            }
+            HeadCheck::MissingOrInvalid => {
+                return Err(error("PR head changed before prompt submission"));
+            }
         }
         if !allows_target(
             config,
@@ -249,21 +276,28 @@ pub(super) fn verify_before_submit(
             fresh.base_ref_name.as_deref(),
             fresh.author.as_deref(),
         ) {
-            return Ok(false);
+            return Ok(PreSubmitVerification::Skip);
         }
-    } else {
-        ci::verify_head(forge, batch, state)?;
+    } else if let Some(live_head) = ci::verify_head(forge, batch, state)? {
+        return Ok(PreSubmitVerification::PrHeadChanged(live_head));
     }
     if kind == CandidateKind::CiFix && !config.exclude_ci_check_keys.is_empty() {
         let Some(id) = batch.decisions.first().and_then(ci::decision_check_id) else {
-            return Ok(false);
+            return Ok(PreSubmitVerification::Skip);
         };
         let check = forge
             .view_check_run(pr.repository(), pr.head_sha().as_str(), id.as_str())
             .map_err(error)?;
-        return Ok(check.head_sha.as_deref() == Some(pr.head_sha().as_str())
-            && ci::is_failing_check(&check)
-            && allows_check(config, check.key.as_deref()));
+        return Ok(
+            if check.head_sha.as_deref() == Some(pr.head_sha().as_str())
+                && ci::is_failing_check(&check)
+                && allows_check(config, check.key.as_deref())
+            {
+                PreSubmitVerification::Proceed
+            } else {
+                PreSubmitVerification::Skip
+            },
+        );
     }
-    Ok(true)
+    Ok(PreSubmitVerification::Proceed)
 }

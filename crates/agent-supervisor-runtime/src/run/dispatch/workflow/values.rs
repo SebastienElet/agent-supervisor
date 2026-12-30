@@ -1,15 +1,24 @@
 use std::collections::BTreeMap;
 
 use agent_supervisor_config::WorkflowForge;
-use agent_supervisor_domain::naming::{
-    default_github_issue_branch, post_merge_validation_branch, workflow_branch,
+use agent_supervisor_domain::{
+    CommitSha,
+    naming::{default_github_issue_branch, post_merge_validation_branch, workflow_branch},
 };
 use agent_supervisor_forge::dispatch::{DispatchForgePort, DispatchIssue, DispatchLinearPort};
 use agent_supervisor_planning::{Candidate, StepTrigger};
 use agent_supervisor_store::store::MachineState;
 
-use super::super::{DispatchRepository, error};
+use super::super::{DispatchRepository, HeadCheck, check_live_pr_head, error};
 use crate::run::{RunError, WakeupBatch};
+
+pub(super) enum ResolvedValues {
+    Ready {
+        values: BTreeMap<String, String>,
+        branch: String,
+    },
+    PrHeadChanged(CommitSha),
+}
 
 pub(super) fn resolve_values(
     forge: &dyn DispatchForgePort,
@@ -18,7 +27,7 @@ pub(super) fn resolve_values(
     batch: &WakeupBatch,
     candidate: &Candidate,
     state: &MachineState,
-) -> Result<(BTreeMap<String, String>, String), RunError> {
+) -> Result<ResolvedValues, RunError> {
     let repo = candidate
         .repository
         .as_ref()
@@ -33,8 +42,12 @@ pub(super) fn resolve_values(
         let details = forge
             .view_pull_request(repo, pr.number().get())
             .map_err(error)?;
-        if details.head_ref_oid.as_deref() != Some(pr.head_sha().as_str()) {
-            return Err(error("PR head changed before dispatch"));
+        match check_live_pr_head(pr.head_sha(), details.head_ref_oid.as_deref()) {
+            HeadCheck::Match => {}
+            HeadCheck::Moved(live_head) => return Ok(ResolvedValues::PrHeadChanged(live_head)),
+            HeadCheck::MissingOrInvalid => {
+                return Err(error("PR head changed before dispatch"));
+            }
         }
         for (variable, value) in [
             ("pr.id", details.number),
@@ -74,7 +87,7 @@ pub(super) fn resolve_values(
         insert_ticket_values(&mut values, &candidate.work_id, details);
         default_github_issue_branch(number)
     };
-    Ok((values, branch))
+    Ok(ResolvedValues::Ready { values, branch })
 }
 
 fn insert_ticket_values(

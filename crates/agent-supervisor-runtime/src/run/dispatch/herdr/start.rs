@@ -28,6 +28,7 @@ pub(in crate::run::dispatch) struct StartedSession {
 pub(in crate::run::dispatch) enum VerifyStartOutcome {
     Ready(StartedSession),
     Skipped,
+    PrHeadChanged(CommitSha),
     ParkForHuman(String),
 }
 
@@ -203,10 +204,14 @@ pub(in crate::run::dispatch) fn verify_and_start_session(
         }
     };
     match scope::verify_before_submit(ports.forge, batch, candidate.kind, state, resolved) {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(scope::PreSubmitVerification::Proceed) => {}
+        Ok(scope::PreSubmitVerification::Skip) => {
             cleanup_aborted_session(ports.herdr, prepared);
             return Ok(VerifyStartOutcome::Skipped);
+        }
+        Ok(scope::PreSubmitVerification::PrHeadChanged(live_head)) => {
+            close_ephemeral_workspace(ports.herdr, prepared);
+            return Ok(VerifyStartOutcome::PrHeadChanged(live_head));
         }
         Err(err) => {
             close_ephemeral_workspace(ports.herdr, prepared);

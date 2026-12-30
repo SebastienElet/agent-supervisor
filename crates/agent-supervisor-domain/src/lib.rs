@@ -48,6 +48,7 @@ pub use usage::{GrokBotUsageProbe, GrokBotUsageReading};
 mod degraded;
 pub use degraded::{
     BITBUCKET_BUDGET_EXHAUSTED_CODE, BITBUCKET_DISCUSSION_PARTIAL, BITBUCKET_STEPS_PARTIAL,
-    DegradedScopes, GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE, find_ticket,
-    is_bitbucket_pr_detail_error, is_deferred_read_code, is_non_error_partial_code,
+    DegradedScopes, GRAPHQL_ISSUES_PARTIAL_CODE, GRAPHQL_ISSUES_TRUNCATED_CODE,
+    PR_HEAD_CHANGED_CODE, find_ticket, is_bitbucket_pr_detail_error, is_deferred_read_code,
+    is_non_error_partial_code,
 };

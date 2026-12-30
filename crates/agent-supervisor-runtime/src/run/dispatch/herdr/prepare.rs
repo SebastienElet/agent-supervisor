@@ -115,7 +115,7 @@ pub(in crate::run::dispatch) enum WorkspacePreparation {
         reason: String,
         collision: Option<WorktreeCollision>,
     },
-    DeferRemoteHeadMoved,
+    DeferRemoteHeadMoved(CommitSha),
 }
 
 pub(super) fn cleanup_created_checkout(
@@ -286,8 +286,8 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         WorktreeOpenResult::ParkForHuman { reason, collision } => {
             return Ok(WorkspacePreparation::ParkForHuman { reason, collision });
         }
-        WorktreeOpenResult::DeferRemoteHeadMoved => {
-            return Ok(WorkspacePreparation::DeferRemoteHeadMoved);
+        WorktreeOpenResult::DeferRemoteHeadMoved(live_head) => {
+            return Ok(WorkspacePreparation::DeferRemoteHeadMoved(live_head));
         }
     };
     let (session, checkout) = match prepared_session(
