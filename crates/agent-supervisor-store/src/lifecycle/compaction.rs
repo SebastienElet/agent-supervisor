@@ -17,14 +17,19 @@ pub(super) const fn is_protected_entry(entry: &LifecycleEntry) -> bool {
         || entry.lifecycle.human_escalation().is_awaiting_human()
 }
 
-pub(super) const fn is_terminal_entry(entry: &LifecycleEntry) -> bool {
+pub(super) fn is_terminal_entry(entry: &LifecycleEntry) -> bool {
     !is_protected_entry(entry)
         && (entry.lifecycle.is_finished()
             || matches!(
                 entry.lifecycle.pull_request(),
                 PullRequestLifecycle::MergedInEpoch { .. }
                     | PullRequestLifecycle::ClosedInEpoch { .. }
-            ))
+            )
+            || entry
+                .retained
+                .ticket
+                .as_ref()
+                .is_some_and(|ticket| !ticket.value.state.is_open_for_work()))
 }
 
 pub(super) fn compact_state(

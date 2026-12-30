@@ -219,3 +219,127 @@ fn github_collects_open_issues_beyond_the_first_page() -> Result<(), Box<dyn Err
     );
     Ok(())
 }
+
+struct SeqTransport {
+    responses: RefCell<std::collections::VecDeque<RawGraphqlResponse>>,
+    requests: RefCell<Vec<GraphqlRequest>>,
+}
+
+impl GraphqlTransport for SeqTransport {
+    fn execute(&self, request: &GraphqlRequest) -> Result<RawGraphqlResponse, DigestError> {
+        self.requests.borrow_mut().push(request.clone());
+        self.responses
+            .borrow_mut()
+            .pop_front()
+            .ok_or(DigestError::InvalidConfig {
+                reason: "unexpected GraphQL request",
+            })
+    }
+}
+
+fn seq_transport(bodies: Vec<String>) -> SeqTransport {
+    SeqTransport {
+        responses: RefCell::new(
+            bodies
+                .into_iter()
+                .map(|body| RawGraphqlResponse {
+                    status_code: 200,
+                    body,
+                })
+                .collect(),
+        ),
+        requests: RefCell::new(Vec::new()),
+    }
+}
+
+fn merged_pr_page_json(number: u64) -> String {
+    serde_json::json!({
+        "data": {
+            "rateLimit": {
+                "cost": 1,
+                "remaining": 4989,
+                "limit": 5000,
+                "resetAt": "2026-12-29T23:00:00Z"
+            },
+            "r0": {
+                "nameWithOwner": "acme-corp/service",
+                "defaultBranchRef": { "name": "main" },
+                "pullRequests": {
+                    "pageInfo": { "hasNextPage": false },
+                    "nodes": [{
+                        "number": number,
+                        "title": "Unrelated title without issue key",
+                        "state": "MERGED",
+                        "isDraft": false,
+                        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "headRefName": "topic/no-issue-number",
+                        "baseRefName": "main",
+                        "updatedAt": "2026-12-29T22:45:00Z",
+                        "author": { "login": "work-bot" }
+                    }]
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn github_merge_targets_skip_open_prs_and_fetch_merged_pr_by_exact_key()
+-> Result<(), Box<dyn Error>> {
+    let repo_id = RepositoryId::parse("acme-corp/service")?;
+    let config = DigestConfig::new(vec![GithubRepo::parse("acme-corp/service")?])?;
+    let now = Timestamp::parse("2026-12-29T22:46:00Z")?;
+    let merge_targets = std::collections::BTreeMap::from([(
+        repo_id,
+        std::collections::BTreeSet::from(["github:acme-corp/service#419".to_owned()]),
+    )]);
+
+    let mut open_body: serde_json::Value =
+        serde_json::from_str(&COMPLETE_FIXTURE.replace("acme/", "acme-corp/"))?;
+    *open_body
+        .pointer_mut("/data/r0/pullRequests/nodes/0/number")
+        .ok_or("pr number")? = serde_json::json!(419);
+    let open_transport = seq_transport(vec![open_body.to_string()]);
+    let open_result = agent_supervisor_collect::github::digest_github_with_merge_targets(
+        &config,
+        None,
+        &merge_targets,
+        now.clone(),
+        &open_transport,
+    )?;
+    assert_eq!(open_transport.requests.borrow().len(), 1);
+    assert!(open_result.pull_requests().iter().any(|pr| {
+        pr.number().get() == 419 && pr.state() == agent_supervisor_domain::PullRequestState::Open
+    }));
+
+    let empty_open_body = serde_json::json!({
+        "data": {
+            "rateLimit": {
+                "cost": 1,
+                "remaining": 4990,
+                "limit": 5000,
+                "resetAt": "2026-12-29T23:00:00Z"
+            },
+            "r0": {
+                "nameWithOwner": "acme-corp/service",
+                "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
+                "issues": { "pageInfo": { "hasNextPage": false }, "nodes": [] }
+            }
+        }
+    })
+    .to_string();
+    let merged_transport = seq_transport(vec![empty_open_body, merged_pr_page_json(419)]);
+    let merged_result = agent_supervisor_collect::github::digest_github_with_merge_targets(
+        &config,
+        None,
+        &merge_targets,
+        now,
+        &merged_transport,
+    )?;
+    assert_eq!(merged_transport.requests.borrow().len(), 2);
+    assert!(merged_result.pull_requests().iter().any(|pr| {
+        pr.number().get() == 419 && pr.state() == agent_supervisor_domain::PullRequestState::Merged
+    }));
+    Ok(())
+}

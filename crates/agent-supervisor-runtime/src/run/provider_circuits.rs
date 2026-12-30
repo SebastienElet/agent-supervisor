@@ -56,6 +56,7 @@ pub(super) fn recover_live_pass(
     dispatcher: &dyn WakeupDispatcher,
     herdr: &dyn super::HerdrSource,
     policy: &PlanPolicy,
+    completion_confirm_secs: u64,
 ) -> Result<crate::plan::Plan, RunError> {
     let recovery = dispatcher.recover(lock, state, &inputs.now);
     super::human::observe_questions(state, inputs, herdr)?;
@@ -84,6 +85,16 @@ pub(super) fn recover_live_pass(
         &inputs.now,
     )?;
     reconcile_circuits(state, &inputs.herdr_snapshot, policy, &inputs.now, &[])?;
+    crate::lifecycle::sync_github_pass_lifecycles(
+        state,
+        &inputs.herdr_snapshot,
+        &inputs.active_worktrees,
+        &inputs.degraded,
+        inputs.github_scope.as_ref(),
+        policy,
+        &inputs.now,
+        completion_confirm_secs,
+    );
     inputs.plan(state, policy, lock.paths())
 }
 

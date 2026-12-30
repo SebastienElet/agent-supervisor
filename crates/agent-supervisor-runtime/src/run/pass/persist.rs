@@ -14,14 +14,17 @@ pub(super) fn persist_baseline(
     inputs: &PassInputs,
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
+    completion_confirm_secs: u64,
 ) -> Result<(), RunError> {
     crate::lifecycle::sync_github_pass_lifecycles(
         baseline,
         &inputs.herdr_snapshot,
         &inputs.active_worktrees,
         &inputs.degraded,
+        inputs.github_scope.as_ref(),
         options.planning,
         &inputs.now,
+        completion_confirm_secs,
     );
     stamp_decision_contexts(
         baseline,
@@ -47,14 +50,17 @@ pub(super) fn persist_diff_pass(
     inputs: &PassInputs,
     prepared: &crate::run::PreparedPass,
     options: RunPassOptions<'_>,
+    completion_confirm_secs: u64,
 ) -> Result<(), RunError> {
     crate::lifecycle::sync_github_pass_lifecycles(
         state,
         &inputs.herdr_snapshot,
         &inputs.active_worktrees,
         &inputs.degraded,
+        inputs.github_scope.as_ref(),
         options.planning,
         &inputs.now,
+        completion_confirm_secs,
     );
     let retention = StoreRetentionPolicy::default();
     let _ = state.compact(&inputs.now, &retention);
@@ -97,6 +103,7 @@ pub(super) fn run_github_lifecycle_stages(
         lock,
         state,
         github_adapter.as_ref(),
+        inputs.github_scope.as_ref(),
         observed_herdr,
         &inputs.active_worktrees,
         &inputs.degraded,
@@ -107,6 +114,7 @@ pub(super) fn run_github_lifecycle_stages(
     let shadow = crate::lifecycle::evaluate_github_shadow_pass(
         state,
         github_adapter.as_ref(),
+        inputs.github_scope.as_ref(),
         observed_herdr,
         &inputs.active_worktrees,
         &inputs.degraded,

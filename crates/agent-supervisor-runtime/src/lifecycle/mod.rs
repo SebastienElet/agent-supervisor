@@ -13,8 +13,9 @@ pub use execute::{
     execute_github_lifecycle_batch,
 };
 pub use observe::{
-    CheckoutInspection, CheckoutInspector, GitCheckoutInspector, GithubObservationContext,
-    absorb_observations, inspect_git_checkout, project_github_observations,
+    CheckoutInspection, CheckoutInspector, GitCheckoutInspector, GithubAdapterScope,
+    GithubObservationContext, absorb_observations, inspect_git_checkout,
+    project_github_observations,
 };
 pub use pilot::{
     GithubLifecyclePilotHistory, GithubLifecyclePilotReport, GithubLifecycleRuntime,

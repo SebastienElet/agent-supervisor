@@ -50,12 +50,16 @@ pub(super) fn collect_inputs(
         .read_snapshot_with_worktrees()
         .map_err(RunError::Herdr)?;
     let mut adapter_results = Vec::new();
+    let mut github_scope = None;
     let (linear, other): (Vec<_>, Vec<_>) = adapters
         .iter()
         .copied()
         .partition(|adapter| adapter.adapter_id() == AdapterId::Linear);
     for adapter in linear.into_iter().chain(other) {
         let expected = adapter.adapter_id();
+        if expected == AdapterId::Github {
+            github_scope = extract_github_scope(adapter).or(github_scope);
+        }
         let memory = previous_state.and_then(|state| state.adapter_memory(expected));
         let merge_targets = match expected {
             AdapterId::Bitbucket => {
@@ -70,12 +74,18 @@ pub(super) fn collect_inputs(
                 }
                 targets
             }
-            AdapterId::Github => super::pr_links::merge_targets(
-                &adapter_results,
-                previous_state,
-                policy,
-                Forge::Github,
-            ),
+            AdapterId::Github => {
+                let mut targets = super::pr_links::merge_targets(
+                    &adapter_results,
+                    previous_state,
+                    policy,
+                    Forge::Github,
+                );
+                if let Some(state) = previous_state {
+                    add_github_lifecycle_merge_targets(&mut targets, state);
+                }
+                targets
+            }
             AdapterId::Linear | AdapterId::Gitlab => BTreeMap::new(),
         };
         let result = adapter.collect_for_pass(memory, now.clone(), &merge_targets)?;
@@ -107,6 +117,7 @@ pub(super) fn collect_inputs(
         herdr_snapshot,
         active_worktrees,
         adapter_results,
+        github_scope,
         degraded,
         route_decision,
         blocked_config,
@@ -139,12 +150,44 @@ pub(super) fn collect_for_dispatch(
             return source.collect_for_pass(state.adapter_memory(adapter), now.clone(), &targets);
         }
     } else if adapter == AdapterId::Github {
-        let targets = super::pr_links::merge_targets(&results, Some(state), policy, Forge::Github);
+        let mut targets =
+            super::pr_links::merge_targets(&results, Some(state), policy, Forge::Github);
+        add_github_lifecycle_merge_targets(&mut targets, state);
         if !targets.is_empty() {
             return source.collect_for_pass(state.adapter_memory(adapter), now.clone(), &targets);
         }
     }
     source.collect_with_previous(state.adapter(adapter), now.clone())
+}
+
+fn extract_github_scope(
+    adapter: &dyn AdapterSource,
+) -> Option<crate::lifecycle::GithubAdapterScope> {
+    let (repos, include_issues) = adapter.github_scope()?;
+    Some(crate::lifecycle::GithubAdapterScope {
+        repositories: repos
+            .iter()
+            .map(|repo| repo.repository_id().clone())
+            .collect(),
+        include_issues,
+    })
+}
+
+fn add_github_lifecycle_merge_targets(
+    targets: &mut BTreeMap<agent_supervisor_domain::RepositoryId, BTreeSet<String>>,
+    state: &MachineState,
+) {
+    for entry in state.lifecycles().items().values() {
+        if let agent_supervisor_domain::lifecycle::PullRequestLifecycle::Open { pr, .. } =
+            entry.lifecycle.pull_request()
+            && pr.key().forge() == Forge::Github
+        {
+            targets
+                .entry(pr.key().repository().clone())
+                .or_default()
+                .insert(pr.key().to_string());
+        }
+    }
 }
 
 fn add_workspace_merge_targets(

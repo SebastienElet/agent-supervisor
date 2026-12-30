@@ -256,8 +256,18 @@ pub(super) fn collect(
             Err(error) => return Err(error),
         }
     }
-    if !merge_targets.is_empty() {
-        collect_merged_pull_requests(session, repo, merge_targets);
+    let pending_merge_targets: BTreeSet<String> = merge_targets
+        .iter()
+        .filter(|target| {
+            !session.result.pull_requests.iter().any(|pr| {
+                pr.state() == agent_supervisor_domain::PullRequestState::Open
+                    && pr.key().to_string().eq_ignore_ascii_case(target)
+            })
+        })
+        .cloned()
+        .collect();
+    if !pending_merge_targets.is_empty() {
+        collect_merged_pull_requests(session, repo, &pending_merge_targets);
     }
     Ok(())
 }

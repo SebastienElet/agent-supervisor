@@ -92,6 +92,10 @@ pub trait WakeupDispatcher {
         usize::MAX
     }
 
+    fn completion_confirm_secs(&self) -> u64 {
+        u64::from(crate::run::dispatch::DEFAULT_COMPLETION_CONFIRM_SECS)
+    }
+
     /// Re-evaluates active worktree-collision human waits and reopens decisions whose colliding
     /// checkout no longer exists or now matches the expected repository and branch.
     ///

@@ -23,6 +23,7 @@ pub(super) fn prepare_pass(
     inputs: &PassInputs,
     paths: &StatePaths,
     policy: &PlanPolicy,
+    completion_confirm_secs: u64,
 ) -> Result<PreparedPass, RunError> {
     let mut blocked_state = blocked::load_blocked_state(paths)?
         .unwrap_or_else(|| BlockedTrackerState::empty(inputs.mode, inputs.now.clone()));
@@ -99,6 +100,16 @@ pub(super) fn prepare_pass(
     )?);
     created_decisions.extend(inputs.enqueue(state, paths, policy)?);
     planning::refresh_ignored(state, &inputs.herdr_snapshot, paths)?;
+    crate::lifecycle::sync_github_pass_lifecycles(
+        state,
+        &inputs.herdr_snapshot,
+        &inputs.active_worktrees,
+        &inputs.degraded,
+        inputs.github_scope.as_ref(),
+        policy,
+        &inputs.now,
+        completion_confirm_secs,
+    );
     let planned = if crate::control::is_paused(paths).map_err(RunError::Store)? {
         let mut paused_state = state.clone();
         paused_state

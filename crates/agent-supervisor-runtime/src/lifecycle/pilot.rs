@@ -38,8 +38,8 @@ use super::{
     },
     live_ports::{MultiRepoLiveGithubPort, project_pass_item},
     observe::{
-        GithubObservationContext, absorb_observations, collect_github_work_items_by_repo,
-        github_ticket_work_key,
+        GithubAdapterScope, GithubObservationContext, absorb_observations,
+        collect_github_work_items_by_repo, github_ticket_work_key,
     },
     ports::LifecycleExecutionPort,
 };
@@ -52,6 +52,7 @@ pub(crate) fn execute_github_pilot_pass(
     lock: &RunLock,
     state: &mut MachineState,
     github_adapter: Option<&AdapterResult>,
+    github_scope: Option<&GithubAdapterScope>,
     herdr: &HerdrSnapshot,
     active_worktrees: &[ActiveWorktree],
     degraded: &BTreeMap<AdapterId, DegradedScopes>,
@@ -87,7 +88,8 @@ pub(crate) fn execute_github_pilot_pass(
     let ctx = GithubObservationContext {
         github_adapter,
         degraded: degraded.get(&AdapterId::Github),
-        include_issues: true,
+        include_issues: github_scope.is_none_or(|scope| scope.include_issues),
+        scoped_repositories: github_scope.map(|scope| &scope.repositories),
         herdr,
         active_worktrees,
         policy,

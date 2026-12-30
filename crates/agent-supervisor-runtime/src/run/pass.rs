@@ -28,6 +28,16 @@ const fn err_outcome(error: RunError) -> RunPassOutcome {
     }
 }
 
+fn resolve_completion_confirm_secs(
+    github_lifecycle: Option<&GithubLifecycleRuntime<'_>>,
+    dispatcher: &dyn WakeupDispatcher,
+) -> u64 {
+    github_lifecycle.map_or_else(
+        || dispatcher.completion_confirm_secs(),
+        |runtime| runtime.completion_confirm_secs,
+    )
+}
+
 /// Executes one locked supervisor pass with an optional custom self-update runner, releasing
 /// [`RunLock`] before executing any self-update under its own dedicated lock.
 #[expect(
@@ -274,6 +284,7 @@ pub(super) fn initialize_baseline_pass(
         &inputs,
         dispatcher,
         options,
+        resolve_completion_confirm_secs(github_lifecycle, dispatcher),
     )?;
     let (github_lifecycle_shadow, github_lifecycle_pilot) = run_github_lifecycle_stages(
         lock,
@@ -328,11 +339,26 @@ pub(super) fn evaluate_diff_pass(
     state
         .set_updated_at(inputs.now.clone())
         .map_err(RunError::Store)?;
-    let mut prepared =
-        prepare_live_or_dry_pass(lock, &mut state, &inputs, sources, dispatcher, options)?;
+    let completion_confirm_secs = resolve_completion_confirm_secs(github_lifecycle, dispatcher);
+    let mut prepared = prepare_live_or_dry_pass(
+        lock,
+        &mut state,
+        &inputs,
+        sources,
+        dispatcher,
+        options,
+        completion_confirm_secs,
+    )?;
     let (justified_pending, deferred_count) =
         classify_and_stamp_pending(&mut state, lock, &inputs, dispatcher, options)?;
-    persist_diff_pass(lock, &mut state, &inputs, &prepared, options)?;
+    persist_diff_pass(
+        lock,
+        &mut state,
+        &inputs,
+        &prepared,
+        options,
+        completion_confirm_secs,
+    )?;
     let dispatch = dispatch_and_record_human_steps(
         lock,
         &mut state,
@@ -411,11 +437,18 @@ fn prepare_live_or_dry_pass(
     sources: DispatchSources<'_>,
     dispatcher: &dyn WakeupDispatcher,
     options: RunPassOptions<'_>,
+    completion_confirm_secs: u64,
 ) -> Result<super::PreparedPass, RunError> {
     if inputs.mode == RunMode::Live {
         dispatcher.reconcile_worktree_collisions(lock, state, options.planning, &inputs.now)?;
     }
-    let mut prepared = prepare_pass(state, inputs, lock.paths(), options.planning)?;
+    let mut prepared = prepare_pass(
+        state,
+        inputs,
+        lock.paths(),
+        options.planning,
+        completion_confirm_secs,
+    )?;
     if inputs.mode == RunMode::Live {
         let recovered = super::provider_circuits::recover_live_pass(
             lock,
@@ -424,6 +457,7 @@ fn prepare_live_or_dry_pass(
             dispatcher,
             sources.herdr,
             options.planning,
+            completion_confirm_secs,
         );
         if recovered.is_err() {
             cleanup_finished_workspaces(lock, state, inputs, sources, options, None)?;

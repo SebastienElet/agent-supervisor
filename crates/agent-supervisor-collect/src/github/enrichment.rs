@@ -56,7 +56,8 @@ pub(super) fn collect_merged_pull_requests(
 }
 
 fn pr_matches_target(pr: &agent_supervisor_domain::PullRequest, target: &str) -> bool {
-    agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), target)
+    pr.key().to_string().eq_ignore_ascii_case(target)
+        || agent_supervisor_domain::mentions_ticket_key(pr.title().as_str(), target)
         || pr.source_branch().is_some_and(|branch| {
             agent_supervisor_domain::mentions_ticket_key(branch.as_str(), target)
         })

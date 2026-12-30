@@ -133,6 +133,7 @@ struct PassInputs {
     herdr_snapshot: HerdrSnapshot,
     active_worktrees: Vec<ActiveWorktree>,
     adapter_results: Vec<AdapterResult>,
+    github_scope: Option<crate::lifecycle::GithubAdapterScope>,
     degraded: BTreeMap<AdapterId, DegradedScopes>,
     route_decision: RouteDecision,
     blocked_config: BlockedConfig,

@@ -66,6 +66,7 @@ fn webhook_budget_deferral_does_not_close_the_local_delivery_gate() -> Result<()
         ))?,
         active_worktrees: Vec::new(),
         adapter_results: Vec::new(),
+        github_scope: None,
         degraded: BTreeMap::new(),
         route_decision: RouteDecision {
             agent: Agent::Codex,

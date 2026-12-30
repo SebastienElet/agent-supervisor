@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_supervisor_domain::{
-    AdapterId, AdapterResult, DegradedScopes, Timestamp,
-    lifecycle::{PullRequestLifecycle, WorkItemId},
+    AdapterId, AdapterResult, AgentStatus, DegradedScopes, Timestamp, elapsed_seconds,
+    lifecycle::{
+        Observation, ObservationCoverage, ObservedSession, PullRequestLifecycle, SessionLifecycle,
+        WorkItemId, WorkItemObservations,
+    },
 };
 use agent_supervisor_planning::Workload;
 use agent_supervisor_process::herdr::{ActiveWorktree, HerdrSnapshot};
 use agent_supervisor_store::{
-    lifecycle::LifecycleRetentionPolicy,
+    lifecycle::{LifecycleEntry, LifecycleRetentionPolicy},
     store::{MachineState, RunLockAcquisition, RunMode, StateStore},
 };
 
@@ -22,8 +25,8 @@ use super::{
         BatchExecutionReport, BatchItemInput, LifecyclePassConfig, execute_github_lifecycle_batch,
     },
     observe::{
-        CheckoutInspection, CheckoutInspector, GithubObservationContext, absorb_observations,
-        expected_github_branch, github_ticket_work_key, github_work_item_id,
+        CheckoutInspection, CheckoutInspector, GithubAdapterScope, GithubObservationContext,
+        absorb_observations, expected_github_branch, github_ticket_work_key, github_work_item_id,
         project_github_observations,
     },
     ports::LifecycleExecutionPort,
@@ -36,14 +39,20 @@ pub struct GithubLifecyclePassOutcome {
 }
 
 /// Synchronizes GitHub `WorkItemLifecycle` aggregates in `MachineState` from the current pass
-/// observations and applies bounded compaction before atomic persistence.
+/// observations, confirms elapsed session completions, and applies bounded compaction.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads pass snapshot, scope, policy, clock, and confirmation window into lifecycle sync"
+)]
 pub(crate) fn sync_github_pass_lifecycles(
     state: &mut MachineState,
     herdr: &HerdrSnapshot,
     active_worktrees: &[ActiveWorktree],
     degraded: &BTreeMap<AdapterId, DegradedScopes>,
+    github_scope: Option<&GithubAdapterScope>,
     policy: &PlanPolicy,
     now: &Timestamp,
+    completion_confirm_secs: u64,
 ) {
     let Some(github_adapter) = state.adapter(AdapterId::Github).cloned() else {
         return;
@@ -62,10 +71,12 @@ pub(crate) fn sync_github_pass_lifecycles(
         .iter()
         .map(|(work, execution)| (work.clone(), execution.terminal_id.clone()))
         .collect();
+    let legacy_confirmed = collect_legacy_confirmed_completions(state);
     let ctx = GithubObservationContext {
         github_adapter: Some(&github_adapter),
         degraded: github_degraded,
-        include_issues: true,
+        include_issues: github_scope.is_none_or(|scope| scope.include_issues),
+        scoped_repositories: github_scope.map(|scope| &scope.repositories),
         herdr,
         active_worktrees,
         policy,
@@ -85,11 +96,10 @@ pub(crate) fn sync_github_pass_lifecycles(
                 scope: "checkout:pass_sync".to_owned(),
             },
         );
-        if let agent_supervisor_domain::lifecycle::Observation::Fresh {
-            value:
-                agent_supervisor_domain::lifecycle::ObservedSession::Live {
-                    ref terminal_id, ..
-                },
+        if let Observation::Fresh {
+            value: ObservedSession::Live {
+                ref terminal_id, ..
+            },
             ..
         } = observations.session
         {
@@ -98,15 +108,109 @@ pub(crate) fn sync_github_pass_lifecycles(
                 .get(&work_key)
                 .is_some_and(|bound| bound == terminal_id.as_str());
             if !already_bound && !matches_execution {
-                observations.session = agent_supervisor_domain::lifecycle::Observation::fresh(
-                    agent_supervisor_domain::lifecycle::ObservedSession::Absent,
-                    now.clone(),
-                );
+                observations.session = Observation::fresh(ObservedSession::Absent, now.clone());
             }
         }
         absorb_observations(entry, &observations, now);
+        maybe_confirm_session_completion(
+            entry,
+            &observations,
+            &legacy_confirmed,
+            &work_key,
+            completion_confirm_secs,
+            now,
+        );
     }
     state.lifecycles_mut().compact(now, &retention);
+}
+
+fn collect_legacy_confirmed_completions(state: &MachineState) -> BTreeMap<String, (String, u64)> {
+    let mut confirmed = BTreeMap::new();
+    for (work, execution) in &state.planning().executions {
+        if let Some(completion) = &execution.completion
+            && completion.confirmed
+        {
+            confirmed.insert(
+                work.clone(),
+                (execution.terminal_id.clone(), completion.completion_seq),
+            );
+        }
+    }
+    for (terminal, record) in &state.planning().session_cleanups {
+        if !record.closed
+            && let Some(completion) = record
+                .retained
+                .as_ref()
+                .and_then(|retained| retained.completion.as_ref())
+            && completion.confirmed
+        {
+            confirmed
+                .entry(record.work_id.clone())
+                .or_insert_with(|| (terminal.clone(), completion.completion_seq));
+        }
+    }
+    confirmed
+}
+
+const fn is_complete_observation<T>(observation: &Observation<T>) -> bool {
+    matches!(
+        observation,
+        Observation::Fresh { .. }
+            | Observation::Retained {
+                coverage: ObservationCoverage::Complete,
+                ..
+            }
+    )
+}
+
+fn maybe_confirm_session_completion(
+    entry: &mut LifecycleEntry,
+    observations: &WorkItemObservations,
+    legacy_confirmed: &BTreeMap<String, (String, u64)>,
+    work_key: &str,
+    completion_confirm_secs: u64,
+    now: &Timestamp,
+) {
+    if !is_complete_observation(&observations.ticket)
+        || !is_complete_observation(&observations.pull_request)
+    {
+        return;
+    }
+    let SessionLifecycle::CompletionPendingConfirmation {
+        terminal_id,
+        completion_seq,
+        observed_at,
+    } = entry.lifecycle.session().clone()
+    else {
+        return;
+    };
+    let still_matching_quiet = matches!(
+        &observations.session,
+        Observation::Fresh {
+            value: ObservedSession::Live {
+                terminal_id: live_terminal,
+                status: AgentStatus::Idle | AgentStatus::Done,
+                completion_seq: Some(live_seq),
+                ..
+            },
+            ..
+        } if live_terminal == &terminal_id && *live_seq == completion_seq
+    );
+    if !still_matching_quiet {
+        return;
+    }
+    let window_elapsed =
+        elapsed_seconds(&observed_at, now).is_some_and(|secs| secs >= completion_confirm_secs);
+    let confirmed_in_legacy = legacy_confirmed
+        .get(work_key)
+        .is_some_and(|(tid, seq)| tid == terminal_id.as_str() && *seq == completion_seq);
+    if window_elapsed || confirmed_in_legacy {
+        let _ =
+            entry
+                .lifecycle
+                .confirm_session_completion(&terminal_id, completion_seq, now.clone());
+        entry.updated_at = now.clone();
+    }
 }
 
 #[must_use]
@@ -243,12 +347,19 @@ fn collect_github_batch_inputs(
 
     let work_items = collect_github_work_items(state, &github_result);
 
+    let scoped_repos = github_source.github_scope().map(|(repos, _)| {
+        repos
+            .iter()
+            .map(|repo| repo.repository_id().clone())
+            .collect::<BTreeSet<_>>()
+    });
     let ctx = GithubObservationContext {
         github_adapter: Some(&github_result),
         degraded: Some(&degraded),
         include_issues: github_source
             .github_scope()
             .is_none_or(|(_, include_issues)| include_issues),
+        scoped_repositories: scoped_repos.as_ref(),
         herdr: &herdr_snapshot,
         active_worktrees: &active_worktrees,
         policy,
