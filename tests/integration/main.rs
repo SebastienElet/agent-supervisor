@@ -51,6 +51,7 @@ mod cli;
 mod combined_sources;
 mod digest;
 mod dispatch;
+mod explain_handled;
 mod inspect;
 mod inspect_pass_errors;
 mod inspection_plan;

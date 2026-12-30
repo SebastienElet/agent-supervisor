@@ -20,9 +20,9 @@ use eligibility::{post_provider_reason, pre_provider_reason};
 pub use error::PlanningError;
 pub use inspection::{CapacityCounters, Counter, ProviderPoolStatus};
 pub use model::{
-    Candidate, CandidateKind, CapacityCaps, NonLaunchingAction, NonLaunchingStep, Plan, PlanPolicy,
-    PlanSnapshot, PlanState, PlannedItem, ProfileOption, ProfileRoute, Reason, RepositoryPolicy,
-    RepositoryRule, SkippedProfile, Workload,
+    Candidate, CandidateKind, CapacityCaps, HandledGuard, NonLaunchingAction, NonLaunchingStep,
+    Plan, PlanPolicy, PlanSnapshot, PlanState, PlannedItem, ProfileOption, ProfileRoute, Reason,
+    RepositoryPolicy, RepositoryRule, SkippedProfile, Workload, record_handled_guard,
 };
 pub use queue::{ForgeRequest, Readiness, StepScores, StepTrigger};
 use std::collections::BTreeSet;
@@ -123,6 +123,80 @@ pub fn plan<P: Clone>(
     })
 }
 
+type CandidateRouting<P> = (
+    Reason,
+    Option<HandledGuard>,
+    Option<P>,
+    Vec<SkippedProfile>,
+    Option<String>,
+    Option<String>,
+    Option<Timestamp>,
+    bool,
+);
+
+fn early_routing<P: Clone>(
+    candidate: &Candidate,
+    snapshot: &PlanSnapshot<P>,
+    state: &PlanState<'_>,
+    now: &Timestamp,
+    reason: Reason,
+    handled_guard: Option<HandledGuard>,
+) -> CandidateRouting<P> {
+    if matches!(reason, Reason::WorkflowWait | Reason::WorkflowHuman) {
+        return (reason, None, None, Vec::new(), None, None, None, false);
+    }
+    let (profile, skipped, selected_name, pool) =
+        snapshot.profile_routes.get(&candidate.id).map_or_else(
+            || {
+                (
+                    None,
+                    Vec::new(),
+                    None,
+                    snapshot.default_provider_pool.clone(),
+                )
+            },
+            |route| {
+                let profile = route.profile.clone().or_else(|| {
+                    (!route.ordered_fallback)
+                        .then(|| route.options.first().map(|opt| opt.profile.clone()))
+                        .flatten()
+                });
+                let pool = route
+                    .provider_pool
+                    .clone()
+                    .or_else(|| route.options.first().map(|opt| opt.provider_pool.clone()));
+                (
+                    profile,
+                    route.skipped.clone(),
+                    route.selected_name.clone(),
+                    pool,
+                )
+            },
+        );
+    let next_retry = if reason == Reason::Retry {
+        state
+            .retry_after
+            .get(&candidate.work_id)
+            .into_iter()
+            .chain(state.retry_after.get(&candidate.id))
+            .filter(|until| *until > now)
+            .max()
+            .cloned()
+    } else {
+        None
+    };
+    (
+        reason,
+        handled_guard,
+        profile,
+        skipped,
+        selected_name,
+        pool,
+        next_retry,
+        false,
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "candidate planning joins pure snapshot, policy, state, clock and capacity inputs"
@@ -138,85 +212,43 @@ fn plan_candidate<P: Clone>(
     selected_work: &BTreeSet<String>,
 ) -> (PlannedItem<P>, bool) {
     let early = if selected_work.contains(&candidate.work_id) && candidate.is_ticket_start() {
-        Some(Reason::Reserved)
+        Some((Reason::Reserved, None))
     } else {
         pre_provider_reason(&candidate, snapshot, policy, state, now)
     };
-    let (reason, profile, skipped_profiles, selected_name, provider_pool, next_retry_at, probe) =
-        if let Some(reason) = early {
-            if matches!(reason, Reason::WorkflowWait | Reason::WorkflowHuman) {
-                (reason, None, Vec::new(), None, None, None, false)
-            } else {
-                let (profile, skipped, selected_name, pool) =
-                    snapshot.profile_routes.get(&candidate.id).map_or_else(
-                        || {
-                            (
-                                None,
-                                Vec::new(),
-                                None,
-                                snapshot.default_provider_pool.clone(),
-                            )
-                        },
-                        |route| {
-                            let profile = route.profile.clone().or_else(|| {
-                                (!route.ordered_fallback)
-                                    .then(|| route.options.first().map(|opt| opt.profile.clone()))
-                                    .flatten()
-                            });
-                            let pool = route.provider_pool.clone().or_else(|| {
-                                route.options.first().map(|opt| opt.provider_pool.clone())
-                            });
-                            (
-                                profile,
-                                route.skipped.clone(),
-                                route.selected_name.clone(),
-                                pool,
-                            )
-                        },
-                    );
-                let next_retry = if reason == Reason::Retry {
-                    state
-                        .retry_after
-                        .get(&candidate.work_id)
-                        .into_iter()
-                        .chain(state.retry_after.get(&candidate.id))
-                        .filter(|until| *until > now)
-                        .max()
-                        .cloned()
-                } else {
-                    None
-                };
-                (
-                    reason,
-                    profile,
-                    skipped,
-                    selected_name,
-                    pool,
-                    next_retry,
-                    false,
-                )
-            }
+    let (
+        reason,
+        handled_guard,
+        profile,
+        skipped_profiles,
+        selected_name,
+        provider_pool,
+        next_retry_at,
+        probe,
+    ) = if let Some((reason, handled_guard)) = early {
+        early_routing(&candidate, snapshot, state, now, reason, handled_guard)
+    } else {
+        let eval = provider::evaluate_candidate_provider(
+            &candidate, snapshot, policy, state, now, capacity,
+        );
+        let reason = post_provider_reason(&candidate, policy, gate, capacity, &eval);
+        let pool = eval.blocking_pool.or(eval.provider_pool);
+        let next_retry = if reason == Reason::ProviderOutage {
+            eval.next_retry_at
         } else {
-            let eval = provider::evaluate_candidate_provider(
-                &candidate, snapshot, policy, state, now, capacity,
-            );
-            let reason = post_provider_reason(&candidate, policy, gate, capacity, &eval);
-            let pool = eval.blocking_pool.or(eval.provider_pool);
-            let next_retry = if reason == Reason::ProviderOutage {
-                eval.next_retry_at
-            } else {
-                None
-            };
-            (
-                reason,
-                eval.profile,
-                eval.skipped,
-                eval.selected_name,
-                pool,
-                next_retry,
-                eval.is_recovery_probe && reason == Reason::Selected,
-            )
+            None
         };
+        (
+            reason,
+            None,
+            eval.profile,
+            eval.skipped,
+            eval.selected_name,
+            pool,
+            next_retry,
+            eval.is_recovery_probe && reason == Reason::Selected,
+        )
+    };
     let mut item = PlannedItem {
         profile,
         skipped_profiles,
@@ -224,6 +256,7 @@ fn plan_candidate<P: Clone>(
         provider_pool,
         candidate,
         reason,
+        handled_guard,
         explanation: String::new(),
     };
     item.explanation = inspection::explanation(

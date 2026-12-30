@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use agent_supervisor_domain::PartialError;
+use agent_supervisor_domain::{NonEmptyText, PartialError};
 use agent_supervisor_planning::wakeup::{WakeupGate, WakeupPolicy};
 use agent_supervisor_process::route::Agent;
 use agent_supervisor_store::store::{
@@ -11,8 +11,8 @@ use agent_supervisor_webhook::WebhookDelivery;
 use crate::{
     plan::PlanPolicy,
     run::{
-        BlockedWebhookDelivery, HerdrSource, RunError, WakeupBatch, WakeupDispatcher,
-        WakeupOutcome,
+        BlockedWebhookDelivery, FinishedWithoutPrAction, HerdrSource, RunError, WakeupBatch,
+        WakeupDispatcher, WakeupOutcome,
         delivery::{group_webhook_targets, record_webhook_routes},
         evaluate_state_wakeup_gate,
     },
@@ -73,36 +73,18 @@ pub(in crate::run) fn notify(
         .iter()
         .filter(|decision| {
             decision.status() == DecisionStatus::Pending
-                && matches!(
+                && ((matches!(
                     decision.kind().as_str(),
                     "agent_question" | "declared_blocked"
-                )
-                && !crate::run::human::is_inactive_pr_decision(decision)
-                && question_is_current(state, inputs, decision, plan_policy)
+                ) && !crate::run::human::is_inactive_pr_decision(decision)
+                    && question_is_current(state, inputs, decision, plan_policy))
+                    || (decision.kind().as_str() == "finished_without_pr"
+                        && finished_without_pr_is_current(state, inputs, decision, plan_policy)))
         })
         .cloned()
         .collect();
     if decisions.is_empty() {
         return Ok(summary);
-    }
-    if state.mode() == RunMode::Live {
-        let fresh = herdr_source.read_snapshot().map_err(RunError::Herdr)?;
-        let mut verified = Vec::new();
-        for decision in decisions {
-            let Some(agent) = crate::run::human::linked_agent(state, &fresh, &decision) else {
-                continue;
-            };
-            let same_stop =
-                crate::run::human::linked_agent(state, herdr, &decision).is_some_and(|previous| {
-                    previous.terminal_id() == agent.terminal_id()
-                        && previous.state_change_seq() == agent.state_change_seq()
-                        && previous.completion_seq() == agent.completion_seq()
-                });
-            if same_stop {
-                verified.push(decision);
-            }
-        }
-        decisions = verified;
     }
     decisions.sort_by_key(|decision| decision.kind().as_str() != "agent_question");
     let mut announced = std::collections::BTreeSet::new();
@@ -116,6 +98,21 @@ pub(in crate::run) fn notify(
             context.question.clone(),
         ))
     });
+    if state.mode() == RunMode::Live {
+        decisions = verify_live_notifications(
+            lock,
+            state,
+            herdr,
+            herdr_source,
+            now,
+            dispatcher,
+            decisions,
+            &mut summary,
+        )?;
+    }
+    if decisions.is_empty() {
+        return Ok(summary);
+    }
 
     let grouped = group_webhook_targets(
         lock,
@@ -128,6 +125,84 @@ pub(in crate::run) fn notify(
     )?;
     deliver_notification_groups(lock, state, now, route, dispatcher, grouped, &mut summary)?;
     Ok(summary)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "live notification verification rechecks finished alerts and Herdr-bound questions"
+)]
+fn verify_live_notifications(
+    lock: &RunLock,
+    state: &mut MachineState,
+    herdr: &agent_supervisor_process::herdr::HerdrSnapshot,
+    herdr_source: &dyn HerdrSource,
+    now: &agent_supervisor_domain::Timestamp,
+    dispatcher: &dyn WakeupDispatcher,
+    decisions: Vec<DecisionRecord>,
+    summary: &mut NotificationDispatch,
+) -> Result<Vec<DecisionRecord>, RunError> {
+    let needs_herdr_recheck = decisions
+        .iter()
+        .any(|decision| decision.kind().as_str() != "finished_without_pr");
+    let fresh = if needs_herdr_recheck {
+        Some(herdr_source.read_snapshot().map_err(RunError::Herdr)?)
+    } else {
+        None
+    };
+    let mut verified = Vec::new();
+    let mut state_dirty = false;
+    for decision in decisions {
+        if decision.kind().as_str() == "finished_without_pr" {
+            match dispatcher.recheck_finished_without_pr(&decision, state, herdr_source)? {
+                FinishedWithoutPrAction::Deliver => {
+                    verified.push(decision);
+                }
+                FinishedWithoutPrAction::Obsolete { reason, .. } => {
+                    state
+                        .mark_decision_obsolete(
+                            decision.id(),
+                            now.clone(),
+                            NonEmptyText::parse(reason).map_err(RunError::Validation)?,
+                        )
+                        .map_err(RunError::Store)?;
+                    summary.obsoleted_decisions.push(decision.id().clone());
+                    state_dirty = true;
+                }
+                FinishedWithoutPrAction::Suppress {
+                    work_id,
+                    reset_confirmation,
+                } => {
+                    if reset_confirmation
+                        && let Some(work) = work_id
+                        && let Some(execution) = state.planning_mut().executions.get_mut(&work)
+                    {
+                        execution.clear_completion_observation();
+                        state_dirty = true;
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(fresh) = fresh.as_ref() else {
+            continue;
+        };
+        let Some(agent) = crate::run::human::linked_agent(state, fresh, &decision) else {
+            continue;
+        };
+        let same_stop =
+            crate::run::human::linked_agent(state, herdr, &decision).is_some_and(|previous| {
+                previous.terminal_id() == agent.terminal_id()
+                    && previous.state_change_seq() == agent.state_change_seq()
+                    && previous.completion_seq() == agent.completion_seq()
+            });
+        if same_stop {
+            verified.push(decision);
+        }
+    }
+    if state_dirty {
+        lock.save_state(state).map_err(RunError::Store)?;
+    }
+    Ok(verified)
 }
 
 fn deliver_notification_groups(
@@ -184,6 +259,54 @@ fn deliver_notification_groups(
         }
     }
     Ok(())
+}
+
+fn finished_without_pr_is_current(
+    state: &MachineState,
+    inputs: &crate::run::PassInputs,
+    decision: &DecisionRecord,
+    policy: &PlanPolicy,
+) -> bool {
+    let Some(context) = decision.human_context() else {
+        return false;
+    };
+    let work = context.work_id.as_str();
+    if context.question.as_ref().is_some_and(|question| {
+        crate::run::human::should_auto_resolve_wait_question(state, work, question.as_str())
+    }) {
+        return false;
+    }
+    let already_sent = decision
+        .transitions()
+        .iter()
+        .any(|transition| transition.to() == DecisionStatus::Sent)
+        || state
+            .decisions()
+            .iter()
+            .chain(state.history())
+            .any(|previous| {
+                previous.id() != decision.id()
+                    && previous.origin_context() == decision.origin_context()
+                    && previous
+                        .transitions()
+                        .iter()
+                        .any(|transition| transition.to() == DecisionStatus::Sent)
+                    && if context.question.is_some() {
+                        matches!(
+                            previous.kind().as_str(),
+                            "agent_question" | "declared_blocked" | "finished_without_pr"
+                        ) && previous.human_context() == Some(context)
+                    } else {
+                        previous.kind().as_str() == "finished_without_pr"
+                            && previous.event_ids() == decision.event_ids()
+                            && previous
+                                .human_context()
+                                .is_some_and(|prev| prev.work_id == context.work_id)
+                    }
+            });
+    !already_sent
+        && !state.planning().ignored_work.contains(work)
+        && !crate::run::human::work_has_ended(state, work, decision, inputs, policy)
 }
 
 fn question_is_current(

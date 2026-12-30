@@ -6,12 +6,13 @@ use super::{
     super::{
         finish_alerts::{
             FINISHED_WITHOUT_PR_KIND, RESUMED_WORKING_REASON, SESSION_INACTIVE_REASON,
-            holds_operator_question, matches_finished_without_pr_alert,
+            alert_finished_without_pr, holds_operator_question, matches_finished_without_pr_alert,
             retire_finished_without_pr_alerts,
         },
         herdr, is_delivered_direct_review,
         start_alerts::{START_UNVERIFIED_KIND, matches_start_unverified_alert},
     },
+    finishes::has_confirmed_missing_pr,
     retained::prune_retained_cleanups,
 };
 use crate::run::RunError;
@@ -57,11 +58,22 @@ pub(in crate::run::dispatch) fn prune(
     let mut retired = Vec::new();
     for (work, execution) in dead {
         state.planning_mut().executions.remove(&work);
-        if let Some(origin) = state
+        let origin = state
             .decisions()
             .iter()
+            .chain(state.history().iter())
             .find(|decision| decision.id().as_str() == execution.decision_id)
-            && !is_delivered_direct_review(origin)
+            .cloned();
+        if execution.verified
+            && execution.expects_pr
+            && execution.completion.is_some()
+            && has_confirmed_missing_pr(state, &work)
+            && let Some(origin) = origin.as_ref()
+        {
+            alert_finished_without_pr(state, &work, &execution, origin, now)?;
+        }
+        if let Some(origin) = origin
+            && !is_delivered_direct_review(&origin)
             && origin.status() != DecisionStatus::AwaitingHuman
             && (origin.status() != DecisionStatus::Pending || execution.submitted)
         {
@@ -95,17 +107,57 @@ pub(in crate::run::dispatch) fn prune(
     for decision in state.decisions().iter().filter(|decision| {
         [START_UNVERIFIED_KIND, FINISHED_WITHOUT_PR_KIND].contains(&decision.kind().as_str())
     }) {
-        let live = state.planning().executions.iter().any(|(work, execution)| {
-            match decision.kind().as_str() {
-                START_UNVERIFIED_KIND => {
-                    !execution.verified
-                        && matches_start_unverified_alert(state, work, execution, decision)
-                }
-                FINISHED_WITHOUT_PR_KIND => {
+        let (live, retire_reason) = alert_liveness(state, decision, &session_status);
+        if !live && !holds_operator_question(decision) {
+            retired.push((decision.id().clone(), retire_reason));
+        }
+    }
+    retire_decisions(state, now, retired, &mut retired_ids)?;
+    Ok(retired_ids)
+}
+
+fn alert_liveness(
+    state: &MachineState,
+    decision: &agent_supervisor_store::store::DecisionRecord,
+    session_status: &impl Fn(&str) -> Option<AgentStatus>,
+) -> (bool, &'static str) {
+    match decision.kind().as_str() {
+        START_UNVERIFIED_KIND => (
+            state.planning().executions.iter().any(|(work, execution)| {
+                !execution.verified
+                    && matches_start_unverified_alert(state, work, execution, decision)
+            }),
+            SESSION_INACTIVE_REASON,
+        ),
+        FINISHED_WITHOUT_PR_KIND => {
+            let matching_exec_working =
+                state.planning().executions.iter().any(|(work, execution)| {
                     matches_finished_without_pr_alert(state, work, execution, decision)
-                        && execution.verified
-                        && session_status(&execution.terminal_id) != Some(AgentStatus::Working)
-                        && state
+                        && session_status(&execution.terminal_id) == Some(AgentStatus::Working)
+                });
+            let ticket_still_missing_pr = decision
+                .human_context()
+                .map(|ctx| ctx.work_id.as_str())
+                .map_or_else(
+                    || {
+                        decision.event_ids().iter().all(|event| {
+                            let Some((tracker, ticket_id)) = event.ticket() else {
+                                return true;
+                            };
+                            agent_supervisor_domain::find_ticket(
+                                state.adapters(),
+                                tracker,
+                                ticket_id,
+                            )
+                            .is_none_or(|ticket| {
+                                ticket.state().is_open_for_work()
+                                    && !ticket.has_open_pull_request()
+                                    && ticket.scheduling().linked_pull_requests.is_empty()
+                            })
+                        })
+                    },
+                    |work| {
+                        state
                             .adapters()
                             .values()
                             .flat_map(AdapterResult::tickets)
@@ -115,16 +167,17 @@ pub(in crate::run::dispatch) fn prune(
                                         && !ticket.has_open_pull_request()
                                         && ticket.scheduling().linked_pull_requests.is_empty()
                             })
-                }
-                _ => false,
-            }
-        });
-        if !live && !holds_operator_question(decision) {
-            retired.push((decision.id().clone(), SESSION_INACTIVE_REASON));
+                    },
+                );
+            let reason = if matching_exec_working {
+                RESUMED_WORKING_REASON
+            } else {
+                "Missing pull request is no longer confirmed"
+            };
+            (!matching_exec_working && ticket_still_missing_pr, reason)
         }
+        _ => (false, SESSION_INACTIVE_REASON),
     }
-    retire_decisions(state, now, retired, &mut retired_ids)?;
-    Ok(retired_ids)
 }
 
 fn retire_decisions(

@@ -1,6 +1,6 @@
 use super::{
-    Candidate, CandidateKind, DependencyResolution, PlanPolicy, PlanSnapshot, PlanState, Readiness,
-    Reason, RepositoryPolicy, RepositoryRule, StepTrigger,
+    Candidate, CandidateKind, DependencyResolution, HandledGuard, PlanPolicy, PlanSnapshot,
+    PlanState, Readiness, Reason, RepositoryPolicy, RepositoryRule, StepTrigger,
     capacity::{Capacity, repo_cap},
     provider::ProviderEvaluation,
 };
@@ -68,25 +68,55 @@ fn issue_eligibility(candidate: &Candidate, rule: &RepositoryRule) -> Option<Rea
     ])
 }
 
+fn event_handled_guard(candidate: &Candidate, state: &PlanState) -> HandledGuard {
+    state
+        .handled_guards
+        .get(&candidate.id)
+        .copied()
+        .unwrap_or(HandledGuard::PersistedEvent)
+}
+
+fn pre_provider_handled(
+    candidate: &Candidate,
+    state: &PlanState,
+    event_guard: HandledGuard,
+) -> Option<(Reason, Option<HandledGuard>)> {
+    if event_guard == HandledGuard::FinishedWithoutPr
+        && state.handled_events.contains(&candidate.id)
+    {
+        return Some((Reason::Handled, Some(HandledGuard::FinishedWithoutPr)));
+    }
+    if candidate.is_ticket_start() && state.closed_ticket_starts.contains(&candidate.work_id) {
+        let guard = state
+            .closed_ticket_guards
+            .get(&candidate.work_id)
+            .copied()
+            .unwrap_or(HandledGuard::CleanupClosed);
+        return Some((Reason::Handled, Some(guard)));
+    }
+    None
+}
+
 pub(crate) fn pre_provider_reason<P>(
     candidate: &Candidate,
     snapshot: &PlanSnapshot<P>,
     policy: &PlanPolicy,
     state: &PlanState,
     now: &Timestamp,
-) -> Option<Reason> {
-    if candidate.is_ticket_start() && state.closed_ticket_starts.contains(&candidate.work_id) {
-        return Some(Reason::Handled);
+) -> Option<(Reason, Option<HandledGuard>)> {
+    let event_guard = event_handled_guard(candidate, state);
+    if let Some(handled) = pre_provider_handled(candidate, state, event_guard) {
+        return Some(handled);
     }
     let unresolved = candidate
         .dependencies
         .iter()
         .any(|dep| dep.resolution != DependencyResolution::Completed);
     if candidate.active_session && unresolved {
-        return Some(Reason::RunningDependencyConflict);
+        return Some((Reason::RunningDependencyConflict, None));
     }
     if let Some(reason) = eligibility(candidate, policy) {
-        return Some(if reason == Reason::Degraded {
+        let resolved = if reason == Reason::Degraded {
             first_reason(&[
                 (
                     state.ignored_work.contains(&candidate.work_id),
@@ -100,7 +130,9 @@ pub(crate) fn pre_provider_reason<P>(
             .unwrap_or(reason)
         } else {
             reason
-        });
+        };
+        let guard = (resolved == Reason::Handled).then_some(event_guard);
+        return Some((resolved, guard));
     }
     let has_open_dep = candidate
         .dependencies
@@ -110,10 +142,10 @@ pub(crate) fn pre_provider_reason<P>(
         (has_open_dep, Reason::WaitDependency),
         (unresolved, Reason::DependencyConfirmation),
     ]) {
-        return Some(reason);
+        return Some((reason, None));
     }
     if let Some(reason) = readiness_reason(candidate.readiness) {
-        return Some(reason);
+        return Some((reason, None));
     }
     let review_not_requested = candidate.kind == CandidateKind::Review
         && !matches!(candidate.trigger, StepTrigger::ReviewRequested { .. });
@@ -121,10 +153,10 @@ pub(crate) fn pre_provider_reason<P>(
         (review_not_requested, Reason::ReviewNotRequested),
         (candidate.active_session, Reason::ActiveSession),
     ]) {
-        return Some(reason);
+        return Some((reason, None));
     }
     let Some(repository) = &candidate.repository else {
-        return Some(Reason::NeedsTriage);
+        return Some((Reason::NeedsTriage, None));
     };
     let in_cooldown = state
         .cooldowns
@@ -159,15 +191,19 @@ pub(crate) fn pre_provider_reason<P>(
             Reason::UnresolvedWorkflowStep,
         ),
     ]) {
-        return Some(reason);
+        let guard = (reason == Reason::Handled).then_some(event_guard);
+        return Some((reason, guard));
     }
     if let Some(step) = snapshot.non_launching_steps.get(&candidate.id) {
-        return Some(match step.action {
-            super::NonLaunchingAction::Wait => Reason::WorkflowWait,
-            super::NonLaunchingAction::Human => Reason::WorkflowHuman,
-        });
+        return Some((
+            match step.action {
+                super::NonLaunchingAction::Wait => Reason::WorkflowWait,
+                super::NonLaunchingAction::Human => Reason::WorkflowHuman,
+            },
+            None,
+        ));
     }
-    (candidate.readiness == Readiness::DispatchBlocked).then_some(Reason::Blocked)
+    (candidate.readiness == Readiness::DispatchBlocked).then_some((Reason::Blocked, None))
 }
 
 const fn readiness_reason(readiness: Readiness) -> Option<Reason> {

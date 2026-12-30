@@ -140,8 +140,11 @@ pub(super) fn blocks_ticket_restart(
         decision.kind().as_str(),
         "finished_without_pr" | "review_requested" | "ci_intervention"
     );
-    let blocking = decision.status() == DecisionStatus::AwaitingHuman
-        && (!routine_alert || question)
+    let active_missing_pr_incident = decision.kind().as_str() == "finished_without_pr"
+        && decision.status().is_active()
+        && decision.event_ids().contains(event);
+    let blocking = active_missing_pr_incident
+        || decision.status() == DecisionStatus::AwaitingHuman && (!routine_alert || question)
         || decision.status().is_active()
             && (question
                 || matches!(

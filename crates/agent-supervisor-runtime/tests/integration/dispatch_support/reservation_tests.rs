@@ -98,14 +98,13 @@ fn finished_work_keeps_live_binding_and_allows_a_new_issue_update() -> TestResul
             .and_then(|context| context.question.as_ref())
             .is_none()
     );
-    assert!(
-        report
-            .plan
-            .ok_or("plan")?
-            .items
-            .iter()
-            .any(|item| item.candidate.work_id == WORK && item.reason == Reason::Blocked)
-    );
+    assert!(report.plan.ok_or("plan")?.items.iter().any(|item| {
+        item.candidate.work_id == WORK
+            && item.reason == Reason::Handled
+            && item.handled_guard
+                == Some(agent_supervisor_planning::HandledGuard::FinishedWithoutPr)
+            && item.explanation == "EXCLUDED HANDLED finished_without_pr"
+    }));
     assert!(report.sent_decisions.is_empty());
 
     assert_completed_revision_stays_in_place(&h, &source, &dispatcher)?;

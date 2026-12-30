@@ -3,6 +3,7 @@ mod bitbucket_workflow;
 mod commands;
 mod discovery;
 mod finished_pr;
+mod finished_without_pr_recovery;
 mod fixtures;
 mod linear_dispatch;
 mod poll_interval_verification;

@@ -170,6 +170,33 @@ pub(in crate::run) fn bound_session_status(
     })
 }
 
+fn evaluate_missing_session(state: &MachineState, work: Option<&str>) -> FinishedWithoutPrAction {
+    if let Some(work) = work {
+        if state
+            .adapters()
+            .values()
+            .flat_map(agent_supervisor_domain::AdapterResult::tickets)
+            .any(|ticket| {
+                ticket.key().as_str() == work
+                    && (ticket.forge_pull_requests_unavailable()
+                        || !ticket.scheduling().unresolved_pull_requests.is_empty())
+            })
+        {
+            return FinishedWithoutPrAction::Suppress {
+                work_id: Some(work.to_owned()),
+                reset_confirmation: false,
+            };
+        }
+        if !has_confirmed_missing_pr(state, work) {
+            return FinishedWithoutPrAction::Obsolete {
+                reason: "Missing pull request is no longer confirmed".to_owned(),
+                work_id: Some(work.to_owned()),
+            };
+        }
+    }
+    FinishedWithoutPrAction::Deliver
+}
+
 fn evaluate_bound_session(
     state: &MachineState,
     work: &str,
@@ -177,10 +204,7 @@ fn evaluate_bound_session(
     session: Option<(AgentStatus, Option<u64>)>,
 ) -> FinishedWithoutPrAction {
     let Some((status, completion_seq)) = session else {
-        return FinishedWithoutPrAction::Obsolete {
-            reason: SESSION_INACTIVE_REASON.to_owned(),
-            work_id: Some(work.to_owned()),
-        };
+        return evaluate_missing_session(state, Some(work));
     };
     match status {
         AgentStatus::Working => FinishedWithoutPrAction::Obsolete {
@@ -253,10 +277,10 @@ pub(super) fn recheck_from_dispatch_snapshot(
             matches_finished_without_pr_alert(state, work, execution, decision)
         })
     else {
-        return FinishedWithoutPrAction::Obsolete {
-            reason: SESSION_INACTIVE_REASON.to_owned(),
-            work_id: None,
-        };
+        let work_id = decision
+            .human_context()
+            .map(|context| context.work_id.as_str());
+        return evaluate_missing_session(state, work_id);
     };
     let observed = herdr::session(snapshot, &execution.terminal_id).map(|session| {
         let status = session
@@ -297,6 +321,11 @@ pub(in crate::run) fn recheck_from_herdr_snapshot(
             work_id: None,
             reset_confirmation: false,
         },
-        Some(AgentStatus::Done | AgentStatus::Idle) | None => FinishedWithoutPrAction::Deliver,
+        Some(AgentStatus::Done | AgentStatus::Idle) | None => {
+            let work_id = decision
+                .human_context()
+                .map(|context| context.work_id.as_str());
+            evaluate_missing_session(state, work_id)
+        }
     }
 }

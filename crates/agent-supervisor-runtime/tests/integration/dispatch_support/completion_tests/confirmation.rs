@@ -102,7 +102,8 @@ fn agent_waiting_on_background_command_resets_confirmation_on_resume_and_new_tur
 }
 
 #[test]
-fn stopped_agent_without_pr_records_local_incident_after_confirmation_period() -> TestResult {
+fn stopped_agent_without_pr_persists_incident_and_notifies_once_after_confirmation_period()
+-> TestResult {
     let f = CompletionFixture::launched(Some(120), true)?;
     f.mark_done(1, 3);
     f.pass_at("2026-12-15T14:12:00Z")?;
@@ -135,9 +136,9 @@ fn stopped_agent_without_pr_records_local_incident_after_confirmation_period() -
     assert_eq!(alerts.len(), 1);
     assert_eq!(
         alerts.first().map(|d| d.status()),
-        Some(DecisionStatus::Pending)
+        Some(DecisionStatus::Sent)
     );
-    assert!(f.sent_webhooks.borrow().is_empty());
+    assert_eq!(*f.sent_webhooks.borrow(), vec!["finished_without_pr"]);
     assert_eq!(
         confirmed
             .planning()
@@ -158,12 +159,12 @@ fn stopped_agent_without_pr_records_local_incident_after_confirmation_period() -
             .count(),
         1
     );
-    assert!(f.sent_webhooks.borrow().is_empty());
+    assert_eq!(*f.sent_webhooks.borrow(), vec!["finished_without_pr"]);
     Ok(())
 }
 
 #[test]
-fn work_without_a_question_does_not_run_the_webhook_recheck() -> TestResult {
+fn finished_without_pr_without_question_rechecks_once_before_webhook_delivery() -> TestResult {
     let f = CompletionFixture::launched(Some(60), true)?;
     f.mark_done(1, 3);
     f.pass_at("2026-12-15T14:12:00Z")?;
@@ -173,10 +174,11 @@ fn work_without_a_question_does_not_run_the_webhook_recheck() -> TestResult {
         .borrow_mut()
         .extend([
             Ok(dispatch_snapshot_json("done", 3, Some(1))),
+            Ok(dispatch_snapshot_json("done", 3, Some(1))),
             Err("unexpected extra Herdr read".to_owned()),
         ]);
     f.pass_at("2026-12-15T14:13:00Z")?;
-    assert!(f.sent_webhooks.borrow().is_empty());
+    assert_eq!(*f.sent_webhooks.borrow(), vec!["finished_without_pr"]);
     assert_eq!(f.dispatcher.commands.snapshot_responses.borrow().len(), 1);
     Ok(())
 }

@@ -1,6 +1,6 @@
 mod reason;
 
-pub use reason::Reason;
+pub use reason::{HandledGuard, Reason, record_handled_guard};
 
 use super::{Dependency, ForgeRequest, Priority, Readiness, StepScores, StepTrigger};
 use crate::wakeup::WakeupPolicy;
@@ -232,7 +232,9 @@ pub struct PlanState<'a> {
     pub provider_circuits: &'a BTreeMap<String, ProviderCircuit>,
     pub paused_repositories: &'a BTreeSet<RepositoryId>,
     pub handled_events: &'a BTreeSet<String>,
+    pub handled_guards: &'a BTreeMap<String, HandledGuard>,
     pub closed_ticket_starts: &'a BTreeSet<String>,
+    pub closed_ticket_guards: &'a BTreeMap<String, HandledGuard>,
     pub ignored_work: &'a BTreeSet<String>,
     pub wakeups: &'a [Timestamp],
 }
@@ -242,6 +244,8 @@ pub struct PlanState<'a> {
 pub struct PlannedItem<P> {
     pub candidate: Candidate,
     pub reason: Reason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handled_guard: Option<HandledGuard>,
     #[serde(default)]
     pub explanation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -68,6 +68,7 @@ pub use evaluate::{
     evaluate_pending_decision, evaluate_pending_decision_with_herdr,
 };
 pub(crate) use personal::{has_active_session, is_personal, may_dispatch};
+pub(crate) use planning::record_state_handled_guards;
 
 pub(crate) fn planning_work_id_for_decision(
     decision: &agent_supervisor_store::store::DecisionRecord,
