@@ -142,35 +142,31 @@ fn assert_live_pass_updater_case(dispatch_fails: bool) -> TestResult {
     let observations = Observations::load(h.store.paths())?;
     let last_pass = observations.passes.last().ok_or("last pass")?;
     assert_eq!(last_pass.self_update.as_ref(), Some(update));
-    if dispatch_fails {
-        assert!(matches!(
-            &outcome.result,
-            Err(RunError::WakeupDispatch { message })
-                if message.contains("a branch named 'issue-1-workflow' already exists")
-        ));
-        assert_eq!(last_pass.outcome, "failed");
-        assert!(last_pass.failed_wakeup);
+    let report = outcome.result?;
+    assert!(report.sent_decisions.is_empty());
+    assert_eq!(report.self_update.as_ref(), Some(update));
+    assert_eq!(last_pass.outcome, "evaluated");
+    assert!(!last_pass.failed_wakeup);
+    let persisted = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        persisted
+            .decisions()
+            .iter()
+            .all(|decision| decision.status() != DecisionStatus::AwaitingHuman)
+    );
+    let expected_fragment = if dispatch_fails {
+        "a branch named 'issue-1-workflow' already exists"
     } else {
-        let report = outcome.result?;
-        assert!(report.sent_decisions.is_empty());
-        assert_eq!(report.self_update.as_ref(), Some(update));
-        assert_eq!(last_pass.outcome, "evaluated");
-        let persisted = h.store.load_state()?.ok_or("state")?;
-        assert!(
-            persisted
-                .decisions()
-                .iter()
-                .all(|decision| decision.status() != DecisionStatus::AwaitingHuman)
-        );
-        assert!(
-            report
-                .partial_errors
-                .iter()
-                .any(|err| err.message().as_str().contains("fix/fixture-42-follow-up")),
-            "{:?}",
-            report.partial_errors
-        );
-    }
+        "fix/fixture-42-follow-up"
+    };
+    assert!(
+        report
+            .partial_errors
+            .iter()
+            .any(|err| err.message().as_str().contains(expected_fragment)),
+        "{:?}",
+        report.partial_errors
+    );
     Ok(())
 }
 

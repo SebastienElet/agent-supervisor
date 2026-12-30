@@ -5,9 +5,20 @@ use std::{
     process::{Command, Output},
 };
 
+use agent_supervisor_domain::{NonEmptyText, Timestamp};
+use agent_supervisor_store::store::{
+    DecisionId, DecisionKind, DecisionRecord, HumanDecisionContext, RunLockAcquisition, RunMode,
+    StateStore,
+};
+use agent_supervisor_webhook::{WEBHOOK_SECRET_ENV, WEBHOOK_URL_ENV};
 use serde_json::{Value, json};
 
-use crate::support::write_executable;
+use crate::{
+    fakes::{CODEX_GUARD_OK, CODEX_USAGE_OK, CURSOR_USAGE_OK},
+    support::write_executable,
+    temp::scrub_supervisor_and_git_env,
+    tools::write_fake_codexbar,
+};
 
 use super::SelfUpdateCliEnv;
 
@@ -25,7 +36,7 @@ fn live_pass_runs_self_update_and_preserves_failure_exit_on_wakeup_dispatch_erro
     );
 
     let after_v2 = env.push_main("2.0.0", "println!(\"agent-supervisor 2.0.0\");")?;
-    append_pr_comment(&env.root.join("gh.json"))?;
+    seed_pending_notification(&env.state_dir)?;
 
     let failed_pass = run_live_with_cargo(&env, &fake_cargo, &[])?;
     assert_eq!(
@@ -60,12 +71,28 @@ fn configure_failing_dispatch_env(env: &SelfUpdateCliEnv) -> Result<PathBuf, Box
             gh_file.display()
         ),
     )?;
+    fs::write(
+        &herdr_file,
+        include_str!("../../fixtures/herdr/snapshot_mixed_statuses.json"),
+    )?;
     write_executable(
         &env.root.join("bin/herdr"),
-        &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"api\" ] && [ \"$2\" = \"snapshot\" ]; then\n  cat '{}'\n  exit 0\nfi\necho 'simulated herdr dispatch failure' >&2\nexit 1\n",
-            herdr_file.display()
-        ),
+        &format!("#!/bin/sh\ncat '{}'\n", herdr_file.display()),
+    )?;
+    write_executable(
+        &env.root.join("bin/curl"),
+        "#!/bin/sh\necho 'simulated webhook transport failure' >&2\nexit 7\n",
+    )?;
+    let mut cursor_usage: Value = serde_json::from_str(CURSOR_USAGE_OK)?;
+    *cursor_usage
+        .pointer_mut("/0/usage/extraRateWindows/0/window/usedPercent")
+        .ok_or("cursor usage window")? = json!(42.0);
+    write_fake_codexbar(
+        env.root.path(),
+        &env.root.join("bin"),
+        CODEX_USAGE_OK,
+        CODEX_GUARD_OK,
+        Some(&cursor_usage.to_string()),
     )?;
     write_executable(
         &fake_cargo,
@@ -79,29 +106,12 @@ chmod 0755 target/release/agent-supervisor
 "#,
     )?;
     fs::write(
-        env.config_dir.join("prompts/start.md"),
-        "Handle comment on {{repo}}.",
-    )?;
-    fs::write(
         env.config_dir.join("config.toml"),
         format!(
             r#"version = 1
-skills = ["implement"]
-prohibited = ["merge"]
 
 [self_update]
 checkout = "{checkout}"
-
-[defaults]
-workflows = ["review_comment"]
-
-[workflows.review_comment.steps.reply]
-on = ["resume"]
-priority = 60
-action = "agent"
-prompt = "prompts/start.md"
-skills = ["implement"]
-variables = ["repo"]
 
 [contexts.work]
 bots = ["alice"]
@@ -110,7 +120,6 @@ bots = ["alice"]
 forge = "github"
 policy = "trusted"
 user = "alice"
-checkout = "{checkout}"
 "#
         ),
     )?;
@@ -132,23 +141,40 @@ fn run_live_with_cargo(
         env.state_dir.to_str().ok_or("state path")?,
     ];
     args.extend_from_slice(extra);
-    env.cli_with_cargo(cargo_bin, &args)
+    let mut command = Command::new(&env.installed_bin);
+    scrub_supervisor_and_git_env(&mut command);
+    Ok(command
+        .args(&args)
+        .env("PATH", &env.path_env)
+        .env("CARGO", cargo_bin)
+        .env(WEBHOOK_URL_ENV, "https://webhook.example.invalid/hook")
+        .env(WEBHOOK_SECRET_ENV, "test-secret-0123456789abcdef")
+        .output()?)
 }
 
-fn append_pr_comment(gh_file: &Path) -> Result<(), Box<dyn Error>> {
-    let mut gh: Value = serde_json::from_slice(&fs::read(gh_file)?)?;
-    *gh.pointer_mut("/data/r0/pullRequests/nodes/0/updatedAt")
-        .ok_or("pr updatedAt")? = json!("2026-12-15T14:05:00Z");
-    gh.pointer_mut("/data/r0/pullRequests/nodes/0/comments/nodes")
-        .and_then(Value::as_array_mut)
-        .ok_or("pr comments array")?
-        .push(json!({
-            "id": "IC_kwDO_dispatch_fail_trigger",
-            "createdAt": "2026-12-15T14:05:00Z",
-            "updatedAt": "2026-12-15T14:05:00Z",
-            "author": {"login": "bob"}
-        }));
-    fs::write(gh_file, serde_json::to_vec(&gh)?)?;
+fn seed_pending_notification(state_dir: &Path) -> Result<(), Box<dyn Error>> {
+    let store = StateStore::new(state_dir, RunMode::Live);
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("run lock busy".into());
+    };
+    let mut state = lock.load_state()?.ok_or("baseline state")?;
+    let id = DecisionId::parse("agent_question-global-webhook-test")?;
+    let decision = DecisionRecord::new_pending(
+        id.clone(),
+        DecisionKind::parse("agent_question")?,
+        vec!["herdr:status=blocked:seq=288:terminal=term_0001".parse()?],
+        NonEmptyText::parse("Agent asked an operator question")?,
+        Timestamp::parse("2026-12-15T14:05:00Z")?,
+    )?;
+    let ctx: HumanDecisionContext = serde_json::from_value(json!({
+        "work_id": "acme/service#41",
+        "question": "Proceed with deployment?",
+        "explicit": true
+    }))?;
+    state.insert_pending_decision(decision)?;
+    state.set_decision_human_context(&id, ctx)?;
+    lock.save_state(&state)?;
+    lock.release()?;
     Ok(())
 }
 

@@ -6,17 +6,37 @@ use super::{CommandOptions, ProcessError, duration_to_ms, execute_command_raw};
 
 const LONG_LOCAL_OPERATION_TIMEOUT: Duration = Duration::from_secs(600);
 
-fn is_git_worktree_remove(program: &str, args: &[String]) -> bool {
-    if program != "git" {
-        return false;
+fn program_name(program: &str) -> &str {
+    Path::new(program)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(program)
+}
+
+fn is_long_local_operation(program: &str, args: &[String]) -> bool {
+    match program_name(program) {
+        "git" => {
+            let mut rest = args;
+            loop {
+                match rest {
+                    [flag, _, tail @ ..] if matches!(flag.as_str(), "-C" | "-c") => rest = tail,
+                    [flag, tail @ ..] if flag == "--no-optional-locks" => rest = tail,
+                    _ => break,
+                }
+            }
+            match rest {
+                [cmd, sub, ..] if cmd == "worktree" => matches!(sub.as_str(), "add" | "remove"),
+                [cmd, ..] => matches!(cmd.as_str(), "checkout" | "switch" | "clone" | "merge"),
+                [] => false,
+            }
+        }
+        "herdr" => matches!(
+            args,
+            [cmd, sub, ..]
+                if cmd == "worktree" && matches!(sub.as_str(), "create" | "open" | "remove")
+        ),
+        _ => false,
     }
-    let mut rest = args;
-    while let [flag, _, tail @ ..] = rest
-        && flag == "-C"
-    {
-        rest = tail;
-    }
-    matches!(rest, [cmd, sub, ..] if cmd == "worktree" && sub == "remove")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +147,7 @@ pub struct SystemJsonCommandRunner {
 
 impl SystemJsonCommandRunner {
     pub(super) fn effective_timeout(&self, program: &str, args: &[String]) -> Duration {
-        if is_git_worktree_remove(program, args) {
+        if is_long_local_operation(program, args) {
             self.timeout.max(LONG_LOCAL_OPERATION_TIMEOUT)
         } else {
             self.timeout
@@ -150,7 +170,7 @@ impl SystemJsonCommandRunner {
         )
         .map_err(|failure| format!("{program} execution failed: {failure:?}"))?;
         if output.exit_code != Some(0) {
-            if program == "herdr"
+            if program_name(program) == "herdr"
                 && args.first().is_some_and(|arg| arg == "worktree")
                 && args.get(1).is_some_and(|arg| arg == "create")
                 && let Ok(response) = serde_json::from_str::<Value>(&output.stdout)

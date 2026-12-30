@@ -107,7 +107,9 @@ fn linear_graphql_errors_fail_closed_before_herdr_launch() -> TestResult {
     };
 
     linear_pass(&store, "2026-12-16T11:00:00Z", 0, &dispatcher, &policies)?;
-    assert!(linear_pass(&store, "2026-12-16T11:02:00Z", 0, &dispatcher, &policies).is_err());
+    let report = linear_pass(&store, "2026-12-16T11:02:00Z", 0, &dispatcher, &policies)?;
+    assert!(report.sent_decisions.is_empty());
+    assert!(!report.partial_errors.is_empty());
     assert!(
         !dispatcher
             .commands

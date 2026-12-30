@@ -111,7 +111,16 @@ fn uncertain_direct_submission_stays_protected_after_execution_replacement_and_r
     run_reloaded_pass(&h, minute_ts(14, 0)?, &source, &dispatcher)?;
     source.push("comment-uncertain", minute_ts(14, 2)?)?;
     dispatcher.commands.start_effective.set(false);
-    assert!(run_reloaded_pass(&h, minute_ts(14, 2)?, &source, &dispatcher).is_err());
+    let uncertain_report = run_reloaded_pass(&h, minute_ts(14, 2)?, &source, &dispatcher)?;
+    assert!(uncertain_report.sent_decisions.is_empty());
+    assert!(
+        uncertain_report
+            .partial_errors
+            .iter()
+            .any(|err| err.message().as_str().contains("start remains unverified")),
+        "{:?}",
+        uncertain_report.partial_errors
+    );
     assert_eq!(dispatcher.commands.prompt_count(), 1);
 
     let lock = h.lock()?;

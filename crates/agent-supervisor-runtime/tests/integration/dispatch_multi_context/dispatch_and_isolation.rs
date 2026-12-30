@@ -152,13 +152,15 @@ fn per_context_bot_enforces_assigned_condition_without_cross_context_leak() -> T
         t0.clone(),
         vec![github_ticket(PERSONAL_REPO, 10, Some("work-bot"), &t0)?],
     )?;
-    let err = result
-        .err()
-        .ok_or("expected wrong context bot to fail assigned condition")?;
+    let report = result?;
+    assert!(report.sent_decisions.is_empty());
     assert!(
-        err.to_string()
-            .contains("unmet workflow condition \"assigned\""),
-        "{err}"
+        report.partial_errors.iter().any(|err| err
+            .message()
+            .as_str()
+            .contains("unmet workflow condition \"assigned\"")),
+        "{:?}",
+        report.partial_errors
     );
     assert!(dispatcher.commands.prompts().is_empty());
     Ok(())

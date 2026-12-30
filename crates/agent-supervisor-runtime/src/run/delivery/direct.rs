@@ -1,6 +1,9 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
-use agent_supervisor_domain::{ErrorCode, PR_HEAD_CHANGED_CODE, Timestamp};
+use agent_supervisor_domain::{
+    ErrorCode, NonEmptyText, PR_HEAD_CHANGED_CODE, PartialError, PartialErrorScope, Timestamp,
+    add_duration,
+};
 use agent_supervisor_planning::{Candidate, CandidateKind, Reason, Workload};
 use agent_supervisor_process::{herdr::HerdrSnapshot, route::RouteDecision};
 use agent_supervisor_store::store::{
@@ -15,6 +18,57 @@ use crate::{
     plan::{Plan, PlanPolicy, PlanSnapshot, PlannedItem},
     run::planning,
 };
+
+const CANDIDATE_DISPATCH_BACKOFF: Duration = Duration::from_secs(300);
+
+pub(in crate::run) fn schedule_dispatch_backoff(
+    state: &mut MachineState,
+    candidate_id: &str,
+    now: &Timestamp,
+) -> Result<(), RunError> {
+    let until = add_duration(now, CANDIDATE_DISPATCH_BACKOFF).map_err(RunError::Validation)?;
+    state
+        .planning_mut()
+        .retry_after
+        .insert(candidate_id.to_owned(), until);
+    Ok(())
+}
+
+fn sanitize_diagnostic(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "wakeup dispatch failed".to_owned();
+    }
+    if trimmed.chars().any(char::is_control) {
+        trimmed
+            .chars()
+            .flat_map(char::escape_default)
+            .collect::<String>()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn record_candidate_dispatch_error(
+    diagnostics: &mut Vec<PartialError>,
+    candidate: &Candidate,
+    message: &str,
+) {
+    let detail = format!(
+        "dispatch failed for {}: {}",
+        sanitize_diagnostic(&candidate.work_id),
+        sanitize_diagnostic(message),
+    );
+    if let (Ok(code), Ok(text)) = (
+        ErrorCode::parse("dispatch_failed"),
+        NonEmptyText::parse(detail),
+    ) {
+        let entry = PartialError::new(PartialErrorScope::Adapter, Some(code), text);
+        if !diagnostics.contains(&entry) {
+            diagnostics.push(entry);
+        }
+    }
+}
 
 enum CandidateDispatch {
     Sent,
@@ -53,16 +107,33 @@ fn dispatch_direct_candidate(
         &mut result.partial_errors,
     ) {
         Ok(delivery) => delivery,
+        Err(RunError::WakeupDispatch { message }) => {
+            if unsubmitted(state, candidate) {
+                *state = previous;
+            }
+            let submitted = state
+                .planning()
+                .executions
+                .get(&candidate.work_id)
+                .is_some_and(|execution| {
+                    execution.decision_id == candidate.id && execution.submitted
+                });
+            if !submitted {
+                schedule_dispatch_backoff(state, &candidate.id, now)?;
+            }
+            record_candidate_dispatch_error(&mut result.partial_errors, candidate, &message);
+            lock.save_state(state).map_err(RunError::Store)?;
+            return Ok(CandidateDispatch::Skipped {
+                pr_head_changed: false,
+            });
+        }
         Err(error) => {
-            let rejected = matches!(
+            if matches!(
                 error,
                 RunError::WebhookRejected {
                     status_code: 300..=599
                 }
-            );
-            let failed_start =
-                matches!(error, RunError::WakeupDispatch { .. }) && unsubmitted(state, candidate);
-            if rejected || failed_start {
+            ) {
                 *state = previous;
                 lock.save_state(state).map_err(RunError::Store)?;
             }

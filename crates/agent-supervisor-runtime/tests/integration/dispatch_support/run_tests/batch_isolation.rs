@@ -304,3 +304,238 @@ fn one_start_limit_conflict_does_not_monopolize_subsequent_pass_and_respects_pau
     );
     Ok(())
 }
+
+#[cfg(unix)]
+struct SlowCreateHerdrCommands {
+    inner: RealGitHerdr,
+    fake_herdr: PathBuf,
+    short_timeout: std::time::Duration,
+}
+
+#[cfg(unix)]
+impl agent_supervisor_runtime::run::HerdrSource for SlowCreateHerdrCommands {
+    fn read_snapshot(
+        &self,
+    ) -> Result<
+        agent_supervisor_process::herdr::HerdrSnapshot,
+        agent_supervisor_process::herdr::HerdrError,
+    > {
+        self.inner.read_snapshot()
+    }
+}
+
+#[cfg(unix)]
+impl agent_supervisor_runtime::run::dispatch::DispatchCommand for SlowCreateHerdrCommands {
+    fn run(&self, program: &str, args: &[String]) -> Result<serde_json::Value, RunError> {
+        if program == "herdr"
+            && args.first().map(String::as_str) == Some("worktree")
+            && args.get(1).map(String::as_str) == Some("create")
+        {
+            use agent_supervisor_process::command::{JsonCommandRunner, SystemJsonCommandRunner};
+
+            let runner = SystemJsonCommandRunner {
+                timeout: self.short_timeout,
+            };
+            let result = runner
+                .run(&self.fake_herdr.to_string_lossy(), args)
+                .map_err(|message| RunError::WakeupDispatch { message })?;
+            let words: Vec<&str> = args.iter().map(String::as_str).collect();
+            let branch =
+                crate::dispatch::dispatch_support::builders::flag_value(&words, "--branch")
+                    .ok_or_else(|| RunError::WakeupDispatch {
+                        message: "missing --branch".to_owned(),
+                    })?;
+            let wt_path = self.inner.state.borrow().worktrees_dir.join(branch);
+            let mut st = self.inner.state.borrow_mut();
+            let id = st.next_id;
+            st.next_id += 1;
+            st.workspaces.push(RealGitHerdr::workspace_entry(
+                &format!("w{id}"),
+                wt_path,
+                None,
+                "idle",
+            ));
+            return Ok(result);
+        }
+        self.inner.run(program, args)
+    }
+
+    fn run_text(&self, program: &str, args: &[String]) -> Result<String, RunError> {
+        self.inner.run_text(program, args)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn slow_herdr_worktree_create_longer_than_short_timeout_starts_agent_in_same_pass() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut h = Harness::new(false)?;
+    write_worktree_workflow_config(&mut h, 2, false, false)?;
+    let repo = init_bare_remote_and_clone(&h.root, &format!("git@github.com:{REPO}.git"))?;
+    let head = run_git(&repo.local, &["rev-parse", "HEAD"])?;
+    let worktrees_dir = h.root.join("worktrees");
+    fs::create_dir_all(&worktrees_dir)?;
+
+    let fake_herdr = h.root.join("herdr");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+cwd=""
+branch=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cwd) cwd="$2"; shift 2 ;;
+    --branch) branch="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+sleep 0.25
+wt="{}/{}"
+git -C "$cwd" worktree add -b "$branch" "$wt" >/dev/null 2>&1
+printf '{{"result":{{"type":"worktree_created","workspace":{{"workspace_id":"w1"}},"root_pane":{{"pane_id":"pane-w1"}},"already_open":false}}}}\n'
+"#,
+        worktrees_dir.display(),
+        "$branch"
+    );
+    fs::write(&fake_herdr, script)?;
+    fs::set_permissions(&fake_herdr, fs::Permissions::from_mode(0o755))?;
+
+    let commands = SlowCreateHerdrCommands {
+        inner: RealGitHerdr::new(worktrees_dir, "issue-41-workflow", &head),
+        fake_herdr,
+        short_timeout: std::time::Duration::from_millis(100),
+    };
+    let dispatcher = dispatcher_with(dispatch_config_with_checkout(&h, repo.local)?, commands);
+    let baseline = Source(github_adapter_with_issues_and_prs(
+        &h,
+        json!([]),
+        json!([]),
+    )?);
+    run_pass_at(
+        &h,
+        minute_ts(14, 0)?,
+        &dispatcher.commands,
+        &[&baseline],
+        &dispatcher,
+    )?;
+
+    let single = Source(github_adapter_with_issues_and_prs(
+        &h,
+        json!([issue_json(&h, 41)?]),
+        json!([]),
+    )?);
+    let report = run_pass_at(
+        &h,
+        minute_ts(14, 2)?,
+        &dispatcher.commands,
+        &[&single],
+        &dispatcher,
+    )?;
+    assert_eq!(report.status, RunStatus::Evaluated);
+    assert_eq!(report.sent_decisions.len(), 1);
+    let persisted = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        persisted
+            .planning()
+            .executions
+            .get(&format!("{REPO}#41"))
+            .is_some_and(|exec| exec.verified)
+    );
+    Ok(())
+}
+
+#[test]
+fn any_dispatch_error_on_first_candidate_skips_with_backoff_and_starts_second_candidate()
+-> TestResult {
+    use agent_supervisor_planning::Reason;
+    use agent_supervisor_runtime::{inspection::read_snapshot_at, observations::Observations};
+
+    for (label, configure) in [
+        (
+            "worktree_create_timeout",
+            Box::new(|commands: &RealGitHerdr| {
+                commands.state.borrow_mut().create_collision_for_branch = Some((
+                    "issue-41-workflow".to_owned(),
+                    "herdr execution failed: TimedOut { timeout_ms: 20000 }".to_owned(),
+                ));
+            }) as Box<dyn Fn(&RealGitHerdr)>,
+        ),
+        (
+            "agent_start_transport_error",
+            Box::new(|commands: &RealGitHerdr| {
+                commands.state.borrow_mut().start_error_for_branch = Some((
+                    "issue-41-workflow".to_owned(),
+                    "herdr rejected operation: simulated daemon transport error".to_owned(),
+                ));
+            }) as Box<dyn Fn(&RealGitHerdr)>,
+        ),
+    ] {
+        let mut h = Harness::new(false)?;
+        write_worktree_workflow_config(&mut h, 2, false, false)?;
+        let repo = init_bare_remote_and_clone(&h.root, &format!("git@github.com:{REPO}.git"))?;
+        let head = run_git(&repo.local, &["rev-parse", "HEAD"])?;
+        let commands = RealGitHerdr::new(h.root.join("worktrees"), "issue-41-workflow", &head);
+        configure(&commands);
+        let dispatcher = dispatcher_with(dispatch_config_with_checkout(&h, repo.local)?, commands);
+        let baseline = Source(github_adapter_with_issues_and_prs(
+            &h,
+            json!([]),
+            json!([]),
+        )?);
+        run_pass_at(
+            &h,
+            minute_ts(14, 0)?,
+            &dispatcher.commands,
+            &[&baseline],
+            &dispatcher,
+        )?;
+
+        let two_tickets = two_ticket_source(&h)?;
+        let report = run_pass_at(
+            &h,
+            minute_ts(14, 2)?,
+            &dispatcher.commands,
+            &[&two_tickets],
+            &dispatcher,
+        )?;
+        assert_eq!(report.status, RunStatus::Evaluated, "{label}");
+        assert_eq!(report.sent_decisions.len(), 1, "{label}");
+        assert!(!report.partial_errors.is_empty(), "{label}");
+
+        let persisted = h.store.load_state()?.ok_or("state")?;
+        assert!(
+            !persisted
+                .planning()
+                .executions
+                .contains_key(&format!("{REPO}#41")),
+            "{label}"
+        );
+        assert!(
+            persisted
+                .planning()
+                .executions
+                .get(&format!("{REPO}#42"))
+                .is_some_and(|exec| exec.verified),
+            "{label}"
+        );
+        assert!(!persisted.planning().retry_after.is_empty(), "{label}");
+
+        let observations = Observations::load(h.store.paths())?;
+        let last_pass = observations.passes.last().ok_or("last pass")?;
+        assert_eq!(last_pass.outcome, "evaluated", "{label}");
+        assert!(!last_pass.failed_wakeup, "{label}");
+
+        let snapshot = read_snapshot_at(&h.store, Some("2026-12-15T14:03:00Z"))?;
+        assert!(
+            !snapshot
+                .planned
+                .items
+                .iter()
+                .any(|item| item.reason == Reason::Degraded),
+            "{label}: unexpected Degraded: {:?}",
+            snapshot.planned.items
+        );
+    }
+    Ok(())
+}

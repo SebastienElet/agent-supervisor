@@ -208,7 +208,9 @@ fn closing_workspace_during_unverified_start_releases_issue_on_next_pass() -> Te
     let (h, source, dispatcher) = mutable_harness()?;
     dispatcher.commands.start_effective.set(false);
     pass(&h, &source, &dispatcher, 0)?;
-    assert!(pass(&h, &source, &dispatcher, 2).is_err());
+    let unverified_pass = pass(&h, &source, &dispatcher, 2)?;
+    assert!(unverified_pass.sent_decisions.is_empty());
+    assert!(!unverified_pass.partial_errors.is_empty());
     let report = pass(&h, &source, &dispatcher, 4)?;
     assert_eq!(report.plan.ok_or("plan")?.capacity.active.used, 1);
     let uncertain = h.store.load_state()?.ok_or("state")?;
@@ -249,7 +251,9 @@ fn closing_workspace_during_unverified_start_releases_issue_on_next_pass() -> Te
 fn late_start_retires_start_alert_and_keeps_verified_execution() -> TestResult {
     let (h, source, dispatcher) = unverified_start_harness()?;
     pass(&h, &source, &dispatcher, 0)?;
-    assert!(pass(&h, &source, &dispatcher, 2).is_err());
+    let unverified_pass = pass(&h, &source, &dispatcher, 2)?;
+    assert!(unverified_pass.sent_decisions.is_empty());
+    assert!(!unverified_pass.partial_errors.is_empty());
 
     let at_4 = pass(&h, &source, &dispatcher, 4)?;
     assert!(at_4.sent_decisions.is_empty());
@@ -290,7 +294,9 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
 -> TestResult {
     let (h, source, dispatcher) = unverified_start_harness()?;
     pass(&h, &source, &dispatcher, 0)?;
-    assert!(pass(&h, &source, &dispatcher, 2).is_err());
+    let first_attempt = pass(&h, &source, &dispatcher, 2)?;
+    assert!(first_attempt.sent_decisions.is_empty());
+    assert!(!first_attempt.partial_errors.is_empty());
     pass(&h, &source, &dispatcher, 4)?;
     pass(&h, &source, &dispatcher, 6)?;
     let still_unverified = h.store.load_state()?.ok_or("still unverified")?;
@@ -304,7 +310,9 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
 
     dispatcher.commands.exists.set(false);
     dispatcher.commands.has_agent.set(false);
-    assert!(pass(&h, &source, &dispatcher, 8).is_err());
+    let second_attempt = pass(&h, &source, &dispatcher, 8)?;
+    assert!(second_attempt.sent_decisions.is_empty());
+    assert!(!second_attempt.partial_errors.is_empty());
     pass(&h, &source, &dispatcher, 10)?;
     let second_unverified = h.store.load_state()?.ok_or("second unverified")?;
     let active_alerts: Vec<_> = second_unverified
@@ -341,7 +349,9 @@ fn genuinely_unverified_start_stays_visible_and_second_unverified_attempt_opens_
 fn late_start_retires_legacy_unverified_start_alert_without_duplicating() -> TestResult {
     let (h, source, dispatcher) = unverified_start_harness()?;
     pass(&h, &source, &dispatcher, 0)?;
-    assert!(pass(&h, &source, &dispatcher, 2).is_err());
+    let unverified_pass = pass(&h, &source, &dispatcher, 2)?;
+    assert!(unverified_pass.sent_decisions.is_empty());
+    assert!(!unverified_pass.partial_errors.is_empty());
 
     let lock = h.lock()?;
     let mut persisted = lock.load_state()?.ok_or("state")?;

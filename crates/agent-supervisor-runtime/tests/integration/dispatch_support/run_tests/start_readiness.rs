@@ -332,19 +332,38 @@ fn cleanup_failure_during_stalled_start_is_reported_and_transport_error_still_fa
             "herdr rejected operation: simulated daemon transport error".to_owned(),
         ));
     })?;
-    let failure = run_pass_at(
+    let report = run_pass_at(
         &h,
         minute_ts(14, 2)?,
         &dispatcher.commands,
         &[&two_tickets],
         &dispatcher,
-    )
-    .err()
-    .ok_or("expected transport failure to still abort pass")?;
+    )?;
+    assert_eq!(report.sent_decisions.len(), 1);
     assert!(
-        matches!(failure, RunError::WakeupDispatch { .. }),
-        "unexpected error: {failure:?}"
+        report.partial_errors.iter().any(|err| err
+            .message()
+            .as_str()
+            .contains("simulated daemon transport error")),
+        "{:?}",
+        report.partial_errors
     );
+    let persisted = h.store.load_state()?.ok_or("state")?;
+    assert!(
+        persisted
+            .decisions()
+            .iter()
+            .all(|d| d.status() != DecisionStatus::AwaitingHuman),
+        "transport error must back off rather than park for human"
+    );
+    assert!(
+        persisted
+            .planning()
+            .executions
+            .get(&format!("{REPO}#42"))
+            .is_some_and(|exec| exec.verified)
+    );
+    assert!(!persisted.planning().retry_after.is_empty());
     Ok(())
 }
 

@@ -29,11 +29,19 @@ fn full_pass_confirms_only_an_observed_start_and_retains_live_unverified_binding
             )
         };
         run(0)?;
-        let result = run(2);
+        let result = run(2)?;
         if effective {
-            assert_eq!(result?.sent_decisions.len(), 1);
+            assert_eq!(result.sent_decisions.len(), 1);
         } else {
-            assert!(result.is_err());
+            assert!(result.sent_decisions.is_empty());
+            assert!(
+                result
+                    .partial_errors
+                    .iter()
+                    .any(|err| err.message().as_str().contains("start remains unverified")),
+                "{:?}",
+                result.partial_errors
+            );
         }
         let state = h.store.load_state()?.ok_or("state")?;
         let execution = state.planning().executions.get(WORK).ok_or("execution")?;
@@ -242,19 +250,43 @@ fn rejected_agent_start_releases_capacity_and_a_later_pass_can_retry() -> TestRe
         &[&source],
         &dispatcher,
     )?;
-    assert!(matches!(
-        run_pass_at(&h, minute_ts(14, 2)?, &dispatcher.commands, &[&source], &dispatcher),
-        Err(RunError::WakeupDispatch { message }) if message.contains("start rejected")
-    ));
+    let failed_pass = run_pass_at(
+        &h,
+        minute_ts(14, 2)?,
+        &dispatcher.commands,
+        &[&source],
+        &dispatcher,
+    )?;
+    assert!(failed_pass.sent_decisions.is_empty());
+    assert!(
+        failed_pass
+            .partial_errors
+            .iter()
+            .any(|err| err.message().as_str().contains("start rejected")),
+        "{:?}",
+        failed_pass.partial_errors
+    );
     let failed = h.store.load_state()?.ok_or("state")?;
     assert!(failed.planning().executions.is_empty());
     assert!(failed.planning().wakeups.is_empty());
+    assert!(!failed.planning().retry_after.is_empty());
     assert!(!dispatcher.commands.exists.get());
     dispatcher.commands.reject_start.set(false);
-    assert_eq!(
+    assert!(
         run_pass_at(
             &h,
             minute_ts(14, 3)?,
+            &dispatcher.commands,
+            &[&source],
+            &dispatcher
+        )?
+        .sent_decisions
+        .is_empty()
+    );
+    assert_eq!(
+        run_pass_at(
+            &h,
+            minute_ts(14, 8)?,
             &dispatcher.commands,
             &[&source],
             &dispatcher

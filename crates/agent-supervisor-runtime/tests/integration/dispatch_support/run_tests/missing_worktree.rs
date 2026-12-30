@@ -427,20 +427,21 @@ fn existing_checkouts_preserve_ambiguity_and_git_errors() -> TestResult {
         &[&src_amb],
         &disp_amb,
     )?;
-    let amb_err = run_pass_at(
+    let amb_report = run_pass_at(
         &h_amb,
         minute_ts(14, 2)?,
         &disp_amb.commands,
         &[&src_amb],
         &disp_amb,
-    )
-    .err()
-    .ok_or("expected ambiguity error")?;
+    )?;
+    assert!(amb_report.sent_decisions.is_empty());
     assert!(
-        amb_err
-            .to_string()
-            .contains("ambiguous existing Herdr session"),
-        "{amb_err}"
+        amb_report.partial_errors.iter().any(|err| err
+            .message()
+            .as_str()
+            .contains("ambiguous existing Herdr session")),
+        "{:?}",
+        amb_report.partial_errors
     );
 
     let mut h_git = Harness::new(false)?;
@@ -462,18 +463,21 @@ fn existing_checkouts_preserve_ambiguity_and_git_errors() -> TestResult {
         &[&src_git],
         &disp_git,
     )?;
-    let git_err = run_pass_at(
+    let git_report = run_pass_at(
         &h_git,
         minute_ts(14, 2)?,
         &disp_git.commands,
         &[&src_git],
         &disp_git,
-    )
-    .err()
-    .ok_or("expected git error on existing non-git directory")?;
+    )?;
+    assert!(git_report.sent_decisions.is_empty());
     assert!(
-        matches!(git_err, RunError::WakeupDispatch { .. }),
-        "{git_err}"
+        git_report
+            .partial_errors
+            .iter()
+            .any(|err| err.code().map(ErrorCode::as_str) == Some("dispatch_failed")),
+        "{:?}",
+        git_report.partial_errors
     );
     Ok(())
 }

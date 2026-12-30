@@ -129,7 +129,7 @@ fn assert_metadata_failure_case(fail_head: bool) -> TestResult {
         "2026-12-16T11:05:00Z",
         "2026-12-16T11:10:00Z",
     )?;
-    let result = run_pass_with_planning(
+    let report = run_pass_with_planning(
         &store,
         ts("2026-12-16T11:10:00Z")?,
         &dispatcher.commands,
@@ -137,8 +137,12 @@ fn assert_metadata_failure_case(fail_head: bool) -> TestResult {
         &Quota,
         &dispatcher,
         &policies,
+    )?;
+    assert!(report.sent_decisions.is_empty());
+    assert!(
+        !report.partial_errors.is_empty(),
+        "metadata/head failure must record a diagnostic and skip launch"
     );
-    assert!(result.is_err(), "metadata/head failure must fail closed");
     let mut live_state = store.load_state()?.ok_or("state")?;
     assert!(
         !live_state

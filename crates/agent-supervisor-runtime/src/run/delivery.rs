@@ -15,6 +15,8 @@ mod tests;
 mod verify;
 mod webhooks;
 
+pub(in crate::run) use direct::schedule_dispatch_backoff;
+
 use verify::select_dispatch_batch;
 pub(super) use verify::{
     VerifiedDispatch, delivery_gate, verify_dispatch, webhook_budget_deferral,
