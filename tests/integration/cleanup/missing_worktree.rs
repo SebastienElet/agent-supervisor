@@ -422,7 +422,7 @@ fn missing_worktree_keeps_manual_and_unverified_sessions_open() -> TestResult {
 fn missing_worktree_keeps_workspace_open_for_questions_publication_and_repo_checks() -> TestResult {
     let (mut questioned, git) =
         prepare_missing_worktree_fixture(Forge::Github, "pr:github:example/service#1")?;
-    questioned.github_pr("MERGED", false, ACTOR)?;
+    questioned.github_pr("OPEN", false, ACTOR)?;
     let id = DecisionId::parse("missing-wt-question")?;
     let time = Timestamp::parse(NOW)?;
     let question = NonEmptyText::parse("Should we keep this branch?")?;

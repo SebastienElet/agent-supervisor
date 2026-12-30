@@ -5,7 +5,7 @@ use agent_supervisor_process::git::GitDispatchPort;
 
 use crate::run::dispatch::recovery;
 
-pub(super) enum CheckoutAlignment {
+pub(in crate::run::dispatch) enum CheckoutAlignment {
     Aligned,
     RemoteHeadMoved,
     Unalignable(String),
@@ -140,7 +140,7 @@ fn verify_checkout_identity(
     })
 }
 
-pub(super) fn align_existing_checkout(
+pub(in crate::run::dispatch) fn align_existing_checkout(
     git_port: &dyn GitDispatchPort,
     path: &Path,
     forge: Forge,

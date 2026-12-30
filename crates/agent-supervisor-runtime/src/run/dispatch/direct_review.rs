@@ -286,14 +286,31 @@ fn finish_review(
         .entry(work.to_owned())
         .or_default()
         .insert(step_result, "completed".to_owned());
+    let reason = note("Review verdict observed on the reviewed head")?;
     if decision.status() != DecisionStatus::Handled {
         state
-            .mark_direct_decision_completed(
-                decision.id(),
-                now.clone(),
-                note("Review verdict observed on the reviewed head")?,
-            )
+            .mark_direct_decision_completed(decision.id(), now.clone(), reason.clone())
             .map_err(RunError::Store)?;
+    }
+    let stale_ids: Vec<_> = state
+        .decisions()
+        .iter()
+        .filter(|other| {
+            (other.kind().as_str() == "agent_question"
+                && other.event_ids() == std::slice::from_ref(event))
+                || (other.kind().as_str() == crate::run::KIND_DECLARED_BLOCKED
+                    && other
+                        .human_context()
+                        .is_some_and(|context| context.work_id.as_str() == work))
+        })
+        .map(|other| other.id().clone())
+        .collect();
+    for stale_id in stale_ids {
+        if state.active_decision(&stale_id).is_some() {
+            state
+                .mark_decision_obsolete(&stale_id, now.clone(), reason.clone())
+                .map_err(RunError::Store)?;
+        }
     }
     Ok(())
 }

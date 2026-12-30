@@ -1,6 +1,8 @@
 use std::{collections::BTreeSet, path::Path};
 
-use agent_supervisor_domain::{CommitSha, Forge, PullRequestKey, PullRequestState, Tracker};
+use agent_supervisor_domain::{
+    AdapterId, CommitSha, DegradedScopes, EventId, Forge, PullRequestKey, PullRequestState, Tracker,
+};
 use agent_supervisor_forge::cleanup::CleanupForgePort;
 use agent_supervisor_planning::RepositoryPolicy;
 use agent_supervisor_process::herdr::AgentSnapshot;
@@ -12,11 +14,17 @@ use agent_supervisor_store::{
 pub(super) use super::ticket::forge_actor;
 use super::{
     CleanupInputs, CleanupPorts, binding,
-    decisions::CompletionDecisions,
+    decisions::{CompletionDecisions, PublicationResolution},
     pull_requests::{Publication, github_open_pr_matches_branch, pull_requests},
     review_followup::{self, ReviewFollowupOutcome},
     ticket::ticket_evidence,
 };
+
+pub(super) struct CompletionOutcome {
+    pub request: CloseRequest,
+    pub stale_decisions: Vec<DecisionId>,
+    pub observed_review_event: Option<EventId>,
+}
 
 #[expect(
     clippy::too_many_arguments,
@@ -31,7 +39,7 @@ pub(super) fn completion(
     ignored: &BTreeSet<String>,
     checkout_head: Option<(&Path, &CommitSha)>,
     explicit_review_stop: bool,
-) -> Result<(CloseRequest, Vec<DecisionId>), String> {
+) -> Result<CompletionOutcome, String> {
     let github = ports.github;
     let launch = record
         .launch
@@ -46,7 +54,7 @@ pub(super) fn completion(
         &record.work_id,
         terminal,
         agent.completion_seq(),
-    )?;
+    );
     let rule = inputs
         .policy
         .repositories
@@ -106,19 +114,47 @@ pub(super) fn completion(
             &mut keys,
         )?
     };
-    decisions.check_exclusions(&keys, ignored)?;
+    finalize_completion(&decisions, &keys, ignored, work, review.as_ref(), evidence)
+}
+
+fn finalize_completion(
+    decisions: &CompletionDecisions<'_>,
+    keys: &BTreeSet<String>,
+    ignored: &BTreeSet<String>,
+    work: &str,
+    review: Option<&binding::VerifiedReview<'_>>,
+    evidence: PublicationEvidence,
+) -> Result<CompletionOutcome, String> {
+    decisions.check_exclusions(keys, ignored)?;
     let reason = evidence.close_reason();
-    let superseded = decisions.check(&keys, reason.is_some())?;
+    let work_terminal = evidence.ticket_completed
+        || (work.starts_with("pr:")
+            && (evidence.merged.is_some()
+                || evidence.followup_reason.is_some()
+                || evidence.stopped_review));
+    let resolution = PublicationResolution {
+        publication_verified: reason.is_some(),
+        work_terminal,
+        review_verdict_published: evidence.review_verdict_published,
+        review_event: review.map(|verified| verified.event),
+        merged_pr: evidence.merged.as_ref(),
+    };
+    let stale_decisions = decisions.check(keys, &resolution)?;
     let Some(reason) = reason else {
         return Err("work_not_published_or_completed".to_owned());
     };
-    Ok((
-        CloseRequest {
+    let observed_review_event = evidence
+        .review_verdict_published
+        .then(|| review.map(|verified| verified.event.clone()))
+        .flatten();
+    Ok(CompletionOutcome {
+        request: CloseRequest {
             reason: reason.to_owned(),
             merged_pull_request: evidence.merged,
         },
-        superseded,
-    ))
+        stale_decisions,
+        observed_review_event,
+    })
 }
 
 struct PublicationEvidence {
@@ -126,6 +162,7 @@ struct PublicationEvidence {
     merged: Option<PullRequestKey>,
     followup_reason: Option<&'static str>,
     stopped_review: bool,
+    review_verdict_published: bool,
     ticket_completed: bool,
 }
 
@@ -137,6 +174,8 @@ impl PublicationEvidence {
             Some("pull_request_merged")
         } else if self.stopped_review {
             Some("review_stopped")
+        } else if self.review_verdict_published {
+            Some("review_verdict_published")
         } else if self.published.is_some() {
             Some("pull_request_ready")
         } else if self.ticket_completed {
@@ -170,8 +209,102 @@ impl PublicationEvidence {
             merged,
             followup_reason: None,
             stopped_review: false,
+            review_verdict_published: false,
             ticket_completed,
         })
+    }
+}
+
+fn reviewer_aliases(
+    inputs: &CleanupInputs<'_>,
+    github: &dyn CleanupForgePort,
+    forge: Forge,
+    review: &binding::VerifiedReview<'_>,
+) -> Result<Vec<String>, String> {
+    let live_actor = forge_actor(inputs, github, forge)?;
+    let live_actor_id = if forge == Forge::Github {
+        github
+            .authenticated_actor_id()?
+            .map(|actor| actor.to_string())
+    } else {
+        None
+    };
+    let mut aliases = vec![
+        review.recorded_reviewer.to_owned(),
+        review.configured_reviewer.to_owned(),
+        live_actor,
+    ];
+    if let Some(id) = live_actor_id {
+        aliases.push(id);
+    }
+    Ok(aliases)
+}
+
+fn open_reviewed_pr_matches_branch(
+    inputs: &CleanupInputs<'_>,
+    github: &dyn CleanupForgePort,
+    launch: &WorkspaceLaunch,
+    review_pr: &PullRequestKey,
+) -> Result<bool, String> {
+    if launch.forge == Forge::Github {
+        return github_open_pr_matches_branch(github, launch, review_pr.number());
+    }
+    let Some(adapter) = inputs
+        .adapters
+        .iter()
+        .find(|adapter| adapter.adapter().supports_forge(launch.forge))
+    else {
+        return Ok(false);
+    };
+    let degraded = DegradedScopes::from_adapter_result(adapter);
+    if degraded.covers_pr(review_pr) {
+        return Ok(false);
+    }
+    Ok(adapter.pull_requests().iter().any(|pr| {
+        pr.key() == *review_pr
+            && pr.state() == PullRequestState::Open
+            && pr.repository() == &launch.repository
+            && pr.forge() == launch.forge
+            && pr
+                .source_branch()
+                .is_some_and(|branch| branch.as_str() == launch.branch)
+    }))
+}
+
+fn review_verdict_verified(
+    state: &MachineState,
+    inputs: &CleanupInputs<'_>,
+    ports: &CleanupPorts<'_>,
+    launch: &WorkspaceLaunch,
+    review: &binding::VerifiedReview<'_>,
+) -> Result<bool, String> {
+    if state
+        .planning()
+        .direct_reviews
+        .get(review.event)
+        .is_some_and(|entry| entry.verdict_observed)
+    {
+        return Ok(true);
+    }
+    let owned_aliases = reviewer_aliases(inputs, ports.github, launch.forge, review)?;
+    let aliases: Vec<&str> = owned_aliases.iter().map(String::as_str).collect();
+    match launch.forge {
+        Forge::Github => ports.github.review_verdict_published(
+            &launch.repository,
+            review.pr.number(),
+            review.head_sha,
+            &aliases,
+        ),
+        Forge::Bitbucket => inputs
+            .sources
+            .iter()
+            .find(|source| source.adapter_id() == AdapterId::Bitbucket)
+            .map_or(Ok(false), |source| {
+                source
+                    .cleanup_review_verdict_published(review.pr, review.head_sha, &aliases)
+                    .map_err(|_| "review_verdict_unavailable".to_owned())
+            }),
+        Forge::Gitlab => Ok(false),
     }
 }
 
@@ -194,22 +327,8 @@ fn stopped_review_publication(
     keys.insert(key.clone());
     keys.insert(format!("pr:{key}"));
     decisions.check_exclusions(keys, ignored)?;
-    let live_actor = forge_actor(inputs, github, launch.forge)?;
-    let live_actor_id = if launch.forge == Forge::Github {
-        github
-            .authenticated_actor_id()?
-            .map(|actor| actor.to_string())
-    } else {
-        None
-    };
-    let mut aliases = vec![
-        review.recorded_reviewer,
-        review.configured_reviewer,
-        live_actor.as_str(),
-    ];
-    if let Some(id) = live_actor_id.as_deref() {
-        aliases.push(id);
-    }
+    let owned_aliases = reviewer_aliases(inputs, github, launch.forge, review)?;
+    let aliases: Vec<&str> = owned_aliases.iter().map(String::as_str).collect();
     let withdrawn = inputs.adapters.iter().any(|adapter| {
         crate::run::review_withdrawal_verified(adapter, review.pr, Some(&launch.branch), &aliases)
     });
@@ -224,6 +343,7 @@ fn stopped_review_publication(
             merged: None,
             followup_reason: None,
             stopped_review: true,
+            review_verdict_published: false,
             ticket_completed: false,
         });
     }
@@ -273,12 +393,20 @@ fn review_publication(
         checkout_head.map(|(_, head)| head),
         Some(review.head_sha),
     )?;
-    let evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
-    if evidence.close_reason().is_some() {
+    let mut evidence = PublicationEvidence::from_pull_requests(prs, None, false, keys)?;
+    if evidence.merged.is_some() {
+        return Ok(evidence);
+    }
+    let open_review_head_aligned = evidence.published.is_some()
+        || (checkout_head.is_none_or(|(_, head)| head == review.head_sha)
+            && open_reviewed_pr_matches_branch(inputs, ports.github, launch, review.pr)?);
+    evidence.published = None;
+    if open_review_head_aligned && review_verdict_verified(state, inputs, ports, launch, review)? {
+        evidence.review_verdict_published = true;
         return Ok(evidence);
     }
     let Some((checkout, head)) = checkout_head else {
-        return Err("review_followup_unverified".to_owned());
+        return Ok(evidence);
     };
     match review_followup::resolve(
         state,
@@ -300,6 +428,7 @@ fn review_publication(
             merged: Some(merged_pr),
             followup_reason: Some("review_followup_delivered"),
             stopped_review: false,
+            review_verdict_published: false,
             ticket_completed: false,
         }),
         ReviewFollowupOutcome::Disposed { merged_pr } => Ok(PublicationEvidence {
@@ -307,6 +436,7 @@ fn review_publication(
             merged: Some(merged_pr),
             followup_reason: Some("review_followup_disposed"),
             stopped_review: false,
+            review_verdict_published: false,
             ticket_completed: false,
         }),
     }

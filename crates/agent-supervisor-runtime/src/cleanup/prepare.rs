@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_domain::HerdrId;
+use agent_supervisor_domain::{EventId, HerdrId};
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup},
     store::{DecisionId, MachineState},
@@ -11,6 +11,13 @@ use super::{
     workspace::{VerifiedCheckout, eligible_workspace, require_done, verify_checkout},
 };
 
+pub(super) struct PreparedClose {
+    pub workspace: HerdrId,
+    pub request: CloseRequest,
+    pub stale_decisions: Vec<DecisionId>,
+    pub observed_review_event: Option<EventId>,
+}
+
 pub(super) fn prepare(
     state: &MachineState,
     inputs: &CleanupInputs<'_>,
@@ -19,7 +26,7 @@ pub(super) fn prepare(
     terminal: &str,
     record: &mut SessionCleanup,
     ignored: &BTreeSet<String>,
-) -> Result<(HerdrId, CloseRequest, Vec<DecisionId>), String> {
+) -> Result<PreparedClose, String> {
     if record.work_id != work {
         return Err("workspace_ownership_unverified".to_owned());
     }
@@ -59,7 +66,7 @@ pub(super) fn prepare(
         reused_launch,
         legacy_name,
     )?;
-    let (request, stale_decisions) = match checkout {
+    let outcome = match checkout {
         VerifiedCheckout::Present(checkout) => verify_present_checkout(
             state,
             inputs,
@@ -89,7 +96,12 @@ pub(super) fn prepare(
     if fresh_workspace != workspace {
         return Err("workspace_changed".to_owned());
     }
-    Ok((workspace.id.clone(), request, stale_decisions))
+    Ok(PreparedClose {
+        workspace: workspace.id.clone(),
+        request: outcome.request,
+        stale_decisions: outcome.stale_decisions,
+        observed_review_event: outcome.observed_review_event,
+    })
 }
 
 #[expect(
@@ -105,9 +117,9 @@ fn verify_present_checkout(
     ignored: &BTreeSet<String>,
     checkout: &std::path::Path,
     explicit_review_stop: bool,
-) -> Result<(CloseRequest, Vec<DecisionId>), String> {
+) -> Result<publication::CompletionOutcome, String> {
     let head = ports.git.head(checkout)?;
-    let (mut request, mut stale_decisions) = publication::completion(
+    let mut outcome = publication::completion(
         state,
         inputs,
         ports,
@@ -123,8 +135,10 @@ fn verify_present_checkout(
     if !ports.git.is_worktree_clean(checkout)? {
         return Err("dirty_worktree".to_owned());
     }
-    if request.merged_pull_request.is_none() && !ports.git.remote_contains(checkout, &head)? {
-        if request.reason != "ticket_completed" {
+    if outcome.request.merged_pull_request.is_none()
+        && !ports.git.remote_contains(checkout, &head)?
+    {
+        if outcome.request.reason != "ticket_completed" {
             return Err("unpushed_commits".to_owned());
         }
         let (merged, superseded) = squash::publication(
@@ -136,10 +150,10 @@ fn verify_present_checkout(
             ignored,
             (checkout, &head),
         )?;
-        request = merged;
-        stale_decisions.extend(superseded);
-        stale_decisions.sort_unstable();
-        stale_decisions.dedup();
+        outcome.request = merged;
+        outcome.stale_decisions.extend(superseded);
+        outcome.stale_decisions.sort_unstable();
+        outcome.stale_decisions.dedup();
         if ports.git.head(checkout)? != head {
             return Err("checkout_head_changed".to_owned());
         }
@@ -147,7 +161,7 @@ fn verify_present_checkout(
             return Err("dirty_worktree".to_owned());
         }
     }
-    Ok((request, stale_decisions))
+    Ok(outcome)
 }
 
 fn matching_agent<'a>(

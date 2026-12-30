@@ -278,10 +278,16 @@ fn decision_obsolete_reason(
     if is_inactive_pr_decision(decision) {
         return Some("Pull request inactivity does not require a human decision".to_owned());
     }
-    if decision.status() != DecisionStatus::AwaitingHuman
-        && terminal_linear_stall(decision, inputs, policy)
-    {
+    if terminal_linear_stall(decision, inputs, policy) {
         return Some("The Linear ticket is no longer active".to_owned());
+    }
+    if matches!(
+        decision.kind().as_str(),
+        KIND_DECLARED_BLOCKED | questions::AGENT_QUESTION
+    ) && questions::linked_work(decision, inputs)
+        .is_some_and(|work| questions::work_has_ended(state, work, decision, inputs, policy))
+    {
+        return Some("The work item is no longer active".to_owned());
     }
     if decision.kind().as_str() == REVIEW_REQUESTED {
         return review_obsolete_reason(state, decision, inputs, policy);

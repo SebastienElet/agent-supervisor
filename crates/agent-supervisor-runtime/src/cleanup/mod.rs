@@ -120,7 +120,7 @@ pub fn run_with_ports(
             &mut record,
             &ignored,
         );
-        let (workspace, request, stale_decisions) = match result {
+        let prepared = match result {
             Ok(ready) => ready,
             Err(reason) => {
                 record.event(state.updated_at(), format!("skipped:{reason}"));
@@ -140,7 +140,12 @@ pub fn run_with_ports(
             break;
         }
         let at = state.updated_at().clone();
-        for id in stale_decisions {
+        if let Some(event) = prepared.observed_review_event
+            && let Some(review) = state.planning_mut().direct_reviews.get_mut(&event)
+        {
+            review.verdict_observed = true;
+        }
+        for id in prepared.stale_decisions {
             state
                 .mark_decision_obsolete(
                     &id,
@@ -151,7 +156,7 @@ pub fn run_with_ports(
                 .map_err(RunError::Store)?;
             obsoleted.push(id);
         }
-        record.request = Some(request);
+        record.request = Some(prepared.request);
         state
             .planning_mut()
             .session_cleanups
@@ -166,7 +171,7 @@ pub fn run_with_ports(
             }
             break;
         }
-        let result = ports.herdr.close_workspace(&workspace);
+        let result = ports.herdr.close_workspace(&prepared.workspace);
         recover_close(lock, state, ports, &terminal, result.err().as_deref())?;
     }
     lock.save_state(state).map_err(RunError::Store)?;
