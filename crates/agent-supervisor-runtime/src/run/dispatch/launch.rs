@@ -171,6 +171,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         };
         let existing = herdr::find(
             ports.git,
+            cwd,
             &snapshot,
             candidate,
             forge_kind,

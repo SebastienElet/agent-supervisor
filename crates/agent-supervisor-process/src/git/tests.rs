@@ -207,3 +207,117 @@ fn worktree_path_commit_exists_clean_fetch_ancestor_and_ff_merge_follow_git_cont
     );
     Ok(())
 }
+
+#[test]
+fn list_worktrees_parses_prunable_and_locked_flags() -> Result<(), String> {
+    let listing = Listing(
+        "worktree /tmp/repo\0HEAD aaa\0branch refs/heads/main\0\0\
+         worktree /tmp/wt-prunable-reason\0HEAD bbb\0branch refs/heads/task-1\0prunable gitdir file points to non-existent location\0\0\
+         worktree /tmp/wt-prunable-bare\0HEAD ccc\0branch refs/heads/task-2\0prunable\0\0\
+         worktree /tmp/wt-locked\0HEAD ddd\0branch refs/heads/task-3\0locked\0\0"
+            .to_owned(),
+    );
+    let git = JsonGitAdapter { commands: &listing };
+    let trees = git.list_worktrees(Path::new("/tmp/repo"))?;
+    let [primary, prunable_reason, prunable_bare, locked] = trees.as_slice() else {
+        return Err(format!("expected 4 worktrees, got {}", trees.len()));
+    };
+    assert!(!primary.prunable && !primary.locked);
+    assert!(prunable_reason.prunable && !prunable_reason.locked);
+    assert!(prunable_bare.prunable && !prunable_bare.locked);
+    assert!(!locked.prunable && locked.locked);
+    Ok(())
+}
+
+#[test]
+fn remove_worktree_prunes_and_deletes_leftover_dir_only_when_linked_worktree_is_prunable()
+-> Result<(), String> {
+    let base = std::env::temp_dir().join(format!(
+        "agent-supervisor-git-prunable-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    let prunable_dir = base.join("wt-prunable");
+    let prune_fail_dir = base.join("wt-prune-fail");
+    let locked_dir = base.join("wt-locked");
+    let missing_dir = base.join("wt-missing");
+    std::fs::create_dir_all(&repo).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&prunable_dir).map_err(|err| err.to_string())?;
+    std::fs::write(prunable_dir.join("leftover.txt"), "stale").map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&prune_fail_dir).map_err(|err| err.to_string())?;
+    std::fs::write(prune_fail_dir.join("keep.txt"), "keep").map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&locked_dir).map_err(|err| err.to_string())?;
+    std::fs::write(locked_dir.join("locked.txt"), "locked").map_err(|err| err.to_string())?;
+
+    let listing = format!(
+        "worktree {}\0HEAD aaa\0branch refs/heads/main\0prunable\0\0\
+         worktree {}\0HEAD bbb\0branch refs/heads/t1\0prunable gitdir file points to non-existent location\0\0\
+         worktree {}\0HEAD ccc\0branch refs/heads/t2\0prunable\0\0\
+         worktree {}\0HEAD ddd\0branch refs/heads/t3\0locked\0\0\
+         worktree {}\0HEAD eee\0branch refs/heads/t4\0prunable\0\0",
+        repo.display(),
+        prunable_dir.display(),
+        prune_fail_dir.display(),
+        locked_dir.display(),
+        missing_dir.display(),
+    );
+
+    let runner = SequenceRunner::new(vec![
+        Ok(listing.clone()),
+        Ok(String::new()),
+        Ok(listing.clone()),
+        Err("git rejected operation: prune failed".to_owned()),
+        Ok(listing.clone()),
+        Ok(String::new()),
+        Ok(listing.clone()),
+        Err("git rejected operation: cannot remove a locked working tree".to_owned()),
+        Ok(listing),
+        Err("git rejected operation: cannot remove primary worktree".to_owned()),
+    ]);
+    let git = JsonGitAdapter { commands: &runner };
+
+    git.remove_worktree(&repo, &prunable_dir)?;
+    assert!(!prunable_dir.exists());
+
+    let prune_err = git.remove_worktree(&repo, &prune_fail_dir);
+    assert!(prune_err.is_err());
+    assert!(prune_fail_dir.join("keep.txt").exists());
+
+    git.remove_worktree(&repo, &missing_dir)?;
+
+    let locked_err = git.remove_worktree(&repo, &locked_dir);
+    assert!(locked_err.is_err());
+    assert!(locked_dir.join("locked.txt").exists());
+
+    let primary_err = git.remove_worktree(&repo, &repo);
+    assert!(primary_err.is_err());
+    assert!(repo.is_dir());
+
+    let calls = runner.calls.borrow();
+    assert_eq!(
+        calls.get(1).map(Vec::as_slice),
+        Some(
+            [
+                "-C".to_owned(),
+                repo.display().to_string(),
+                "worktree".to_owned(),
+                "prune".to_owned(),
+            ]
+            .as_slice()
+        )
+    );
+    assert!(
+        calls
+            .get(7)
+            .is_some_and(|args| args.iter().any(|arg| arg == "remove"))
+    );
+    assert!(
+        calls
+            .get(9)
+            .is_some_and(|args| args.iter().any(|arg| arg == "remove"))
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}

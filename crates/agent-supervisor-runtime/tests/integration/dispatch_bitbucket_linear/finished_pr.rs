@@ -823,11 +823,13 @@ impl agent_supervisor_process::git::GitRepositoryPort for CleanupStubGit {
                     .to_path_buf(),
                 branch: Some("main".to_owned()),
                 locked: false,
+                prunable: false,
             },
             agent_supervisor_process::git::GitWorktree {
                 path: self.checkout.clone(),
                 branch: Some(self.branch.clone()),
                 locked: false,
+                prunable: false,
             },
         ])
     }

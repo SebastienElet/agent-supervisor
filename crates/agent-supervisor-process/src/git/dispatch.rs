@@ -90,6 +90,48 @@ impl JsonGitAdapter<'_> {
             Err(_) => Ok(false),
         }
     }
+
+    fn is_prunable_linked_worktree(&self, cwd: &Path, path: &Path) -> Result<bool, String> {
+        if !path.is_absolute() {
+            return Ok(false);
+        }
+        Ok(self
+            .list_worktrees(cwd)?
+            .iter()
+            .skip(1)
+            .any(|tree| tree.prunable && paths_match(&tree.path, path)))
+    }
+}
+
+fn paths_match(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (left.canonicalize(), right.canonicalize()),
+            (Ok(l), Ok(r)) if l == r
+        )
+}
+
+fn remove_leftover_worktree_path(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "failed to inspect leftover worktree '{}': {err}",
+            path.display()
+        )),
+        Ok(meta) => {
+            let result = if meta.file_type().is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            result.map_err(|err| {
+                format!(
+                    "failed to remove leftover worktree '{}': {err}",
+                    path.display()
+                )
+            })
+        }
+    }
 }
 
 impl GitDispatchPort for JsonGitAdapter<'_> {
@@ -106,6 +148,7 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
                 path: PathBuf::from(path),
                 branch: None,
                 locked: false,
+                prunable: false,
             };
             for field in fields {
                 if let Some(branch) = field.strip_prefix("branch refs/heads/") {
@@ -113,6 +156,9 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
                 }
                 if field == "locked" || field.starts_with("locked ") {
                     worktree.locked = true;
+                }
+                if field == "prunable" || field.starts_with("prunable ") {
+                    worktree.prunable = true;
                 }
             }
             worktrees.push(worktree);
@@ -144,6 +190,11 @@ impl GitDispatchPort for JsonGitAdapter<'_> {
     fn remove_worktree(&self, cwd: &Path, path: &Path) -> Result<(), String> {
         let cwd_str = cwd.to_string_lossy();
         let path_str = path.to_string_lossy();
+        if self.is_prunable_linked_worktree(cwd, path)? {
+            self.run_git(&cwd_str, &["worktree", "prune"])?;
+            remove_leftover_worktree_path(path)?;
+            return Ok(());
+        }
         if std::fs::symlink_metadata(path).is_ok() {
             self.run_git(&cwd_str, &["worktree", "remove", "--force", &path_str])?;
         }
