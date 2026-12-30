@@ -89,6 +89,36 @@ fn send_supervisor_failure<T: WebhookTransport>(
         })
 }
 
+fn send_self_update_failure<T: WebhookTransport>(
+    dispatcher: &WebhookWakeupDispatcher<T>,
+    now: &agent_supervisor_domain::Timestamp,
+    report: &crate::self_update::SelfUpdateReport,
+) -> Result<WebhookDelivery, RunError> {
+    let reason = report.reason.as_deref().unwrap_or("failed");
+    let summary = dispatcher
+        .config()
+        .redact_diagnostic(&crate::inspection::self_update_summary(report));
+    let decisions = [WebhookDecisionMeta {
+        id: format!("self-update-{reason}-{now}"),
+        kind: "self_update_failure".to_owned(),
+        created_at: now.clone(),
+        event_count: 0,
+        attempt: 1,
+        last_claim_number: None,
+        work_id: None,
+        question: Some(summary),
+    }];
+    dispatcher
+        .send_batch(&agent_supervisor_webhook::WebhookBatchInput {
+            evaluated_at: now,
+            recommended_agent: agent_supervisor_domain::Agent::None,
+            decisions: &decisions,
+        })
+        .map_err(|error| RunError::WakeupDispatch {
+            message: dispatcher.config().redact_diagnostic(&error.to_string()),
+        })
+}
+
 impl<T: WebhookTransport> WakeupDispatcher for WebhookWakeupDispatcher<T> {
     fn accepts_planned_dispatch(&self) -> bool {
         false
@@ -99,6 +129,14 @@ impl<T: WebhookTransport> WakeupDispatcher for WebhookWakeupDispatcher<T> {
         now: &agent_supervisor_domain::Timestamp,
     ) -> Result<Option<WebhookDelivery>, RunError> {
         send_supervisor_failure(self, now).map(Some)
+    }
+
+    fn dispatch_self_update_failure(
+        &self,
+        now: &agent_supervisor_domain::Timestamp,
+        report: &crate::self_update::SelfUpdateReport,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        send_self_update_failure(self, now, report).map(Some)
     }
 
     fn dispatch_with_receipt(
@@ -194,6 +232,17 @@ impl WakeupDispatcher for EnvWebhookDispatcher {
         match self {
             Self::Disabled => Ok(None),
             Self::Configured(dispatcher) => dispatcher.dispatch_supervisor_failure(now),
+        }
+    }
+
+    fn dispatch_self_update_failure(
+        &self,
+        now: &agent_supervisor_domain::Timestamp,
+        report: &crate::self_update::SelfUpdateReport,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        match self {
+            Self::Disabled => Ok(None),
+            Self::Configured(dispatcher) => dispatcher.dispatch_self_update_failure(now, report),
         }
     }
 

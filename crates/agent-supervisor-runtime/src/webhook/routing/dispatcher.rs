@@ -120,6 +120,30 @@ fn configured_worktrees(routing: &WebhookRoutingConfig) -> Vec<PathBuf> {
         .collect()
 }
 
+impl<T: WebhookTransport> RoutedWebhookDispatcher<T> {
+    fn dispatch_supervisor_alert(
+        &self,
+        send: impl FnOnce(&WebhookWakeupDispatcher<T>) -> Result<WebhookDelivery, RunError>,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        let named = self.routing.active_context.as_ref().and_then(|context| {
+            self.routing
+                .context_destinations
+                .get(context)
+                .map(|name| (context.as_str(), name.as_str()))
+        });
+        let Some(dispatcher) = named.map_or(self.legacy.as_ref(), |(_, name)| {
+            self.destinations.get(name)
+        }) else {
+            return Ok(None);
+        };
+        let receipt = send(dispatcher)?;
+        Ok(Some(match named {
+            Some((context, name)) => receipt.with_route(context, name),
+            None => receipt,
+        }))
+    }
+}
+
 impl<T: WebhookTransport> WakeupDispatcher for RoutedWebhookDispatcher<T> {
     fn accepts_planned_dispatch(&self) -> bool {
         false
@@ -129,22 +153,19 @@ impl<T: WebhookTransport> WakeupDispatcher for RoutedWebhookDispatcher<T> {
         &self,
         now: &agent_supervisor_domain::Timestamp,
     ) -> Result<Option<WebhookDelivery>, RunError> {
-        let named = self.routing.active_context.as_ref().and_then(|context| {
-            self.routing
-                .context_destinations
-                .get(context)
-                .map(|name| (context, name))
-        });
-        let Some(dispatcher) = named.map_or(self.legacy.as_ref(), |(_, name)| {
-            self.destinations.get(name)
-        }) else {
-            return Ok(None);
-        };
-        let receipt = super::super::send_supervisor_failure(dispatcher, now)?;
-        Ok(Some(match named {
-            Some((context, name)) => receipt.with_route(context, name),
-            None => receipt,
-        }))
+        self.dispatch_supervisor_alert(|dispatcher| {
+            super::super::send_supervisor_failure(dispatcher, now)
+        })
+    }
+
+    fn dispatch_self_update_failure(
+        &self,
+        now: &agent_supervisor_domain::Timestamp,
+        report: &crate::self_update::SelfUpdateReport,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        self.dispatch_supervisor_alert(|dispatcher| {
+            super::super::send_self_update_failure(dispatcher, now, report)
+        })
     }
 
     fn webhook_routing(&self) -> Option<&WebhookRoutingConfig> {

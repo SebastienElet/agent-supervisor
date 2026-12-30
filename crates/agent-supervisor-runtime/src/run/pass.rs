@@ -166,7 +166,14 @@ pub fn execute_run_pass_with_lifecycle(
                 .as_ref()
                 .is_err_and(RunError::is_wakeup_failure));
     if allow_self_update && let Some(config) = options.self_update {
-        run_post_lock_self_update(store, &now, config, self_update_runner, &mut outcome);
+        run_post_lock_self_update(
+            store,
+            &now,
+            config,
+            dispatcher,
+            self_update_runner,
+            &mut outcome,
+        );
     }
     outcome
 }

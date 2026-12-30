@@ -63,6 +63,10 @@ impl SelfUpdateRunner for NoOpSelfUpdater {
     fn verify_binary(&self, _binary: &Path) -> Result<(), String> {
         Ok(())
     }
+
+    fn validate_config(&self, _binary: &Path, _config_dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub(super) fn policy_with_mode(

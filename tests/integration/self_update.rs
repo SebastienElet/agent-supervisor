@@ -16,6 +16,7 @@ use crate::{
     workflow_fixtures::write_minimal_ticket_config,
 };
 
+mod config_validation;
 mod dispatch_failure;
 mod lifecycle;
 mod lifecycle_guards;

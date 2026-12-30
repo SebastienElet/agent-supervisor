@@ -88,6 +88,16 @@ pub trait WakeupDispatcher {
         Ok(None)
     }
 
+    /// # Errors
+    /// Returns an error when the self-update failure alert could not be delivered.
+    fn dispatch_self_update_failure(
+        &self,
+        _now: &Timestamp,
+        _report: &crate::self_update::SelfUpdateReport,
+    ) -> Result<Option<WebhookDelivery>, RunError> {
+        Ok(None)
+    }
+
     fn batch_limit(&self) -> usize {
         usize::MAX
     }

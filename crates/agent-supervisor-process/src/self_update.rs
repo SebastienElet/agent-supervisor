@@ -28,6 +28,12 @@ pub trait SelfUpdateRunner {
     /// # Errors
     /// Returns a diagnostic describing why the executable is unusable.
     fn verify_binary(&self, binary: &Path) -> Result<(), String>;
+
+    /// Validates the installed configuration directory using the rebuilt executable.
+    ///
+    /// # Errors
+    /// Returns a diagnostic describing why the rebuilt executable rejected the configuration.
+    fn validate_config(&self, binary: &Path, config_dir: &Path) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -81,6 +87,24 @@ impl SelfUpdateRunner for SystemSelfUpdateRunner {
         }
         if output.stdout.trim().is_empty() {
             return Err("rebuilt binary --version produced empty output".to_owned());
+        }
+        Ok(())
+    }
+
+    fn validate_config(&self, binary: &Path, config_dir: &Path) -> Result<(), String> {
+        let mut command = Command::new(binary);
+        command.arg("validate").arg("--config-dir").arg(config_dir);
+        let output = run_bounded(&mut command, "rebuilt binary validate", VERIFY_TIMEOUT)?;
+        if output.exit_code != Some(0) {
+            let reason = summarize_output(&output);
+            return Err(if reason.is_empty() {
+                format!(
+                    "rebuilt binary validate exited with status {:?}",
+                    output.exit_code
+                )
+            } else {
+                reason
+            });
         }
         Ok(())
     }

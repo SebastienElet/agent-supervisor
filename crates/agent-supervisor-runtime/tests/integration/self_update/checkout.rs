@@ -106,9 +106,18 @@ impl TempCheckout {
     }
 
     pub(super) fn run_update_from(&self, current_exe: Option<PathBuf>) -> SelfUpdateReport {
+        self.run_update_with_config(current_exe, None)
+    }
+
+    pub(super) fn run_update_with_config(
+        &self,
+        current_exe: Option<PathBuf>,
+        config_dir: Option<PathBuf>,
+    ) -> SelfUpdateReport {
         let config = SelfUpdateRunConfig {
             checkout: Some(self.checkout.clone()),
             current_exe,
+            config_dir,
             git_timeout: Duration::from_secs(30),
             build_timeout: Duration::from_secs(120),
         };

@@ -253,7 +253,7 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
     let self_update = sources
         .self_update
         .as_ref()
-        .map(|config| self_update_config(args, config));
+        .map(|config| self_update_config(args, &sources, config));
     let report = if preview {
         preview_pass(&store, now, &herdr, &adapter_refs, &codexbar, &policies)?
     } else {

@@ -14,6 +14,7 @@ use super::{
 pub(super) fn apply_update(
     plan: &UpdatePlan,
     current_exe: Option<&Path>,
+    config_dir: Option<&Path>,
     runner: &dyn SelfUpdateRunner,
 ) -> SelfUpdateReport {
     let binary_path = release_binary_path(&plan.root);
@@ -54,7 +55,7 @@ pub(super) fn apply_update(
     }
 
     if let Err((reason, mut detail)) =
-        rebuild_and_install(plan, runner, &binary_path, installed.as_deref())
+        rebuild_and_install(plan, runner, &binary_path, installed.as_deref(), config_dir)
     {
         if installed.is_some()
             && backup_path.is_none()
@@ -68,7 +69,11 @@ pub(super) fn apply_update(
             plan,
             &binary_path,
             backup_path.as_deref(),
-            installed.is_some() || reason == "binary_verification_failed",
+            installed.is_some()
+                || matches!(
+                    reason,
+                    "binary_verification_failed" | "config_validation_failed"
+                ),
             &mut detail,
         );
         return failure(plan, reason, detail);
@@ -102,11 +107,17 @@ fn rebuild_and_install(
     runner: &dyn SelfUpdateRunner,
     binary_path: &Path,
     installed: Option<&Path>,
+    config_dir: Option<&Path>,
 ) -> Result<(), (&'static str, String)> {
     run_build(runner, &plan.root).map_err(|detail| ("rebuild_failed", detail))?;
     runner
         .verify_binary(binary_path)
         .map_err(|detail| ("binary_verification_failed", detail))?;
+    if let Some(config_dir) = config_dir {
+        runner
+            .validate_config(binary_path, config_dir)
+            .map_err(|detail| ("config_validation_failed", detail))?;
+    }
     if let Some(installed) = installed {
         install::replace_installed_binary(binary_path, installed).map_err(|error| {
             (

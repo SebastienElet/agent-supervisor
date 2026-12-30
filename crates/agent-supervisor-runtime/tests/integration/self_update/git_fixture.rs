@@ -36,6 +36,14 @@ impl SelfUpdateRunner for TestGitRunner {
         }
         .verify_binary(binary)
     }
+
+    fn validate_config(&self, binary: &Path, config_dir: &Path) -> Result<(), String> {
+        SystemSelfUpdateRunner {
+            git_timeout: Duration::from_secs(30),
+            build_timeout: Duration::from_secs(120),
+        }
+        .validate_config(binary, config_dir)
+    }
 }
 
 pub(super) fn remote_arg(path: &Path) -> Result<String, Box<dyn Error>> {
