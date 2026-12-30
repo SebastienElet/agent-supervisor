@@ -92,6 +92,21 @@ impl RetainedExecution {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupRevisionResolutionKind {
+    Rerun,
+    Delivered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupRevisionResolution {
+    pub decision_id: crate::store::DecisionId,
+    pub resolution: CleanupRevisionResolutionKind,
+    pub resolved_at: Timestamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCleanup {
@@ -103,6 +118,8 @@ pub struct SessionCleanup {
     pub retained: Option<RetainedExecution>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub legacy_recovery_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_resolution: Option<CleanupRevisionResolution>,
     pub request: Option<CloseRequest>,
     pub closed: bool,
     pub events: Vec<CleanupEvent>,
@@ -122,6 +139,9 @@ impl SessionCleanup {
             .request
             .as_ref()
             .is_some_and(|request| request.reason == "review_stopped")
+            || self.revision_resolution.as_ref().is_some_and(|resolution| {
+                resolution.resolution == CleanupRevisionResolutionKind::Rerun
+            })
         {
             return false;
         }
@@ -154,6 +174,7 @@ impl SessionCleanup {
             delivered_event: None,
             retained: None,
             legacy_recovery_blocked: false,
+            revision_resolution: None,
             request: None,
             closed: false,
             events: Vec::new(),

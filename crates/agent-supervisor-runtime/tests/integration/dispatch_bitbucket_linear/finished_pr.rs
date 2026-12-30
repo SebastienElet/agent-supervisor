@@ -1201,7 +1201,7 @@ fn legacy_pull_request_merged_cleanup_reuses_stored_execution_proof_across_reloa
 }
 
 struct AmbiguitySpyNotifications {
-    sent_kinds: Rc<std::cell::RefCell<Vec<String>>>,
+    sent_meta: Rc<std::cell::RefCell<Vec<agent_supervisor_webhook::WebhookDecisionMeta>>>,
 }
 
 impl WakeupDispatcher for AmbiguitySpyNotifications {
@@ -1223,7 +1223,7 @@ impl WakeupDispatcher for AmbiguitySpyNotifications {
                 message: err.to_string(),
             })?
         {
-            self.sent_kinds.borrow_mut().push(meta.kind);
+            self.sent_meta.borrow_mut().push(meta);
         }
         Ok((agent_supervisor_runtime::run::WakeupOutcome::Sent, None))
     }
@@ -1251,79 +1251,151 @@ fn count_ambiguity_alerts(store: &StateStore) -> Result<usize, Box<dyn Error>> {
         .count())
 }
 
-#[test]
-fn legacy_pull_request_merged_cleanup_without_proof_surfaces_ambiguity_once_and_clears_on_open_pr()
--> TestResult {
-    let root = temp_dir("legacy-cleanup-ambiguous")?;
+fn ambiguity_alert_id(
+    store: &StateStore,
+) -> Result<agent_supervisor_store::store::DecisionId, Box<dyn Error>> {
+    let state = store.load_state()?.ok_or("persisted state")?;
+    state
+        .decisions()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "cleanup_revision_ambiguous")
+        .map(|decision| decision.id().clone())
+        .ok_or_else(|| "missing cleanup_revision_ambiguous decision".into())
+}
+
+struct AmbiguityFixture {
+    root: std::path::PathBuf,
+    dispatcher: WorkflowDispatcher<DispatchFixtureCommands>,
+    policies: RunPolicies,
+    sent_meta: Rc<std::cell::RefCell<Vec<agent_supervisor_webhook::WebhookDecisionMeta>>>,
+    empty_forge: StaticAdapter,
+}
+
+fn ambiguity_fixture(name: &str) -> Result<AmbiguityFixture, Box<dyn Error>> {
+    let root = temp_dir(name)?;
     let path = write_bitbucket_linear_config(&root, "bitbucket")?;
     let sources = load_sources(&path)?;
     let mut config = sources.dispatch.ok_or("dispatch config")?;
     config.completion_confirm_secs = NonZeroU32::new(60).ok_or("confirmation period")?;
-    let sent_kinds = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sent_meta = Rc::new(std::cell::RefCell::new(Vec::new()));
     let dispatcher = WorkflowDispatcher {
         config,
         commands: DispatchFixtureCommands::default(),
         notifications: Box::new(AmbiguitySpyNotifications {
-            sent_kinds: Rc::clone(&sent_kinds),
+            sent_meta: Rc::clone(&sent_meta),
         }),
     };
     let policies = RunPolicies {
         planning: sources.planning,
         ..RunPolicies::default()
     };
-    let store = StateStore::new(root.join("state"), RunMode::Live);
     let forge = merge_lookup_fixture(
         RepositoryId::parse(REPO)?,
         "Legacy merge (ACME-42)",
         "ACME-42-workflow",
     )?;
-    seed_orphaned_legacy_cleanup(&store, root.join("legacy-checkout"))?;
+    Ok(AmbiguityFixture {
+        root,
+        dispatcher,
+        policies,
+        sent_meta,
+        empty_forge: StaticAdapter {
+            id: AdapterId::Bitbucket,
+            result: forge.empty,
+        },
+    })
+}
 
-    let reloaded = StateStore::new(root.join("state"), RunMode::Live);
-    let empty_forge = StaticAdapter {
-        id: AdapterId::Bitbucket,
-        result: forge.empty,
-    };
-    let day_later = ts("2026-12-17T11:00:00Z")?;
-    let mut linear_json = serde_json::to_value(linear_snapshot(0, day_later.clone())?)?;
-    *linear_json
-        .pointer_mut("/tickets/0/updated_at")
-        .ok_or("updated_at")? = json!("2026-12-17T10:00:00Z");
-    let linear_v2 = StaticAdapter {
-        id: AdapterId::Linear,
-        result: serde_json::from_value(linear_json.clone())?,
-    };
-    let first = run_pass_with_planning(
-        &reloaded,
-        day_later,
-        &EmptyHerdr,
-        &[&linear_v2, &empty_forge],
-        &Quota,
-        &dispatcher,
-        &policies,
+fn seed_legacy_cleanup_event(
+    root: &std::path::Path,
+    name: &str,
+    outcome: Option<(&str, &str)>,
+) -> Result<StateStore, Box<dyn Error>> {
+    let store = StateStore::new(root.join(name), RunMode::Live);
+    let mut legacy = legacy_merged_cleanup(
+        root.join(format!("checkout-{name}")),
+        &format!("w-{name}"),
+        &format!("pane-{name}"),
     )?;
-    assert_eq!(plan_reason(&first, "ACME-42")?, Some(Reason::Handled));
-    assert_eq!(*sent_kinds.borrow(), vec!["cleanup_revision_ambiguous"]);
-    assert!(dispatcher.commands.calls.borrow().is_empty());
+    legacy.events.clear();
+    if let Some((at, label)) = outcome {
+        legacy.event(&ts(at)?, label.to_owned());
+    }
+    let mut persisted = MachineState::empty(RunMode::Live, ts("2026-12-28T14:12:36Z")?);
+    persisted
+        .planning_mut()
+        .session_cleanups
+        .insert("term-orphan".to_owned(), legacy);
+    let lock = acquire_lock(&store)?;
+    lock.save_state(&persisted)?;
+    lock.release()?;
+    Ok(store)
+}
 
+fn linear_ticket_at(now: Timestamp, updated_at: &str) -> Result<StaticAdapter, Box<dyn Error>> {
+    let mut linear_json = serde_json::to_value(linear_snapshot(0, now)?)?;
     *linear_json
         .pointer_mut("/tickets/0/updated_at")
-        .ok_or("updated_at")? = json!("2026-12-17T11:30:00Z");
-    let linear_v3 = StaticAdapter {
+        .ok_or("updated_at")? = json!(updated_at);
+    Ok(StaticAdapter {
         id: AdapterId::Linear,
         result: serde_json::from_value(linear_json)?,
-    };
+    })
+}
+
+#[test]
+fn legacy_pull_request_merged_cleanup_without_proof_surfaces_ambiguity_once_and_clears_on_open_pr()
+-> TestResult {
+    let f = ambiguity_fixture("legacy-cleanup-ambiguous")?;
+    let store = StateStore::new(f.root.join("state"), RunMode::Live);
+    seed_orphaned_legacy_cleanup(&store, f.root.join("legacy-checkout"))?;
+
+    let reloaded = StateStore::new(f.root.join("state"), RunMode::Live);
+    let day_later = ts("2026-12-17T11:00:00Z")?;
+    let linear_v1 = linear_ticket_at(day_later.clone(), "2026-12-16T10:00:00Z")?;
+    let first = run_pass_with_planning(
+        &reloaded,
+        day_later.clone(),
+        &EmptyHerdr,
+        &[&linear_v1, &f.empty_forge],
+        &Quota,
+        &f.dispatcher,
+        &f.policies,
+    )?;
+    assert_eq!(plan_reason(&first, "ACME-42")?, Some(Reason::Handled));
+    {
+        let sent = f.sent_meta.borrow();
+        assert_eq!(sent.len(), 1);
+        let first_meta = sent.first().ok_or("sent meta")?;
+        assert_eq!(first_meta.kind, "cleanup_revision_ambiguous");
+        assert_eq!(first_meta.work_id.as_deref(), Some("ACME-42"));
+        let expected_cmd = format!(
+            "agent-supervisor events resolve-cleanup-ambiguity --decision {} --resolution <rerun|delivered>",
+            first_meta.id
+        );
+        assert!(
+            first_meta
+                .question
+                .as_deref()
+                .is_some_and(|question| question.contains(&expected_cmd)),
+            "wakeup question missing resolution command: {:?}",
+            first_meta.question
+        );
+    }
+    assert!(f.dispatcher.commands.calls.borrow().is_empty());
+
+    let linear_at_closure = linear_ticket_at(day_later, "2026-12-16T11:13:00.000Z")?;
     let second = run_pass_with_planning(
         &reloaded,
         ts("2026-12-17T12:00:00Z")?,
         &EmptyHerdr,
-        &[&linear_v3, &empty_forge],
+        &[&linear_at_closure, &f.empty_forge],
         &Quota,
-        &dispatcher,
-        &policies,
+        &f.dispatcher,
+        &f.policies,
     )?;
     assert_eq!(plan_reason(&second, "ACME-42")?, Some(Reason::Blocked));
-    assert_eq!(*sent_kinds.borrow(), vec!["cleanup_revision_ambiguous"]);
+    assert_eq!(f.sent_meta.borrow().len(), 1);
     assert_eq!(count_ambiguity_alerts(&reloaded)?, 1);
 
     let open_pr = StaticAdapter {
@@ -1334,12 +1406,190 @@ fn legacy_pull_request_merged_cleanup_without_proof_surfaces_ambiguity_once_and_
         &reloaded,
         ts("2026-12-17T12:15:00Z")?,
         &EmptyHerdr,
-        &[&linear_v3, &open_pr],
+        &[&linear_at_closure, &open_pr],
         &Quota,
-        &dispatcher,
-        &policies,
+        &f.dispatcher,
+        &f.policies,
     )?;
     assert_eq!(plan_reason(&third, "ACME-42")?, Some(Reason::LinkedPr));
     assert_eq!(count_ambiguity_alerts(&reloaded)?, 0);
+    Ok(())
+}
+
+#[test]
+fn legacy_closed_cleanup_selects_ticket_updated_after_closure_and_keeps_older_ambiguous()
+-> TestResult {
+    let f = ambiguity_fixture("legacy-cleanup-timestamp-cutoff")?;
+    let now = ts("2026-12-30T10:00:00Z")?;
+    let linear_after = linear_ticket_at(now.clone(), "2026-12-29T18:30:41Z")?;
+    let linear_before = linear_ticket_at(now.clone(), "2026-12-27T14:12:36Z")?;
+
+    let store_newer = seed_legacy_cleanup_event(
+        &f.root,
+        "state-newer",
+        Some(("2026-12-28T14:12:36Z", "closed:pull_request_merged")),
+    )?;
+    let preview_after = preview_pass(
+        &store_newer,
+        now.clone(),
+        &EmptyHerdr,
+        &[&linear_after, &f.empty_forge],
+        &Quota,
+        &f.policies,
+    )?;
+    assert_eq!(
+        plan_reason(&preview_after, "ACME-42")?,
+        Some(Reason::Selected)
+    );
+    assert!(
+        !preview_after
+            .created_decisions
+            .iter()
+            .any(|id| id.as_str().starts_with("cleanup-revision-ambiguous-"))
+    );
+
+    let store_unknown = seed_legacy_cleanup_event(
+        &f.root,
+        "state-unknown",
+        Some(("2026-12-28T14:12:36Z", "skipped:work_not_published")),
+    )?;
+    let pass_unknown = run_pass_with_planning(
+        &store_unknown,
+        now.clone(),
+        &EmptyHerdr,
+        &[&linear_after, &f.empty_forge],
+        &Quota,
+        &f.dispatcher,
+        &f.policies,
+    )?;
+    assert_ne!(
+        plan_reason(&pass_unknown, "ACME-42")?,
+        Some(Reason::Selected)
+    );
+    assert_eq!(count_ambiguity_alerts(&store_unknown)?, 1);
+
+    let store_older = seed_legacy_cleanup_event(
+        &f.root,
+        "state-older",
+        Some(("2026-12-28T14:12:36Z", "closed:pull_request_merged")),
+    )?;
+    let pass_before = run_pass_with_planning(
+        &store_older,
+        now,
+        &EmptyHerdr,
+        &[&linear_before, &f.empty_forge],
+        &Quota,
+        &f.dispatcher,
+        &f.policies,
+    )?;
+    assert_ne!(
+        plan_reason(&pass_before, "ACME-42")?,
+        Some(Reason::Selected)
+    );
+    assert_eq!(count_ambiguity_alerts(&store_older)?, 1);
+    assert_eq!(f.sent_meta.borrow().len(), 2);
+
+    let auto_unblocked = run_pass_with_planning(
+        &store_older,
+        ts("2026-12-30T10:30:00Z")?,
+        &EmptyHerdr,
+        &[&linear_after, &f.empty_forge],
+        &Quota,
+        &f.dispatcher,
+        &f.policies,
+    )?;
+    assert_eq!(
+        plan_reason(&auto_unblocked, "ACME-42")?,
+        Some(Reason::Selected)
+    );
+    assert_eq!(count_ambiguity_alerts(&store_older)?, 0);
+    Ok(())
+}
+
+#[test]
+fn legacy_cleanup_ambiguity_operator_resolution_supports_rerun_and_delivered() -> TestResult {
+    use agent_supervisor_store::cleanup::CleanupRevisionResolutionKind;
+
+    let f = ambiguity_fixture("legacy-cleanup-operator-resolution")?;
+    let now = ts("2026-12-17T11:00:00Z")?;
+    let linear_v1 = linear_ticket_at(now.clone(), "2026-12-16T10:00:00Z")?;
+
+    let resolve_in_store = |store: &StateStore,
+                            resolution: CleanupRevisionResolutionKind|
+     -> TestResult {
+        let id = ambiguity_alert_id(store)?;
+        let lock = acquire_lock(store)?;
+        let mut state = lock.load_state()?.ok_or("state")?;
+        state.resolve_cleanup_revision_ambiguity(&id, resolution, ts("2026-12-17T11:05:00Z")?)?;
+        lock.save_state(&state)?;
+        lock.release()?;
+        Ok(())
+    };
+
+    let store_rerun = StateStore::new(f.root.join("state-rerun"), RunMode::Live);
+    seed_orphaned_legacy_cleanup(&store_rerun, f.root.join("checkout-rerun"))?;
+    let _ = run_pass_with_planning(
+        &store_rerun,
+        now.clone(),
+        &EmptyHerdr,
+        &[&linear_v1, &f.empty_forge],
+        &Quota,
+        &f.dispatcher,
+        &f.policies,
+    )?;
+    resolve_in_store(&store_rerun, CleanupRevisionResolutionKind::Rerun)?;
+    let after_rerun = preview_pass(
+        &store_rerun,
+        ts("2026-12-17T11:10:00Z")?,
+        &EmptyHerdr,
+        &[&linear_v1, &f.empty_forge],
+        &Quota,
+        &f.policies,
+    )?;
+    assert_eq!(
+        plan_reason(&after_rerun, "ACME-42")?,
+        Some(Reason::Selected)
+    );
+    assert_eq!(count_ambiguity_alerts(&store_rerun)?, 0);
+
+    let store_delivered = StateStore::new(f.root.join("state-delivered"), RunMode::Live);
+    seed_orphaned_legacy_cleanup(&store_delivered, f.root.join("checkout-delivered"))?;
+    let _ = run_pass_with_planning(
+        &store_delivered,
+        now.clone(),
+        &EmptyHerdr,
+        &[&linear_v1, &f.empty_forge],
+        &Quota,
+        &f.dispatcher,
+        &f.policies,
+    )?;
+    resolve_in_store(&store_delivered, CleanupRevisionResolutionKind::Delivered)?;
+    let after_delivered_same = preview_pass(
+        &store_delivered,
+        ts("2026-12-17T11:10:00Z")?,
+        &EmptyHerdr,
+        &[&linear_v1, &f.empty_forge],
+        &Quota,
+        &f.policies,
+    )?;
+    assert_eq!(
+        plan_reason(&after_delivered_same, "ACME-42")?,
+        Some(Reason::Handled)
+    );
+    assert_eq!(count_ambiguity_alerts(&store_delivered)?, 0);
+
+    let linear_v2 = linear_ticket_at(now, "2026-12-16T10:30:00Z")?;
+    let after_delivered_new_rev = preview_pass(
+        &store_delivered,
+        ts("2026-12-17T11:15:00Z")?,
+        &EmptyHerdr,
+        &[&linear_v2, &f.empty_forge],
+        &Quota,
+        &f.policies,
+    )?;
+    assert_eq!(
+        plan_reason(&after_delivered_new_rev, "ACME-42")?,
+        Some(Reason::Selected)
+    );
     Ok(())
 }

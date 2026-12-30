@@ -8,10 +8,11 @@ use agent_supervisor_domain::{
     CommitSha, Forge, HerdrId, NonEmptyText, PullRequestKey, PullRequestNumber, RepositoryId,
     now_utc_timestamp,
 };
-use agent_supervisor_store::store::{
-    DecisionId, DirectReviewDispositionInput, RunLockAcquisition, RunMode, StateStore,
+use agent_supervisor_store::{
+    cleanup::CleanupRevisionResolutionKind,
+    store::{DecisionId, DirectReviewDispositionInput, RunLockAcquisition, RunMode, StateStore},
 };
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Args)]
 pub(crate) struct EventsArgs {
@@ -31,6 +32,30 @@ pub(crate) enum EventsCommand {
         about = "Record an explicit operator disposition for local follow-up commit(s) on a finished review checkout"
     )]
     DisposeReviewFollowup(DisposeReviewFollowupArgs),
+    #[command(about = "Resolve a legacy cleanup_revision_ambiguous decision as rerun or delivered")]
+    ResolveCleanupAmbiguity(ResolveCleanupAmbiguityArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum CleanupAmbiguityChoice {
+    Rerun,
+    Delivered,
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct ResolveCleanupAmbiguityArgs {
+    #[arg(long)]
+    pub decision: String,
+
+    #[arg(
+        long,
+        value_enum,
+        help = "Operator resolution for the ambiguous legacy cleanup (`rerun` or `delivered`)"
+    )]
+    pub resolution: CleanupAmbiguityChoice,
+
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -104,6 +129,9 @@ pub(crate) fn run_cli(args: &EventsArgs) -> ExitCode {
         }
         EventsCommand::StopReview(stop) => record_review_stop(stop),
         EventsCommand::DisposeReviewFollowup(dispose) => record_review_disposition(dispose),
+        EventsCommand::ResolveCleanupAmbiguity(resolve) => {
+            record_cleanup_ambiguity_resolution(resolve)
+        }
     };
     match result {
         Ok(output) => {
@@ -118,6 +146,31 @@ pub(crate) fn run_cli(args: &EventsArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn record_cleanup_ambiguity_resolution(
+    args: &ResolveCleanupAmbiguityArgs,
+) -> Result<String, String> {
+    let (resolution, outcome) = match args.resolution {
+        CleanupAmbiguityChoice::Rerun => (
+            CleanupRevisionResolutionKind::Rerun,
+            "Cleanup revision ambiguity resolved: rerun",
+        ),
+        CleanupAmbiguityChoice::Delivered => (
+            CleanupRevisionResolutionKind::Delivered,
+            "Cleanup revision ambiguity resolved: delivered",
+        ),
+    };
+    let decision_args = DecisionEventArgs {
+        decision: args.decision.clone(),
+        state_dir: args.state_dir.clone(),
+    };
+    update_state(&decision_args, outcome, |state, id| {
+        let at = now_utc_timestamp().map_err(|err| err.to_string())?;
+        state
+            .resolve_cleanup_revision_ambiguity(id, resolution, at)
+            .map_err(|err| err.to_string())
+    })
 }
 
 fn record_review_stop(args: &StopReviewArgs) -> Result<String, String> {

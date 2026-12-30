@@ -878,3 +878,311 @@ fn session_cleanup_delivered_event_round_trips_and_rejects_invalid_bindings()
     assert!(serde_json::from_value::<MachineState>(pr_work).is_err());
     Ok(())
 }
+
+fn first_cleanup_mut(
+    raw: &mut Value,
+) -> Result<&mut serde_json::Map<String, Value>, Box<dyn Error>> {
+    raw.pointer_mut("/planning/session_cleanups")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "cleanup record".into())
+}
+
+#[test]
+fn session_cleanup_revision_resolution_round_trips_and_validates_invariants()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::{EventId, ExternalId, TicketState, Tracker};
+    use agent_supervisor_store::{
+        cleanup::{CleanupRevisionResolution, CleanupRevisionResolutionKind},
+        store::DecisionId,
+    };
+
+    let ticket_event = EventId::Ticket {
+        tracker: Tracker::Linear,
+        ticket_id: ExternalId::parse("linear-uuid-42")?,
+        state: TicketState::parse("in_progress")?,
+        updated_at: ts("2026-12-15T14:00:00Z")?,
+    };
+    let res = |kind, at: &str| -> Result<Value, Box<dyn Error>> {
+        Ok(serde_json::to_value(CleanupRevisionResolution {
+            decision_id: DecisionId::parse("cleanup-revision-ambiguous-1")?,
+            resolution: kind,
+            resolved_at: ts(at)?,
+        })?)
+    };
+    let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    let cleanup = first_cleanup_mut(&mut raw)?;
+    cleanup.insert("work_id".to_owned(), json!("ACME-42"));
+    cleanup.insert("closed".to_owned(), json!(true));
+    cleanup.insert(
+        "revision_resolution".to_owned(),
+        res(CleanupRevisionResolutionKind::Rerun, "2026-12-15T14:00:00Z")?,
+    );
+    let rerun_loaded: MachineState = serde_json::from_value(raw.clone())?;
+    assert_eq!(
+        serde_json::from_str::<MachineState>(&serde_json::to_string(&rerun_loaded)?)?,
+        rerun_loaded
+    );
+
+    let mut delivered_ok = raw.clone();
+    let cleanup = first_cleanup_mut(&mut delivered_ok)?;
+    cleanup.insert(
+        "delivered_event".to_owned(),
+        serde_json::to_value(&ticket_event)?,
+    );
+    cleanup.insert(
+        "revision_resolution".to_owned(),
+        res(
+            CleanupRevisionResolutionKind::Delivered,
+            "2026-12-15T14:00:00Z",
+        )?,
+    );
+    let delivered_loaded: MachineState = serde_json::from_value(delivered_ok)?;
+    assert_eq!(
+        serde_json::from_str::<MachineState>(&serde_json::to_string(&delivered_loaded)?)?,
+        delivered_loaded
+    );
+
+    let mut open_record = raw.clone();
+    first_cleanup_mut(&mut open_record)?.insert("closed".to_owned(), json!(false));
+    assert!(serde_json::from_value::<MachineState>(open_record).is_err());
+
+    let mut pr_record = raw.clone();
+    first_cleanup_mut(&mut pr_record)?
+        .insert("work_id".to_owned(), json!("pr:github:acme/service#42"));
+    assert!(serde_json::from_value::<MachineState>(pr_record).is_err());
+
+    let mut future_resolution = raw.clone();
+    first_cleanup_mut(&mut future_resolution)?.insert(
+        "revision_resolution".to_owned(),
+        res(CleanupRevisionResolutionKind::Rerun, "2026-12-16T00:00:00Z")?,
+    );
+    assert!(serde_json::from_value::<MachineState>(future_resolution).is_err());
+
+    let mut delivered_missing_event = raw;
+    first_cleanup_mut(&mut delivered_missing_event)?.insert(
+        "revision_resolution".to_owned(),
+        res(
+            CleanupRevisionResolutionKind::Delivered,
+            "2026-12-15T14:00:00Z",
+        )?,
+    );
+    assert!(serde_json::from_value::<MachineState>(delivered_missing_event).is_err());
+    Ok(())
+}
+
+fn make_cleanup_ambiguity_state(
+    sent: bool,
+    with_context: bool,
+    with_cleanup: bool,
+) -> Result<
+    (
+        MachineState,
+        agent_supervisor_store::store::DecisionId,
+        agent_supervisor_domain::EventId,
+    ),
+    Box<dyn Error>,
+> {
+    use agent_supervisor_domain::{EventId, ExternalId, NonEmptyText, TicketState, Tracker};
+    use agent_supervisor_store::{
+        cleanup::{CloseRequest, SessionCleanup},
+        store::{
+            DecisionId, DecisionKind, DecisionRecord, DeliveryChannel, HumanDecisionContext,
+            RunMode,
+        },
+    };
+
+    let created_at = ts("2026-12-15T14:00:00Z")?;
+    let sent_at = ts("2026-12-15T14:05:00Z")?;
+    let ticket_event = EventId::Ticket {
+        tracker: Tracker::Linear,
+        ticket_id: ExternalId::parse("linear-uuid-42")?,
+        state: TicketState::parse("in_progress")?,
+        updated_at: ts("2026-12-15T13:00:00Z")?,
+    };
+    let mut state = MachineState::empty(RunMode::Live, created_at.clone());
+    let id = DecisionId::parse("cleanup-revision-ambiguous-test")?;
+    let decision = DecisionRecord::new_pending(
+        id.clone(),
+        DecisionKind::parse("cleanup_revision_ambiguous")?,
+        vec![ticket_event.clone()],
+        NonEmptyText::parse("Legacy ambiguity")?,
+        created_at.clone(),
+    )?;
+    state.insert_pending_decision(decision)?;
+    if with_context {
+        state.set_decision_human_context(
+            &id,
+            HumanDecisionContext {
+                work_id: NonEmptyText::parse("ACME-42")?,
+                question: Some(NonEmptyText::parse("Confirm rerun or delivered")?),
+            },
+        )?;
+    }
+    if sent {
+        state.mark_decision_sent_via(&id, sent_at, DeliveryChannel::Webhook)?;
+    }
+    if with_cleanup {
+        let mut cleanup = SessionCleanup::new("ACME-42".to_owned(), None);
+        cleanup.closed = true;
+        cleanup.request = Some(CloseRequest {
+            reason: "pull_request_merged".to_owned(),
+            merged_pull_request: None,
+        });
+        cleanup.event(&created_at, "closed:pull_request_merged".to_owned());
+        state
+            .planning_mut()
+            .session_cleanups
+            .insert("term-orphan".to_owned(), cleanup);
+    }
+    Ok((state, id, ticket_event))
+}
+
+#[test]
+fn resolve_cleanup_revision_ambiguity_rejects_invalid_inputs_and_states()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_domain::NonEmptyText;
+    use agent_supervisor_store::{
+        cleanup::CleanupRevisionResolutionKind,
+        store::{DecisionId, DecisionKind, DecisionRecord, StoreError},
+    };
+
+    let created_at = ts("2026-12-15T14:00:00Z")?;
+    let resolved_at = ts("2026-12-15T14:10:00Z")?;
+    let (mut state, id, ticket_event) = make_cleanup_ambiguity_state(true, true, true)?;
+
+    let missing = DecisionId::parse("cleanup-revision-ambiguous-missing")?;
+    assert!(matches!(
+        state.resolve_cleanup_revision_ambiguity(
+            &missing,
+            CleanupRevisionResolutionKind::Rerun,
+            resolved_at.clone()
+        ),
+        Err(StoreError::DecisionNotFound { .. })
+    ));
+
+    let wrong_kind_id = DecisionId::parse("issue-start-wrong")?;
+    state.insert_pending_decision(DecisionRecord::new_pending(
+        wrong_kind_id.clone(),
+        DecisionKind::parse("issue_start")?,
+        vec![ticket_event],
+        NonEmptyText::parse("Start issue")?,
+        created_at,
+    )?)?;
+    assert!(matches!(
+        state.resolve_cleanup_revision_ambiguity(
+            &wrong_kind_id,
+            CleanupRevisionResolutionKind::Rerun,
+            resolved_at.clone()
+        ),
+        Err(StoreError::InvalidCombination { .. })
+    ));
+
+    let (mut no_ctx, no_ctx_id, _) = make_cleanup_ambiguity_state(true, false, true)?;
+    assert!(matches!(
+        no_ctx.resolve_cleanup_revision_ambiguity(
+            &no_ctx_id,
+            CleanupRevisionResolutionKind::Rerun,
+            resolved_at.clone()
+        ),
+        Err(StoreError::InvalidCombination { .. })
+    ));
+
+    let (mut no_cleanup, no_cleanup_id, _) = make_cleanup_ambiguity_state(true, true, false)?;
+    assert!(matches!(
+        no_cleanup.resolve_cleanup_revision_ambiguity(
+            &no_cleanup_id,
+            CleanupRevisionResolutionKind::Rerun,
+            resolved_at.clone()
+        ),
+        Err(StoreError::InvalidCombination { .. })
+    ));
+
+    assert!(matches!(
+        state.resolve_cleanup_revision_ambiguity(
+            &id,
+            CleanupRevisionResolutionKind::Rerun,
+            ts("2026-12-15T14:04:00Z")?,
+        ),
+        Err(StoreError::InvalidCombination { .. })
+    ));
+
+    let (mut obsoleted, obs_id, _) = make_cleanup_ambiguity_state(true, true, true)?;
+    obsoleted.mark_decision_obsolete(
+        &obs_id,
+        resolved_at,
+        NonEmptyText::parse("An open pull request covers the work")?,
+    )?;
+    assert!(matches!(
+        obsoleted.resolve_cleanup_revision_ambiguity(
+            &obs_id,
+            CleanupRevisionResolutionKind::Rerun,
+            ts("2026-12-15T14:15:00Z")?,
+        ),
+        Err(StoreError::InvalidCombination { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn resolve_cleanup_revision_ambiguity_is_idempotent_and_rejects_conflicts()
+-> Result<(), Box<dyn Error>> {
+    use agent_supervisor_store::{
+        cleanup::CleanupRevisionResolutionKind,
+        store::{DecisionRecord, DecisionStatus, StoreError},
+    };
+
+    let resolved_at = ts("2026-12-15T14:10:00Z")?;
+    let (mut state, id, ticket_event) = make_cleanup_ambiguity_state(true, true, true)?;
+    state.resolve_cleanup_revision_ambiguity(
+        &id,
+        CleanupRevisionResolutionKind::Delivered,
+        resolved_at.clone(),
+    )?;
+    assert_eq!(
+        state.find_decision(&id).map(DecisionRecord::status),
+        Some(DecisionStatus::Handled)
+    );
+    let cleanup = state
+        .planning()
+        .session_cleanups
+        .get("term-orphan")
+        .ok_or("cleanup")?;
+    assert_eq!(cleanup.delivered_event.as_ref(), Some(&ticket_event));
+    assert!(cleanup.blocks_ticket_start());
+
+    state.resolve_cleanup_revision_ambiguity(
+        &id,
+        CleanupRevisionResolutionKind::Delivered,
+        ts("2026-12-15T14:15:00Z")?,
+    )?;
+    assert!(matches!(
+        state.resolve_cleanup_revision_ambiguity(
+            &id,
+            CleanupRevisionResolutionKind::Rerun,
+            ts("2026-12-15T14:20:00Z")?,
+        ),
+        Err(StoreError::InvalidCombination { .. })
+    ));
+
+    let (mut unsent, unsent_id, _) = make_cleanup_ambiguity_state(false, true, true)?;
+    unsent.resolve_cleanup_revision_ambiguity(
+        &unsent_id,
+        CleanupRevisionResolutionKind::Rerun,
+        resolved_at,
+    )?;
+    assert_eq!(
+        unsent.find_decision(&unsent_id).map(DecisionRecord::status),
+        Some(DecisionStatus::Obsolete)
+    );
+    assert!(
+        !unsent
+            .planning()
+            .session_cleanups
+            .get("term-orphan")
+            .ok_or("cleanup")?
+            .blocks_ticket_start()
+    );
+    Ok(())
+}

@@ -197,12 +197,15 @@ fn insert_cleanup_ambiguity_decision(
         return Ok(None);
     }
     let kind = DecisionKind::parse(KIND_CLEANUP_REVISION_AMBIGUOUS).map_err(RunError::Store)?;
+    let resolve_command = format!(
+        "agent-supervisor events resolve-cleanup-ambiguity --decision {id} --resolution <rerun|delivered>"
+    );
     let reason = NonEmptyText::parse(format!(
-        "Legacy closed cleanup record for {work} lacks the delivered ticket revision; confirm whether this ticket revision needs a new run"
+        "Legacy closed cleanup record for {work} lacks the delivered ticket revision; run `{resolve_command}`"
     ))
     .map_err(RunError::Validation)?;
     let question = NonEmptyText::parse(format!(
-        "Legacy closed cleanup record for {work} lacks the delivered ticket revision. Confirm whether this ticket revision needs a new run or is already delivered."
+        "Legacy closed cleanup record for {work} lacks the delivered ticket revision. Confirm whether this ticket revision needs a new run or is already delivered by running `{resolve_command}`."
     ))
     .map_err(RunError::Validation)?;
     state
