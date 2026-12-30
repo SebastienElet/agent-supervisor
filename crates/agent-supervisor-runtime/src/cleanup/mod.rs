@@ -194,9 +194,13 @@ fn apply_observed_review(
         .map(|review| {
             review.verdict_observed = true;
             review.stopped = None;
-            (review.reviewer.clone(), review.step_result.clone())
+            (
+                review.reviewer.clone(),
+                review.step_result.clone(),
+                review.recovery_attempts,
+            )
         });
-    if let Some((reviewer, step_result)) = settled {
+    if let Some((reviewer, step_result, recovery_attempts)) = settled {
         state
             .planning_mut()
             .step_results
@@ -213,11 +217,13 @@ fn apply_observed_review(
                     attempts: 1,
                     step_result,
                     verdict_observed: true,
+                    recovery_attempts,
                     continuation: None,
                     stopped: None,
                     disposition: None,
                 });
             entry.verdict_observed = true;
+            entry.recovery_attempts = entry.recovery_attempts.max(recovery_attempts);
             entry.stopped = None;
         }
     }

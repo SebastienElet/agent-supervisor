@@ -275,7 +275,9 @@ pub(in crate::run) fn review_is_justified(
     if is_stopped_direct_review(state, decision) {
         return false;
     }
-    if !decision.id().as_str().starts_with("relaunch-")
+    let is_recovery = crate::run::dispatch::is_merge_queue_recovery_decision(decision);
+    if !is_recovery
+        && !decision.id().as_str().starts_with("relaunch-")
         && !decision.id().as_str().starts_with("review_recheck-")
         && has_handled_review(state, decision)
     {
@@ -288,7 +290,13 @@ pub(in crate::run) fn review_is_justified(
             && adapter.pull_requests().iter().any(|current| {
                 &current.key() == pr
                     && current.head_sha() == head_sha
-                    && awaits_review(current, policy) == Some(true)
+                    && if is_recovery {
+                        crate::run::dispatch::is_merge_queue_recovery_eligible(
+                            state, current, policy,
+                        )
+                    } else {
+                        awaits_review(current, policy) == Some(true)
+                    }
             })
     })
 }

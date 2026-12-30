@@ -25,6 +25,32 @@ impl Commands {
         json!({"headRefOid":head,"headRefName":"issue-1-workflow","number":7,"title":"Implement result","body":"Neutral PR body","url":"https://github.com/acme-corp/service/pull/7","baseRefName":destination,"author":{"login":author}})
     }
 
+    fn github_merge_queue_response(&self) -> Result<Value, RunError> {
+        if let Some(next) = self.merge_queue_responses.borrow_mut().pop_front() {
+            return next.map_err(|message| RunError::WakeupDispatch { message });
+        }
+        Ok(json!({
+            "data": {
+                "repository": {
+                    "nameWithOwner": REPO,
+                    "pullRequest": {
+                        "state": "OPEN",
+                        "isDraft": false,
+                        "headRefOid": *self.pr_head.borrow(),
+                        "baseRefName": "develop",
+                        "author": { "login": "contributor" },
+                        "isMergeQueueEnabled": false,
+                        "isInMergeQueue": false,
+                        "latestOpinionatedReviews": {
+                            "pageInfo": { "hasNextPage": false },
+                            "nodes": []
+                        }
+                    }
+                }
+            }
+        }))
+    }
+
     pub(super) fn github_api_response(&self, words: &[&str]) -> Result<Value, RunError> {
         match words {
             [
@@ -47,6 +73,11 @@ impl Commands {
                 "--paginate",
                 "--slurp",
             ] if path.contains("/comments?") => Ok(json!([[]])),
+            ["api", "--hostname", "github.com", "graphql", ..]
+                if words.iter().any(|arg| arg.contains("isMergeQueueEnabled")) =>
+            {
+                self.github_merge_queue_response()
+            }
             ["api", "--hostname", "github.com", "graphql", ..] => {
                 if let Some(next) = self.reviewer_recheck_responses.borrow_mut().pop_front() {
                     return next.map_err(|message| RunError::WakeupDispatch { message });

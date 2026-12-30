@@ -78,6 +78,7 @@ pub(super) fn seed_direct_review(
             attempts: 1,
             step_result: "steps.review.review.result".to_owned(),
             verdict_observed: status == DecisionStatus::Handled,
+            recovery_attempts: 0,
             continuation: None,
             stopped: None,
             disposition: None,

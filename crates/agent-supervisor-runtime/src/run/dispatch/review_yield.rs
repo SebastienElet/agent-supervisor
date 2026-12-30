@@ -60,6 +60,14 @@ pub(in crate::run) fn evaluate_pull_request(
     pr: &PullRequest,
     policy: &PlanPolicy,
 ) -> ReviewYieldEvaluation {
+    evaluate_pull_request_with_recovery(pr, policy, false)
+}
+
+pub(in crate::run) fn evaluate_pull_request_with_recovery(
+    pr: &PullRequest,
+    policy: &PlanPolicy,
+    allow_approved_unassigned: bool,
+) -> ReviewYieldEvaluation {
     if policy.review_yield(pr.repository()).is_disabled() {
         return ReviewYieldEvaluation::Disabled;
     }
@@ -78,7 +86,7 @@ pub(in crate::run) fn evaluate_pull_request(
                 withdraw_login: entry.login.as_ref().map(|login| login.as_str().to_owned()),
             })
             .collect();
-        return evaluate_assignments(configured, &mapped);
+        return evaluate_assignments(configured, &mapped, allow_approved_unassigned);
     }
     let Some(requested) = pr.requested_reviewers() else {
         return ReviewYieldEvaluation::Incomplete;
@@ -91,22 +99,24 @@ pub(in crate::run) fn evaluate_pull_request(
                 .then(|| actor.as_str().to_owned()),
         })
         .collect();
-    evaluate_assignments(configured, &mapped)
+    evaluate_assignments(configured, &mapped, allow_approved_unassigned)
 }
 
-pub(in crate::run::dispatch) fn evaluate_live_snapshot(
+pub(in crate::run::dispatch) fn evaluate_live_snapshot_with_recovery(
     configured: &str,
     snapshot: &PullRequestReviewersSnapshot,
+    allow_approved_unassigned: bool,
 ) -> ReviewYieldEvaluation {
     let Some(reviewers) = snapshot.reviewers.as_deref() else {
         return ReviewYieldEvaluation::Incomplete;
     };
-    evaluate_assignments(configured, reviewers)
+    evaluate_assignments(configured, reviewers, allow_approved_unassigned)
 }
 
 fn evaluate_assignments(
     configured: &str,
     assignments: &[DispatchReviewerAssignment],
+    allow_approved_unassigned: bool,
 ) -> ReviewYieldEvaluation {
     let mut configured_assigned = false;
     let mut configured_withdraw_login = None;
@@ -127,16 +137,16 @@ fn evaluate_assignments(
             return ReviewYieldEvaluation::Incomplete;
         }
     }
-    if !configured_assigned {
+    if !others.is_empty() && (configured_assigned || allow_approved_unassigned) {
+        return ReviewYieldEvaluation::YieldToOthers {
+            other_reviewers: others.into_iter().collect(),
+            configured_withdraw_login,
+        };
+    }
+    if !configured_assigned && !allow_approved_unassigned {
         return ReviewYieldEvaluation::NotAssigned;
     }
-    if others.is_empty() {
-        return ReviewYieldEvaluation::SoleReviewer;
-    }
-    ReviewYieldEvaluation::YieldToOthers {
-        other_reviewers: others.into_iter().collect(),
-        configured_withdraw_login,
-    }
+    ReviewYieldEvaluation::SoleReviewer
 }
 
 pub(in crate::run) fn overlap_reason(other_reviewers: &[String]) -> String {
@@ -157,8 +167,9 @@ pub(in crate::run) fn is_blocked_by_yield_policy(
     let Some(pr) = super::ci::decision_pull_request(decision, state) else {
         return false;
     };
+    let is_recovery = super::is_merge_queue_recovery_decision(decision);
     matches!(
-        evaluate_pull_request(pr, policy),
+        evaluate_pull_request_with_recovery(pr, policy, is_recovery),
         ReviewYieldEvaluation::YieldToOthers { .. } | ReviewYieldEvaluation::Incomplete
     )
 }
@@ -170,12 +181,23 @@ pub(in crate::run::dispatch) fn park_in_flight_overlap(
     policy: &PlanPolicy,
     now: &agent_supervisor_domain::Timestamp,
 ) -> Result<bool, RunError> {
+    park_in_flight_overlap_with_recovery(state, decision, pr, policy, now, false)
+}
+
+pub(in crate::run::dispatch) fn park_in_flight_overlap_with_recovery(
+    state: &mut MachineState,
+    decision: &DecisionRecord,
+    pr: &PullRequest,
+    policy: &PlanPolicy,
+    now: &agent_supervisor_domain::Timestamp,
+    allow_approved_unassigned: bool,
+) -> Result<bool, RunError> {
     if is_review_overlap_wait(decision) {
         return Ok(true);
     }
     let ReviewYieldEvaluation::YieldToOthers {
         other_reviewers, ..
-    } = evaluate_pull_request(pr, policy)
+    } = evaluate_pull_request_with_recovery(pr, policy, allow_approved_unassigned)
     else {
         return Ok(false);
     };

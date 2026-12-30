@@ -39,6 +39,7 @@ fn seed_parked_direct_review(h: &Harness) -> Result<(), Box<dyn Error>> {
             attempts: 2,
             step_result: "steps.ticket.review.result".to_owned(),
             verdict_observed: false,
+            recovery_attempts: 0,
             continuation: None,
             stopped: None,
             disposition: None,

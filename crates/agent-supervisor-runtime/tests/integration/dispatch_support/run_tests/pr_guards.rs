@@ -2,6 +2,8 @@
 mod ci_and_destination_scope;
 #[path = "pr_guards/direct_review.rs"]
 mod direct_review;
+#[path = "pr_guards/merge_queue_recovery.rs"]
+mod merge_queue_recovery;
 #[path = "pr_guards/review_engine.rs"]
 mod review_engine;
 #[path = "pr_guards/review_reconciliation.rs"]

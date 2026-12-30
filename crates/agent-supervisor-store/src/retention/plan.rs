@@ -134,6 +134,10 @@ fn compact_direct_reviews(
         return 0;
     }
     let excess = direct_reviews.len().saturating_sub(max_entries);
+    let active_prs: BTreeSet<_> = active_event_ids
+        .iter()
+        .filter_map(EventId::pull_request)
+        .collect();
     let evictable: Vec<_> = direct_reviews
         .iter()
         .filter(|(key, review)| {
@@ -153,11 +157,15 @@ fn compact_direct_reviews(
                     cleanup.work_id == work_id && (!cleanup.closed || cleanup.retained.is_some())
                 })
             });
+            let active_same_pr = key
+                .pull_request()
+                .is_some_and(|pr| active_prs.contains(&pr));
             (review.verdict_observed || review.stopped.is_some() || review.disposition.is_some())
                 && !open_stop_cleanup
                 && !open_disposition_cleanup
                 && !open_work_cleanup
                 && !active_event_ids.contains(*key)
+                && !active_same_pr
                 && review
                     .continuation
                     .as_ref()

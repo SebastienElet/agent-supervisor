@@ -13,8 +13,10 @@ use super::{
     super::{CommandRunnerBridge, DispatchCommand, WorkflowDispatcher, herdr, review_yield},
     CHANGED_REVIEWER, MISSING_VERDICT, REVIEWER_QUESTION, UNCERTAIN_SUBMISSION, UNSCOPED_VERDICT,
     continuation::{is_authorized_continuation, legacy_review, recheck_legacy_review},
-    direct_step, finish_review, is_delivered_direct_review, is_review_verdict_wait, note,
-    park_review, settle_descendant_review,
+    direct_step, finish_review, is_delivered_direct_review, is_merge_queue_recovery_decision,
+    is_review_verdict_wait,
+    merge_queue::pr_recovery_attempts,
+    note, park_review, settle_descendant_review,
 };
 use crate::{
     plan::PlanPolicy,
@@ -46,9 +48,21 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         now: &Timestamp,
     ) -> Result<(), RunError> {
         let event = pr.head_event_id();
+        if let Some(recovery) = state
+            .decisions()
+            .iter()
+            .find(|decision| {
+                is_merge_queue_recovery_decision(decision)
+                    && decision.event_ids() == std::slice::from_ref(&event)
+            })
+            .cloned()
+        {
+            return self.reconcile_active_recovery(state, pr, &recovery, policy, herdr, now);
+        }
         let recorded = state.planning().direct_reviews.get(&event);
         if recorded.is_some_and(|review| review.verdict_observed) {
-            return settle_pending_observed_review(state, pr, &event, now);
+            settle_pending_observed_review(state, pr, &event, now)?;
+            return self.maybe_schedule_merge_queue_recovery(state, pr, &event, policy, herdr, now);
         }
         let recorded_reviewer = recorded.map(|review| review.reviewer.clone());
         let requested = human::awaits_review(pr, policy);
@@ -65,6 +79,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         }
         let Some(decision) = review_to_reconcile(state, &event, requested).cloned() else {
             self.reconcile_descendant_launch_review(state, pr, &event, policy, now)?;
+            self.maybe_schedule_merge_queue_recovery(state, pr, &event, policy, herdr, now)?;
             return Ok(());
         };
         let Some(candidate) = planning::decision_candidate(&decision, state, herdr) else {
@@ -93,9 +108,45 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             }
             return Ok(());
         }
+        self.reconcile_active_direct_review(
+            state,
+            pr,
+            &event,
+            &decision,
+            &candidate.work_id,
+            step,
+            reviewer,
+            requested,
+            authorized_continuation,
+            policy,
+            herdr,
+            now,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "verdict reconciliation joins observed verdict, attempt limits, continuation and merge queue recovery"
+    )]
+    fn reconcile_active_direct_review(
+        &self,
+        state: &mut MachineState,
+        pr: &PullRequest,
+        event: &EventId,
+        decision: &DecisionRecord,
+        work_id: &str,
+        step: super::DirectReviewStep,
+        reviewer: &str,
+        requested: Option<bool>,
+        authorized_continuation: bool,
+        policy: &PlanPolicy,
+        herdr: &HerdrSnapshot,
+        now: &Timestamp,
+    ) -> Result<(), RunError> {
         let Ok(verdict) = self.observe_verdict(pr, reviewer) else {
             return Ok(());
         };
+        let recovery_attempts = pr_recovery_attempts(state, &pr.key());
         let progress = state
             .planning_mut()
             .direct_reviews
@@ -105,19 +156,39 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 attempts: 1,
                 step_result: step.result,
                 verdict_observed: false,
+                recovery_attempts,
                 continuation: None,
                 stopped: None,
                 disposition: None,
             });
         if verdict == ReviewVerdict::Published {
-            return finish_review(state, &decision, &event, &candidate.work_id, now);
+            finish_review(state, decision, event, work_id, now)?;
+            return self.maybe_schedule_merge_queue_recovery(state, pr, event, policy, herdr, now);
         }
         let attempts = progress.attempts;
         let step_result = progress.step_result.clone();
+        if verdict == ReviewVerdict::Missing
+            && requested == Some(false)
+            && is_delivered_direct_review(decision)
+            && self.reconcile_approved_missing_verdict(
+                state,
+                pr,
+                event,
+                decision,
+                work_id,
+                &step_result,
+                reviewer,
+                policy,
+                herdr,
+                now,
+            )?
+        {
+            return Ok(());
+        }
         reconcile_missing_verdict(
             state,
-            &decision,
-            &candidate.work_id,
+            decision,
+            work_id,
             requested,
             verdict,
             authorized_continuation,
@@ -168,11 +239,14 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         if launch_pr != &pr.key() || launch_head == pr.head_sha() {
             return Ok(());
         }
+        let is_recovery_launch = is_merge_queue_recovery_decision(&launch_decision);
         let Some(launch_review) = state
             .planning()
             .direct_reviews
             .get(launch_event)
-            .filter(|review| !review.verdict_observed && review.stopped.is_none())
+            .filter(|review| {
+                (!review.verdict_observed || is_recovery_launch) && review.stopped.is_none()
+            })
             .cloned()
         else {
             return Ok(());

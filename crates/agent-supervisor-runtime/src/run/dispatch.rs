@@ -6,7 +6,8 @@ mod direct_review;
 mod dispatcher;
 mod entry_skill;
 pub(super) use direct_review::{
-    is_delivered_direct_review, is_direct_review_continuation, is_review_verdict_wait,
+    is_delivered_direct_review, is_direct_review_continuation, is_merge_queue_recovery_decision,
+    is_merge_queue_recovery_eligible, is_review_verdict_wait,
 };
 mod finish_alerts;
 mod herdr;
