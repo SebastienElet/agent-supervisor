@@ -54,7 +54,7 @@ enum SupervisorCommand {
     )]
     Review(forge::ReviewArgs),
     #[command(
-        about = "Record local agent decision events (questions, review stops, follow-up dispositions and Linear update slots)"
+        about = "Record local agent decision events (questions, review stops, follow-up dispositions, cleanup ambiguity resolutions and Linear update slots)"
     )]
     Events(events::EventsArgs),
     #[command(

@@ -158,8 +158,8 @@ fn legacy_ready_cleanup_block(
         return RecordCleanupBlock::Closed;
     }
     if proven.contains(current_event)
-        || latest_cleanup_event_at(&record.events)
-            .is_some_and(|closed| ticket.updated_at() <= closed)
+        || latest_closing_event_at(&record.events)
+            .is_some_and(|closed| ticket.updated_at().instant() <= closed.instant())
     {
         RecordCleanupBlock::Closed
     } else {
@@ -174,13 +174,17 @@ fn legacy_closed_cleanup_block(
     record: &SessionCleanup,
     current_event: &EventId,
 ) -> RecordCleanupBlock {
+    let closed_at = latest_closing_event_at(&record.events);
     let proven = stored_execution_proof_events(state, ticket, terminal, record);
     if proven.is_empty() {
-        return RecordCleanupBlock::LegacyAmbiguous;
+        return if closed_at.is_some_and(|closed| ticket.updated_at().instant() > closed.instant()) {
+            RecordCleanupBlock::None
+        } else {
+            RecordCleanupBlock::LegacyAmbiguous
+        };
     }
     if proven.contains(current_event)
-        || latest_cleanup_event_at(&record.events)
-            .is_some_and(|closed| ticket.updated_at() <= closed)
+        || closed_at.is_some_and(|closed| ticket.updated_at().instant() <= closed.instant())
     {
         RecordCleanupBlock::Closed
     } else {
@@ -221,7 +225,7 @@ fn stored_execution_proof_events(
     if !proven.is_empty() {
         return proven;
     }
-    let closed_at = latest_cleanup_event_at(&record.events);
+    let closed_at = latest_closing_event_at(&record.events);
     for decision in state.history() {
         if decision.status() != DecisionStatus::Handled
             || crate::run::dispatch::is_notification(decision)
@@ -254,8 +258,12 @@ fn matches_ticket(event: &EventId, ticket: &Ticket) -> bool {
     )
 }
 
-fn latest_cleanup_event_at(
+fn latest_closing_event_at(
     events: &[agent_supervisor_store::cleanup::CleanupEvent],
 ) -> Option<&Timestamp> {
-    events.iter().map(|event| &event.at).max()
+    events
+        .iter()
+        .filter(|event| event.outcome.starts_with("closed:"))
+        .map(|event| &event.at)
+        .max()
 }

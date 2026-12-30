@@ -211,6 +211,18 @@ fn validate_session_cleanups(
                 reason: "invalid persisted cleanup delivered ticket event",
             });
         }
+        if let Some(resolution) = &record.revision_resolution
+            && (!record.closed
+                || record.work_id.starts_with("pr:")
+                || &resolution.resolved_at > updated_at
+                || (resolution.resolution
+                    == crate::cleanup::CleanupRevisionResolutionKind::Delivered
+                    && record.delivered_event.is_none()))
+        {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted cleanup revision resolution",
+            });
+        }
         if let Some(retained) = &record.retained
             && !retained.valid_binding(&record.work_id, updated_at)
         {
