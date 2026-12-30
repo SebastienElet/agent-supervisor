@@ -85,7 +85,7 @@ pub(super) fn record_worktree_conflict_diagnostic(
 
 pub(in crate::run::dispatch) struct PreparedSession {
     pub session: Session,
-    pub created_workspace: Option<WorkspaceLaunch>,
+    pub workspace_launch: Option<WorkspaceLaunch>,
     pub(super) live_agent_names: BTreeSet<String>,
     created_checkout: Option<HerdrId>,
     opened_workspace: Option<HerdrId>,
@@ -203,6 +203,60 @@ fn handle_missing_prepared_session(
     }
 }
 
+fn build_workspace_launch(
+    candidate: &Candidate,
+    workspace: HerdrId,
+    pane_id: &str,
+    checkout: Option<std::path::PathBuf>,
+    forge: Forge,
+    branch: &str,
+) -> Option<WorkspaceLaunch> {
+    Some(WorkspaceLaunch {
+        workspace,
+        root_pane: HerdrId::parse(pane_id).ok()?,
+        checkout: checkout?,
+        legacy_agent_name: None,
+        repository: candidate.repository.clone()?,
+        forge,
+        branch: branch.to_owned(),
+    })
+}
+
+fn existing_workspace_launch(
+    snapshot: &DispatchSnapshot,
+    candidate: &Candidate,
+    session: &Session,
+    forge: Forge,
+    branch: &str,
+) -> Option<WorkspaceLaunch> {
+    if session.agent.is_some() {
+        return None;
+    }
+    let workspace_id = snapshot
+        .panes
+        .iter()
+        .find(|pane| {
+            pane.terminal_id.as_deref() == Some(session.terminal_id.as_str())
+                && pane.pane_id.as_deref() == Some(session.pane_id.as_str())
+        })
+        .and_then(|pane| pane.workspace_id.as_deref())?;
+    let checkout = snapshot
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id.as_deref() == Some(workspace_id))
+        .and_then(|workspace| workspace.checkout_path.as_deref())
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute());
+    build_workspace_launch(
+        candidate,
+        HerdrId::parse(workspace_id).ok()?,
+        &session.pane_id,
+        checkout,
+        forge,
+        branch,
+    )
+}
+
 fn build_prepared_session(
     candidate: &Candidate,
     prepared: PreparedWorktree,
@@ -212,29 +266,60 @@ fn build_prepared_session(
     forge: Forge,
     branch: &str,
 ) -> PreparedSession {
-    let created_workspace = candidate
-        .repository
-        .as_ref()
-        .filter(|_| !prepared.already_open)
-        .and_then(|repository| {
-            Some(WorkspaceLaunch {
-                workspace: prepared.workspace_id.clone(),
-                root_pane: HerdrId::parse(&session.pane_id).ok()?,
-                checkout: checkout?,
-                legacy_agent_name: None,
-                repository: repository.clone(),
+    let workspace_launch = (!prepared.already_open || session.agent.is_none())
+        .then(|| {
+            build_workspace_launch(
+                candidate,
+                prepared.workspace_id.clone(),
+                &session.pane_id,
+                checkout,
                 forge,
-                branch: branch.to_owned(),
-            })
-        });
+                branch,
+            )
+        })
+        .flatten();
     let opened_workspace = (!prepared.already_open && !prepared.created_checkout)
         .then(|| prepared.workspace_id.clone());
     PreparedSession {
         session,
-        created_workspace,
+        workspace_launch,
         live_agent_names,
         created_checkout: prepared.created_checkout.then_some(prepared.workspace_id),
         opened_workspace,
+    }
+}
+
+fn prepare_existing_session(
+    snapshot: &DispatchSnapshot,
+    candidate: &Candidate,
+    session: Session,
+    existing_branch: &str,
+    forge: Forge,
+) -> WorkspacePreparation {
+    let workspace_launch =
+        existing_workspace_launch(snapshot, candidate, &session, forge, existing_branch);
+    WorkspacePreparation::Ready(Box::new(PreparedSession {
+        session,
+        workspace_launch,
+        live_agent_names: snapshot.live_agent_names().map(str::to_owned).collect(),
+        created_checkout: None,
+        opened_workspace: None,
+    }))
+}
+
+fn unpack_open_result(
+    result: WorktreeOpenResult,
+) -> Result<PreparedWorktree, WorkspacePreparation> {
+    match result {
+        WorktreeOpenResult::Prepared(prepared) => Ok(prepared),
+        WorktreeOpenResult::Skip => Err(WorkspacePreparation::Skip),
+        WorktreeOpenResult::SkipWithBackoff => Err(WorkspacePreparation::SkipWithBackoff),
+        WorktreeOpenResult::ParkForHuman { reason, collision } => {
+            Err(WorkspacePreparation::ParkForHuman { reason, collision })
+        }
+        WorktreeOpenResult::DeferRemoteHeadMoved(live_head) => {
+            Err(WorkspacePreparation::DeferRemoteHeadMoved(live_head))
+        }
     }
 }
 
@@ -249,21 +334,21 @@ pub(in crate::run::dispatch) fn prepare_workspace(
     candidate: &Candidate,
     batch: &WakeupBatch,
     launch: &workflow::Launch,
-    existing: Option<Session>,
+    existing: Option<(Session, String)>,
     forge: Forge,
     cwd: &Path,
     state: &MachineState,
     expected_local_head: Option<&CommitSha>,
     diagnostics: &mut Vec<PartialError>,
 ) -> Result<WorkspacePreparation, RunError> {
-    if let Some(session) = existing {
-        return Ok(WorkspacePreparation::Ready(Box::new(PreparedSession {
+    if let Some((session, existing_branch)) = existing {
+        return Ok(prepare_existing_session(
+            snapshot,
+            candidate,
             session,
-            created_workspace: None,
-            live_agent_names: snapshot.live_agent_names().map(str::to_owned).collect(),
-            created_checkout: None,
-            opened_workspace: None,
-        })));
+            &existing_branch,
+            forge,
+        ));
     }
     let repository = candidate
         .repository
@@ -281,18 +366,17 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         expected_local_head,
         is_review: candidate.kind == CandidateKind::Review,
     };
-    let prepared = match acquire_worktree(herdr_port, git_port, state, &request, diagnostics)? {
-        WorktreeOpenResult::Prepared(prepared) => prepared,
-        WorktreeOpenResult::Skip => return Ok(WorkspacePreparation::Skip),
-        WorktreeOpenResult::SkipWithBackoff => return Ok(WorkspacePreparation::SkipWithBackoff),
-        WorktreeOpenResult::ParkForHuman { reason, collision } => {
-            return Ok(WorkspacePreparation::ParkForHuman { reason, collision });
-        }
-        WorktreeOpenResult::DeferRemoteHeadMoved(live_head) => {
-            return Ok(WorkspacePreparation::DeferRemoteHeadMoved(live_head));
-        }
+    let prepared = match unpack_open_result(acquire_worktree(
+        herdr_port,
+        git_port,
+        state,
+        &request,
+        diagnostics,
+    )?) {
+        Ok(prepared) => prepared,
+        Err(outcome) => return Ok(outcome),
     };
-    let (session, checkout, live_agent_names) = match prepared_session(
+    let (session, checkout, matched_branch, live_agent_names) = match prepared_session(
         herdr_port,
         git_port,
         cwd,
@@ -305,8 +389,9 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         Ok(PreparedSessionLookup::Found {
             session,
             checkout,
+            branch,
             live_agent_names,
-        }) => (session, checkout, live_agent_names),
+        }) => (session, checkout, branch, live_agent_names),
         Ok(PreparedSessionLookup::Missing {
             checkout,
             checkout_missing,
@@ -353,7 +438,7 @@ pub(in crate::run::dispatch) fn prepare_workspace(
             checkout,
             live_agent_names,
             forge,
-            &launch.branch,
+            &matched_branch,
         ),
     )))
 }

@@ -20,6 +20,8 @@ mod planning;
 mod pr_guards;
 #[path = "run_tests/pr_head_moved.rs"]
 mod pr_head_moved;
+#[path = "run_tests/reused_workspace_cleanup.rs"]
+mod reused_workspace_cleanup;
 #[path = "run_tests/review_support.rs"]
 mod review_support;
 #[path = "run_tests/review_yield.rs"]

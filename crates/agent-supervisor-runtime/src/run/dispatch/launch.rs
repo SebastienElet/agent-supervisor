@@ -169,7 +169,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             Some(snapshot) => snapshot,
             None => ports.herdr.snapshot().map_err(error)?,
         };
-        let existing = herdr::find(
+        let found = herdr::find(
             ports.git,
             cwd,
             &snapshot,
@@ -177,8 +177,9 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             forge_kind,
             &launch.branch,
             diagnostics,
-        )?
-        .session;
+        )?;
+        let existing = found.session;
+        let existing_branch = found.branch;
         if existing.as_ref().is_some_and(|session| {
             ["working", "blocked", "unknown"].contains(&session.status.as_str())
         }) {
@@ -213,7 +214,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             candidate,
             batch,
             &launch,
-            existing,
+            existing.map(|session| {
+                let branch = existing_branch.unwrap_or_else(|| launch.branch.clone());
+                (session, branch)
+            }),
             forge_kind,
             cwd,
             state,
@@ -289,16 +293,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 return park_decision_for_human(lock, state, batch, candidate, &reason);
             }
         };
-        let created_workspace = prepared.created_workspace.take();
+        let workspace_launch = prepared.workspace_launch.take();
         recovery::stamp_launch_origin_context(state, candidate, entry)?;
-        let prompt = herdr::record_launch(
-            state,
-            candidate,
-            &snapshot,
-            &started.session,
-            launch,
-            created_workspace,
-        );
+        let prompt =
+            herdr::record_launch(state, candidate, &started.session, launch, workspace_launch);
 
         match Self::submit(
             ports.herdr,

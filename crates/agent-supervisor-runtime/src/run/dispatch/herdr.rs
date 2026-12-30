@@ -173,56 +173,74 @@ pub(super) fn start_agent(
     Ok(StartAgentOutcome::Ready(observed))
 }
 
+fn workspace_owned_by_other_work(
+    state: &agent_supervisor_store::store::MachineState,
+    work_id: &str,
+    terminal_id: &str,
+    workspace: &WorkspaceLaunch,
+) -> bool {
+    if state
+        .planning()
+        .session_cleanups
+        .get(terminal_id)
+        .is_some_and(|existing| existing.work_id != work_id)
+    {
+        return true;
+    }
+    state.planning().session_cleanups.values().any(|prior| {
+        !prior.closed
+            && prior.work_id != work_id
+            && prior.launch.as_ref().is_some_and(|prior_launch| {
+                prior_launch.workspace == workspace.workspace
+                    || prior_launch.root_pane == workspace.root_pane
+            })
+    })
+}
+
 pub(super) fn record_launch(
     state: &mut agent_supervisor_store::store::MachineState,
     candidate: &Candidate,
-    snapshot: &DispatchSnapshot,
     session: &Session,
     launch: super::workflow::Launch,
-    created_workspace: Option<WorkspaceLaunch>,
+    workspace_launch: Option<WorkspaceLaunch>,
 ) -> super::workflow::LaunchPrompt {
-    if let Some(workspace) = created_workspace.filter(|workspace| {
-        !snapshot
-            .workspaces
-            .iter()
-            .any(|existing| existing.workspace_id.as_deref() == Some(workspace.workspace.as_str()))
-    }) {
-        let cleanup = agent_supervisor_store::cleanup::SessionCleanup::new(
-            candidate.work_id.clone(),
-            Some(workspace),
-        );
-        state
-            .planning_mut()
-            .session_cleanups
-            .insert(session.terminal_id.clone(), cleanup);
-    } else {
-        let inherited_launch = state
-            .planning()
-            .session_cleanups
-            .values()
-            .find_map(|prior| {
-                let launch = prior.launch.as_ref()?;
-                (!prior.closed
-                    && prior.work_id == candidate.work_id
-                    && launch.root_pane.as_str() == session.pane_id)
-                    .then(|| launch.clone())
-            });
-        let record = state
-            .planning_mut()
-            .session_cleanups
-            .entry(session.terminal_id.clone())
-            .or_insert_with(|| {
-                agent_supervisor_store::cleanup::SessionCleanup::new(
-                    candidate.work_id.clone(),
-                    inherited_launch.clone(),
-                )
-            });
+    let verified_launch = workspace_launch
+        .filter(|workspace| {
+            !workspace_owned_by_other_work(
+                state,
+                &candidate.work_id,
+                &session.terminal_id,
+                workspace,
+            )
+        })
+        .or_else(|| {
+            state
+                .planning()
+                .session_cleanups
+                .values()
+                .find_map(|prior| {
+                    let launch = prior.launch.as_ref()?;
+                    (!prior.closed
+                        && prior.work_id == candidate.work_id
+                        && launch.root_pane.as_str() == session.pane_id)
+                        .then(|| launch.clone())
+                })
+        });
+    let record = state
+        .planning_mut()
+        .session_cleanups
+        .entry(session.terminal_id.clone())
+        .or_insert_with(|| {
+            agent_supervisor_store::cleanup::SessionCleanup::new(
+                candidate.work_id.clone(),
+                verified_launch.clone(),
+            )
+        });
+    if record.work_id == candidate.work_id {
         record.retained = None;
         if record.launch.is_none() {
-            record.launch = inherited_launch;
-            if record.launch.is_none() {
-                record.legacy_recovery_blocked = true;
-            }
+            record.launch = verified_launch;
+            record.legacy_recovery_blocked = record.launch.is_none();
         }
     }
     let (execution, prompt) = launch.into_execution(candidate, &session.terminal_id);

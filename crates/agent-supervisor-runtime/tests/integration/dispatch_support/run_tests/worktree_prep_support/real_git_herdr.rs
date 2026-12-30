@@ -15,6 +15,7 @@ pub(in super::super) struct SimWorkspace {
     pub agent: Option<String>,
     pub status: String,
     pub seq: u64,
+    pub completion_seq: Option<u64>,
     pub issue_key: Option<String>,
 }
 
@@ -103,6 +104,7 @@ impl RealGitHerdr {
             agent: agent.map(str::to_owned),
             status: status.to_owned(),
             seq: 1,
+            completion_seq: None,
             issue_key: None,
         }
     }
@@ -119,6 +121,7 @@ impl RealGitHerdr {
             agent: None,
             status: "idle".to_owned(),
             seq: 1,
+            completion_seq: None,
             issue_key: None,
         };
         st.workspaces.push(ws.clone());
@@ -158,7 +161,7 @@ impl RealGitHerdr {
                     "agent": ws.agent,
                     "agent_status": ws.status,
                     "state_change_seq": ws.seq,
-                    "completion_seq": Value::Null
+                    "completion_seq": ws.completion_seq
                 })
             })
             .collect();
@@ -256,7 +259,7 @@ impl HerdrSource for RealGitHerdr {
                 "focused": false,
                 "revision": 1,
                 "state_change_seq": ws.seq,
-                "completion_seq": Value::Null,
+                "completion_seq": ws.completion_seq,
                 "issue_key": ws.issue_key,
                 "repository": REPO,
             }));
