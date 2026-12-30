@@ -27,6 +27,8 @@ pub(crate) struct Commands {
     pub has_agent: Cell<bool>,
     pub reject_start: Cell<bool>,
     pub blocked_start: Cell<bool>,
+    pub start_errors: RefCell<VecDeque<String>>,
+    pub extra_live_agent_names: RefCell<Vec<String>>,
     pub creation: Value,
     pub create_rejection: Option<String>,
     pub worktrees: String,
@@ -70,6 +72,8 @@ impl Default for Commands {
             has_agent: Cell::new(true),
             reject_start: Cell::new(false),
             blocked_start: Cell::new(false),
+            start_errors: RefCell::new(VecDeque::new()),
+            extra_live_agent_names: RefCell::new(Vec::new()),
             create_rejection: None,
             creation: json!({"result":{"type":"worktree_created","workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"pane-1"}}}),
             worktrees: "worktree /tmp/checkout\0HEAD abc\0branch refs/heads/main\0\0".to_owned(),
@@ -148,19 +152,33 @@ impl Commands {
             || json!({"workspace_id":"w1"}),
             |path| json!({"workspace_id":"w1","worktree":{"checkout_path":path}}),
         );
-        let (workspaces, panes, agents) = if self.exists.get() {
+        let (workspaces, panes, mut agents) = if self.exists.get() {
             (
                 json!([workspace]),
                 json!([{"workspace_id":"w1","terminal_id":"term-1","pane_id":"pane-1"}]),
-                json!([session]),
+                vec![session],
             )
         } else {
-            (json!([]), json!([]), json!([]))
+            (json!([]), json!([]), vec![])
         };
+        for (idx, name) in self.extra_live_agent_names.borrow().iter().enumerate() {
+            agents.push(json!({
+                "name": name,
+                "terminal_id": format!("other-term-{idx}"),
+                "pane_id": format!("other-pane-{idx}"),
+                "agent": "codex",
+                "agent_status": "working",
+                "state_change_seq": 1,
+                "completion_seq": null
+            }));
+        }
         Ok(json!({"result":{"snapshot":{"workspaces":workspaces,"panes":panes,"agents":agents}}}))
     }
 
     fn handle_agent_start(&self, words: &[&str]) -> Result<Value, RunError> {
+        if let Some(message) = self.start_errors.borrow_mut().pop_front() {
+            return Err(RunError::WakeupDispatch { message });
+        }
         if self.reject_start.get() {
             return Err(RunError::WakeupDispatch {
                 message: "start rejected".into(),

@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use agent_supervisor_runtime::run::dispatch::Execution;
+use agent_supervisor_runtime::{
+    naming::{MAX_AGENT_NAME_START_ATTEMPTS, is_valid_herdr_agent_name},
+    run::dispatch::Execution,
+};
 use serde_json::json;
 
 use super::{
@@ -52,37 +55,94 @@ fn opened_worktree_commands() -> Commands {
     commands
 }
 
+fn started_agent_names(commands: &Commands) -> Vec<String> {
+    commands
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
+        .filter_map(|(_, args)| args.get(2).cloned())
+        .collect()
+}
+
 #[test]
-fn agent_names_are_valid_and_stable_for_the_entire_decision_id() -> TestResult {
-    let mut names = BTreeSet::new();
-    for id in [
-        "ticket_update-0123456789abcdef0123456789abcdef",
-        "ticket_update-0123456789abcdef0123456789abcde0",
-        "CI_123.a",
-        "1",
+fn agent_names_are_readable_for_issues_prs_tickets_and_fallbacks() -> TestResult {
+    for (work, expected) in [
+        (WORK, "issue-1"),
+        ("pr:github:owner/dotfiles#988", "pr-988"),
+        ("pr:bitbucket:workspace/service#42", "pr-42"),
+        ("POL-640", "pol-640"),
+        ("owner/", "work"),
+        ("owner/repo#", "work"),
     ] {
-        let start_name = || -> Result<String, Box<dyn std::error::Error>> {
-            let commands = create_session(id, WORK)?;
-            let calls = commands.calls.borrow();
-            Ok(calls
-                .iter()
-                .find(|(_, args)| args.get(1).is_some_and(|arg| arg == "start"))
-                .and_then(|(_, args)| args.get(2))
-                .ok_or("agent name")?
-                .clone())
-        };
-        let name = start_name()?;
-        assert!((1..=32).contains(&name.len()), "{name}");
-        assert!(name.starts_with(|c: char| c.is_ascii_lowercase()));
-        assert!(
-            name.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-        );
-        assert_eq!(name, start_name()?);
-        assert!(names.insert(name));
+        let commands = create_session("launch-1", work)?;
+        let names = started_agent_names(&commands);
+        let name = names.first().ok_or("agent name")?;
+        assert_eq!(name, expected, "work={work}");
+        assert!(!name.starts_with("work-bot-"), "{name}");
+        assert!(is_valid_herdr_agent_name(name), "{name}");
     }
     for invalid in ["CI:123/Å", ""] {
         assert!(create_session(invalid, WORK).is_err(), "{invalid:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn agent_names_disambiguate_live_snapshot_and_concurrent_start_collisions() -> TestResult {
+    let mut h = Harness::new(false)?;
+    let commands = Commands::default();
+    commands.exists.set(false);
+    commands.has_agent.set(false);
+    commands
+        .extra_live_agent_names
+        .borrow_mut()
+        .extend(["issue-1".to_owned(), "issue-1-2".to_owned()]);
+    commands.start_errors.borrow_mut().push_back(
+        r#"herdr rejected operation: {"error":{"code":"agent_name_taken","message":"agent name 'issue-1-3' already in use"},"id":"cli:agent:start"}"#.to_owned(),
+    );
+    let dispatcher = dispatcher_with(h.config()?, commands);
+    let lock = h.lock()?;
+    assert_eq!(h.dispatch_once(&lock, &dispatcher)?, WakeupOutcome::Sent);
+    assert_eq!(
+        started_agent_names(&dispatcher.commands),
+        vec!["issue-1-3".to_owned(), "issue-1-4".to_owned()]
+    );
+    Ok(())
+}
+
+#[test]
+fn exhausted_concurrent_name_collisions_remove_fresh_worktree_and_preserve_existing() -> TestResult
+{
+    let taken_err = r#"herdr rejected operation: {"error":{"code":"agent_name_taken","message":"duplicate"},"id":"cli:agent:start"}"#;
+    for existing in [false, true] {
+        let commands = Commands::default();
+        commands.exists.set(existing);
+        commands
+            .start_errors
+            .borrow_mut()
+            .extend(std::iter::repeat_n(
+                taken_err.to_owned(),
+                MAX_AGENT_NAME_START_ATTEMPTS,
+            ));
+        let (commands, error) = failed_launch(commands)?;
+        assert!(error.contains("agent_name_taken"), "{error}");
+        let names = started_agent_names(&commands);
+        assert_eq!(names.len(), MAX_AGENT_NAME_START_ATTEMPTS);
+        assert_eq!(
+            names.iter().collect::<BTreeSet<_>>().len(),
+            MAX_AGENT_NAME_START_ATTEMPTS
+        );
+        assert_eq!(names.first().map(String::as_str), Some("issue-1"));
+        assert_eq!(names.get(1).map(String::as_str), Some("issue-1-2"));
+        assert_eq!(commands.exists.get(), existing);
+        let removals = commands
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, args)| args.get(1).is_some_and(|arg| arg == "remove"))
+            .count();
+        assert_eq!(removals, usize::from(!existing));
     }
     Ok(())
 }

@@ -208,6 +208,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let mut prepared = match herdr::prepare_workspace(
             ports.herdr,
             ports.git,
+            &snapshot,
             candidate,
             batch,
             &launch,

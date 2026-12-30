@@ -87,6 +87,7 @@ pub(super) fn parse_dispatch_snapshot(value: &Value) -> Result<DispatchSnapshot,
         .iter()
         .filter_map(|agent| {
             Some(DispatchSession {
+                name: optional_str(agent, "name").filter(|name| !name.is_empty()),
                 terminal_id: agent.get("terminal_id")?.as_str()?.to_owned(),
                 pane_id: agent.get("pane_id")?.as_str()?.to_owned(),
                 agent: optional_str(agent, "agent"),

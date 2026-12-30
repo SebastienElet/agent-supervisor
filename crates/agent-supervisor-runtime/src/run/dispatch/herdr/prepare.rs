@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use agent_supervisor_domain::{
     CommitSha, ErrorCode, Forge, HerdrId, NonEmptyText, PartialError, PartialErrorScope,
@@ -7,7 +7,7 @@ use agent_supervisor_domain::{
 use agent_supervisor_planning::{Candidate, CandidateKind};
 use agent_supervisor_process::{
     git::GitDispatchPort,
-    herdr::{HerdrControlPort, PreparedWorktree},
+    herdr::{DispatchSnapshot, HerdrControlPort, PreparedWorktree},
 };
 use agent_supervisor_store::{
     cleanup::WorkspaceLaunch, planning::WorktreeCollision, store::MachineState,
@@ -86,6 +86,7 @@ pub(super) fn record_worktree_conflict_diagnostic(
 pub(in crate::run::dispatch) struct PreparedSession {
     pub session: Session,
     pub created_workspace: Option<WorkspaceLaunch>,
+    pub(super) live_agent_names: BTreeSet<String>,
     created_checkout: Option<HerdrId>,
     opened_workspace: Option<HerdrId>,
 }
@@ -207,6 +208,7 @@ fn build_prepared_session(
     prepared: PreparedWorktree,
     session: Session,
     checkout: Option<std::path::PathBuf>,
+    live_agent_names: BTreeSet<String>,
     forge: Forge,
     branch: &str,
 ) -> PreparedSession {
@@ -230,6 +232,7 @@ fn build_prepared_session(
     PreparedSession {
         session,
         created_workspace,
+        live_agent_names,
         created_checkout: prepared.created_checkout.then_some(prepared.workspace_id),
         opened_workspace,
     }
@@ -242,6 +245,7 @@ fn build_prepared_session(
 pub(in crate::run::dispatch) fn prepare_workspace(
     herdr_port: &dyn HerdrControlPort,
     git_port: &dyn GitDispatchPort,
+    snapshot: &DispatchSnapshot,
     candidate: &Candidate,
     batch: &WakeupBatch,
     launch: &workflow::Launch,
@@ -256,6 +260,7 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         return Ok(WorkspacePreparation::Ready(Box::new(PreparedSession {
             session,
             created_workspace: None,
+            live_agent_names: snapshot.live_agent_names().map(str::to_owned).collect(),
             created_checkout: None,
             opened_workspace: None,
         })));
@@ -265,19 +270,16 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         .as_ref()
         .ok_or_else(|| error("missing repository"))?;
     let pr = crate::run::dispatch::ci::pull_request(batch, state);
-    let base = pr.map(agent_supervisor_domain::PullRequest::head_sha);
-    let pr_number = pr.map(|pull_request| pull_request.number().get());
-    let is_review = candidate.kind == CandidateKind::Review;
     let request = WorktreeRequest {
         cwd,
         forge,
         repository: repository.as_str(),
         branch: &launch.branch,
         label: workspace_label(&candidate.work_id),
-        pr_number,
-        base,
+        pr_number: pr.map(|pull_request| pull_request.number().get()),
+        base: pr.map(agent_supervisor_domain::PullRequest::head_sha),
         expected_local_head,
-        is_review,
+        is_review: candidate.kind == CandidateKind::Review,
     };
     let prepared = match acquire_worktree(herdr_port, git_port, state, &request, diagnostics)? {
         WorktreeOpenResult::Prepared(prepared) => prepared,
@@ -290,7 +292,7 @@ pub(in crate::run::dispatch) fn prepare_workspace(
             return Ok(WorkspacePreparation::DeferRemoteHeadMoved(live_head));
         }
     };
-    let (session, checkout) = match prepared_session(
+    let (session, checkout, live_agent_names) = match prepared_session(
         herdr_port,
         git_port,
         &prepared,
@@ -299,7 +301,11 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         &launch.branch,
         diagnostics,
     ) {
-        Ok(PreparedSessionLookup::Found { session, checkout }) => (session, checkout),
+        Ok(PreparedSessionLookup::Found {
+            session,
+            checkout,
+            live_agent_names,
+        }) => (session, checkout, live_agent_names),
         Ok(PreparedSessionLookup::Missing {
             checkout,
             checkout_missing,
@@ -313,7 +319,7 @@ pub(in crate::run::dispatch) fn prepare_workspace(
                 forge,
                 repository.as_str(),
                 &launch.branch,
-                is_review,
+                request.is_review,
                 diagnostics,
             );
         }
@@ -344,6 +350,7 @@ pub(in crate::run::dispatch) fn prepare_workspace(
             prepared,
             session,
             checkout,
+            live_agent_names,
             forge,
             &launch.branch,
         ),

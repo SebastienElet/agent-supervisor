@@ -34,6 +34,7 @@ pub struct DispatchPane {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchSession {
+    pub name: Option<String>,
     pub terminal_id: String,
     pub pane_id: String,
     pub agent: Option<String>,
@@ -56,6 +57,13 @@ impl DispatchSnapshot {
             .iter()
             .find(|agent| agent.terminal_id == terminal)
             .cloned()
+    }
+
+    pub fn live_agent_names(&self) -> impl Iterator<Item = &str> {
+        self.agents
+            .iter()
+            .filter_map(|agent| agent.name.as_deref())
+            .filter(|name| !name.is_empty())
     }
 }
 
