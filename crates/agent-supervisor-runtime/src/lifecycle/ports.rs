@@ -15,6 +15,7 @@ use agent_supervisor_process::{
 use agent_supervisor_store::lifecycle::IntentionTarget;
 
 use super::observe::{default_github_branch, github_ticket_work_key};
+use crate::run::dispatch::{WorkspaceCheckoutInspection, inspect_workspace_checkout};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeRequest {
@@ -119,12 +120,26 @@ impl LiveGithubLifecyclePort<'_> {
                 observed_pr: None,
             };
         }
-        if let Some(live) = self.find_branch_session(snapshot, request, branch) {
-            return ExternalProbeResult {
-                outcome: ProbeOutcome::EffectObserved,
-                observed_session: Some(live),
-                observed_pr: None,
-            };
+        match self.find_branch_session(snapshot, request, branch) {
+            Ok(Some(live)) => {
+                return ExternalProbeResult {
+                    outcome: ProbeOutcome::EffectObserved,
+                    observed_session: Some(live),
+                    observed_pr: None,
+                };
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return ExternalProbeResult {
+                    outcome: ProbeOutcome::StillUnknown {
+                        reason: UnknownReason::SourceUnavailable {
+                            detail: parse_non_empty(&err, "workspace checkout inspection failed"),
+                        },
+                    },
+                    observed_session: None,
+                    observed_pr: None,
+                };
+            }
         }
         match self
             .github
@@ -157,22 +172,23 @@ impl LiveGithubLifecyclePort<'_> {
         snapshot: &agent_supervisor_process::herdr::DispatchSnapshot,
         request: &ProbeRequest,
         branch: &str,
-    ) -> Option<ObservedSession> {
+    ) -> Result<Option<ObservedSession>, String> {
+        let repository = request.work_item_id.repository().id().as_str();
         for workspace in &snapshot.workspaces {
-            let path = workspace.checkout_path.as_deref()?;
-            if self.git.current_branch(path).ok().as_deref() != Some(branch) {
+            let Some(path) = workspace.checkout_path.as_deref() else {
                 continue;
-            }
-            if !self
-                .git
-                .repository_matches(
-                    path,
-                    Forge::Github,
-                    request.work_item_id.repository().id().as_str(),
-                )
-                .unwrap_or(false)
-            {
-                continue;
+            };
+            match inspect_workspace_checkout(self.git, path, Forge::Github, repository, |current| {
+                current == branch
+            }) {
+                WorkspaceCheckoutInspection::Matched => {}
+                WorkspaceCheckoutInspection::Unmatched
+                | WorkspaceCheckoutInspection::Missing { .. } => continue,
+                WorkspaceCheckoutInspection::Error { path, detail } => {
+                    return Err(format!(
+                        "workspace checkout '{path}' inspection failed: {detail}"
+                    ));
+                }
             }
             if let Some(pane) = snapshot
                 .panes
@@ -187,15 +203,15 @@ impl LiveGithubLifecyclePort<'_> {
                     .status
                     .parse::<AgentStatus>()
                     .unwrap_or(AgentStatus::Unknown);
-                return Some(ObservedSession::Live {
+                return Ok(Some(ObservedSession::Live {
                     terminal_id,
                     session_id: None,
                     status,
                     completion_seq: session.completion_seq,
-                });
+                }));
             }
         }
-        None
+        Ok(None)
     }
 
     fn acquire_launch_pane(
@@ -400,3 +416,6 @@ pub(super) fn parse_non_empty(raw: &str, fallback: &'static str) -> NonEmptyText
 fn unreachable_fallback() -> NonEmptyText {
     panic!("static non-empty fallback text invalid")
 }
+
+#[cfg(test)]
+mod tests;

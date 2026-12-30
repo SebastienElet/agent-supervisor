@@ -8,6 +8,8 @@ mod core;
 mod direct_review_resume;
 #[path = "run_tests/fetch_pr_base.rs"]
 mod fetch_pr_base;
+#[path = "run_tests/missing_worktree.rs"]
+mod missing_worktree;
 #[path = "run_tests/new_starts.rs"]
 mod new_starts;
 #[path = "run_tests/partial_errors.rs"]

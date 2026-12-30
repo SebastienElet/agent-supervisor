@@ -10,7 +10,7 @@ use crate::{
     },
     webhook::{WebhookRouteTarget, WebhookRoutingConfig},
 };
-use agent_supervisor_domain::{Forge, PullRequest, Timestamp};
+use agent_supervisor_domain::{Forge, PartialError, PullRequest, Timestamp};
 use agent_supervisor_forge::dispatch::{
     BitbucketDispatchAdapter, DispatchForgePort, GithubDispatchAdapter,
 };
@@ -183,6 +183,26 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         selected: &[Candidate],
         policy: &PlanPolicy,
     ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
+        let mut diagnostics = Vec::new();
+        self.dispatch_planned_with_diagnostics(
+            lock,
+            state,
+            batch,
+            selected,
+            policy,
+            &mut diagnostics,
+        )
+    }
+
+    fn dispatch_planned_with_diagnostics(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        batch: &WakeupBatch,
+        selected: &[Candidate],
+        policy: &PlanPolicy,
+        diagnostics: &mut Vec<PartialError>,
+    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
         let [candidate] = selected else {
             return Err(error("direct dispatch requires one selected step"));
         };
@@ -245,7 +265,14 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
             lock.save_state(state).map_err(RunError::Store)?;
             return Ok((WakeupOutcome::Skipped, None));
         }
-        self.launch(lock, state, batch, &candidate, planned.as_ref())
-            .map(|outcome| (outcome, None))
+        self.launch(
+            lock,
+            state,
+            batch,
+            &candidate,
+            planned.as_ref(),
+            diagnostics,
+        )
+        .map(|outcome| (outcome, None))
     }
 }

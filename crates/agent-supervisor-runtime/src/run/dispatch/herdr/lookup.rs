@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use agent_supervisor_domain::Forge;
+use agent_supervisor_domain::{Forge, PartialError};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
@@ -9,6 +9,9 @@ use agent_supervisor_process::{
 
 use super::{
     super::{Session, error},
+    checkout_state::{
+        WorkspaceCheckoutInspection, inspect_workspace_checkout, missing_checkout_partial_error,
+    },
     session, to_session,
 };
 use crate::run::RunError;
@@ -91,6 +94,7 @@ pub(super) enum PreparedSessionLookup {
     },
     Missing {
         checkout: Option<PathBuf>,
+        checkout_missing: bool,
     },
 }
 
@@ -101,6 +105,7 @@ pub(super) fn prepared_session(
     candidate: &Candidate,
     forge: Forge,
     branch: &str,
+    diagnostics: &mut Vec<PartialError>,
 ) -> Result<PreparedSessionLookup, RunError> {
     let snapshot = herdr.snapshot().map_err(error)?;
     let checkout = snapshot
@@ -110,10 +115,19 @@ pub(super) fn prepared_session(
         .and_then(|workspace| workspace.checkout_path.as_deref())
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
-    let Some(session) = find(git, &snapshot, candidate, forge, branch)?
+    let lookup = find(git, &snapshot, candidate, forge, branch, diagnostics)?;
+    let checkout_missing = lookup
+        .missing_workspace_ids
+        .iter()
+        .any(|id| id == prepared.workspace_id.as_str());
+    let Some(session) = lookup
+        .session
         .filter(|session| prepared.root_pane_id.as_deref() == Some(session.pane_id.as_str()))
     else {
-        return Ok(PreparedSessionLookup::Missing { checkout });
+        return Ok(PreparedSessionLookup::Missing {
+            checkout,
+            checkout_missing,
+        });
     };
     Ok(PreparedSessionLookup::Found { session, checkout })
 }
@@ -144,32 +158,48 @@ fn matches_linear_branch(current: &str, work_id: &str) -> bool {
         && (rest.is_empty() || rest.starts_with('-') || rest.starts_with('/'))
 }
 
+pub(in crate::run::dispatch) struct FindOutcome {
+    pub session: Option<Session>,
+    pub missing_workspace_ids: Vec<String>,
+}
+
 pub(in crate::run::dispatch) fn find(
     git: &dyn GitDispatchPort,
     snapshot: &DispatchSnapshot,
     candidate: &Candidate,
     forge: Forge,
     branch: &str,
-) -> Result<Option<Session>, RunError> {
+    diagnostics: &mut Vec<PartialError>,
+) -> Result<FindOutcome, RunError> {
     let Some(repo) = candidate.repository.as_ref() else {
         return Err(error("missing repository"));
     };
     let mut matches = Vec::new();
+    let mut missing_workspace_ids = Vec::new();
     for workspace in &snapshot.workspaces {
         let Some(path) = workspace.checkout_path.as_deref() else {
             continue;
         };
-        let current = git.current_branch(path).map_err(error)?;
-        if !matches_work_branch(candidate, branch, &current) {
-            continue;
-        }
-        if !git
-            .repository_matches(path, forge, repo.as_str())
-            .map_err(error)?
-        {
-            continue;
-        }
         let workspace_id = workspace.workspace_id.as_deref();
+        match inspect_workspace_checkout(git, path, forge, repo.as_str(), |current| {
+            matches_work_branch(candidate, branch, current)
+        }) {
+            WorkspaceCheckoutInspection::Matched => {}
+            WorkspaceCheckoutInspection::Unmatched => continue,
+            WorkspaceCheckoutInspection::Missing { path } => {
+                let partial = missing_checkout_partial_error(workspace_id, &path)?;
+                if !diagnostics.contains(&partial) {
+                    diagnostics.push(partial);
+                }
+                if let Some(id) = workspace_id {
+                    missing_workspace_ids.push(id.to_owned());
+                }
+                continue;
+            }
+            WorkspaceCheckoutInspection::Error { detail, .. } => {
+                return Err(error(detail));
+            }
+        }
         for pane in snapshot
             .panes
             .iter()
@@ -200,5 +230,8 @@ pub(in crate::run::dispatch) fn find(
             "ambiguous existing Herdr session; human selection required",
         ));
     }
-    Ok(matches.pop())
+    Ok(FindOutcome {
+        session: matches.pop(),
+        missing_workspace_ids,
+    })
 }

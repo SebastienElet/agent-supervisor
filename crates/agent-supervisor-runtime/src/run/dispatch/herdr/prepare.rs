@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use agent_supervisor_domain::{CommitSha, Forge, HerdrId, NonEmptyText, RepositoryId};
+use agent_supervisor_domain::{
+    CommitSha, Forge, HerdrId, NonEmptyText, PartialError, RepositoryId,
+};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
@@ -16,6 +18,7 @@ use super::{
         BaseCommitCheck, CheckoutAlignment, align_existing_checkout, ensure_base_commit_available,
         sanitize_reason_value, verify_colliding_checkout,
     },
+    checkout_state::{WorkspaceCheckoutState, workspace_checkout_state},
     prepared_session, workspace_label,
 };
 use crate::run::{
@@ -82,6 +85,29 @@ fn worktree_collision(
     })
 }
 
+fn missing_checkout_park_reason(
+    workspace_id: Option<&HerdrId>,
+    path: &Path,
+    repository: &str,
+    branch: &str,
+) -> String {
+    let display = sanitize_reason_value(&path.to_string_lossy());
+    let expected = sanitize_reason_value(branch);
+    let prefix = recovery::WORKTREE_DISPATCH_CONFLICT_PREFIX;
+    workspace_id.map_or_else(
+        || {
+            format!(
+                "{prefix}worktree checkout '{display}' for {repository} ('{expected}') does not exist; remove or recreate it before relaunch"
+            )
+        },
+        |id| {
+            format!(
+                "{prefix}workspace '{id}' points to missing checkout '{display}' for {repository} ('{expected}'); remove or recreate it before relaunch"
+            )
+        },
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "verifies and optionally fast-forwards an existing checkout before opening Herdr"
@@ -119,10 +145,20 @@ fn open_aligned_worktree(
             }
         }
     }
-    herdr_port
-        .open_worktree(cwd, target, label)
-        .map(WorktreeOpenResult::Prepared)
-        .map_err(error)
+    match herdr_port.open_worktree(cwd, target, label) {
+        Ok(prepared) => Ok(WorktreeOpenResult::Prepared(prepared)),
+        Err(err) => {
+            if workspace_checkout_state(&checkout_path.to_string_lossy())
+                == WorkspaceCheckoutState::Missing
+            {
+                return Ok(WorktreeOpenResult::ParkForHuman {
+                    reason: missing_checkout_park_reason(None, checkout_path, repository, branch),
+                    collision: None,
+                });
+            }
+            Err(error(err))
+        }
+    }
 }
 
 #[expect(
@@ -186,6 +222,13 @@ fn acquire_worktree(
             checkout_path: Some(path),
             ..
         } => {
+            if workspace_checkout_state(&path.to_string_lossy()) == WorkspaceCheckoutState::Missing
+            {
+                return Ok(WorktreeOpenResult::ParkForHuman {
+                    reason: missing_checkout_park_reason(None, &path, repository, branch),
+                    collision: None,
+                });
+            }
             if let Err(reason) =
                 verify_colliding_checkout(git_port, &path, forge, repository, branch)
             {
@@ -249,11 +292,16 @@ fn cleanup_prepared_workspace(herdr_port: &dyn HerdrControlPort, prepared: &Prep
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "missing prepared session inspects checkout state before parking and closing ephemeral workspaces"
+)]
 fn handle_missing_prepared_session(
     herdr_port: &dyn HerdrControlPort,
     git_port: &dyn GitDispatchPort,
     prepared: &PreparedWorktree,
     checkout: Option<&Path>,
+    checkout_missing: bool,
     forge: Forge,
     repository: &str,
     branch: &str,
@@ -265,23 +313,30 @@ fn handle_missing_prepared_session(
             error("prepared worktree has no observable session"),
         ));
     }
-    let (reason, collision) = checkout
-        .and_then(|path| {
-            verify_colliding_checkout(git_port, path, forge, repository, branch)
-                .err()
-                .map(|reason| (reason, worktree_collision(path, forge, repository, branch)))
-        })
-        .unwrap_or_else(|| {
-            (
-                format!(
-                    "{}prepared worktree '{}' has no observable session for expected branch '{}'; resolve or remove it before relaunch",
-                    recovery::WORKTREE_DISPATCH_CONFLICT_PREFIX,
-                    prepared.workspace_id,
-                    sanitize_reason_value(branch)
-                ),
-                None,
-            )
-        });
+    let (reason, collision) = if checkout_missing && let Some(path) = checkout {
+        (
+            missing_checkout_park_reason(Some(&prepared.workspace_id), path, repository, branch),
+            None,
+        )
+    } else {
+        checkout
+            .and_then(|path| {
+                verify_colliding_checkout(git_port, path, forge, repository, branch)
+                    .err()
+                    .map(|reason| (reason, worktree_collision(path, forge, repository, branch)))
+            })
+            .unwrap_or_else(|| {
+                (
+                    format!(
+                        "{}prepared worktree '{}' has no observable session for expected branch '{}'; resolve or remove it before relaunch",
+                        recovery::WORKTREE_DISPATCH_CONFLICT_PREFIX,
+                        prepared.workspace_id,
+                        sanitize_reason_value(branch)
+                    ),
+                    None,
+                )
+            })
+    };
     if !prepared.already_open
         && let Err(cleanup) = herdr_port.close_workspace(&prepared.workspace_id)
     {
@@ -291,6 +346,39 @@ fn handle_missing_prepared_session(
         )));
     }
     Ok(WorkspacePreparation::ParkForHuman { reason, collision })
+}
+
+fn build_prepared_session(
+    candidate: &Candidate,
+    prepared: PreparedWorktree,
+    session: Session,
+    checkout: Option<std::path::PathBuf>,
+    forge: Forge,
+    branch: &str,
+) -> PreparedSession {
+    let created_workspace = candidate
+        .repository
+        .as_ref()
+        .filter(|_| !prepared.already_open)
+        .and_then(|repository| {
+            Some(WorkspaceLaunch {
+                workspace: prepared.workspace_id.clone(),
+                root_pane: HerdrId::parse(&session.pane_id).ok()?,
+                checkout: checkout?,
+                legacy_agent_name: None,
+                repository: repository.clone(),
+                forge,
+                branch: branch.to_owned(),
+            })
+        });
+    let opened_workspace = (!prepared.already_open && !prepared.created_checkout)
+        .then(|| prepared.workspace_id.clone());
+    PreparedSession {
+        session,
+        created_workspace,
+        created_checkout: prepared.created_checkout.then_some(prepared.workspace_id),
+        opened_workspace,
+    }
 }
 
 #[expect(
@@ -308,6 +396,7 @@ pub(in crate::run::dispatch) fn prepare_workspace(
     cwd: &Path,
     state: &MachineState,
     expected_local_head: Option<&CommitSha>,
+    diagnostics: &mut Vec<PartialError>,
 ) -> Result<WorkspacePreparation, RunError> {
     if let Some(session) = existing {
         return Ok(WorkspacePreparation::Ready(Box::new(PreparedSession {
@@ -351,14 +440,19 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         candidate,
         forge,
         &launch.branch,
+        diagnostics,
     ) {
         Ok(PreparedSessionLookup::Found { session, checkout }) => (session, checkout),
-        Ok(PreparedSessionLookup::Missing { checkout }) => {
+        Ok(PreparedSessionLookup::Missing {
+            checkout,
+            checkout_missing,
+        }) => {
             return handle_missing_prepared_session(
                 herdr_port,
                 git_port,
                 &prepared,
                 checkout.as_deref(),
+                checkout_missing,
                 forge,
                 repository.as_str(),
                 &launch.branch,
@@ -385,27 +479,14 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         cleanup_prepared_workspace(herdr_port, &prepared);
         return Ok(WorkspacePreparation::IncompatibleProfile);
     }
-    let created_workspace = candidate
-        .repository
-        .as_ref()
-        .filter(|_| !prepared.already_open)
-        .and_then(|repository| {
-            Some(WorkspaceLaunch {
-                workspace: prepared.workspace_id.clone(),
-                root_pane: HerdrId::parse(&session.pane_id).ok()?,
-                checkout: checkout?,
-                legacy_agent_name: None,
-                repository: repository.clone(),
-                forge,
-                branch: launch.branch.clone(),
-            })
-        });
-    let opened_workspace = (!prepared.already_open && !prepared.created_checkout)
-        .then(|| prepared.workspace_id.clone());
-    Ok(WorkspacePreparation::Ready(Box::new(PreparedSession {
-        session,
-        created_workspace,
-        created_checkout: prepared.created_checkout.then_some(prepared.workspace_id),
-        opened_workspace,
-    })))
+    Ok(WorkspacePreparation::Ready(Box::new(
+        build_prepared_session(
+            candidate,
+            prepared,
+            session,
+            checkout,
+            forge,
+            &launch.branch,
+        ),
+    )))
 }

@@ -169,6 +169,22 @@ pub trait WakeupDispatcher {
         self.dispatch_with_receipt(batch)
     }
 
+    /// Dispatches a reserved step and appends non-fatal diagnostics to `diagnostics`.
+    ///
+    /// # Errors
+    /// Returns delivery, start verification or persistence failures.
+    fn dispatch_planned_with_diagnostics(
+        &self,
+        lock: &RunLock,
+        state: &mut MachineState,
+        batch: &WakeupBatch,
+        selected: &[Candidate],
+        policy: &PlanPolicy,
+        _diagnostics: &mut Vec<agent_supervisor_domain::PartialError>,
+    ) -> Result<(WakeupOutcome, Option<WebhookDelivery>), RunError> {
+        self.dispatch_planned(lock, state, batch, selected, policy)
+    }
+
     /// Dispatches a grouped wake-up carrying all justified `pending` decisions.
     ///
     /// Implementors must override at least one of [`Self::dispatch`] or
