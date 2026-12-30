@@ -94,6 +94,7 @@ pub(super) enum PreparedSessionLookup {
     Found {
         session: Session,
         checkout: Option<PathBuf>,
+        branch: String,
         live_agent_names: BTreeSet<String>,
     },
     Missing {
@@ -145,6 +146,7 @@ pub(super) fn prepared_session(
     Ok(PreparedSessionLookup::Found {
         session,
         checkout,
+        branch: lookup.branch.unwrap_or_else(|| branch.to_owned()),
         live_agent_names,
     })
 }
@@ -175,7 +177,42 @@ fn matches_linear_branch(current: &str, work_id: &str) -> bool {
 
 pub(in crate::run::dispatch) struct FindOutcome {
     pub session: Option<Session>,
+    pub branch: Option<String>,
     pub missing_workspace_ids: Vec<String>,
+}
+
+fn collect_workspace_sessions(
+    snapshot: &DispatchSnapshot,
+    workspace_id: Option<&str>,
+    branch_name: &str,
+    sessions: &mut Vec<(Session, String)>,
+) -> Result<(), RunError> {
+    for pane in snapshot
+        .panes
+        .iter()
+        .filter(|pane| pane.workspace_id.as_deref() == workspace_id)
+    {
+        let Some(terminal) = pane.terminal_id.as_deref() else {
+            return Err(error("missing terminal ID"));
+        };
+        let found = if let Some(session) = session(snapshot, terminal) {
+            session
+        } else {
+            let Some(pane_id) = pane.pane_id.clone() else {
+                return Err(error("missing pane ID"));
+            };
+            Session {
+                terminal_id: terminal.to_owned(),
+                pane_id,
+                agent: None,
+                status: "idle".to_owned(),
+                state_change_seq: 0,
+                completion_seq: None,
+            }
+        };
+        sessions.push((found, branch_name.to_owned()));
+    }
+    Ok(())
 }
 
 pub(in crate::run::dispatch) fn find(
@@ -190,7 +227,7 @@ pub(in crate::run::dispatch) fn find(
     let Some(repo) = candidate.repository.as_ref() else {
         return Err(error("missing repository"));
     };
-    let mut matches = Vec::new();
+    let mut sessions = Vec::new();
     let mut missing_workspace_ids = Vec::new();
     let mut prunable_worktrees: Option<Vec<PathBuf>> = None;
     for workspace in &snapshot.workspaces {
@@ -198,8 +235,13 @@ pub(in crate::run::dispatch) fn find(
             continue;
         };
         let workspace_id = workspace.workspace_id.as_deref();
+        let mut matched_branch = None;
         match inspect_workspace_checkout(git, path, forge, repo.as_str(), |current| {
-            matches_work_branch(candidate, branch, current)
+            let ok = matches_work_branch(candidate, branch, current);
+            if ok {
+                matched_branch = Some(current.to_owned());
+            }
+            ok
         }) {
             WorkspaceCheckoutInspection::Matched => {}
             WorkspaceCheckoutInspection::Unmatched => continue,
@@ -241,38 +283,20 @@ pub(in crate::run::dispatch) fn find(
                 return Err(error(detail));
             }
         }
-        for pane in snapshot
-            .panes
-            .iter()
-            .filter(|pane| pane.workspace_id.as_deref() == workspace_id)
-        {
-            let Some(terminal) = pane.terminal_id.as_deref() else {
-                return Err(error("missing terminal ID"));
-            };
-            if let Some(session) = session(snapshot, terminal) {
-                matches.push(session);
-            } else {
-                let Some(pane_id) = pane.pane_id.clone() else {
-                    return Err(error("missing pane ID"));
-                };
-                matches.push(Session {
-                    terminal_id: terminal.to_owned(),
-                    pane_id,
-                    agent: None,
-                    status: "idle".to_owned(),
-                    state_change_seq: 0,
-                    completion_seq: None,
-                });
-            }
-        }
+        let branch_name = matched_branch.as_deref().unwrap_or(branch);
+        collect_workspace_sessions(snapshot, workspace_id, branch_name, &mut sessions)?;
     }
-    if matches.len() > 1 {
+    if sessions.len() > 1 {
         return Err(error(
             "ambiguous existing Herdr session; human selection required",
         ));
     }
+    let (session, matched_branch) = sessions.pop().map_or((None, None), |(session, branch)| {
+        (Some(session), Some(branch))
+    });
     Ok(FindOutcome {
-        session: matches.pop(),
+        session,
+        branch: matched_branch,
         missing_workspace_ids,
     })
 }
