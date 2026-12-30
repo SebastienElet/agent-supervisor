@@ -59,17 +59,17 @@ fn generates_valid_unique_v4_uuids() {
 fn writes_context_file_and_rejects_invalid_paths_or_control_chars() -> Result<(), Box<dyn Error>> {
     let root = TempDir::new("context-file")?;
     let written = write_context_file(root.path(), "review-1", "Workflow context body")?;
-    assert!(written.path.is_file());
-    assert_eq!(fs::read_to_string(&written.path)?, "Workflow context body");
+    assert!(written.is_file());
+    assert_eq!(fs::read_to_string(&written)?, "Workflow context body");
 
-    let single_line = format_invocation_with_context_file("/pr-fix 42", &written.path)?;
+    let single_line = format_invocation_with_context_file("/pr-fix 42", &written)?;
     assert!(!single_line.contains('\n'));
     assert!(single_line.starts_with("/pr-fix 42 — Context file: "));
 
     assert!(write_context_file(root.path(), "../escape", "body").is_err());
     assert!(write_context_file(Path::new(""), "review-1", "body").is_err());
     assert!(write_context_file(Path::new("/tmp/bad\nline"), "review-1", "body").is_err());
-    assert!(format_invocation_with_context_file("/pr-fix 42\nbody", &written.path).is_err());
+    assert!(format_invocation_with_context_file("/pr-fix 42\nbody", &written).is_err());
     Ok(())
 }
 

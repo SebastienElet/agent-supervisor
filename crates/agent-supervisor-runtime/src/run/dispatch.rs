@@ -69,6 +69,11 @@ struct DispatchPorts<'a> {
     linear: &'a dyn DispatchLinearPort,
 }
 
+enum SubmitOutcome {
+    Delivered(WakeupOutcome),
+    StartNotReady(String),
+}
+
 impl<C: DispatchCommand> WorkflowDispatcher<C> {
     fn dispatch_review(
         &self,
@@ -211,7 +216,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         fallback_checkout: &std::path::Path,
         now: &Timestamp,
         ci: Option<ci::CiFixContext>,
-    ) -> Result<WakeupOutcome, RunError> {
+    ) -> Result<SubmitOutcome, RunError> {
         let session = &started.session;
         let (submission_text, claude_entry_skill) = Self::submission_payload(started, prompt)?;
         state
@@ -270,9 +275,14 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 fallback_checkout,
             )
         });
-        herdr_port
-            .prompt_agent(&session.pane_id, &submission_text)
-            .map_err(error)?;
+        if let Err(err) = herdr_port.prompt_agent(&session.pane_id, &submission_text) {
+            if let Some(reason) =
+                herdr::start_not_ready_reason(&err, &["agent_prompt_stalled", "agent_blocked"])
+            {
+                return Ok(SubmitOutcome::StartNotReady(reason));
+            }
+            return Err(error(err));
+        }
         let Some(execution) = state.planning_mut().executions.get_mut(&candidate.work_id) else {
             return Err(error("missing execution"));
         };
@@ -302,6 +312,6 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         }
         recovery::verify_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
-        Ok(WakeupOutcome::Sent)
+        Ok(SubmitOutcome::Delivered(WakeupOutcome::Sent))
     }
 }

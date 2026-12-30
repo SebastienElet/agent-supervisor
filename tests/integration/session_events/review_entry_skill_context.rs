@@ -501,6 +501,10 @@ fn extract_context_path(
     if harness == "claude" {
         assert_eq!(prompt, expected_invocation);
         let start_args = commands.last_start_args().ok_or("claude start args")?;
+        assert!(
+            !start_args.iter().any(|arg| arg == "--add-dir"),
+            "fresh Claude start must not pass --add-dir: {start_args:?}"
+        );
         let path = start_args
             .windows(2)
             .find_map(|pair| match pair {

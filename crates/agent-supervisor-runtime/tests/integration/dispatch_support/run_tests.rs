@@ -26,6 +26,8 @@ mod review_yield;
 mod session_profile;
 #[path = "run_tests/stale_pr_worktree.rs"]
 mod stale_pr_worktree;
+#[path = "run_tests/start_readiness.rs"]
+mod start_readiness;
 #[path = "run_tests/worktree_collision.rs"]
 mod worktree_collision;
 #[path = "run_tests/worktree_prep_support.rs"]

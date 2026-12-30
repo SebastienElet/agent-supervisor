@@ -22,17 +22,11 @@ const TRANSCRIPT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ContextFile {
-    pub path: PathBuf,
-    pub dir: PathBuf,
-}
-
 pub(super) fn write_context_file(
     state_root: &Path,
     decision_id: &str,
     content: &str,
-) -> Result<ContextFile, RunError> {
+) -> Result<PathBuf, RunError> {
     let decision = DecisionId::parse(decision_id).map_err(RunError::Store)?;
     let abs_state_root = resolve_safe_dir(state_root)?;
     let dir = abs_state_root.join("dispatch-context");
@@ -54,7 +48,7 @@ pub(super) fn write_context_file(
             "cannot finalize dispatch context file: {err}"
         )));
     }
-    Ok(ContextFile { path, dir })
+    Ok(path)
 }
 
 pub(super) fn format_invocation_with_context_file(

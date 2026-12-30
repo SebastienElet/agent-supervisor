@@ -9,7 +9,10 @@ pub(crate) use checkout_state::{WorkspaceCheckoutInspection, inspect_workspace_c
 use lookup::{PreparedSessionLookup, prepared_session};
 pub(super) use lookup::{TerminalCheckoutLookup, find, terminal_checkout};
 pub(super) use prepare::{WorkspacePreparation, prepare_workspace};
-pub(super) use start::{StartedSession, VerifyStartOutcome, verify_and_start_session};
+pub(super) use start::{
+    StartedSession, VerifyStartOutcome, cleanup_ephemeral_for_parked_start, start_not_ready_reason,
+    verify_and_start_session,
+};
 
 use std::path::Path;
 
@@ -98,7 +101,6 @@ pub(crate) fn agent_name(decision_id: &str) -> String {
 pub(super) struct StartAgentOptions<'a> {
     pub session_id: Option<&'a str>,
     pub append_system_prompt_file: Option<&'a Path>,
-    pub add_dir: Option<&'a Path>,
 }
 
 pub(super) fn workspace_checkout_for_terminal<'a>(
@@ -118,6 +120,11 @@ pub(super) fn workspace_checkout_for_terminal<'a>(
         .map(Path::new)
 }
 
+pub(super) enum StartAgentOutcome {
+    Ready(Session),
+    NotReady(String),
+}
+
 pub(super) fn start_agent(
     herdr_port: &dyn HerdrControlPort,
     candidate: &Candidate,
@@ -125,7 +132,7 @@ pub(super) fn start_agent(
     session: &Session,
     profile: Option<&ResolvedProfile>,
     options: StartAgentOptions<'_>,
-) -> Result<Session, RunError> {
+) -> Result<StartAgentOutcome, RunError> {
     let kind = if let Some(profile) = profile {
         profile.definition.harness.as_str()
     } else {
@@ -143,30 +150,34 @@ pub(super) fn start_agent(
     }
     if session.agent.is_none() {
         let name = agent_name(&candidate.id);
-        herdr_port
-            .start_agent(&AgentStartRequest {
-                name: &name,
-                kind,
-                pane_id: &session.pane_id,
-                model: profile.and_then(|profile| profile.definition.model.as_deref()),
-                settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
-                session_id: options.session_id,
-                append_system_prompt_file: options.append_system_prompt_file,
-                add_dir: options.add_dir,
-            })
-            .map_err(error)?;
+        if let Err(err) = herdr_port.start_agent(&AgentStartRequest {
+            name: &name,
+            kind,
+            pane_id: &session.pane_id,
+            model: profile.and_then(|profile| profile.definition.model.as_deref()),
+            settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
+            session_id: options.session_id,
+            append_system_prompt_file: options.append_system_prompt_file,
+        }) {
+            if let Some(reason) =
+                start_not_ready_reason(&err, &["agent_not_ready", "agent_blocked", "timeout"])
+            {
+                return Ok(StartAgentOutcome::NotReady(reason));
+            }
+            return Err(error(err));
+        }
     }
     let snapshot = herdr_port.snapshot().map_err(error)?;
-    let Some(session) = self::session(&snapshot, &session.terminal_id) else {
+    let Some(observed) = self::session(&snapshot, &session.terminal_id) else {
         return Err(error("agent start has no observable session"));
     };
-    if profile.is_some() && session.agent.as_deref() != Some(kind) {
+    if profile.is_some() && observed.agent.as_deref() != Some(kind) {
         return Err(error("profile harness start could not be verified"));
     }
-    if !["idle", "done"].contains(&session.status.as_str()) {
+    if !["idle", "done"].contains(&observed.status.as_str()) {
         return Err(error("session is not ready for a controlled prompt"));
     }
-    Ok(session)
+    Ok(StartAgentOutcome::Ready(observed))
 }
 
 pub(super) fn record_launch(

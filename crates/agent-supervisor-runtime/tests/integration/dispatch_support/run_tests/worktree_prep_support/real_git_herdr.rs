@@ -29,6 +29,9 @@ pub(in super::super) struct RealGitHerdrState {
     pub check_head: String,
     pub forced_open_path_for_branch: Option<(String, PathBuf)>,
     pub create_collision_for_branch: Option<(String, String)>,
+    pub start_error_for_branch: Option<(String, String)>,
+    pub prompt_error_for_branch: Option<(String, String)>,
+    pub remove_error_for_branch: Option<(String, String)>,
     pub force_worktree_list_error_count: usize,
 }
 
@@ -52,6 +55,9 @@ impl RealGitHerdr {
                 check_head: pr_head.to_owned(),
                 forced_open_path_for_branch: None,
                 create_collision_for_branch: None,
+                start_error_for_branch: None,
+                prompt_error_for_branch: None,
+                remove_error_for_branch: None,
                 force_worktree_list_error_count: 0,
             }),
         }

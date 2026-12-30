@@ -126,10 +126,17 @@ impl DispatchCommand for RealGitHerdr {
                 Ok(json!({"result": {"type": "ok"}}))
             }
             ("herdr", ["worktree", "remove", "--workspace", workspace_id]) => {
-                self.state
-                    .borrow_mut()
-                    .workspaces
-                    .retain(|ws| ws.workspace_id != *workspace_id);
+                let mut st = self.state.borrow_mut();
+                if let Some((target_branch, message)) = st.remove_error_for_branch.clone()
+                    && st.workspaces.iter().any(|ws| {
+                        ws.workspace_id == *workspace_id
+                            && ws.checkout_path.file_name().and_then(|name| name.to_str())
+                                == Some(target_branch.as_str())
+                    })
+                {
+                    return Err(RunError::WakeupDispatch { message });
+                }
+                st.workspaces.retain(|ws| ws.workspace_id != *workspace_id);
                 Ok(json!({
                     "result": {
                         "type": "worktree_removed",
@@ -145,6 +152,7 @@ impl DispatchCommand for RealGitHerdr {
                     })?;
                 let kind = flag_value(&words, "--kind").unwrap_or("codex");
                 let mut st = self.state.borrow_mut();
+                let start_error = st.start_error_for_branch.clone();
                 let ws = st
                     .workspaces
                     .iter_mut()
@@ -152,11 +160,18 @@ impl DispatchCommand for RealGitHerdr {
                     .ok_or_else(|| RunError::WakeupDispatch {
                         message: format!("unknown pane {pane_id}"),
                     })?;
+                if let Some((target_branch, message)) = start_error
+                    && ws.checkout_path.file_name().and_then(|name| name.to_str())
+                        == Some(target_branch.as_str())
+                {
+                    return Err(RunError::WakeupDispatch { message });
+                }
                 ws.agent = Some(kind.to_owned());
                 Ok(json!({"result": {}}))
             }
             ("herdr", ["agent", "prompt", pane_id, ..]) => {
                 let mut st = self.state.borrow_mut();
+                let prompt_error = st.prompt_error_for_branch.clone();
                 let ws = st
                     .workspaces
                     .iter_mut()
@@ -164,6 +179,12 @@ impl DispatchCommand for RealGitHerdr {
                     .ok_or_else(|| RunError::WakeupDispatch {
                         message: format!("unknown pane {pane_id}"),
                     })?;
+                if let Some((target_branch, message)) = prompt_error
+                    && ws.checkout_path.file_name().and_then(|name| name.to_str())
+                        == Some(target_branch.as_str())
+                {
+                    return Err(RunError::WakeupDispatch { message });
+                }
                 ws.seq += 1;
                 "working".clone_into(&mut ws.status);
                 Ok(json!({"result": {}}))
