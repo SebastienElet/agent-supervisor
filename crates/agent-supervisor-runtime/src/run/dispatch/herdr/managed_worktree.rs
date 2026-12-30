@@ -15,7 +15,7 @@ use agent_supervisor_store::{
 use super::{
     checkout::{
         BaseCommitCheck, CheckoutAlignment, align_existing_checkout, ensure_base_commit_available,
-        sanitize_reason_value, verify_colliding_checkout,
+        verify_colliding_checkout,
     },
     checkout_state::{
         WorkspaceCheckoutState, is_prunable_linked_worktree, same_path, workspace_checkout_state,
@@ -24,10 +24,7 @@ use super::{
         missing_checkout_park_reason, record_worktree_conflict_diagnostic, worktree_collision,
     },
 };
-use crate::run::{
-    RunError,
-    dispatch::{error, recovery},
-};
+use crate::run::{RunError, dispatch::error};
 
 pub(super) enum WorktreeOpenResult {
     Prepared(PreparedWorktree),
@@ -40,12 +37,11 @@ pub(super) enum WorktreeOpenResult {
     DeferRemoteHeadMoved(CommitSha),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ManagedWorktreeRecovery {
     Removed,
     Busy,
     NotManaged,
-    Failed(String),
 }
 
 pub(super) struct WorktreeRequest<'a> {
@@ -144,14 +140,6 @@ pub(super) fn acquire_worktree(
             match recovery {
                 ManagedWorktreeRecovery::Removed => {}
                 ManagedWorktreeRecovery::Busy => return Ok(WorktreeOpenResult::Skip),
-                ManagedWorktreeRecovery::Failed(reason) => {
-                    return Ok(open_or_skip_conflict(
-                        req.is_review,
-                        reason,
-                        None,
-                        diagnostics,
-                    ));
-                }
                 ManagedWorktreeRecovery::NotManaged => {
                     return open_aligned_worktree(
                         herdr_port,
@@ -247,14 +235,6 @@ fn handle_existing_worktree(
                 };
             }
             ManagedWorktreeRecovery::Busy => return Ok(WorktreeOpenResult::Skip),
-            ManagedWorktreeRecovery::Failed(reason) => {
-                return Ok(open_or_skip_conflict(
-                    req.is_review,
-                    reason,
-                    None,
-                    diagnostics,
-                ));
-            }
             ManagedWorktreeRecovery::NotManaged => {}
         }
     }
@@ -312,7 +292,7 @@ fn recover_leftover_managed_worktree(
     };
 
     let Some(path) = blocking_path else {
-        return Ok(recover_orphaned_managed_branch(
+        return recover_orphaned_managed_branch(
             git_port,
             state,
             req.cwd,
@@ -320,7 +300,7 @@ fn recover_leftover_managed_worktree(
             req.repository,
             req.branch,
             &trees,
-        ));
+        );
     };
 
     if !path.is_absolute() || same_path(path, req.cwd) || same_path(path, &primary.path) {
@@ -357,14 +337,9 @@ fn recover_leftover_managed_worktree(
         }
     }
 
-    if let Err(err) = git_port.remove_worktree(req.cwd, &linked_tree.path) {
-        return Ok(recovery_failed(
-            "remove leftover worktree",
-            &linked_tree.path.to_string_lossy(),
-            req.repository,
-            &err,
-        ));
-    }
+    git_port
+        .remove_worktree(req.cwd, &linked_tree.path)
+        .map_err(error)?;
 
     let remaining = git_port.list_worktrees(req.cwd).map_err(error)?;
     let in_use_branches: BTreeSet<&str> = remaining
@@ -380,32 +355,11 @@ fn recover_leftover_managed_worktree(
         branches_to_delete.insert(req.branch);
     }
     for branch in branches_to_delete {
-        if !in_use_branches.contains(branch)
-            && let Err(err) = git_port.delete_branch(req.cwd, branch)
-        {
-            return Ok(recovery_failed(
-                "delete leftover branch",
-                branch,
-                req.repository,
-                &err,
-            ));
+        if !in_use_branches.contains(branch) {
+            git_port.delete_branch(req.cwd, branch).map_err(error)?;
         }
     }
     Ok(ManagedWorktreeRecovery::Removed)
-}
-
-fn recovery_failed(
-    action: &str,
-    subject: &str,
-    repository: &str,
-    err: &str,
-) -> ManagedWorktreeRecovery {
-    ManagedWorktreeRecovery::Failed(format!(
-        "{}failed to {action} '{}' for {repository}: {}",
-        recovery::WORKTREE_DISPATCH_CONFLICT_PREFIX,
-        sanitize_reason_value(subject),
-        sanitize_reason_value(err),
-    ))
 }
 
 fn recover_orphaned_managed_branch(
@@ -416,12 +370,12 @@ fn recover_orphaned_managed_branch(
     repository: &str,
     target_branch: &str,
     trees: &[agent_supervisor_process::git::GitWorktree],
-) -> ManagedWorktreeRecovery {
+) -> Result<ManagedWorktreeRecovery, RunError> {
     if trees
         .iter()
         .any(|tree| tree.branch.as_deref() == Some(target_branch))
     {
-        return ManagedWorktreeRecovery::NotManaged;
+        return Ok(ManagedWorktreeRecovery::NotManaged);
     }
     let managed_branch = state.planning().session_cleanups.values().any(|record| {
         record.launch.as_ref().is_some_and(|launch| {
@@ -431,12 +385,10 @@ fn recover_orphaned_managed_branch(
         })
     });
     if !managed_branch {
-        return ManagedWorktreeRecovery::NotManaged;
+        return Ok(ManagedWorktreeRecovery::NotManaged);
     }
-    if let Err(err) = git_port.delete_branch(cwd, target_branch) {
-        return recovery_failed("delete leftover branch", target_branch, repository, &err);
-    }
-    ManagedWorktreeRecovery::Removed
+    git_port.delete_branch(cwd, target_branch).map_err(error)?;
+    Ok(ManagedWorktreeRecovery::Removed)
 }
 
 fn find_managed_launch<'a>(

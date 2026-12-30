@@ -730,7 +730,7 @@ fn real_forge_missing_head_and_herdr_delivery_failures_keep_fail_closed_behavior
 
         let active_gh = Source(github_pr_adapter(SHA_A, 1, minute_ts(14, 2)?)?);
         let active_lin = Source(linear_demo_adapter(true, minute_ts(14, 2)?)?);
-        let result = run_pass_with_planning(
+        let report = run_pass_with_planning(
             &store,
             minute_ts(14, 2)?,
             &dispatcher.commands,
@@ -738,30 +738,70 @@ fn real_forge_missing_head_and_herdr_delivery_failures_keep_fail_closed_behavior
             &Quota,
             &dispatcher,
             &policies,
+        )?;
+        assert_eq!(report.status, RunStatus::Evaluated, "{label}");
+        assert!(
+            report.partial_errors.iter().any(|err| {
+                err.code().map(agent_supervisor_domain::ErrorCode::as_str)
+                    == Some("dispatch_failed")
+            }),
+            "{label}: expected dispatch_failed diagnostic, got {:?}",
+            report.partial_errors
         );
         assert!(
-            matches!(result, Err(RunError::WakeupDispatch { .. })),
-            "{label}: expected WakeupDispatch, got {result:?}"
+            !report.partial_errors.iter().any(|err| {
+                err.code().map(agent_supervisor_domain::ErrorCode::as_str)
+                    == Some("pr_head_changed")
+            }),
+            "{label}: must not misclassify as pr_head_changed"
         );
-        assert_eq!(dispatcher.commands.prompt_count(), 0, "{label}");
+        let persisted = store.load_state()?.ok_or("state")?;
+        assert!(
+            !persisted
+                .planning()
+                .executions
+                .contains_key("pr:github:demo/repo#1"),
+            "{label}: failed PR candidate must not launch"
+        );
+        assert!(!persisted.planning().retry_after.is_empty(), "{label}");
+        if fail_herdr {
+            assert_eq!(dispatcher.commands.prompt_count(), 0, "{label}");
+        } else {
+            assert!(
+                persisted
+                    .planning()
+                    .executions
+                    .get("DEMO-1")
+                    .is_some_and(|exec| exec.verified),
+                "{label}: independent DEMO-1 candidate must start in the same pass"
+            );
+            assert_eq!(dispatcher.commands.prompt_count(), 1, "{label}");
+        }
 
         let observations = Observations::load(store.paths())?;
         let last_pass = observations.passes.last().ok_or("last pass")?;
-        assert_eq!(last_pass.outcome, "failed", "{label}");
-        assert!(last_pass.failed_wakeup, "{label}");
-        assert!(last_pass.is_failed(), "{label}");
-        assert_eq!(last_pass.errors, vec!["wakeup_delivery_failed"], "{label}");
+        assert_eq!(last_pass.outcome, "evaluated", "{label}");
+        assert!(!last_pass.failed_wakeup, "{label}");
+        assert!(
+            last_pass
+                .errors
+                .iter()
+                .any(|code| code == "dispatch_failed"),
+            "{label}: {:?}",
+            last_pass.errors
+        );
 
         let inspection = read_snapshot_at(&store, Some("2026-12-15T14:02:30Z"))
             .map_err(|err| format!("inspection failed: {err}"))?;
-        let demo_item = inspection
-            .planned
-            .items
-            .iter()
-            .find(|item| item.candidate.work_id == "DEMO-1")
-            .ok_or("DEMO-1 item")?;
-        assert!(!demo_item.candidate.available, "{label}");
-        assert_eq!(demo_item.reason, Reason::Degraded, "{label}");
+        assert!(
+            !inspection
+                .planned
+                .items
+                .iter()
+                .any(|item| item.reason == Reason::Degraded),
+            "{label}: per-candidate dispatch error must not degrade supervisor: {:?}",
+            inspection.planned.items
+        );
     }
     Ok(())
 }

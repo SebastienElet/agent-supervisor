@@ -367,14 +367,16 @@ fn unconfirmed_claude_entry_skill_fails_dispatch_interrupts_agent_and_blocks_rec
         *dispatcher.commands.claude_transcript_dir.borrow_mut() = Some(claude_config);
         dispatcher.commands.claude_transcript_mode.set(mode);
 
-        let failure = run_review_pass(&h, &requested_source, &dispatcher, 12)
-            .err()
-            .ok_or("expected unconfirmed entry skill dispatch failure")?;
+        let report = run_review_pass(&h, &requested_source, &dispatcher, 12)?;
+        assert!(report.sent_decisions.is_empty());
         assert!(
-            failure
-                .to_string()
-                .contains("entry skill '/pr-fix' invocation was not confirmed"),
-            "unexpected failure message for {mode:?}: {failure}"
+            report.partial_errors.iter().any(|err| {
+                err.message()
+                    .as_str()
+                    .contains("entry skill '/pr-fix' invocation was not confirmed")
+            }),
+            "unexpected diagnostics for {mode:?}: {:?}",
+            report.partial_errors
         );
         assert!(
             dispatcher

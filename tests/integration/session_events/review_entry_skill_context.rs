@@ -693,7 +693,7 @@ fn unconfirmed_entry_skill_invocation_surfaces_dispatch_failure_and_interrupts_c
         cursor: PoolQuota::Ok,
     };
 
-    let failure = run_pass_with_planning(
+    let report = run_pass_with_planning(
         &store,
         ts("2026-12-16T11:12:00Z")?,
         &dispatcher.commands,
@@ -701,14 +701,16 @@ fn unconfirmed_entry_skill_invocation_surfaces_dispatch_failure_and_interrupts_c
         &quota,
         &dispatcher,
         &policies,
-    )
-    .err()
-    .ok_or("expected unconfirmed entry skill dispatch failure")?;
+    )?;
+    assert!(report.sent_decisions.is_empty());
     assert!(
-        failure
-            .to_string()
-            .contains("entry skill '/pr-fix' invocation was not confirmed"),
-        "unexpected error: {failure}"
+        report.partial_errors.iter().any(|err| {
+            err.message()
+                .as_str()
+                .contains("entry skill '/pr-fix' invocation was not confirmed")
+        }),
+        "unexpected diagnostics: {:?}",
+        report.partial_errors
     );
     assert!(
         dispatcher

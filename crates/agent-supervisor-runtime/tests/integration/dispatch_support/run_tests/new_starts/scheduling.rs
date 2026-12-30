@@ -265,14 +265,17 @@ fn direct_multi_start_preserves_verified_launch_when_later_candidate_fails_start
         &[&source],
         &dispatcher,
     )?;
-    let result = run_pass_at(
+    let report = run_pass_at(
         &h,
         minute_ts(14, 2)?,
         &dispatcher.commands,
         &[&source],
         &dispatcher,
+    )?;
+    assert!(
+        !report.partial_errors.is_empty(),
+        "expected diagnostic for failed second candidate"
     );
-    assert!(result.is_err(), "expected second candidate start failure");
     let state = h.store.load_state()?.ok_or("state")?;
     assert!(
         state
@@ -289,13 +292,22 @@ fn direct_multi_start_preserves_verified_launch_when_later_candidate_fails_start
             .contains_key("acme-corp/service#2"),
         "failed unsubmitted second candidate must not persist an execution"
     );
+    assert!(
+        state
+            .planning()
+            .executions
+            .get("acme-corp/service#3")
+            .is_some_and(|execution| execution.verified),
+        "third candidate must still start after second candidate fails"
+    );
+    assert!(!state.planning().retry_after.is_empty());
     assert_eq!(
         state
             .decisions()
             .iter()
             .filter(|decision| decision.status() == DecisionStatus::Sent)
             .count(),
-        1
+        2
     );
     Ok(())
 }

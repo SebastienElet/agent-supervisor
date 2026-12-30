@@ -579,7 +579,7 @@ fn worktree_removal_failure_isolates_candidate_without_failing_pass_or_degrading
     assert!(
         pass.partial_errors
             .iter()
-            .any(|err| err.code().map(ErrorCode::as_str) == Some("worktree_dispatch_conflict")),
+            .any(|err| err.code().map(ErrorCode::as_str) == Some("dispatch_failed")),
         "{:?}",
         pass.partial_errors
     );

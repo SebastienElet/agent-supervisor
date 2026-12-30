@@ -234,15 +234,11 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 return Ok(WakeupOutcome::Skipped);
             }
             herdr::WorkspacePreparation::SkipWithBackoff => {
-                let until = agent_supervisor_domain::add_duration(
+                crate::run::delivery::schedule_dispatch_backoff(
+                    state,
+                    &candidate.id,
                     &batch.evaluated_at,
-                    std::time::Duration::from_secs(300),
-                )
-                .map_err(RunError::Validation)?;
-                state
-                    .planning_mut()
-                    .retry_after
-                    .insert(candidate.id.clone(), until);
+                )?;
                 lock.save_state(state).map_err(RunError::Store)?;
                 return Ok(WakeupOutcome::Skipped);
             }
