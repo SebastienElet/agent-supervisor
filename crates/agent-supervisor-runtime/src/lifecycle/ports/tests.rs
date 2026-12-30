@@ -88,6 +88,10 @@ impl HerdrControlPort for StubHerdr {
         Ok(())
     }
 
+    fn send_keys(&self, _pane_id: &str, _keys: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+
     fn focus_pane(&self, _pane_id: &str) -> Result<(), String> {
         Ok(())
     }

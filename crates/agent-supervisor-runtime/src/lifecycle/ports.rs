@@ -325,6 +325,9 @@ impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
             pane_id: &pane_id,
             model: None,
             settings: None,
+            session_id: None,
+            append_system_prompt_file: None,
+            add_dir: None,
         }) {
             return LaunchEffectOutcome::Uncertain {
                 reason: parse_non_empty(&err, "agent start failed"),

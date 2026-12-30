@@ -151,13 +151,7 @@ fn validate_planning(
             }
         }
     }
-    for validation in planning.worktree_collisions.values() {
-        if !validation.valid_binding() {
-            return Err(StoreError::InvalidCombination {
-                reason: "invalid persisted worktree collision state",
-            });
-        }
-    }
+    validate_dispatch_bindings(planning)?;
     for (work, validation) in &planning.post_merge_validations {
         if !validation.valid_binding(work) {
             return Err(StoreError::InvalidCombination {
@@ -173,4 +167,117 @@ fn validate_planning(
             })?;
     }
     Ok(())
+}
+
+fn validate_dispatch_bindings(planning: &crate::planning::PlanState) -> Result<(), StoreError> {
+    for validation in planning.worktree_collisions.values() {
+        if !validation.valid_binding() {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted worktree collision state",
+            });
+        }
+    }
+    for (terminal, session_id) in &planning.claude_sessions {
+        let valid_token = |value: &str| {
+            !value.trim().is_empty()
+                && !value.contains('/')
+                && !value.contains('\\')
+                && !value.contains("..")
+                && value.bytes().all(|byte| !byte.is_ascii_control())
+        };
+        if !valid_token(terminal) || !valid_token(session_id) {
+            return Err(StoreError::InvalidCombination {
+                reason: "invalid persisted Claude session binding",
+            });
+        }
+    }
+    for work in &planning.unconfirmed_entry_skills {
+        let Some(execution) = planning.executions.get(work) else {
+            return Err(StoreError::InvalidCombination {
+                reason: "unconfirmed entry skill must reference an active execution",
+            });
+        };
+        if !execution.submitted || execution.verified {
+            return Err(StoreError::InvalidCombination {
+                reason: "unconfirmed entry skill must reference a submitted unverified execution",
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use agent_supervisor_domain::Timestamp;
+
+    use crate::{
+        planning::{Execution, PlanState},
+        store::{MachineState, RunMode},
+    };
+
+    #[test]
+    fn validates_claude_sessions_and_unconfirmed_entry_skills_bindings()
+    -> Result<(), Box<dyn Error>> {
+        let now = Timestamp::parse("2026-12-30T10:00:00Z")?;
+        let mut state = MachineState::empty(RunMode::Live, now);
+        state.planning_mut().claude_sessions.insert(
+            "term-1".to_owned(),
+            "11111111-2222-4333-8444-555555555555".to_owned(),
+        );
+        state.planning_mut().executions.insert(
+            "pr:github:acme-corp/service#7".to_owned(),
+            Execution {
+                profile: None,
+                decision_id: "review-1".to_owned(),
+                workflow: "review".to_owned(),
+                step: "inspect".to_owned(),
+                terminal_id: "term-1".to_owned(),
+                before_seq: 1,
+                before_completion: None,
+                submitted: true,
+                verified: false,
+                expects_pr: false,
+                completion: None,
+            },
+        );
+        state
+            .planning_mut()
+            .unconfirmed_entry_skills
+            .insert("pr:github:acme-corp/service#7".to_owned());
+        let encoded = serde_json::to_string(&state)?;
+        let decoded: MachineState = serde_json::from_str(&encoded)?;
+        assert_eq!(decoded.planning(), state.planning());
+
+        let mut bad_session = state.clone();
+        bad_session
+            .planning_mut()
+            .claude_sessions
+            .insert("term-2".to_owned(), "../escape".to_owned());
+        let raw = serde_json::to_string(&bad_session)?;
+        assert!(serde_json::from_str::<MachineState>(&raw).is_err());
+
+        let mut orphan_unconfirmed = state.clone();
+        orphan_unconfirmed
+            .planning_mut()
+            .unconfirmed_entry_skills
+            .insert("pr:github:acme-corp/service#99".to_owned());
+        let raw = serde_json::to_string(&orphan_unconfirmed)?;
+        assert!(serde_json::from_str::<MachineState>(&raw).is_err());
+
+        let mut verified_unconfirmed = state;
+        if let Some(exec) = verified_unconfirmed
+            .planning_mut()
+            .executions
+            .get_mut("pr:github:acme-corp/service#7")
+        {
+            exec.verified = true;
+        }
+        let raw = serde_json::to_string(&verified_unconfirmed)?;
+        assert!(serde_json::from_str::<MachineState>(&raw).is_err());
+
+        let _ = PlanState::empty();
+        Ok(())
+    }
 }

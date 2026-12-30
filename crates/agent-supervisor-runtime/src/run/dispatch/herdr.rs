@@ -8,7 +8,9 @@ pub(crate) use checkout_state::{WorkspaceCheckoutInspection, inspect_workspace_c
 use lookup::{PreparedSessionLookup, prepared_session};
 pub(super) use lookup::{TerminalCheckoutLookup, find, terminal_checkout};
 pub(super) use prepare::{WorkspacePreparation, prepare_workspace};
-pub(super) use start::{VerifyStartOutcome, verify_and_start_session};
+pub(super) use start::{StartedSession, VerifyStartOutcome, verify_and_start_session};
+
+use std::path::Path;
 
 use agent_supervisor_config::ResolvedProfile;
 use agent_supervisor_domain::{Forge, sha256};
@@ -95,12 +97,37 @@ pub(crate) fn agent_name(decision_id: &str) -> String {
     name
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct StartAgentOptions<'a> {
+    pub session_id: Option<&'a str>,
+    pub append_system_prompt_file: Option<&'a Path>,
+    pub add_dir: Option<&'a Path>,
+}
+
+pub(super) fn workspace_checkout_for_terminal<'a>(
+    snapshot: &'a DispatchSnapshot,
+    terminal_id: &str,
+) -> Option<&'a Path> {
+    let workspace_id = snapshot
+        .panes
+        .iter()
+        .find(|pane| pane.terminal_id.as_deref() == Some(terminal_id))
+        .and_then(|pane| pane.workspace_id.as_deref())?;
+    snapshot
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id.as_deref() == Some(workspace_id))
+        .and_then(|workspace| workspace.checkout_path.as_deref())
+        .map(Path::new)
+}
+
 pub(super) fn start_agent(
     herdr_port: &dyn HerdrControlPort,
     candidate: &Candidate,
     batch: &WakeupBatch,
     session: &Session,
     profile: Option<&ResolvedProfile>,
+    options: StartAgentOptions<'_>,
 ) -> Result<Session, RunError> {
     let kind = if let Some(profile) = profile {
         profile.definition.harness.as_str()
@@ -126,6 +153,9 @@ pub(super) fn start_agent(
                 pane_id: &session.pane_id,
                 model: profile.and_then(|profile| profile.definition.model.as_deref()),
                 settings: profile.and_then(|profile| profile.definition.settings.as_deref()),
+                session_id: options.session_id,
+                append_system_prompt_file: options.append_system_prompt_file,
+                add_dir: options.add_dir,
             })
             .map_err(error)?;
     }
@@ -149,7 +179,7 @@ pub(super) fn record_launch(
     session: &Session,
     launch: super::workflow::Launch,
     created_workspace: Option<WorkspaceLaunch>,
-) -> String {
+) -> super::workflow::LaunchPrompt {
     if let Some(workspace) = created_workspace.filter(|workspace| {
         !snapshot
             .workspaces

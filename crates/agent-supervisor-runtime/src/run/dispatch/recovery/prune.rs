@@ -58,6 +58,7 @@ pub(in crate::run::dispatch) fn prune(
     let mut retired = Vec::new();
     for (work, execution) in dead {
         state.planning_mut().executions.remove(&work);
+        state.planning_mut().unconfirmed_entry_skills.remove(&work);
         let origin = state
             .decisions()
             .iter()
@@ -81,6 +82,10 @@ pub(in crate::run::dispatch) fn prune(
         }
     }
     prune_retained_cleanups(state, &session_status);
+    state
+        .planning_mut()
+        .claude_sessions
+        .retain(|terminal, _| session_status(terminal).is_some());
     let resumed: Vec<_> = state
         .planning()
         .executions

@@ -207,7 +207,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 return Ok(WakeupOutcome::Skipped);
             }
         };
-        let session = match herdr::verify_and_start_session(
+        let started = match herdr::verify_and_start_session(
             ports,
             lock,
             state,
@@ -220,7 +220,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             &resolved,
             expected_local_head.as_ref(),
         )? {
-            herdr::VerifyStartOutcome::Ready(session) => session,
+            herdr::VerifyStartOutcome::Ready(started) => started,
             herdr::VerifyStartOutcome::Skipped => return Ok(WakeupOutcome::Skipped),
             herdr::VerifyStartOutcome::ParkForHuman(reason) => {
                 return park_decision_for_human(lock, state, batch, candidate, &reason);
@@ -232,7 +232,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             state,
             candidate,
             &snapshot,
-            &session,
+            &started.session,
             launch,
             created_workspace,
         );
@@ -242,8 +242,9 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             lock,
             state,
             candidate,
-            &session,
+            &started,
             &prompt,
+            cwd,
             &batch.evaluated_at,
             ci,
         )

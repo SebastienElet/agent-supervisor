@@ -46,6 +46,10 @@ pub struct PlanState {
     pub session_cleanups: BTreeMap<String, crate::cleanup::SessionCleanup>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub worktree_collisions: BTreeMap<DecisionId, WorktreeCollision>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claude_sessions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unconfirmed_entry_skills: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub profiled_work: BTreeSet<String>,
     pub ci_attempts: BTreeMap<String, u8>,
@@ -82,6 +86,8 @@ impl PlanState {
             post_merge_validations: BTreeMap::new(),
             session_cleanups: BTreeMap::new(),
             worktree_collisions: BTreeMap::new(),
+            claude_sessions: BTreeMap::new(),
+            unconfirmed_entry_skills: BTreeSet::new(),
             profiled_work: BTreeSet::new(),
             ci_attempts: BTreeMap::new(),
             ci_failures: BTreeSet::new(),

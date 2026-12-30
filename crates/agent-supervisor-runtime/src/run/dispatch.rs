@@ -4,6 +4,7 @@ mod command;
 pub(super) use ci_logs::collect_new_log_partial_errors;
 mod direct_review;
 mod dispatcher;
+mod entry_skill;
 pub(super) use direct_review::{
     is_delivered_direct_review, is_direct_review_continuation, is_review_verdict_wait,
 };
@@ -151,20 +152,73 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         Ok(WakeupOutcome::Skipped)
     }
 
+    fn submission_payload<'a>(
+        started: &herdr::StartedSession,
+        prompt: &'a workflow::LaunchPrompt,
+    ) -> Result<(String, Option<&'a str>), RunError> {
+        match prompt {
+            workflow::LaunchPrompt::Direct(text) => Ok((text.clone(), None)),
+            workflow::LaunchPrompt::EntrySkill(dispatch) => {
+                let text = if started.started_with_system_prompt_file {
+                    dispatch.invocation.clone()
+                } else {
+                    let context_file = started
+                        .context_file
+                        .as_deref()
+                        .ok_or_else(|| error("missing dispatch context file for entry skill"))?;
+                    entry_skill::format_invocation_with_context_file(
+                        &dispatch.invocation,
+                        context_file,
+                    )?
+                };
+                let claude_skill = (dispatch.harness == agent_supervisor_config::Harness::Claude)
+                    .then_some(dispatch.skill.as_str());
+                Ok((text, claude_skill))
+            }
+        }
+    }
+
+    fn capture_claude_cursor(
+        herdr_port: &dyn HerdrControlPort,
+        started: &herdr::StartedSession,
+        settings_path: Option<&std::path::Path>,
+        fallback_checkout: &std::path::Path,
+    ) -> entry_skill::ClaudeTranscriptCursor {
+        let pre_snapshot = herdr_port.snapshot().ok();
+        let checkout = pre_snapshot
+            .as_ref()
+            .and_then(|snap| {
+                herdr::workspace_checkout_for_terminal(snap, &started.session.terminal_id)
+            })
+            .unwrap_or(fallback_checkout);
+        entry_skill::ClaudeTranscriptCursor::capture(
+            settings_path,
+            checkout,
+            started.claude_session_id.as_deref(),
+        )
+    }
+
     #[expect(
         clippy::too_many_arguments,
-        reason = "submission atomically commits launch intent, circuit probe state and CI counters"
+        reason = "submission atomically commits launch intent, circuit probe state, CI counters and entry skill verification"
     )]
     fn submit(
         herdr_port: &dyn HerdrControlPort,
         lock: &RunLock,
         state: &mut MachineState,
         candidate: &Candidate,
-        session: &Session,
-        prompt: &str,
+        started: &herdr::StartedSession,
+        prompt: &workflow::LaunchPrompt,
+        fallback_checkout: &std::path::Path,
         now: &Timestamp,
         ci: Option<ci::CiFixContext>,
     ) -> Result<WakeupOutcome, RunError> {
+        let session = &started.session;
+        let (submission_text, claude_entry_skill) = Self::submission_payload(started, prompt)?;
+        state
+            .planning_mut()
+            .unconfirmed_entry_skills
+            .remove(&candidate.work_id);
         let Some(execution) = state.planning_mut().executions.get_mut(&candidate.work_id) else {
             return Err(error("missing launch intent"));
         };
@@ -172,6 +226,10 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         execution.before_seq = session.state_change_seq;
         execution.before_completion = session.completion_seq;
         execution.submitted = true;
+        let settings_path = execution
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.definition.settings.clone());
         let probe_pool = execution
             .profile
             .as_ref()
@@ -205,8 +263,16 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         }
         recovery::record_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
+        let transcript_cursor = claude_entry_skill.map(|_| {
+            Self::capture_claude_cursor(
+                herdr_port,
+                started,
+                settings_path.as_deref(),
+                fallback_checkout,
+            )
+        });
         herdr_port
-            .prompt_agent(&session.pane_id, prompt)
+            .prompt_agent(&session.pane_id, &submission_text)
             .map_err(error)?;
         let Some(execution) = state.planning_mut().executions.get_mut(&candidate.work_id) else {
             return Err(error("missing execution"));
@@ -218,7 +284,23 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 "prompt accepted without an effective agent start; start remains unverified",
             ));
         }
-        execution.verified = true;
+        if let (Some(skill), Some(cursor)) = (claude_entry_skill, transcript_cursor.as_ref())
+            && let Err(reason) =
+                cursor.confirm_entry_skill(skill, entry_skill::CLAUDE_ENTRY_SKILL_CONFIRM_TIMEOUT)
+        {
+            let _ = herdr_port.send_keys(&session.pane_id, &["esc"]);
+            state
+                .planning_mut()
+                .unconfirmed_entry_skills
+                .insert(candidate.work_id.clone());
+            lock.save_state(state).map_err(RunError::Store)?;
+            return Err(error(format!(
+                "entry skill '/{skill}' invocation was not confirmed: {reason}"
+            )));
+        }
+        if let Some(execution) = state.planning_mut().executions.get_mut(&candidate.work_id) {
+            execution.verified = true;
+        }
         recovery::verify_submission(state, &candidate.id)?;
         lock.save_state(state).map_err(RunError::Store)?;
         Ok(WakeupOutcome::Sent)

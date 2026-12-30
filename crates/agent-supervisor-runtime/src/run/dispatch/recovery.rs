@@ -104,8 +104,9 @@ pub(super) fn recover(
             continue;
         }
         let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
-        if herdr::session(&snapshot, &execution.terminal_id)
-            .is_some_and(|session| session.started(&execution))
+        if !state.planning().unconfirmed_entry_skills.contains(&key)
+            && herdr::session(&snapshot, &execution.terminal_id)
+                .is_some_and(|session| session.started(&execution))
         {
             if state
                 .active_decision(&id)

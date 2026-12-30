@@ -1,21 +1,30 @@
-use agent_supervisor_config::{ResolvedProfile, ResolvedWorkflowConfig};
+use std::path::PathBuf;
+
+use agent_supervisor_config::{Harness, ResolvedProfile, ResolvedWorkflowConfig};
 use agent_supervisor_domain::{CommitSha, Forge};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::herdr::HerdrControlPort;
 use agent_supervisor_store::store::{MachineState, RunLock};
 
 use super::{
-    SubmitReadiness,
+    StartAgentOptions, SubmitReadiness,
     prepare::{PreparedSession, cleanup_created_checkout},
     start_agent, verify_ready_for_submit,
 };
 use crate::run::{
     RunError, WakeupBatch,
-    dispatch::{DispatchPorts, Session, scope, workflow},
+    dispatch::{DispatchPorts, Session, entry_skill, scope, workflow},
 };
 
+pub(in crate::run::dispatch) struct StartedSession {
+    pub session: Session,
+    pub context_file: Option<PathBuf>,
+    pub started_with_system_prompt_file: bool,
+    pub claude_session_id: Option<String>,
+}
+
 pub(in crate::run::dispatch) enum VerifyStartOutcome {
-    Ready(Session),
+    Ready(StartedSession),
     Skipped,
     ParkForHuman(String),
 }
@@ -27,8 +36,9 @@ fn ensure_agent_ready(
     prepared: &PreparedSession,
     session: &Session,
     profile: Option<&ResolvedProfile>,
+    options: StartAgentOptions<'_>,
 ) -> Result<Session, RunError> {
-    match start_agent(herdr_port, candidate, batch, session, profile) {
+    match start_agent(herdr_port, candidate, batch, session, profile, options) {
         Ok(session) => Ok(session),
         Err(failure) => match prepared.created_checkout() {
             Some(workspace_id) => Err(cleanup_created_checkout(herdr_port, workspace_id, failure)),
@@ -93,6 +103,7 @@ pub(in crate::run::dispatch) fn verify_and_start_session(
             prepared,
             &prepared.session,
             launch.profile.as_ref(),
+            StartAgentOptions::default(),
         )?
     } else {
         prepared.session.clone()
@@ -132,17 +143,87 @@ pub(in crate::run::dispatch) fn verify_and_start_session(
         }
     }
     persist_profiled_work(lock, state, candidate, launch.profile.as_ref())?;
-    let session = if prepared.session.agent.is_some() {
-        session
-    } else {
-        ensure_agent_ready(
-            ports.herdr,
-            candidate,
-            batch,
-            prepared,
-            &session,
-            launch.profile.as_ref(),
-        )?
+    finalize_session_start(
+        ports.herdr,
+        lock,
+        state,
+        batch,
+        candidate,
+        prepared,
+        session,
+        launch,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "writes entry skill context, starts untracked agents and records Claude session identity"
+)]
+fn finalize_session_start(
+    herdr_port: &dyn HerdrControlPort,
+    lock: &RunLock,
+    state: &mut MachineState,
+    batch: &WakeupBatch,
+    candidate: &Candidate,
+    prepared: &PreparedSession,
+    session: Session,
+    launch: &workflow::Launch,
+) -> Result<VerifyStartOutcome, RunError> {
+    let written_context = match &launch.prompt {
+        workflow::LaunchPrompt::Direct(_) => None,
+        workflow::LaunchPrompt::EntrySkill(dispatch) => Some(entry_skill::write_context_file(
+            lock.paths().root(),
+            &candidate.id,
+            &dispatch.context,
+        )?),
     };
-    Ok(VerifyStartOutcome::Ready(session))
+    let is_claude_entry_skill = matches!(
+        &launch.prompt,
+        workflow::LaunchPrompt::EntrySkill(dispatch) if dispatch.harness == Harness::Claude
+    );
+    if prepared.session.agent.is_some() {
+        let claude_session_id = state
+            .planning()
+            .claude_sessions
+            .get(&session.terminal_id)
+            .cloned();
+        return Ok(VerifyStartOutcome::Ready(StartedSession {
+            session,
+            context_file: written_context.map(|written| written.path),
+            started_with_system_prompt_file: false,
+            claude_session_id,
+        }));
+    }
+    let fresh_claude_session_id = is_claude_entry_skill
+        .then(|| entry_skill::generate_claude_session_id(&candidate.id, &session.terminal_id));
+    let start_options = if is_claude_entry_skill {
+        StartAgentOptions {
+            session_id: fresh_claude_session_id.as_deref(),
+            append_system_prompt_file: written_context.as_ref().map(|file| file.path.as_path()),
+            add_dir: written_context.as_ref().map(|file| file.dir.as_path()),
+        }
+    } else {
+        StartAgentOptions::default()
+    };
+    let session = ensure_agent_ready(
+        herdr_port,
+        candidate,
+        batch,
+        prepared,
+        &session,
+        launch.profile.as_ref(),
+        start_options,
+    )?;
+    if let Some(session_id) = fresh_claude_session_id.as_ref() {
+        state
+            .planning_mut()
+            .claude_sessions
+            .insert(session.terminal_id.clone(), session_id.clone());
+    }
+    Ok(VerifyStartOutcome::Ready(StartedSession {
+        session,
+        context_file: written_context.map(|written| written.path),
+        started_with_system_prompt_file: is_claude_entry_skill,
+        claude_session_id: fresh_claude_session_id,
+    }))
 }

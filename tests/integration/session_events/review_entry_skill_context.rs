@@ -48,9 +48,21 @@ const REPO: &str = "acme-corp/service";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[cfg(unix)]
+#[derive(Clone, Copy)]
+enum TranscriptBehavior {
+    Confirmed,
+    PastedSkipSlash,
+}
+
+#[cfg(unix)]
 struct ReviewFixtureCommands {
     harness: String,
     prompts: RefCell<Vec<String>>,
+    start_args: RefCell<Vec<Vec<String>>>,
+    sent_keys: RefCell<Vec<Vec<String>>>,
+    claude_config_dir: Option<PathBuf>,
+    transcript_behavior: TranscriptBehavior,
+    claude_session_id: RefCell<Option<String>>,
     exists: Cell<bool>,
     has_agent: Cell<bool>,
     status: RefCell<String>,
@@ -59,10 +71,19 @@ struct ReviewFixtureCommands {
 
 #[cfg(unix)]
 impl ReviewFixtureCommands {
-    fn new(harness: &str) -> Self {
+    fn new(
+        harness: &str,
+        claude_config_dir: Option<PathBuf>,
+        transcript_behavior: TranscriptBehavior,
+    ) -> Self {
         Self {
             harness: harness.to_owned(),
             prompts: RefCell::new(Vec::new()),
+            start_args: RefCell::new(Vec::new()),
+            sent_keys: RefCell::new(Vec::new()),
+            claude_config_dir,
+            transcript_behavior,
+            claude_session_id: RefCell::new(None),
             exists: Cell::new(false),
             has_agent: Cell::new(false),
             status: RefCell::new("idle".to_owned()),
@@ -72,6 +93,58 @@ impl ReviewFixtureCommands {
 
     fn last_prompt(&self) -> Option<String> {
         self.prompts.borrow().last().cloned()
+    }
+
+    fn last_start_args(&self) -> Option<Vec<String>> {
+        self.start_args.borrow().last().cloned()
+    }
+
+    fn record_claude_transcript(&self, prompt: &str) {
+        let Some(config_dir) = self.claude_config_dir.as_ref() else {
+            return;
+        };
+        let Some(session_id) = self.claude_session_id.borrow().clone() else {
+            return;
+        };
+        let project_dir = config_dir.join("projects").join("-tmp-acme-corp-service");
+        let _ = fs::create_dir_all(&project_dir);
+        let transcript = project_dir.join(format!("{session_id}.jsonl"));
+        let line = match self.transcript_behavior {
+            TranscriptBehavior::Confirmed => {
+                let first = prompt.split_whitespace().next().unwrap_or_default();
+                if !prompt.contains('\n') && first.starts_with('/') {
+                    let skill = first.trim_start_matches('/');
+                    let args = prompt.strip_prefix(first).unwrap_or_default().trim();
+                    json!({
+                        "type": "user",
+                        "message": {
+                            "content": format!("<command-message>{skill}</command-message>\n<command-name>/{skill}</command-name>\n<command-args>{args}</command-args>")
+                        }
+                    })
+                    .to_string()
+                } else {
+                    json!({
+                        "type": "user",
+                        "queueSkipSlashCommands": true,
+                        "message": { "content": format!("<pasted_content id=\"1\">{prompt}</pasted_content>") }
+                    })
+                    .to_string()
+                }
+            }
+            TranscriptBehavior::PastedSkipSlash => json!({
+                "type": "user",
+                "queueSkipSlashCommands": true,
+                "message": { "content": format!("<pasted_content id=\"1\">{prompt}</pasted_content>") }
+            })
+            .to_string(),
+        };
+        if let Ok(mut file) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&transcript)
+        {
+            let _ = writeln!(file, "{line}");
+        }
     }
 }
 
@@ -159,13 +232,25 @@ impl DispatchCommand for ReviewFixtureCommands {
             }
             ("herdr", ["agent", "start", ..]) => {
                 self.has_agent.set(true);
+                self.start_args.borrow_mut().push(args.to_vec());
+                if let Some(session_id) = words.windows(2).find_map(|pair| match pair {
+                    [flag, value] if *flag == "--session-id" => Some(*value),
+                    _ => None,
+                }) {
+                    *self.claude_session_id.borrow_mut() = Some(session_id.to_owned());
+                }
                 Ok(json!({"result": {}}))
             }
             ("herdr", ["agent", "prompt", "pane-1", prompt, ..]) => {
                 self.prompts.borrow_mut().push((*prompt).to_owned());
                 self.seq.set(self.seq.get() + 1);
                 "working".clone_into(&mut self.status.borrow_mut());
+                self.record_claude_transcript(prompt);
                 Ok(json!({"result": {}}))
+            }
+            ("herdr", ["agent", "send-keys", ..]) => {
+                self.sent_keys.borrow_mut().push(args.to_vec());
+                Ok(json!({"result": {"type": "ok"}}))
             }
             ("gh", ["pr", "view", ..]) => Ok(json!({
                 "number": 7,
@@ -217,12 +302,26 @@ impl DispatchCommand for ReviewFixtureCommands {
 }
 
 #[cfg(unix)]
-fn write_review_workflow_config(root: &Path, harness: &str) -> Result<PathBuf, Box<dyn Error>> {
+fn write_review_workflow_config(
+    root: &Path,
+    harness: &str,
+    claude_settings: Option<&Path>,
+) -> Result<PathBuf, Box<dyn Error>> {
     fs::create_dir_all(root.join("prompts"))?;
-    fs::write(
-        root.join("prompts/review.md"),
-        "Review PR {{pr.id}} on head {{pr.head}} in {{repo}}.",
-    )?;
+    let long_template = format!(
+        "Review PR {{{{pr.id}}}} on head {{{{pr.head}}}} in {{{{repo}}}}.\n\n{}",
+        (0..140)
+            .map(|idx| format!(
+                "- Check {idx:03}: inspect diff boundaries, tests, and review findings carefully."
+            ))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(long_template.len() > 10_000);
+    fs::write(root.join("prompts/review.md"), long_template)?;
+    let settings_line = claude_settings.map_or_else(String::new, |path| {
+        format!("settings = {:?}\n", path.to_string_lossy())
+    });
     let config_path = root.join("config.toml");
     fs::write(
         &config_path,
@@ -233,7 +332,7 @@ skills = ["pr-fix"]
 [profiles.reviewer]
 harness = "{harness}"
 provider_pool = "codex"
-
+{settings_line}
 [defaults]
 workflows = ["review"]
 
@@ -388,107 +487,232 @@ fn run_shell_command_with_stdin(
 }
 
 #[cfg(unix)]
+fn extract_context_path(
+    harness: &str,
+    expected_invocation: &str,
+    commands: &ReviewFixtureCommands,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let prompt = commands.last_prompt().ok_or("dispatched review prompt")?;
+    assert!(
+        !prompt.contains('\n'),
+        "{harness} prompt must be a single line:\n{prompt}"
+    );
+    if harness == "claude" {
+        assert_eq!(prompt, expected_invocation);
+        let start_args = commands.last_start_args().ok_or("claude start args")?;
+        let path = start_args
+            .windows(2)
+            .find_map(|pair| match pair {
+                [flag, value] if flag == "--append-system-prompt-file" => Some(value.clone()),
+                _ => None,
+            })
+            .ok_or("missing --append-system-prompt-file on claude start")?;
+        Ok(PathBuf::from(path))
+    } else {
+        let prefix = format!("{expected_invocation} — Context file: ");
+        let path = prompt
+            .strip_prefix(&prefix)
+            .ok_or_else(|| format!("expected {prefix:?} prefix in {prompt:?}"))?;
+        Ok(PathBuf::from(path))
+    }
+}
+
+#[cfg(unix)]
+fn run_entry_skill_review_case(
+    harness: &str,
+    expected_invocation: &str,
+) -> Result<(), Box<dyn Error>> {
+    let root = TempDir::new(&format!("review-entry-skill-{harness}"))?;
+    let claude_config_dir = root.path().join("claude-config");
+    let claude_settings = if harness == "claude" {
+        fs::create_dir_all(&claude_config_dir)?;
+        let settings_path = root.path().join("claude-settings.json");
+        fs::write(
+            &settings_path,
+            json!({ "env": { "CLAUDE_CONFIG_DIR": claude_config_dir.to_string_lossy() } })
+                .to_string(),
+        )?;
+        Some(settings_path)
+    } else {
+        None
+    };
+    let config_path =
+        write_review_workflow_config(root.path(), harness, claude_settings.as_deref())?;
+    let marker = root.path().join("shell-injection-marker");
+    let isolated_state_dir = root.path().join(format!(
+        "isolated state's `dir` $HOME $(touch {})",
+        marker.display()
+    ));
+    let isolated_home = root.path().join("empty-home");
+    let isolated_xdg = root.path().join("empty-xdg");
+    let agent_cwd = root.path().join("agent-worktree");
+    fs::create_dir_all(&isolated_home)?;
+    fs::create_dir_all(&isolated_xdg)?;
+    fs::create_dir_all(&agent_cwd)?;
+
+    let mut sources = RunSources::load(&SourceOverrides {
+        config: Some(config_path),
+        ..SourceOverrides::default()
+    })?;
+    let mut budget = BudgetPolicy::default();
+    sources.configure_workflow_policies(&mut budget)?;
+    let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
+    let dispatcher = WorkflowDispatcher {
+        config: dispatch,
+        commands: ReviewFixtureCommands::new(
+            harness,
+            (harness == "claude").then_some(claude_config_dir),
+            TranscriptBehavior::Confirmed,
+        ),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let policies = RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    };
+    let store = StateStore::new(&isolated_state_dir, RunMode::Live);
+    let at = ts("2026-12-16T11:00:00Z")?;
+    let snapshot = github_review_snapshot(at.clone())?;
+    let review_id = seed_parked_review(&store, &snapshot, &at)?;
+    let adapter = StubAdapter::ok(snapshot);
+    let quota = ConfigurableQuota {
+        codex: PoolQuota::Ok,
+        antigravity: PoolQuota::Ok,
+        cursor: PoolQuota::Ok,
+    };
+
+    let report = run_pass_with_planning(
+        &store,
+        ts("2026-12-16T11:12:00Z")?,
+        &dispatcher.commands,
+        &[&adapter],
+        &quota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(report.sent_decisions, std::slice::from_ref(&review_id));
+
+    let context_path = extract_context_path(harness, expected_invocation, &dispatcher.commands)?;
+    let context = fs::read_to_string(&context_path)?;
+    assert!(context.starts_with("Review PR ") && context.len() > 10_000);
+
+    let question_cmd = extract_question_command(&context)?;
+    let question = "Should the repair keep the legacy error code?";
+    let output = run_shell_command_with_stdin(
+        &question_cmd,
+        question.as_bytes(),
+        &agent_cwd,
+        &isolated_home,
+        &isolated_xdg,
+    )?;
+    assert!(
+        output.status.success(),
+        "command `{question_cmd}` failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8(output.stdout)?.contains("Question recorded"));
+    assert!(!marker.exists(), "shell command substitution executed");
+
+    let persisted = store.load_state()?.ok_or("persisted state")?;
+    let recorded = persisted
+        .active_decision(&review_id)
+        .and_then(|decision| decision.human_context())
+        .and_then(|context| context.question.as_ref())
+        .map(NonEmptyText::as_str);
+    assert_eq!(recorded, Some(question));
+    Ok(())
+}
+
+#[cfg(unix)]
 #[test]
 fn dispatched_review_prompt_invokes_entry_skill_and_records_question_from_shell_hostile_state_dir()
 -> Result<(), Box<dyn Error>> {
-    for (harness, expected_prefix) in [
+    for (harness, expected_invocation) in [
         (
             "claude",
-            "/pr-fix 7 — fix, approve natively, then merge (or enqueue) once qualified\n\nReview PR ",
+            "/pr-fix 7 — fix, approve natively, then merge (or enqueue) once qualified",
         ),
         (
             "codex",
-            "$pr-fix 7 — fix, approve natively, then merge (or enqueue) once qualified\n\nReview PR ",
+            "$pr-fix 7 — fix, approve natively, then merge (or enqueue) once qualified",
         ),
     ] {
-        let root = TempDir::new(&format!("review-entry-skill-{harness}"))?;
-        let config_path = write_review_workflow_config(root.path(), harness)?;
-        let marker = root.path().join("shell-injection-marker");
-        let isolated_state_dir = root.path().join(format!(
-            "isolated state's `dir` $HOME $(touch {})",
-            marker.display()
-        ));
-        let isolated_home = root.path().join("empty-home");
-        let isolated_xdg = root.path().join("empty-xdg");
-        let agent_cwd = root.path().join("agent-worktree");
-        fs::create_dir_all(&isolated_home)?;
-        fs::create_dir_all(&isolated_xdg)?;
-        fs::create_dir_all(&agent_cwd)?;
-
-        let mut sources = RunSources::load(&SourceOverrides {
-            config: Some(config_path),
-            ..SourceOverrides::default()
-        })?;
-        let mut budget = BudgetPolicy::default();
-        sources.configure_workflow_policies(&mut budget)?;
-        let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
-        let dispatcher = WorkflowDispatcher {
-            config: dispatch,
-            commands: ReviewFixtureCommands::new(harness),
-            notifications: Box::new(DisabledWakeupDispatcher),
-        };
-        let policies = RunPolicies {
-            planning: sources.planning,
-            ..RunPolicies::default()
-        };
-        let store = StateStore::new(&isolated_state_dir, RunMode::Live);
-        let at = ts("2026-12-16T11:00:00Z")?;
-        let snapshot = github_review_snapshot(at.clone())?;
-        let review_id = seed_parked_review(&store, &snapshot, &at)?;
-        let adapter = StubAdapter::ok(snapshot);
-        let quota = ConfigurableQuota {
-            codex: PoolQuota::Ok,
-            antigravity: PoolQuota::Ok,
-            cursor: PoolQuota::Ok,
-        };
-
-        let report = run_pass_with_planning(
-            &store,
-            ts("2026-12-16T11:12:00Z")?,
-            &dispatcher.commands,
-            &[&adapter],
-            &quota,
-            &dispatcher,
-            &policies,
-        )?;
-        assert_eq!(report.sent_decisions, std::slice::from_ref(&review_id));
-
-        let prompt = dispatcher
-            .commands
-            .last_prompt()
-            .ok_or("dispatched review prompt")?;
-        assert!(
-            prompt.starts_with(expected_prefix),
-            "{harness} prompt did not start with {expected_prefix:?}:\n{prompt}"
-        );
-
-        let question_cmd = extract_question_command(&prompt)?;
-        let question = "Should the repair keep the legacy error code?";
-        let output = run_shell_command_with_stdin(
-            &question_cmd,
-            question.as_bytes(),
-            &agent_cwd,
-            &isolated_home,
-            &isolated_xdg,
-        )?;
-        assert!(
-            output.status.success(),
-            "command `{question_cmd}` failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            String::from_utf8(output.stdout)?.contains("Question recorded"),
-            "missing confirmation"
-        );
-        assert!(!marker.exists(), "shell command substitution executed");
-
-        let persisted = store.load_state()?.ok_or("persisted state")?;
-        let recorded = persisted
-            .active_decision(&review_id)
-            .and_then(|decision| decision.human_context())
-            .and_then(|context| context.question.as_ref())
-            .map(NonEmptyText::as_str);
-        assert_eq!(recorded, Some(question));
+        run_entry_skill_review_case(harness, expected_invocation)?;
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn unconfirmed_entry_skill_invocation_surfaces_dispatch_failure_and_interrupts_claude()
+-> Result<(), Box<dyn Error>> {
+    let root = TempDir::new("review-entry-skill-unconfirmed")?;
+    let claude_config_dir = root.path().join("claude-config");
+    fs::create_dir_all(&claude_config_dir)?;
+    let settings_path = root.path().join("claude-settings.json");
+    fs::write(
+        &settings_path,
+        json!({ "env": { "CLAUDE_CONFIG_DIR": claude_config_dir.to_string_lossy() } }).to_string(),
+    )?;
+    let config_path = write_review_workflow_config(root.path(), "claude", Some(&settings_path))?;
+    let state_dir = root.path().join("state");
+
+    let mut sources = RunSources::load(&SourceOverrides {
+        config: Some(config_path),
+        ..SourceOverrides::default()
+    })?;
+    let mut budget = BudgetPolicy::default();
+    sources.configure_workflow_policies(&mut budget)?;
+    let dispatch = sources.dispatch.clone().ok_or("dispatch config")?;
+    let dispatcher = WorkflowDispatcher {
+        config: dispatch,
+        commands: ReviewFixtureCommands::new(
+            "claude",
+            Some(claude_config_dir),
+            TranscriptBehavior::PastedSkipSlash,
+        ),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let policies = RunPolicies {
+        planning: sources.planning,
+        ..RunPolicies::default()
+    };
+    let store = StateStore::new(&state_dir, RunMode::Live);
+    let at = ts("2026-12-16T11:00:00Z")?;
+    let snapshot = github_review_snapshot(at.clone())?;
+    let _review_id = seed_parked_review(&store, &snapshot, &at)?;
+    let adapter = StubAdapter::ok(snapshot);
+    let quota = ConfigurableQuota {
+        codex: PoolQuota::Ok,
+        antigravity: PoolQuota::Ok,
+        cursor: PoolQuota::Ok,
+    };
+
+    let failure = run_pass_with_planning(
+        &store,
+        ts("2026-12-16T11:12:00Z")?,
+        &dispatcher.commands,
+        &[&adapter],
+        &quota,
+        &dispatcher,
+        &policies,
+    )
+    .err()
+    .ok_or("expected unconfirmed entry skill dispatch failure")?;
+    assert!(
+        failure
+            .to_string()
+            .contains("entry skill '/pr-fix' invocation was not confirmed"),
+        "unexpected error: {failure}"
+    );
+    assert!(
+        dispatcher
+            .commands
+            .sent_keys
+            .borrow()
+            .iter()
+            .any(|args| args == &["agent", "send-keys", "pane-1", "esc"]),
+        "expected supervisor to interrupt unconfirmed Claude turn"
+    );
     Ok(())
 }

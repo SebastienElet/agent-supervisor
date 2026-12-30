@@ -81,6 +81,34 @@ agent-supervisor top                    # interactive console over saved state
   launches, but still allows live merged GitHub PR cleanup on
   `assigned`/`trusted` repos.
 
+### Workflow entry skills (`entry_skill` / `entry_skill_args`)
+
+Do not place a hard-coded `/<skill>` or `$<skill>` line at the top of a
+multi-line prompt template: Claude Code treats long bracketed pastes as plain
+text (`queueSkipSlashCommands: true`) instead of running the slash command.
+Move the invocation to the step definition in `config.toml` and keep only the
+workflow context in the Markdown template:
+
+```toml
+skills = ["pr-fix"]
+
+[workflows.review.steps.inspect]
+action = "agent"
+prompt = "prompts/review.md"
+skills = ["pr-fix"]
+entry_skill = "pr-fix" # bare name (no leading '/' or '$'), declared in skills
+entry_skill_args = "{{pr.id}} — fix and report" # single line; structured ID/URL/branch vars only
+```
+
+On dispatch, the supervisor sends a single short harness-specific invocation
+(`/<skill>` on Claude/Agy/Cursor, `$<skill>` on Codex), delivers the rendered
+context separately (via `<state-dir>/dispatch-context/<decision-id>.md` and, on
+fresh Claude sessions, `--append-system-prompt-file`), and verifies Claude's
+session transcript for `<command-name>/<skill></command-name>`. See
+[workflow.rs](crates/agent-supervisor-config/src/workflow.rs) and
+[template.rs](crates/agent-supervisor-config/src/template.rs) for validation
+rules.
+
 ## Commands and service units
 
 Run `cargo run --locked -- --help` for all 11 subcommands (`tick --help`,

@@ -89,6 +89,9 @@ pub struct AgentStartRequest<'a> {
     pub pane_id: &'a str,
     pub model: Option<&'a str>,
     pub settings: Option<&'a Path>,
+    pub session_id: Option<&'a str>,
+    pub append_system_prompt_file: Option<&'a Path>,
+    pub add_dir: Option<&'a Path>,
 }
 
 pub trait HerdrControlPort {
@@ -131,6 +134,10 @@ pub trait HerdrControlPort {
     /// # Errors
     /// Returns an error if prompting the Herdr agent fails.
     fn prompt_agent(&self, pane_id: &str, prompt: &str) -> Result<(), String>;
+
+    /// # Errors
+    /// Returns an error if sending logical keys to the Herdr agent fails.
+    fn send_keys(&self, pane_id: &str, keys: &[&str]) -> Result<(), String>;
 
     /// # Errors
     /// Returns an error if focusing the Herdr pane fails.
@@ -247,6 +254,10 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
 
     fn start_agent(&self, request: &AgentStartRequest<'_>) -> Result<(), String> {
         let settings_owned = request.settings.map(|path| path.to_string_lossy());
+        let prompt_file_owned = request
+            .append_system_prompt_file
+            .map(|path| path.to_string_lossy());
+        let add_dir_owned = request.add_dir.map(|path| path.to_string_lossy());
         let mut args = vec![
             "agent",
             "start",
@@ -258,13 +269,27 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
             "--timeout",
             "10000",
         ];
-        if request.model.is_some() || settings_owned.is_some() {
+        if request.model.is_some()
+            || settings_owned.is_some()
+            || request.session_id.is_some()
+            || prompt_file_owned.is_some()
+            || add_dir_owned.is_some()
+        {
             args.push("--");
             if let Some(model) = request.model {
                 args.extend(["--model", model]);
             }
             if let Some(settings) = settings_owned.as_deref() {
                 args.extend(["--settings", settings]);
+            }
+            if let Some(session_id) = request.session_id {
+                args.extend(["--session-id", session_id]);
+            }
+            if let Some(prompt_file) = prompt_file_owned.as_deref() {
+                args.extend(["--append-system-prompt-file", prompt_file]);
+            }
+            if let Some(add_dir) = add_dir_owned.as_deref() {
+                args.extend(["--add-dir", add_dir]);
             }
         }
         self.run_herdr(&args)?;
@@ -285,6 +310,13 @@ impl HerdrControlPort for HerdrCliAdapter<'_> {
             "--timeout",
             "10000",
         ])?;
+        Ok(())
+    }
+
+    fn send_keys(&self, pane_id: &str, keys: &[&str]) -> Result<(), String> {
+        let mut args = vec!["agent", "send-keys", pane_id];
+        args.extend_from_slice(keys);
+        self.run_herdr(&args)?;
         Ok(())
     }
 
