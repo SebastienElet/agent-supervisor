@@ -278,6 +278,22 @@ pub(in crate::run) fn work_has_ended(
     }) {
         return true;
     }
+    if let Ok(crate::run::WorkKey::PullRequest(pr_key)) = work.parse::<crate::run::WorkKey>()
+        && inputs.degraded.iter().any(|(adapter, degraded)| {
+            adapter.supports_forge(pr_key.forge())
+                && !degraded.covers_pr(&pr_key)
+                && state
+                    .adapters()
+                    .values()
+                    .flat_map(AdapterResult::pull_requests)
+                    .find(|current| current.key() == pr_key)
+                    .is_none_or(|current| {
+                        current.state() != agent_supervisor_domain::PullRequestState::Open
+                    })
+        })
+    {
+        return true;
+    }
     inputs.adapter_results.iter().any(|adapter| {
         adapter.tickets().iter().any(|ticket| {
             ticket.key().as_str() == work

@@ -119,7 +119,7 @@ impl Fixture {
             dir,
             herdr,
             git,
-            github: Github(Vec::new()),
+            github: Github::new(),
             work: work.to_owned(),
             policy,
             adapters: vec![adapter(source, time, Vec::new(), Vec::new())?],
@@ -127,7 +127,7 @@ impl Fixture {
     }
 
     pub(super) fn github_pr(&mut self, state: &str, draft: bool, author: &str) -> TestResult {
-        self.github.0 = vec![CleanupPullRequestSummary {
+        self.github.prs = vec![CleanupPullRequestSummary {
             number: PullRequestNumber::new(1)?,
             pull_request: CleanupPullRequest {
                 state: state.to_owned(),

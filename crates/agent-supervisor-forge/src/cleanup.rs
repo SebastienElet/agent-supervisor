@@ -74,6 +74,18 @@ pub trait CleanupForgePort {
         repository: &RepositoryId,
         branch: &str,
     ) -> Result<Vec<CleanupPullRequestSummary>>;
+
+    /// # Errors
+    /// Returns a machine-readable reason if review verdict lookup fails or returns malformed data.
+    fn review_verdict_published(
+        &self,
+        _repository: &RepositoryId,
+        _number: PullRequestNumber,
+        _head: &CommitSha,
+        _reviewers: &[&str],
+    ) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -133,6 +145,54 @@ impl CleanupForgePort for GithubCleanupAdapter {
     ) -> Result<Vec<CleanupPullRequestSummary>> {
         let stdout = self.run_gh(&branch_pull_request_args(repository, branch)?)?;
         serde_json::from_str(&stdout).map_err(|_| "invalid_pull_request".to_owned())
+    }
+
+    fn review_verdict_published(
+        &self,
+        repository: &RepositoryId,
+        number: PullRequestNumber,
+        head: &CommitSha,
+        reviewers: &[&str],
+    ) -> Result<bool> {
+        let marker = crate::dispatch::review_verdict::verdict_marker(number.get(), head);
+        let reviews_endpoint = format!("repos/{repository}/pulls/{number}/reviews?per_page=100");
+        let reviews_stdout = self.run_gh(&[
+            "api",
+            "--hostname",
+            "github.com",
+            &reviews_endpoint,
+            "--paginate",
+            "--slurp",
+        ])?;
+        let reviews_pages: serde_json::Value =
+            serde_json::from_str(&reviews_stdout).map_err(|_| "invalid_review_verdict")?;
+        if crate::dispatch::review_verdict::github_reviews_have_verdict(
+            &reviews_pages,
+            head,
+            reviewers,
+            &marker,
+        )
+        .map_err(|_| "invalid_review_verdict".to_owned())?
+        {
+            return Ok(true);
+        }
+        let comments_endpoint = format!("repos/{repository}/issues/{number}/comments?per_page=100");
+        let comments_stdout = self.run_gh(&[
+            "api",
+            "--hostname",
+            "github.com",
+            &comments_endpoint,
+            "--paginate",
+            "--slurp",
+        ])?;
+        let comments_pages: serde_json::Value =
+            serde_json::from_str(&comments_stdout).map_err(|_| "invalid_review_verdict")?;
+        crate::dispatch::review_verdict::github_comments_have_verdict(
+            &comments_pages,
+            reviewers,
+            &marker,
+        )
+        .map_err(|_| "invalid_review_verdict".to_owned())
     }
 }
 
@@ -194,6 +254,62 @@ mod tests {
         assert_eq!(first.pull_request.head_ref_name, "issue-221-workflow");
         assert_eq!(first.pull_request.head_ref_oid.as_str(), sha);
         assert_eq!(first.pull_request.author.login.as_str(), "work-bot");
+        Ok(())
+    }
+
+    #[test]
+    fn github_review_verdict_matches_changes_requested_only_for_reviewed_head_and_reviewer()
+    -> Result<()> {
+        let head = CommitSha::parse("a".repeat(40)).map_err(|err| err.to_string())?;
+        let other = CommitSha::parse("b".repeat(40)).map_err(|err| err.to_string())?;
+        let marker = crate::dispatch::review_verdict::verdict_marker(7, &head);
+        let matching = serde_json::json!([[{
+            "state": "CHANGES_REQUESTED",
+            "commit_id": head.as_str(),
+            "submitted_at": "2026-12-30T10:00:00Z",
+            "body": "Please fix edge case",
+            "user": {"login": "work-bot", "id": 1001}
+        }]]);
+        assert!(
+            crate::dispatch::review_verdict::github_reviews_have_verdict(
+                &matching,
+                &head,
+                &["work-bot"],
+                &marker,
+            )?
+        );
+        assert!(
+            crate::dispatch::review_verdict::github_reviews_have_verdict(
+                &matching,
+                &head,
+                &["1001"],
+                &marker,
+            )?
+        );
+        assert!(
+            !crate::dispatch::review_verdict::github_reviews_have_verdict(
+                &matching,
+                &other,
+                &["work-bot"],
+                &marker,
+            )?
+        );
+        assert!(
+            !crate::dispatch::review_verdict::github_reviews_have_verdict(
+                &matching,
+                &head,
+                &["other-reviewer"],
+                &marker,
+            )?
+        );
+        assert!(
+            !crate::dispatch::review_verdict::github_reviews_have_verdict(
+                &serde_json::json!([[]]),
+                &head,
+                &["work-bot"],
+                &marker,
+            )?
+        );
         Ok(())
     }
 }

@@ -125,7 +125,19 @@ impl HerdrWorkspacePort for Herdr {
     }
 }
 
-pub(super) struct Github(pub Vec<CleanupPullRequestSummary>);
+pub(super) struct Github {
+    pub prs: Vec<CleanupPullRequestSummary>,
+    pub verdict_heads: Vec<CommitSha>,
+}
+
+impl Github {
+    pub(super) const fn new() -> Self {
+        Self {
+            prs: Vec::new(),
+            verdict_heads: Vec::new(),
+        }
+    }
+}
 
 impl CleanupForgePort for Github {
     fn authenticated_actor(&self) -> Result<ActorId, String> {
@@ -158,7 +170,17 @@ impl CleanupForgePort for Github {
         _: &RepositoryId,
         _: &str,
     ) -> Result<Vec<CleanupPullRequestSummary>, String> {
-        Ok(self.0.clone())
+        Ok(self.prs.clone())
+    }
+
+    fn review_verdict_published(
+        &self,
+        _: &RepositoryId,
+        _: PullRequestNumber,
+        head: &CommitSha,
+        _: &[&str],
+    ) -> Result<bool, String> {
+        Ok(self.verdict_heads.contains(head))
     }
 }
 

@@ -11,7 +11,9 @@ use agent_supervisor_store::{
 };
 
 use super::{
-    CleanupInputs, CleanupPorts, decisions::CompletionDecisions, publication::forge_actor,
+    CleanupInputs, CleanupPorts,
+    decisions::{CompletionDecisions, PublicationResolution},
+    publication::forge_actor,
 };
 
 pub(super) fn publication(
@@ -65,7 +67,7 @@ pub(super) fn publication(
         &record.work_id,
         agent.terminal_id().as_str(),
         agent.completion_seq(),
-    )?;
+    );
     decisions.check_exclusions(&keys, ignored)?;
     let actor = forge_actor(inputs, ports.github, launch.forge)?;
     if !pr.author().as_str().eq_ignore_ascii_case(&actor) {
@@ -86,7 +88,16 @@ pub(super) fn publication(
             source_head: pr.head_sha(),
         },
     )?;
-    let superseded = decisions.check(&keys, true)?;
+    let superseded = decisions.check(
+        &keys,
+        &PublicationResolution {
+            publication_verified: true,
+            work_terminal: true,
+            review_verdict_published: false,
+            review_event: None,
+            merged_pr: Some(&key),
+        },
+    )?;
     Ok((
         CloseRequest {
             reason: "pull_request_merged".to_owned(),

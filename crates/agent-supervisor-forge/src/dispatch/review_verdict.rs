@@ -32,6 +32,63 @@ pub fn review_verdict(
     }
 }
 
+pub(crate) fn github_reviews_have_verdict(
+    pages: &Value,
+    head: &CommitSha,
+    reviewers: &[&str],
+    marker: &str,
+) -> Result<bool> {
+    for row in flatten_github_pages(pages)? {
+        let body = row.get("body").and_then(Value::as_str).unwrap_or_default();
+        let status = crate::github::text(&row, "/state")?;
+        let is_verdict = ["APPROVED", "CHANGES_REQUESTED"].contains(&status)
+            || status == "COMMENTED" && (marked(body, marker) || engine_verdict(body, head));
+        if is_verdict
+            && github_matches_any_author(&row, reviewers)?
+            && crate::github::text(&row, "/commit_id")? == head.as_str()
+        {
+            if crate::github::text(&row, "/submitted_at")?.is_empty() {
+                return Err("Missing GitHub review submission timestamp".to_owned());
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn github_comments_have_verdict(
+    pages: &Value,
+    reviewers: &[&str],
+    marker: &str,
+) -> Result<bool> {
+    for row in flatten_github_pages(pages)? {
+        let body = row
+            .get("body")
+            .and_then(Value::as_str)
+            .ok_or("Missing GitHub comment body")?;
+        if marked(body, marker) && github_matches_any_author(&row, reviewers)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn flatten_github_pages(pages: &Value) -> Result<Vec<Value>> {
+    let pages = pages
+        .as_array()
+        .filter(|pages| !pages.is_empty())
+        .ok_or("Missing GitHub pages")?;
+    pages.iter().try_fold(Vec::new(), |mut rows, page| {
+        rows.extend(
+            page.as_array()
+                .ok_or("Invalid GitHub page")?
+                .iter()
+                .cloned(),
+        );
+        Ok::<_, String>(rows)
+    })
+}
+
 fn github(
     commands: &dyn JsonCommandRunner,
     pr: &PullRequestKey,
@@ -40,7 +97,7 @@ fn github(
     marker: &str,
 ) -> Result<ReviewVerdict> {
     let read = |endpoint: String| {
-        let pages = commands.run(
+        commands.run(
             "gh",
             &[
                 "api".into(),
@@ -50,50 +107,31 @@ fn github(
                 "--paginate".into(),
                 "--slurp".into(),
             ],
-        )?;
-        let pages = pages
-            .as_array()
-            .filter(|pages| !pages.is_empty())
-            .ok_or("Missing GitHub pages")?;
-        pages.iter().try_fold(Vec::new(), |mut rows, page| {
-            rows.extend(
-                page.as_array()
-                    .ok_or("Invalid GitHub page")?
-                    .iter()
-                    .cloned(),
-            );
-            Ok::<_, String>(rows)
-        })
+        )
     };
     let repo = pr.repository();
     let number = pr.number();
-    for row in read(format!("repos/{repo}/pulls/{number}/reviews?per_page=100"))? {
-        let body = row.get("body").and_then(Value::as_str).unwrap_or_default();
-        let status = crate::github::text(&row, "/state")?;
-        let is_verdict = ["APPROVED", "CHANGES_REQUESTED"].contains(&status)
-            || status == "COMMENTED" && (marked(body, marker) || engine_verdict(body, head));
-        if is_verdict
-            && github_author(&row, reviewer)?
-            && crate::github::text(&row, "/commit_id")? == head.as_str()
-        {
-            if crate::github::text(&row, "/submitted_at")?.is_empty() {
-                return Err("Missing GitHub review submission timestamp".to_owned());
-            }
-            return Ok(ReviewVerdict::Published);
-        }
+    let reviewers = [reviewer];
+    let reviews_pages = read(format!("repos/{repo}/pulls/{number}/reviews?per_page=100"))?;
+    if github_reviews_have_verdict(&reviews_pages, head, &reviewers, marker)? {
+        return Ok(ReviewVerdict::Published);
     }
-    for row in read(format!(
+    let comments_pages = read(format!(
         "repos/{repo}/issues/{number}/comments?per_page=100"
-    ))? {
-        let body = row
-            .get("body")
-            .and_then(Value::as_str)
-            .ok_or("Missing GitHub comment body")?;
-        if marked(body, marker) && github_author(&row, reviewer)? {
-            return Ok(ReviewVerdict::Published);
-        }
+    ))?;
+    if github_comments_have_verdict(&comments_pages, &reviewers, marker)? {
+        return Ok(ReviewVerdict::Published);
     }
     Ok(ReviewVerdict::Missing)
+}
+
+fn github_matches_any_author(row: &Value, reviewers: &[&str]) -> Result<bool> {
+    for reviewer in reviewers {
+        if github_author(row, reviewer)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn github_author(row: &Value, reviewer: &str) -> Result<bool> {
@@ -111,16 +149,77 @@ fn github_author(row: &Value, reviewer: &str) -> Result<bool> {
     Ok(crate::github::text(row, "/user/login")?.eq_ignore_ascii_case(reviewer))
 }
 
+/// Checks whether a Bitbucket pull request or commit comment page contains a published review
+/// verdict for `head` by any alias in `reviewers`, returning the verdict and next-page path.
+///
+/// # Errors
+/// Returns an error if the Bitbucket page payload or pagination link is malformed.
+pub fn bitbucket_comments_page_verdict(
+    page: &Value,
+    path: &str,
+    pr_number: u64,
+    head: &CommitSha,
+    reviewers: &[&str],
+    commit_comment: bool,
+) -> Result<(ReviewVerdict, Option<String>)> {
+    let marker = verdict_marker(pr_number, head);
+    let mut unscoped = false;
+    for row in page
+        .get("values")
+        .and_then(Value::as_array)
+        .ok_or("Missing Bitbucket comments")?
+    {
+        if row.get("deleted").and_then(Value::as_bool) == Some(true)
+            || row.get("parent").is_some_and(|v| !v.is_null())
+            || row.get("inline").is_some_and(|v| !v.is_null())
+        {
+            continue;
+        }
+        let body = crate::github::text(row, "/content/raw")?;
+        let is_marked = marked(body, &marker);
+        let is_unscoped = commit_comment && engine_verdict(body, head);
+        let author_matches = (is_marked || is_unscoped) && {
+            let uuid = crate::github::text(row, "/user/uuid")?.trim_matches(['{', '}']);
+            reviewers
+                .iter()
+                .any(|reviewer| uuid.eq_ignore_ascii_case(reviewer.trim_matches(['{', '}'])))
+        };
+        if author_matches && is_marked {
+            return Ok((ReviewVerdict::Published, None));
+        }
+        unscoped |= author_matches;
+    }
+    let next = match page.get("next").filter(|link| !link.is_null()) {
+        None => None,
+        Some(link) => {
+            let query = link
+                .as_str()
+                .and_then(|link| link.strip_prefix("https://api.bitbucket.org/2.0"))
+                .and_then(|link| link.strip_prefix(path))
+                .filter(|query| query.starts_with('?') && !query.chars().any(char::is_control))
+                .ok_or("Invalid Bitbucket comment pagination")?;
+            Some(format!("{path}{query}"))
+        }
+    };
+    let verdict = if unscoped {
+        ReviewVerdict::UnscopedCommitComment
+    } else {
+        ReviewVerdict::Missing
+    };
+    Ok((verdict, next))
+}
+
 fn bitbucket(
     commands: &dyn JsonCommandRunner,
     context: Option<&str>,
     pr: &PullRequestKey,
     head: &CommitSha,
     reviewer: &str,
-    marker: &str,
+    _marker: &str,
 ) -> Result<ReviewVerdict> {
     let root = format!("/repositories/{}", pr.repository());
     let mut unscoped = false;
+    let reviewers = [reviewer];
     for (path, commit_comment) in [
         (
             format!("{root}/pullrequests/{}/comments", pr.number()),
@@ -137,42 +236,25 @@ fn bitbucket(
                     .flat_map(|value| ["--context".into(), value.into()]),
             );
             let page = commands.run("bkt", &args)?;
-            for row in page
-                .get("values")
-                .and_then(Value::as_array)
-                .ok_or("Missing Bitbucket comments")?
-            {
-                if row.get("deleted").and_then(Value::as_bool) == Some(true)
-                    || row.get("parent").is_some_and(|v| !v.is_null())
-                    || row.get("inline").is_some_and(|v| !v.is_null())
-                {
-                    continue;
-                }
-                let body = crate::github::text(row, "/content/raw")?;
-                let is_marked = marked(body, marker);
-                let is_unscoped = commit_comment && engine_verdict(body, head);
-                let author_matches = (is_marked || is_unscoped)
-                    && crate::github::text(row, "/user/uuid")?
-                        .trim_matches(['{', '}'])
-                        .eq_ignore_ascii_case(reviewer.trim_matches(['{', '}']));
-                if author_matches && is_marked {
-                    return Ok(ReviewVerdict::Published);
-                }
-                unscoped |= author_matches;
+            let (page_verdict, next_path) = bitbucket_comments_page_verdict(
+                &page,
+                &path,
+                pr.number().get(),
+                head,
+                &reviewers,
+                commit_comment,
+            )?;
+            if page_verdict == ReviewVerdict::Published {
+                return Ok(ReviewVerdict::Published);
             }
-            let Some(link) = page.get("next").filter(|link| !link.is_null()) else {
+            unscoped |= page_verdict == ReviewVerdict::UnscopedCommitComment;
+            let Some(following) = next_path else {
                 break;
             };
-            let query = link
-                .as_str()
-                .and_then(|link| link.strip_prefix("https://api.bitbucket.org/2.0"))
-                .and_then(|link| link.strip_prefix(&path))
-                .filter(|query| query.starts_with('?') && !query.chars().any(char::is_control))
-                .ok_or("Invalid Bitbucket comment pagination")?;
             if page_index == 19 {
                 return Err("Bitbucket verdict lookup exceeded the page limit".to_owned());
             }
-            next = format!("{path}{query}");
+            next = following;
         }
     }
     Ok(if unscoped {

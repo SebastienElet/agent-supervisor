@@ -166,7 +166,7 @@ fn review_workspace_closes_when_merged_pr_advanced_past_clean_reviewed_head() ->
         reviewed_head,
         DecisionStatus::Obsolete,
     )?;
-    fixture.github.0 = vec![CleanupPullRequestSummary {
+    fixture.github.prs = vec![CleanupPullRequestSummary {
         number: PullRequestNumber::new(1)?,
         pull_request: CleanupPullRequest {
             state: "MERGED".to_owned(),

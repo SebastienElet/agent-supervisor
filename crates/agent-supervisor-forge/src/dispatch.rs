@@ -11,7 +11,7 @@ use crate::{Result, WithdrawReviewOutcome};
 pub use bitbucket::BitbucketDispatchAdapter;
 pub use github::GithubDispatchAdapter;
 pub use linear::LinearDispatchAdapter;
-pub use review_verdict::{ReviewVerdict, review_verdict};
+pub use review_verdict::{ReviewVerdict, bitbucket_comments_page_verdict, review_verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchReviewerAssignment {
