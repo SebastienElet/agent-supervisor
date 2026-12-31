@@ -35,7 +35,10 @@ pub(crate) fn run_events_cli(args: &[&str], stdin_bytes: &[u8]) -> Result<Output
 
 #[test]
 fn removed_events_ingest_subcommand_is_rejected() -> Result<(), Box<dyn Error>> {
-    let output = run_events_cli(&["events", "ingest"], b"{}")?;
+    let output = bin_command()
+        .env_clear()
+        .args(["events", "ingest"])
+        .output()?;
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr)?;
