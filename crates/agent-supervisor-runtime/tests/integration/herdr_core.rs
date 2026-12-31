@@ -2158,7 +2158,13 @@ fn core_dispatch_refuses_sending_or_closing_manual_idle_codex_without_profile() 
     let repo_root = temp.path().join("repo");
     let worktree = temp.path().join("wt-476");
     init_git_repo(&repo_root)?;
-    fs::create_dir_all(&worktree)?;
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&repo_root)
+        .args(["worktree", "add", "-b", "issue-476-workflow"])
+        .arg(&worktree)
+        .status()?;
+    assert!(status.success(), "git worktree add failed");
     let config_path = write_profileless_core_config(&temp.path().join("cfg"), &repo_root)?;
     let mut sources = RunSources::load_file(&config_path)?;
     let mut budget = agent_supervisor_planning::budget::BudgetPolicy::default();
@@ -2222,6 +2228,182 @@ fn core_dispatch_refuses_sending_or_closing_manual_idle_codex_without_profile() 
                     Some("space.new" | "tab.new" | "pane.close" | "space.close")
                 ))
     }));
+    lock.release()?;
+    Ok(())
+}
+
+struct NonGitSpaceRunner {
+    inner: FakeCoreCommandRunner,
+    non_git_dir: PathBuf,
+}
+
+impl DispatchCommand for NonGitSpaceRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, RunError> {
+        if program == "hc" && args.first().map(String::as_str) == Some("ls") {
+            let mut payload = self.inner.hc_ls_payload();
+            if let Some(terminals) = payload.get_mut("terminals").and_then(Value::as_array_mut) {
+                terminals.insert(
+                    0,
+                    json!({
+                        "address": "t1",
+                        "agent": "fish",
+                        "cwd": self.non_git_dir.to_string_lossy(),
+                        "state": "live",
+                        "status": null,
+                        "turn": 0
+                    }),
+                );
+            }
+            return Ok(payload);
+        }
+        if program == "hc"
+            && args.first().map(String::as_str) == Some("get")
+            && args.last().map(String::as_str) == Some("t1")
+        {
+            return Ok(json!({
+                "address": "t1",
+                "argv": ["fish"],
+                "cwd": self.non_git_dir.to_string_lossy(),
+                "labels": { "herdr.space": "sp_home", "herdr.tab": "tb_home" },
+                "state": "live",
+                "status": null,
+                "reported": false,
+                "turn": 0
+            }));
+        }
+        if program == "herdr-app" && args.first().map(String::as_str) == Some("ls") {
+            let mut payload = self.inner.app_ls_payload();
+            if let Some(spaces) = payload.get_mut("spaces").and_then(Value::as_array_mut) {
+                spaces.insert(
+                    0,
+                    json!({
+                        "id": "sp_home",
+                        "name": "home",
+                        "folder": self.non_git_dir.to_string_lossy(),
+                        "machine": null,
+                        "active": false,
+                        "tabs": [{ "id": "tb_home", "active": true, "terminals": [{ "terminal": "t1", "pane": "p1" }] }]
+                    }),
+                );
+            }
+            return Ok(payload);
+        }
+        self.inner.run(program, args)
+    }
+
+    fn run_text(&self, program: &str, args: &[String]) -> Result<String, RunError> {
+        let non_git_str = self.non_git_dir.to_string_lossy();
+        if program == "git" && args.iter().any(|arg| arg == non_git_str.as_ref()) {
+            let output = Command::new("git").args(args).output().map_err(|err| {
+                RunError::WakeupDispatch {
+                    message: err.to_string(),
+                }
+            })?;
+            if output.status.success() {
+                return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+            }
+            return Err(RunError::WakeupDispatch {
+                message: format!(
+                    "git rejected operation: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            });
+        }
+        self.inner.run_text(program, args)
+    }
+}
+
+#[test]
+fn core_dispatch_ignores_non_git_herdr_app_space_without_failing_dispatch() -> TestResult {
+    let temp = TempDir::new("non-git-space")?;
+    let non_git_dir = temp.path().join("home-dir");
+    fs::create_dir_all(&non_git_dir)?;
+    let fixture = setup_dispatch_fixture(&temp, "core")?;
+    let worktree = temp.path().join("wt-476");
+    let dispatcher = WorkflowDispatcher {
+        config: fixture.dispatch,
+        commands: NonGitSpaceRunner {
+            inner: FakeCoreCommandRunner::new(
+                CoreScenarioMode::Normal,
+                fixture.repo_root,
+                worktree,
+            ),
+            non_git_dir,
+        },
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let batch = WakeupBatch {
+        evaluated_at: ts("2026-12-31T10:01:00Z")?,
+        route: codex_route(),
+        decisions: vec![fixture.decision],
+    };
+    let RunLockAcquisition::Acquired(lock) = fixture.store.try_acquire_run_lock()? else {
+        return Err("lock busy".into());
+    };
+    let mut state = lock.load_state()?.ok_or("missing state")?;
+    let (outcome, _) = dispatcher.dispatch_planned(
+        &lock,
+        &mut state,
+        &batch,
+        &[fixture.candidate],
+        &fixture.policy,
+    )?;
+    assert_eq!(outcome, WakeupOutcome::Sent);
+    assert!(state.planning().executions.contains_key("acme/service#476"));
+    lock.release()?;
+    Ok(())
+}
+
+#[test]
+fn core_dispatch_preserves_error_on_broken_worktree_git_file() -> TestResult {
+    let temp = TempDir::new("broken-wt-space")?;
+    let broken_wt = temp.path().join("broken-worktree");
+    fs::create_dir_all(&broken_wt)?;
+    fs::write(
+        broken_wt.join(".git"),
+        "gitdir: /nonexistent/agent-supervisor/missing-admin-dir\n",
+    )?;
+    let fixture = setup_dispatch_fixture(&temp, "core")?;
+    let worktree = temp.path().join("wt-476");
+    let dispatcher = WorkflowDispatcher {
+        config: fixture.dispatch,
+        commands: NonGitSpaceRunner {
+            inner: FakeCoreCommandRunner::new(
+                CoreScenarioMode::Normal,
+                fixture.repo_root,
+                worktree.clone(),
+            ),
+            non_git_dir: broken_wt,
+        },
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let batch = WakeupBatch {
+        evaluated_at: ts("2026-12-31T10:01:00Z")?,
+        route: codex_route(),
+        decisions: vec![fixture.decision],
+    };
+    let RunLockAcquisition::Acquired(lock) = fixture.store.try_acquire_run_lock()? else {
+        return Err("lock busy".into());
+    };
+    let mut state = lock.load_state()?.ok_or("missing state")?;
+    let err = dispatcher
+        .dispatch_planned(
+            &lock,
+            &mut state,
+            &batch,
+            &[fixture.candidate],
+            &fixture.policy,
+        )
+        .err()
+        .ok_or("expected broken worktree .git error to stay visible")?;
+    let msg = err.to_string();
+    assert!(
+        msg.contains("git rejected operation:")
+            && (msg.contains("not a git repository") || msg.contains("gitfile")),
+        "{msg}"
+    );
+    assert!(!worktree.exists());
+    assert!(state.planning().executions.is_empty());
     lock.release()?;
     Ok(())
 }
