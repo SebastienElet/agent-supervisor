@@ -206,6 +206,201 @@ fn unrelated_question_on_blocked_ticket_is_still_sent_to_the_operator() -> TestR
 }
 
 #[test]
+fn mixed_dependency_wait_and_operator_decision_preserves_question_across_unblock() -> TestResult {
+    let cases = [
+        "Autorisez-vous l’accès des prestataires aux exports déjà disponibles ?",
+        "La dépendance est en attente. Autorisez-vous l’accès des prestataires aux exports déjà disponibles ?",
+        "While we wait for #2, should we drop the legacy v1 endpoint or keep it deprecated?",
+        "Should I wait for #2? Please approve guest access.",
+    ];
+    for question in cases {
+        let f = CompletionFixture::launched(None, true)?;
+        let initial = f.source.0.borrow().clone();
+        f.source.set(adapter_with_dependency(&initial, "open")?);
+        save_origin_question(&f.h.store, WORK, question)?;
+        f.mark_done(1, 3);
+
+        let first = f.pass_at("2026-12-15T14:15:00Z")?;
+        assert_eq!(
+            *f.sent_webhooks.borrow(),
+            vec!["agent_question"],
+            "first pass notifications for: {question}"
+        );
+        let first_plan = first.plan.ok_or("first plan")?;
+        let first_item = first_plan
+            .items
+            .iter()
+            .find(|item| item.candidate.work_id == WORK)
+            .ok_or("first planned item")?;
+        assert_eq!(first_item.reason.as_str(), "WAIT_DEPENDENCY", "{question}");
+
+        let second = f.pass_at("2026-12-15T14:26:00Z")?;
+        assert_eq!(
+            *f.sent_webhooks.borrow(),
+            vec!["agent_question"],
+            "repeated pass must not duplicate notification for: {question}"
+        );
+        assert!(second.sent_decisions.is_empty(), "{question}");
+        let second_plan = second.plan.ok_or("second plan")?;
+        let second_item = second_plan
+            .items
+            .iter()
+            .find(|item| item.candidate.work_id == WORK)
+            .ok_or("second planned item")?;
+        assert_eq!(second_item.reason.as_str(), "WAIT_DEPENDENCY", "{question}");
+
+        f.source
+            .set(adapter_with_dependency(&initial, "completed")?);
+        let unblocked = f.pass_at("2026-12-15T14:30:00Z")?;
+        assert_eq!(
+            *f.sent_webhooks.borrow(),
+            vec!["agent_question"],
+            "unblocked pass must not duplicate notification for: {question}"
+        );
+        assert!(
+            unblocked.sent_decisions.is_empty(),
+            "unblocked pass must not relaunch with unanswered question for: {question}"
+        );
+        assert_eq!(
+            f.dispatcher.commands.prompt_count(),
+            1,
+            "prompt count must stay 1 for: {question}"
+        );
+        let unblocked_plan = unblocked.plan.ok_or("unblocked plan")?;
+        let unblocked_item = unblocked_plan
+            .items
+            .iter()
+            .find(|item| item.candidate.work_id == WORK)
+            .ok_or("unblocked planned item")?;
+        assert_eq!(unblocked_item.reason.as_str(), "HANDLED", "{question}");
+
+        let persisted = f.h.store.load_state()?.ok_or("persisted state")?;
+        let preserved = persisted
+            .decisions()
+            .iter()
+            .find(|decision| decision.kind().as_str() == "agent_question")
+            .and_then(DecisionRecord::human_context)
+            .ok_or("preserved operator question")?;
+        assert_eq!(preserved.work_id.as_str(), WORK, "{question}");
+        assert_eq!(
+            preserved.question.as_ref().map(NonEmptyText::as_str),
+            Some(question),
+            "{question}"
+        );
+
+        f.mark_status("working", 4);
+        assert!(f.pass_at("2026-12-15T14:35:00Z")?.sent_decisions.is_empty());
+        f.mark_done(2, 5);
+        assert!(f.pass_at("2026-12-15T14:40:00Z")?.sent_decisions.is_empty());
+        let after_answer = f.h.store.load_state()?.ok_or("after answer state")?;
+        assert!(
+            after_answer
+                .decisions()
+                .iter()
+                .all(|decision| decision.kind().as_str() != "agent_question"),
+            "later agent completion must retire answered question for: {question}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn closed_session_after_unblock_still_preserves_unanswered_mixed_question() -> TestResult {
+    let question = "La dépendance est en attente. Autorisez-vous l’accès des prestataires aux exports déjà disponibles ?";
+    let f = CompletionFixture::launched(None, true)?;
+    let initial = f.source.0.borrow().clone();
+    f.source.set(adapter_with_dependency(&initial, "open")?);
+    save_origin_question(&f.h.store, WORK, question)?;
+    f.mark_done(1, 3);
+
+    f.pass_at("2026-12-15T14:15:00Z")?;
+    f.pass_at("2026-12-15T14:26:00Z")?;
+    f.dispatcher.commands.exists.set(false);
+    f.source
+        .set(adapter_with_dependency(&initial, "completed")?);
+
+    let unblocked = f.pass_at("2026-12-15T14:30:00Z")?;
+    assert!(unblocked.sent_decisions.is_empty());
+    assert_eq!(*f.sent_webhooks.borrow(), vec!["agent_question"]);
+    assert_eq!(f.dispatcher.commands.prompt_count(), 1);
+    let persisted = f.h.store.load_state()?.ok_or("persisted state")?;
+    let preserved = persisted
+        .decisions()
+        .iter()
+        .find(|decision| decision.kind().as_str() == "agent_question")
+        .and_then(DecisionRecord::human_context)
+        .ok_or("preserved operator question")?;
+    assert_eq!(preserved.work_id.as_str(), WORK);
+    assert_eq!(
+        preserved.question.as_ref().map(NonEmptyText::as_str),
+        Some(question)
+    );
+    Ok(())
+}
+
+#[test]
+fn terminal_inference_backfills_mixed_question_on_unmanaged_blocked_session() -> TestResult {
+    for (pane_text, expected_question) in [
+        (
+            "• La dépendance est en attente. Autorisez-vous l’accès des prestataires aux exports déjà disponibles ?",
+            Some(
+                "La dépendance est en attente. Autorisez-vous l’accès des prestataires aux exports déjà disponibles ?",
+            ),
+        ),
+        (
+            "• While we wait for #2, should we drop the legacy v1 endpoint or keep it deprecated?",
+            Some(
+                "While we wait for #2, should we drop the legacy v1 endpoint or keep it deprecated?",
+            ),
+        ),
+        (
+            "• Prerequisite acme-corp/service#2 is not on main yet. Should I wait for #2 or deliver it in the same PR?",
+            None,
+        ),
+    ] {
+        let f = CompletionFixture::new(None, true)?;
+        let initial = f.source.0.borrow().clone();
+        f.source.set(adapter_with_dependency(&initial, "open")?);
+        f.pass_at("2026-12-15T14:00:00Z")?;
+
+        f.mark_status("blocked", 3);
+        let pane = PaneOutput {
+            commands: &f.dispatcher.commands,
+            output: Some(pane_text),
+            reads: Cell::new(0),
+        };
+        f.pass_with_pane(&pane, "2026-12-15T14:15:00Z")?;
+        assert!(pane.reads.get() >= 1, "{pane_text}");
+        let persisted = f.h.store.load_state()?.ok_or("persisted state")?;
+        let decision = persisted
+            .decisions()
+            .iter()
+            .find(|decision| decision.kind().as_str() == "declared_blocked")
+            .ok_or("active declared_blocked")?;
+        let ctx = decision.human_context().ok_or("human context")?;
+        assert_eq!(ctx.work_id.as_str(), WORK, "{pane_text}");
+        assert_eq!(
+            ctx.question.as_ref().map(NonEmptyText::as_str),
+            expected_question,
+            "{pane_text}"
+        );
+        if expected_question.is_some() {
+            assert_eq!(
+                *f.sent_webhooks.borrow(),
+                vec!["declared_blocked"],
+                "{pane_text}"
+            );
+        } else {
+            assert!(
+                f.sent_webhooks.borrow().is_empty(),
+                "pure wait must not notify: {pane_text}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn unfinished_ticket_resumes_after_closed_sessions_with_a_persisted_start_limit() -> TestResult {
     let f = CompletionFixture::new(None, true)?;
     f.pass_at("2026-12-15T14:00:00Z")?;

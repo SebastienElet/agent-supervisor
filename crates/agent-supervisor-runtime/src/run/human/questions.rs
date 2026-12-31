@@ -1,9 +1,9 @@
 use agent_supervisor_domain::{
     AdapterId, AdapterResult, DependencyResolution, EventId, PartialErrorScope, Timestamp,
-    mentions_ticket_key,
 };
 use agent_supervisor_store::store::{DecisionId, DecisionRecord, MachineState, StatePaths};
 
+use super::wait_question::is_prerequisite_wait_question;
 use crate::{
     plan::PlanPolicy,
     run::{
@@ -43,60 +43,6 @@ pub(in crate::run) fn waitable_dependency_keys(state: &MachineState, work: &str)
             DependencyResolution::Open | DependencyResolution::Completed
         )
     })
-}
-
-pub(in crate::run) fn is_prerequisite_wait_question(question: &str, blockers: &[String]) -> bool {
-    let lower = question.to_ascii_lowercase();
-    let asks_about_waiting = [
-        "wait",
-        "waiting",
-        "pause",
-        "defer",
-        "hold off",
-        "proceed anyway",
-        "proceed without",
-        "widen",
-        "same pr",
-        "deliver it",
-        "implement it",
-        "attendre",
-        "patiente",
-        "en attente",
-        "mettre en pause",
-        "reporter",
-        "élargir",
-        "elargir",
-        "même pr",
-        "meme pr",
-    ]
-    .iter()
-    .any(|phrase| lower.contains(phrase));
-    !blockers.is_empty()
-        && asks_about_waiting
-        && (blockers.iter().any(|blocker| {
-            mentions_ticket_key(question, blocker)
-                || blocker
-                    .rsplit_once('#')
-                    .is_some_and(|(_, number)| mentions_ticket_key(question, &format!("#{number}")))
-        }) || [
-            "prerequisite",
-            "pre-requisite",
-            "dependency",
-            "dependencies",
-            "blocker",
-            "blocked by",
-            "blocking",
-            "upstream",
-            "prérequis",
-            "prerequis",
-            "dépendance",
-            "dependance",
-            "bloquant",
-            "bloqué par",
-            "bloque par",
-        ]
-        .iter()
-        .any(|phrase| lower.contains(phrase)))
 }
 
 pub(in crate::run) fn should_auto_resolve_wait_question(

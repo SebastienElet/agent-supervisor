@@ -3,6 +3,7 @@ mod questions;
 mod reconcile;
 mod reviews;
 mod upgrade;
+mod wait_question;
 
 pub(crate) use agent_output::redact_question;
 pub(super) use agent_output::{backfill_manual_blocked_questions, linked_agent, observe_questions};
