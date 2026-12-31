@@ -2396,7 +2396,12 @@ fn core_dispatch_preserves_error_on_broken_worktree_git_file() -> TestResult {
         )
         .err()
         .ok_or("expected broken worktree .git error to stay visible")?;
-    assert!(err.to_string().contains("not a git repository"), "{err}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("git rejected operation:")
+            && (msg.contains("not a git repository") || msg.contains("gitfile")),
+        "{msg}"
+    );
     assert!(!worktree.exists());
     assert!(state.planning().executions.is_empty());
     lock.release()?;
