@@ -222,6 +222,8 @@ fn cleanup_record(closed: bool) -> Result<SessionCleanup, Box<dyn Error>> {
     record.request = Some(CloseRequest {
         reason: "finished_without_pr".to_owned(),
         merged_pull_request: None,
+        repo_root: None,
+        branch: None,
     });
     record.closed = closed;
     Ok(record)

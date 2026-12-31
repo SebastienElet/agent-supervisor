@@ -133,6 +133,10 @@ pub struct SessionCleanup {
 pub struct CloseRequest {
     pub reason: String,
     pub merged_pull_request: Option<PullRequestKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 impl SessionCleanup {

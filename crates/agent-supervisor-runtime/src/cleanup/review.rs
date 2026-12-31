@@ -201,6 +201,8 @@ pub(super) fn completion(
         request: CloseRequest {
             reason: reason.to_owned(),
             merged_pull_request: evidence.merged,
+            repo_root: None,
+            branch: None,
         },
         stale_decisions,
         observed_review,

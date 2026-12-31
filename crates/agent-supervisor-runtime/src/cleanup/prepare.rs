@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use agent_supervisor_domain::{AdapterId, AdapterResult, EventId, HerdrId, PartialErrorScope};
-use agent_supervisor_process::herdr::{AgentSnapshot, WorkspaceSummary};
+use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
     cleanup::{CloseRequest, SessionCleanup, WorkspaceLaunch},
     control::work_key,
@@ -12,8 +12,10 @@ use agent_supervisor_store::{
 use super::{
     CleanupInputs, CleanupPorts, binding, review,
     workspace::{
-        PresentCheckout, VerifiedCheckout, eligible_workspace, require_done, verify_checkout,
+        PresentCheckout, VerifiedCheckout, require_done, reverify_fresh_workspace,
+        verified_herdr_workspace, verify_checkout,
     },
+    worktree::verify_core_ticket_checkout,
 };
 
 pub(super) struct PreparedClose {
@@ -60,7 +62,7 @@ pub(super) fn prepare(
         );
     }
     prepare_ticket(
-        state, inputs, ports, work, terminal, &launch, agent, &bound, ignored,
+        state, inputs, ports, work, terminal, record, &launch, agent, &bound, ignored,
     )
 }
 
@@ -74,6 +76,7 @@ fn prepare_ticket(
     ports: &CleanupPorts<'_>,
     work: &str,
     terminal: &str,
+    record: &SessionCleanup,
     launch: &WorkspaceLaunch,
     agent: &AgentSnapshot,
     bound: &binding::BoundExecution<'_>,
@@ -99,12 +102,24 @@ fn prepare_ticket(
     }
     let (stale_decisions, clear_origin_question) =
         check_explicit_ticket_questions(state, inputs, work, bound, completion)?;
-    reverify_fresh_workspace(ports, workspace, terminal, Some(completion.completion_seq))?;
+    let core_target = launch
+        .runtime
+        .is_core()
+        .then(|| verify_core_ticket_checkout(ports.git, workspace, record, launch))
+        .transpose()?;
+    reverify_fresh_workspace(
+        ports.herdr,
+        workspace,
+        terminal,
+        Some(completion.completion_seq),
+    )?;
     Ok(PreparedClose {
         workspace: workspace.id.clone(),
         request: CloseRequest {
             reason: "session_completed".to_owned(),
             merged_pull_request: None,
+            repo_root: core_target.as_ref().map(|target| target.repo_root.clone()),
+            branch: core_target.map(|target| target.branch),
         },
         delivered_event: current_ticket_event(state, inputs, work, bound),
         stale_decisions,
@@ -284,31 +299,52 @@ fn prepare_review(
         terminal,
         basis.expected_completion_seq(),
     )?;
-    let checkout = verify_checkout(ports.git, workspace, record)?;
-    let outcome = match checkout {
-        VerifiedCheckout::Present { path, branch } => verify_present_review_checkout(
-            state,
-            inputs,
-            ports,
-            record,
-            agent,
-            ignored,
-            &path,
-            &branch,
-            basis.is_explicit_review_stop(),
-        )?,
-        VerifiedCheckout::Missing => review::completion(
-            state,
-            inputs,
-            ports,
-            record,
-            agent,
-            ignored,
-            None,
-            basis.is_explicit_review_stop(),
-        )?,
-    };
-    reverify_fresh_workspace(ports, workspace, terminal, basis.expected_completion_seq())?;
+    let (repo_root, verified_branch, mut outcome) =
+        match verify_checkout(ports.git, workspace, record)? {
+            VerifiedCheckout::Present {
+                repo_root,
+                path,
+                branch,
+            } => (
+                repo_root,
+                Some(branch.clone()),
+                verify_present_review_checkout(
+                    state,
+                    inputs,
+                    ports,
+                    record,
+                    agent,
+                    ignored,
+                    &path,
+                    &branch,
+                    basis.is_explicit_review_stop(),
+                )?,
+            ),
+            VerifiedCheckout::Missing { repo_root } => (
+                repo_root,
+                record.launch.as_ref().map(|launch| launch.branch.clone()),
+                review::completion(
+                    state,
+                    inputs,
+                    ports,
+                    record,
+                    agent,
+                    ignored,
+                    None,
+                    basis.is_explicit_review_stop(),
+                )?,
+            ),
+        };
+    reverify_fresh_workspace(
+        ports.herdr,
+        workspace,
+        terminal,
+        basis.expected_completion_seq(),
+    )?;
+    if workspace.id.runtime().is_core() {
+        outcome.request.repo_root = Some(repo_root);
+        outcome.request.branch = verified_branch;
+    }
     Ok(PreparedClose {
         workspace: workspace.id.clone(),
         request: outcome.request,
@@ -377,39 +413,6 @@ fn confirmed_completion<'a>(
         return Err("completion_unconfirmed".to_owned());
     }
     Ok(completion)
-}
-
-fn verified_herdr_workspace<'a>(
-    workspaces: &'a [WorkspaceSummary],
-    agent: &AgentSnapshot,
-    terminal: &str,
-    expected_completion_seq: Option<u64>,
-) -> Result<&'a WorkspaceSummary, String> {
-    let workspace = eligible_workspace(workspaces, agent.workspace_id(), terminal)?;
-    if workspace.completion_seq != expected_completion_seq {
-        return Err("completion_unconfirmed".to_owned());
-    }
-    if workspace.pane_id.as_ref() != Some(agent.pane_id()) {
-        return Err("workspace_unknown".to_owned());
-    }
-    Ok(workspace)
-}
-
-fn reverify_fresh_workspace(
-    ports: &CleanupPorts<'_>,
-    workspace: &WorkspaceSummary,
-    terminal: &str,
-    expected_completion_seq: Option<u64>,
-) -> Result<(), String> {
-    let fresh = ports.herdr.list_workspaces()?;
-    let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
-    if fresh_workspace.completion_seq != expected_completion_seq {
-        return Err("completion_unconfirmed".to_owned());
-    }
-    if fresh_workspace != workspace {
-        return Err("workspace_changed".to_owned());
-    }
-    Ok(())
 }
 
 fn matching_agent<'a>(

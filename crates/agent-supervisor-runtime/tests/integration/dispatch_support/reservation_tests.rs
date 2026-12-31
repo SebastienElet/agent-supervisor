@@ -147,6 +147,8 @@ fn assert_completed_revision_stays_in_place(
     cleanup.request = Some(CloseRequest {
         reason: "delivered_without_pr".to_owned(),
         merged_pull_request: None,
+        repo_root: None,
+        branch: None,
     });
     state
         .planning_mut()

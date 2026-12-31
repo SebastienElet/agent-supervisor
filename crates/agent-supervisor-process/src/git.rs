@@ -76,6 +76,30 @@ pub trait GitRepositoryPort {
     /// # Errors
     /// Returns a machine-readable reason if checking worktree cleanliness fails.
     fn is_worktree_clean(&self, path: &Path) -> Result<bool, String>;
+
+    /// # Errors
+    /// Returns a machine-readable reason if reading the local branch HEAD fails.
+    fn branch_head(&self, _root: &Path, _branch: &str) -> Result<Option<CommitSha>, String> {
+        Err("branch_head_unavailable".to_owned())
+    }
+
+    /// # Errors
+    /// Returns a machine-readable reason if removing the linked worktree fails.
+    fn remove_worktree(&self, _root: &Path, _path: &Path) -> Result<(), String> {
+        Err("worktree_remove_unavailable".to_owned())
+    }
+
+    /// # Errors
+    /// Returns a machine-readable reason if pruning stale worktrees fails.
+    fn prune_worktrees(&self, _root: &Path) -> Result<(), String> {
+        Err("worktree_prune_unavailable".to_owned())
+    }
+
+    /// # Errors
+    /// Returns a machine-readable reason if deleting the local branch fails.
+    fn delete_branch(&self, _root: &Path, _branch: &str) -> Result<(), String> {
+        Err("branch_delete_unavailable".to_owned())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -225,6 +249,63 @@ impl GitRepositoryPort for SystemGitAdapter {
         )?;
         Ok(status.is_empty())
     }
+
+    fn branch_head(&self, root: &Path, branch: &str) -> Result<Option<CommitSha>, String> {
+        if !is_valid_local_branch_name(branch) {
+            return Err("invalid_branch_name".to_owned());
+        }
+        let rev = format!("refs/heads/{branch}^{{commit}}");
+        let result = self.git(root, &["rev-parse", "--verify", "--quiet", &rev])?;
+        if result.exit_code == Some(0) {
+            return CommitSha::parse(result.stdout.trim())
+                .map(Some)
+                .map_err(|_| "invalid_checkout_head".to_owned());
+        }
+        if result.exit_code == Some(1)
+            && result.stdout.trim().is_empty()
+            && result.stderr.is_empty()
+        {
+            return Ok(None);
+        }
+        Err("git_inspection_failed".to_owned())
+    }
+
+    fn remove_worktree(&self, root: &Path, path: &Path) -> Result<(), String> {
+        let path_str = path.to_string_lossy();
+        let result = self.git(root, &["worktree", "remove", path_str.as_ref()])?;
+        if result.exit_code == Some(0) {
+            return Ok(());
+        }
+        Err("worktree_remove_failed".to_owned())
+    }
+
+    fn prune_worktrees(&self, root: &Path) -> Result<(), String> {
+        let result = self.git(root, &["worktree", "prune"])?;
+        if result.exit_code == Some(0) {
+            return Ok(());
+        }
+        Err("worktree_prune_failed".to_owned())
+    }
+
+    fn delete_branch(&self, root: &Path, branch: &str) -> Result<(), String> {
+        if !is_valid_local_branch_name(branch) {
+            return Err("invalid_branch_name".to_owned());
+        }
+        let result = self.git(root, &["branch", "-D", branch])?;
+        if result.exit_code == Some(0) || result.stderr.contains("not found") {
+            return Ok(());
+        }
+        Err("branch_delete_failed".to_owned())
+    }
+}
+
+fn is_valid_local_branch_name(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with('-')
+        && !branch.contains("..")
+        && !branch
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
 }
 
 #[cfg(test)]

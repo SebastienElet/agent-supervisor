@@ -578,6 +578,9 @@ impl DispatchCommand for FakeCoreCommandRunner {
                 return Ok("git@github.com:acme/service.git".to_owned());
             }
             if joined.contains("branch --show-current") {
+                if args.get(1).map(Path::new) == Some(self.repo_root.as_path()) {
+                    return Ok("main".to_owned());
+                }
                 return Ok(self.branch_name.borrow().clone());
             }
             if joined.contains("worktree remove") || joined.contains("worktree prune") {
@@ -1292,14 +1295,48 @@ impl CleanupForgePort for UnusedCleanupForge {
     }
 }
 
-struct UnusedCleanupGit;
+struct MockCleanupGit {
+    repo_root: PathBuf,
+    worktree: PathBuf,
+    branch: String,
+    removed: RefCell<Vec<PathBuf>>,
+    pruned: RefCell<usize>,
+    deleted_branches: RefCell<Vec<String>>,
+}
 
-impl agent_supervisor_process::git::GitRepositoryPort for UnusedCleanupGit {
+impl MockCleanupGit {
+    fn new(repo_root: PathBuf, worktree: PathBuf, branch: &str) -> Self {
+        Self {
+            repo_root,
+            worktree,
+            branch: branch.to_owned(),
+            removed: RefCell::new(Vec::new()),
+            pruned: RefCell::new(0),
+            deleted_branches: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl agent_supervisor_process::git::GitRepositoryPort for MockCleanupGit {
     fn worktrees(
         &self,
         _path: &Path,
     ) -> Result<Vec<agent_supervisor_process::git::GitWorktree>, String> {
-        Ok(Vec::new())
+        let mut trees = vec![agent_supervisor_process::git::GitWorktree {
+            path: self.repo_root.clone(),
+            branch: Some("main".to_owned()),
+            locked: false,
+            prunable: false,
+        }];
+        if self.removed.borrow().is_empty() && *self.pruned.borrow() == 0 {
+            trees.push(agent_supervisor_process::git::GitWorktree {
+                path: self.worktree.clone(),
+                branch: Some(self.branch.clone()),
+                locked: false,
+                prunable: false,
+            });
+        }
+        Ok(trees)
     }
     fn origin_url(&self, _path: &Path) -> Result<String, String> {
         Ok("git@github.com:acme/service.git".to_owned())
@@ -1321,6 +1358,41 @@ impl agent_supervisor_process::git::GitRepositoryPort for UnusedCleanupGit {
     ) -> Result<bool, String> {
         Ok(true)
     }
+    fn branch_head(&self, _root: &Path, branch: &str) -> Result<Option<CommitSha>, String> {
+        if branch == self.branch && self.deleted_branches.borrow().is_empty() {
+            CommitSha::parse(PR_HEAD_SHA)
+                .map(Some)
+                .map_err(|e| e.to_string())
+        } else {
+            Ok(None)
+        }
+    }
+    fn remove_worktree(&self, _root: &Path, path: &Path) -> Result<(), String> {
+        self.removed.borrow_mut().push(path.to_path_buf());
+        Ok(())
+    }
+    fn prune_worktrees(&self, _root: &Path) -> Result<(), String> {
+        *self.pruned.borrow_mut() += 1;
+        Ok(())
+    }
+    fn delete_branch(&self, _root: &Path, branch: &str) -> Result<(), String> {
+        self.deleted_branches.borrow_mut().push(branch.to_owned());
+        Ok(())
+    }
+}
+
+fn single_core_workspace_port(
+    worktree: PathBuf,
+    repo_root: PathBuf,
+    tab_count: usize,
+    pane_count: usize,
+) -> Result<MockCleanupWorkspacePort, Box<dyn Error>> {
+    Ok(MockCleanupWorkspacePort {
+        workspaces: RefCell::new(vec![core_workspace_summary(
+            worktree, repo_root, tab_count, pane_count,
+        )?]),
+        closed: RefCell::new(Vec::new()),
+    })
 }
 
 fn run_mock_cleanup(
@@ -1328,6 +1400,7 @@ fn run_mock_cleanup(
     state: &mut MachineState,
     inputs: &CleanupInputs<'_>,
     ws: &MockCleanupWorkspacePort,
+    git: &MockCleanupGit,
 ) -> TestResult {
     let _ = run_with_ports(
         lock,
@@ -1336,7 +1409,7 @@ fn run_mock_cleanup(
         &CleanupPorts {
             github: &UnusedCleanupForge,
             herdr: ws,
-            git: &UnusedCleanupGit,
+            git,
         },
     )?;
     Ok(())
@@ -1346,13 +1419,12 @@ fn run_mock_cleanup(
 fn rollback_preserves_active_core_session_through_completion_and_safe_closure() -> TestResult {
     let temp = TempDir::new("rollback-closure")?;
     let fixture = setup_dispatch_fixture(&temp, "core")?;
-    let worktree = temp.path().join("wt-476");
     let dispatcher = WorkflowDispatcher {
         config: fixture.dispatch,
         commands: FakeCoreCommandRunner::new(
             CoreScenarioMode::Normal,
             fixture.repo_root.clone(),
-            worktree.clone(),
+            temp.path().join("wt-476"),
         ),
         notifications: Box::new(DisabledWakeupDispatcher),
     };
@@ -1395,6 +1467,18 @@ fn rollback_preserves_active_core_session_through_completion_and_safe_closure() 
         .ok_or("active Core execution must survive rollback")?;
     assert!(exec.is_completion_confirmed());
 
+    let launch_checkout = state
+        .planning()
+        .session_cleanups
+        .get("hc:t7")
+        .and_then(|rec| rec.launch.as_ref())
+        .map(|launch| launch.checkout.clone())
+        .ok_or("expected Core launch checkout")?;
+    let mock_git = MockCleanupGit::new(
+        fixture.repo_root.clone(),
+        launch_checkout.clone(),
+        "issue-476-workflow",
+    );
     let snapshot = core_done_snapshot()?;
     let inputs = CleanupInputs {
         policy: &fixture.policy,
@@ -1402,28 +1486,13 @@ fn rollback_preserves_active_core_session_through_completion_and_safe_closure() 
         adapters: &[],
         sources: &[],
     };
-    let unsafe_ws = MockCleanupWorkspacePort {
-        workspaces: RefCell::new(vec![core_workspace_summary(
-            worktree.clone(),
-            fixture.repo_root.clone(),
-            2,
-            2,
-        )?]),
-        closed: RefCell::new(Vec::new()),
-    };
-    run_mock_cleanup(&lock, &mut state, &inputs, &unsafe_ws)?;
+    let unsafe_ws =
+        single_core_workspace_port(launch_checkout.clone(), fixture.repo_root.clone(), 2, 2)?;
+    run_mock_cleanup(&lock, &mut state, &inputs, &unsafe_ws, &mock_git)?;
     assert!(unsafe_ws.closed.borrow().is_empty());
 
-    let safe_ws = MockCleanupWorkspacePort {
-        workspaces: RefCell::new(vec![core_workspace_summary(
-            worktree,
-            fixture.repo_root,
-            1,
-            1,
-        )?]),
-        closed: RefCell::new(Vec::new()),
-    };
-    run_mock_cleanup(&lock, &mut state, &inputs, &safe_ws)?;
+    let safe_ws = single_core_workspace_port(launch_checkout, fixture.repo_root, 1, 1)?;
+    run_mock_cleanup(&lock, &mut state, &inputs, &safe_ws, &mock_git)?;
     assert_eq!(
         safe_ws.closed.borrow().as_slice(),
         &[HerdrId::core_space("sp7")?]
@@ -1434,6 +1503,10 @@ fn rollback_preserves_active_core_session_through_completion_and_safe_closure() 
             .session_cleanups
             .get("hc:t7")
             .is_some_and(|rec| rec.closed)
+    );
+    assert_eq!(
+        mock_git.deleted_branches.borrow().as_slice(),
+        &["issue-476-workflow"]
     );
     lock.release()?;
     Ok(())
@@ -2007,6 +2080,11 @@ fn cleanup_refuses_core_closure_when_unmanaged_shell_shares_worktree() -> TestRe
         agent_name: None,
         completion_seq: None,
     };
+    let mock_git = MockCleanupGit::new(
+        fixture.repo_root.clone(),
+        worktree.clone(),
+        "issue-476-workflow",
+    );
     let shared_ws = MockCleanupWorkspacePort {
         workspaces: RefCell::new(vec![
             core_workspace_summary(worktree, fixture.repo_root, 1, 1)?,
@@ -2014,8 +2092,10 @@ fn cleanup_refuses_core_closure_when_unmanaged_shell_shares_worktree() -> TestRe
         ]),
         closed: RefCell::new(Vec::new()),
     };
-    run_mock_cleanup(&lock, &mut state, &inputs, &shared_ws)?;
+    run_mock_cleanup(&lock, &mut state, &inputs, &shared_ws, &mock_git)?;
     assert!(shared_ws.closed.borrow().is_empty());
+    assert!(mock_git.removed.borrow().is_empty());
+    assert!(mock_git.deleted_branches.borrow().is_empty());
     assert!(
         state
             .planning()
@@ -2404,6 +2484,355 @@ fn core_dispatch_preserves_error_on_broken_worktree_git_file() -> TestResult {
     );
     assert!(!worktree.exists());
     assert!(state.planning().executions.is_empty());
+    lock.release()?;
+    Ok(())
+}
+
+fn run_real_git(cwd: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
+    let output = Command::new("git").arg("-C").arg(cwd).args(args).output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git -C {} {args:?} failed: {}",
+            cwd.display(),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+fn setup_real_core_cleanup_fixture(
+    temp: &TempDir,
+    push_commit: bool,
+) -> Result<
+    (
+        DispatchFixture,
+        PathBuf,
+        MachineState,
+        agent_supervisor_store::store::RunLock,
+    ),
+    Box<dyn Error>,
+> {
+    let fixture = setup_dispatch_fixture(temp, "core")?;
+    let bare_remote = temp.path().join("remote.git");
+    let init_bare = Command::new("git")
+        .args(["init", "--bare"])
+        .arg(&bare_remote)
+        .status()?;
+    assert!(init_bare.success(), "git init --bare failed");
+
+    run_real_git(
+        &fixture.repo_root,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &bare_remote.to_string_lossy(),
+        ],
+    )?;
+    run_real_git(&fixture.repo_root, &["push", "origin", "main"])?;
+
+    let worktree = temp.path().join("wt-476");
+    let branch = "issue-476-workflow";
+    run_real_git(
+        &fixture.repo_root,
+        &["worktree", "add", "-b", branch, &worktree.to_string_lossy()],
+    )?;
+    fs::write(worktree.join("change.txt"), "implemented\n")?;
+    run_real_git(&worktree, &["add", "change.txt"])?;
+    run_real_git(&worktree, &["commit", "-m", "feat: implement 476"])?;
+    if push_commit {
+        run_real_git(&worktree, &["push", "origin", branch])?;
+    }
+    run_real_git(
+        &fixture.repo_root,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:acme/service.git",
+        ],
+    )?;
+
+    let dispatcher = WorkflowDispatcher {
+        config: fixture.dispatch.clone(),
+        commands: FakeCoreCommandRunner::new(
+            CoreScenarioMode::Normal,
+            fixture.repo_root.clone(),
+            worktree.clone(),
+        ),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let batch = WakeupBatch {
+        evaluated_at: ts("2026-12-31T10:01:00Z")?,
+        route: codex_route(),
+        decisions: vec![fixture.decision.clone()],
+    };
+    let RunLockAcquisition::Acquired(lock) = fixture.store.try_acquire_run_lock()? else {
+        return Err("lock busy".into());
+    };
+    let mut state = lock.load_state()?.ok_or("missing state")?;
+    let (outcome, _) = dispatcher.dispatch_planned(
+        &lock,
+        &mut state,
+        &batch,
+        std::slice::from_ref(&fixture.candidate),
+        &fixture.policy,
+    )?;
+    assert_eq!(outcome, WakeupOutcome::Sent);
+
+    *dispatcher.commands.status_state.borrow_mut() = Some("done".to_owned());
+    *dispatcher.commands.turn.borrow_mut() = 1;
+    *dispatcher.commands.status_ms.borrow_mut() += 5000;
+    dispatcher.recover(&lock, &mut state, &ts("2026-12-31T10:02:00Z")?)?;
+    dispatcher.recover(&lock, &mut state, &ts("2026-12-31T10:08:00Z")?)?;
+    Ok((fixture, worktree, state, lock))
+}
+
+#[test]
+fn core_cleanup_removes_clean_pushed_worktree_and_local_branch() -> TestResult {
+    let temp = TempDir::new("core-cleanup-remove")?;
+    let (fixture, worktree, mut state, lock) = setup_real_core_cleanup_fixture(&temp, true)?;
+    let snapshot = core_done_snapshot()?;
+    let inputs = CleanupInputs {
+        policy: &fixture.policy,
+        snapshot: &snapshot,
+        adapters: &[],
+        sources: &[],
+    };
+    let ws = MockCleanupWorkspacePort {
+        workspaces: RefCell::new(vec![core_workspace_summary(
+            worktree.clone(),
+            fixture.repo_root.clone(),
+            1,
+            1,
+        )?]),
+        closed: RefCell::new(Vec::new()),
+    };
+    let git = agent_supervisor_process::git::SystemGitAdapter {
+        timeout: Duration::from_secs(10),
+    };
+    let _ = run_with_ports(
+        &lock,
+        &mut state,
+        &inputs,
+        &CleanupPorts {
+            github: &UnusedCleanupForge,
+            herdr: &ws,
+            git: &git,
+        },
+    )?;
+
+    assert_eq!(
+        ws.closed.borrow().as_slice(),
+        &[HerdrId::core_space("sp7")?]
+    );
+    let record = state
+        .planning()
+        .session_cleanups
+        .get("hc:t7")
+        .ok_or("expected cleanup record")?;
+    assert!(record.closed, "events: {:?}", record.events);
+    assert_eq!(
+        record.events.last().map(|e| e.outcome.as_str()),
+        Some("closed:session_completed")
+    );
+    assert!(
+        !worktree.exists(),
+        "expected Core worktree directory to be removed"
+    );
+    let branches = run_real_git(
+        &fixture.repo_root,
+        &["branch", "--list", "issue-476-workflow"],
+    )?;
+    assert!(
+        branches.trim().is_empty(),
+        "expected local branch to be deleted, found: {branches}"
+    );
+    let listed = run_real_git(&fixture.repo_root, &["worktree", "list", "--porcelain"])?;
+    assert!(
+        !listed.contains("wt-476"),
+        "expected worktree to be absent from git worktree list:\n{listed}"
+    );
+    lock.release()?;
+    Ok(())
+}
+
+#[test]
+fn core_cleanup_keeps_worktree_with_unpushed_commit_and_records_skip() -> TestResult {
+    let temp = TempDir::new("core-cleanup-unpushed")?;
+    let (fixture, worktree, mut state, lock) = setup_real_core_cleanup_fixture(&temp, false)?;
+    let snapshot = core_done_snapshot()?;
+    let inputs = CleanupInputs {
+        policy: &fixture.policy,
+        snapshot: &snapshot,
+        adapters: &[],
+        sources: &[],
+    };
+    let ws = MockCleanupWorkspacePort {
+        workspaces: RefCell::new(vec![core_workspace_summary(
+            worktree.clone(),
+            fixture.repo_root.clone(),
+            1,
+            1,
+        )?]),
+        closed: RefCell::new(Vec::new()),
+    };
+    let git = agent_supervisor_process::git::SystemGitAdapter {
+        timeout: Duration::from_secs(10),
+    };
+    let _ = run_with_ports(
+        &lock,
+        &mut state,
+        &inputs,
+        &CleanupPorts {
+            github: &UnusedCleanupForge,
+            herdr: &ws,
+            git: &git,
+        },
+    )?;
+
+    assert!(ws.closed.borrow().is_empty());
+    let record = state
+        .planning()
+        .session_cleanups
+        .get("hc:t7")
+        .ok_or("expected cleanup record")?;
+    assert!(!record.closed);
+    assert_eq!(
+        record.events.last().map(|e| e.outcome.as_str()),
+        Some("skipped:unpushed_commits")
+    );
+    assert!(worktree.exists(), "unpushed worktree must stay on disk");
+    let branches = run_real_git(
+        &fixture.repo_root,
+        &["branch", "--list", "issue-476-workflow"],
+    )?;
+    assert!(
+        branches.contains("issue-476-workflow"),
+        "unpushed local branch must stay"
+    );
+    let listed = run_real_git(&fixture.repo_root, &["worktree", "list", "--porcelain"])?;
+    assert!(listed.contains("wt-476"));
+    lock.release()?;
+    Ok(())
+}
+
+#[test]
+fn core_cleanup_prunes_worktree_with_missing_dot_git_without_failing() -> TestResult {
+    let temp = TempDir::new("core-cleanup-missing-git")?;
+    let (fixture, worktree, mut state, lock) = setup_real_core_cleanup_fixture(&temp, true)?;
+    fs::remove_file(worktree.join(".git"))?;
+
+    let snapshot = core_done_snapshot()?;
+    let inputs = CleanupInputs {
+        policy: &fixture.policy,
+        snapshot: &snapshot,
+        adapters: &[],
+        sources: &[],
+    };
+    let ws = MockCleanupWorkspacePort {
+        workspaces: RefCell::new(vec![core_workspace_summary(
+            worktree,
+            fixture.repo_root.clone(),
+            1,
+            1,
+        )?]),
+        closed: RefCell::new(Vec::new()),
+    };
+    let git = agent_supervisor_process::git::SystemGitAdapter {
+        timeout: Duration::from_secs(10),
+    };
+    let _ = run_with_ports(
+        &lock,
+        &mut state,
+        &inputs,
+        &CleanupPorts {
+            github: &UnusedCleanupForge,
+            herdr: &ws,
+            git: &git,
+        },
+    )?;
+
+    assert_eq!(
+        ws.closed.borrow().as_slice(),
+        &[HerdrId::core_space("sp7")?]
+    );
+    let record = state
+        .planning()
+        .session_cleanups
+        .get("hc:t7")
+        .ok_or("expected cleanup record")?;
+    assert!(record.closed, "events: {:?}", record.events);
+    assert_eq!(
+        record.events.last().map(|e| e.outcome.as_str()),
+        Some("closed:session_completed")
+    );
+    let listed = run_real_git(&fixture.repo_root, &["worktree", "list", "--porcelain"])?;
+    assert!(
+        !listed.contains("wt-476"),
+        "expected missing-.git worktree to be pruned from git worktree list:\n{listed}"
+    );
+    let branches = run_real_git(
+        &fixture.repo_root,
+        &["branch", "--list", "issue-476-workflow"],
+    )?;
+    assert!(
+        branches.trim().is_empty(),
+        "expected pushed local branch to be deleted, found: {branches}"
+    );
+    lock.release()?;
+    Ok(())
+}
+
+#[test]
+fn core_cleanup_keeps_dirty_worktree_and_records_skip() -> TestResult {
+    let temp = TempDir::new("core-cleanup-dirty")?;
+    let (fixture, worktree, mut state, lock) = setup_real_core_cleanup_fixture(&temp, true)?;
+    fs::write(worktree.join("untracked.txt"), "wip\n")?;
+
+    let snapshot = core_done_snapshot()?;
+    let inputs = CleanupInputs {
+        policy: &fixture.policy,
+        snapshot: &snapshot,
+        adapters: &[],
+        sources: &[],
+    };
+    let ws = MockCleanupWorkspacePort {
+        workspaces: RefCell::new(vec![core_workspace_summary(
+            worktree.clone(),
+            fixture.repo_root.clone(),
+            1,
+            1,
+        )?]),
+        closed: RefCell::new(Vec::new()),
+    };
+    let git = agent_supervisor_process::git::SystemGitAdapter {
+        timeout: Duration::from_secs(10),
+    };
+    let _ = run_with_ports(
+        &lock,
+        &mut state,
+        &inputs,
+        &CleanupPorts {
+            github: &UnusedCleanupForge,
+            herdr: &ws,
+            git: &git,
+        },
+    )?;
+
+    assert!(ws.closed.borrow().is_empty());
+    let record = state
+        .planning()
+        .session_cleanups
+        .get("hc:t7")
+        .ok_or("expected cleanup record")?;
+    assert!(!record.closed);
+    assert_eq!(
+        record.events.last().map(|e| e.outcome.as_str()),
+        Some("skipped:dirty_worktree")
+    );
+    assert!(worktree.exists(), "dirty worktree must stay on disk");
     lock.release()?;
     Ok(())
 }

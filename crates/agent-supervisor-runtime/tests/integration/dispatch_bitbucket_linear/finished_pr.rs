@@ -1005,6 +1005,8 @@ fn legacy_merged_cleanup(
             RepositoryId::parse(REPO)?,
             PullRequestNumber::new(42)?,
         )),
+        repo_root: None,
+        branch: None,
     });
     legacy.closed = true;
     legacy.event(

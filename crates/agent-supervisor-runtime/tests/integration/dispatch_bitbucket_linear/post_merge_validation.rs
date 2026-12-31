@@ -111,6 +111,8 @@ required_variables = ["ticket.id", "ticket.title"]
                 RepositoryId::parse(REPO)?,
                 PullRequestNumber::new(42)?,
             )),
+            repo_root: None,
+            branch: None,
         });
         cleanup.closed = true;
         cleanup.event(

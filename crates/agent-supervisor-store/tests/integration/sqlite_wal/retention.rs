@@ -549,6 +549,8 @@ fn direct_review_stop_is_protected_until_cleanup_closes_and_does_not_block_ticke
     cleanup.request = Some(CloseRequest {
         reason: "review_stopped".to_owned(),
         merged_pull_request: None,
+        repo_root: None,
+        branch: None,
     });
 
     let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
@@ -729,6 +731,8 @@ fn direct_review_disposition_is_protected_until_cleanup_closes() -> Result<(), B
     cleanup.request = Some(CloseRequest {
         reason: "review_followup_disposed".to_owned(),
         merged_pull_request: None,
+        repo_root: None,
+        branch: None,
     });
     cleanup.event(&old, "closed:review_followup_disposed".to_owned());
 

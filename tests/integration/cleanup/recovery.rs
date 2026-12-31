@@ -153,6 +153,8 @@ fn interrupted_close_recovers_from_persisted_request_without_replaying() -> Test
     record.request = Some(CloseRequest {
         reason: "pull_request_ready".to_owned(),
         merged_pull_request: None,
+        repo_root: None,
+        branch: None,
     });
     fixture.save_and_release()?;
     fixture.state = fixture.store.load_state()?.ok_or("lost state")?;

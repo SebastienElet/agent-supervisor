@@ -6,7 +6,7 @@ use std::{
 use agent_supervisor_domain::{AgentStatus, CommitSha, Forge, HerdrId, RepositoryId};
 use agent_supervisor_process::{
     git::{GitRepositoryPort, bitbucket_repository, github_repository},
-    herdr::WorkspaceSummary,
+    herdr::{AgentSnapshot, HerdrWorkspacePort, WorkspaceSummary},
 };
 use agent_supervisor_store::cleanup::{SessionCleanup, WorkspaceLaunch};
 
@@ -18,12 +18,18 @@ pub(super) struct PresentCheckout<'a> {
 }
 
 pub(super) enum VerifiedCheckout {
-    Present { path: PathBuf, branch: String },
-    Missing,
+    Present {
+        repo_root: PathBuf,
+        path: PathBuf,
+        branch: String,
+    },
+    Missing {
+        repo_root: PathBuf,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum CheckoutLocation {
+pub(super) enum CheckoutLocation {
     Present(PathBuf),
     Missing,
 }
@@ -42,7 +48,7 @@ pub(super) fn verify_checkout(
         .launch
         .as_ref()
         .ok_or("workspace_ownership_unverified")?;
-    if &launch.checkout != checkout_path {
+    if !paths_match(&launch.checkout, checkout_path) {
         return Err("checkout_changed".to_owned());
     }
     let checkout = match checkout_location(checkout_path)? {
@@ -51,22 +57,44 @@ pub(super) fn verify_checkout(
             return verify_missing_checkout(git, workspace, checkout_path, launch);
         }
     };
-    let trees = git.worktrees(&checkout)?;
+    let trees = match git.worktrees(&checkout) {
+        Ok(trees) => trees,
+        Err(_) if is_missing_dot_git(&checkout) => {
+            return verify_missing_checkout(git, workspace, checkout_path, launch);
+        }
+        Err(err) => return Err(err),
+    };
     let linked: Vec<_> = trees
         .iter()
         .skip(1)
         .filter(|tree| tree.path.canonicalize().ok().as_ref() == Some(&checkout))
         .collect();
     let [tree] = linked.as_slice() else {
+        if is_missing_dot_git(&checkout) {
+            return verify_missing_checkout(git, workspace, checkout_path, launch);
+        }
         return Err("not_linked_worktree".to_owned());
     };
+    if tree.prunable && is_missing_dot_git(&checkout) {
+        return verify_missing_checkout(git, workspace, checkout_path, launch);
+    }
     let branch = tree
         .branch
         .as_ref()
-        .filter(|_| !tree.locked)
+        .filter(|_| !tree.locked && !tree.prunable)
         .ok_or("locked_or_changed_worktree")?;
+    let repo_root = trees
+        .first()
+        .map(|entry| {
+            entry
+                .path
+                .canonicalize()
+                .unwrap_or_else(|_| entry.path.clone())
+        })
+        .ok_or("repository_root_unavailable")?;
     verify_origin(git, &checkout, launch.forge, &launch.repository)?;
     Ok(VerifiedCheckout::Present {
+        repo_root,
         path: checkout,
         branch: branch.clone(),
     })
@@ -116,10 +144,10 @@ fn verify_missing_checkout(
         return Err("locked_or_changed_worktree".to_owned());
     }
     verify_origin(git, &repo_root, launch.forge, &launch.repository)?;
-    Ok(VerifiedCheckout::Missing)
+    Ok(VerifiedCheckout::Missing { repo_root })
 }
 
-fn verify_origin(
+pub(super) fn verify_origin(
     git: &dyn GitRepositoryPort,
     path: &Path,
     forge: Forge,
@@ -137,8 +165,25 @@ fn verify_origin(
     Ok(())
 }
 
-fn checkout_location(path: &Path) -> Result<CheckoutLocation, String> {
+pub(super) fn checkout_location(path: &Path) -> Result<CheckoutLocation, String> {
     classify_checkout_location(path.canonicalize(), || fs::symlink_metadata(path))
+}
+
+pub(super) fn is_missing_dot_git(checkout: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(checkout.join(".git")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    )
+}
+
+pub(super) fn paths_match(left: &Path, right: &Path) -> bool {
+    left == right
+        || match (left.canonicalize(), right.canonicalize()) {
+            (Ok(l), Ok(r)) => l == r,
+            _ => canonicalize_missing_path(left)
+                .zip(canonicalize_missing_path(right))
+                .is_some_and(|(l, r)| l == r),
+        }
 }
 
 fn classify_checkout_location(
@@ -220,6 +265,39 @@ pub(super) fn eligible_workspace<'a>(
         return Err("checkout_shared_with_workspace".to_owned());
     }
     Ok(workspace)
+}
+
+pub(super) fn verified_herdr_workspace<'a>(
+    workspaces: &'a [WorkspaceSummary],
+    agent: &AgentSnapshot,
+    terminal: &str,
+    expected_completion_seq: Option<u64>,
+) -> Result<&'a WorkspaceSummary, String> {
+    let workspace = eligible_workspace(workspaces, agent.workspace_id(), terminal)?;
+    if workspace.completion_seq != expected_completion_seq {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    if workspace.pane_id.as_ref() != Some(agent.pane_id()) {
+        return Err("workspace_unknown".to_owned());
+    }
+    Ok(workspace)
+}
+
+pub(super) fn reverify_fresh_workspace(
+    herdr: &dyn HerdrWorkspacePort,
+    workspace: &WorkspaceSummary,
+    terminal: &str,
+    expected_completion_seq: Option<u64>,
+) -> Result<(), String> {
+    let fresh = herdr.list_workspaces()?;
+    let fresh_workspace = eligible_workspace(&fresh, &workspace.id, terminal)?;
+    if fresh_workspace.completion_seq != expected_completion_seq {
+        return Err("completion_unconfirmed".to_owned());
+    }
+    if fresh_workspace != workspace {
+        return Err("workspace_changed".to_owned());
+    }
+    Ok(())
 }
 
 pub(super) fn require_done(status: AgentStatus) -> Result<(), String> {

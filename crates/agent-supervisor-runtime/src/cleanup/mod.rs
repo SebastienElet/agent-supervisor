@@ -5,6 +5,7 @@ mod pull_requests;
 mod review;
 mod review_followup;
 mod workspace;
+mod worktree;
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -359,10 +360,28 @@ fn recover_close(
                     .iter()
                     .all(|workspace| workspace.id != launch.workspace) =>
             {
-                record.closed = true;
-                record.retained = None;
-                record.event(&at, format!("closed:{}", request.reason));
-                absorbed_event.clone_from(&record.delivered_event);
+                let cleanup_result = if launch.runtime.is_core() {
+                    if worktree::checkout_shared_with_live_workspace(
+                        &workspaces,
+                        &launch.workspace,
+                        &launch.checkout,
+                    ) {
+                        Err("checkout_shared_with_workspace".to_owned())
+                    } else {
+                        worktree::remove_core_worktree(ports.git, launch, request)
+                    }
+                } else {
+                    Ok(())
+                };
+                match cleanup_result {
+                    Ok(()) => {
+                        record.closed = true;
+                        record.retained = None;
+                        record.event(&at, format!("closed:{}", request.reason));
+                        absorbed_event.clone_from(&record.delivered_event);
+                    }
+                    Err(reason) => record.event(&at, format!("skipped:{reason}")),
+                }
             }
             Ok(_) => {
                 record.request = None;
