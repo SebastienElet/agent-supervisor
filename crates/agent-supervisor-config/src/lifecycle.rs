@@ -1,8 +1,19 @@
-use std::{collections::BTreeMap, fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr};
 
-use serde::{Deserialize, Serialize};
+use agent_supervisor_domain::NonEmptyText;
+use agent_supervisor_planning::RepositoryPolicy;
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{
+        self, MapAccess, SeqAccess, Visitor,
+        value::{MapAccessDeserializer, SeqAccessDeserializer},
+    },
+};
 
-use super::{ConfigError, fail};
+use super::{
+    BotOverride, CapOverrides, ConfigError, ContextDefinition, OwnerOverride, RepositoryConfig,
+    ReviewYieldPolicy, Step, WorkflowForge, fail,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,44 +61,267 @@ impl FromStr for GithubLifecycleMode {
     }
 }
 
-pub(crate) fn extract_github_lifecycle_modes(
-    table: &mut toml::Table,
-    file_name: &str,
-) -> Result<BTreeMap<String, GithubLifecycleMode>, ConfigError> {
-    let mut modes = BTreeMap::new();
-    let Some(contexts) = table
-        .get_mut("contexts")
-        .and_then(toml::Value::as_table_mut)
-    else {
-        return Ok(modes);
-    };
-    for (_, context) in contexts.iter_mut() {
-        let Some(repositories) = context
-            .as_table_mut()
-            .and_then(|ctx| ctx.get_mut("repositories"))
-            .and_then(toml::Value::as_table_mut)
-        else {
-            continue;
-        };
-        for (repo_name, repo_value) in repositories.iter_mut() {
-            let Some(repo_table) = repo_value.as_table_mut() else {
-                continue;
-            };
-            let Some(raw_mode) = repo_table.remove("lifecycle_mode") else {
-                continue;
-            };
-            let Some(mode_str) = raw_mode.as_str() else {
-                return fail(format!(
-                    "{file_name}: repository {repo_name:?}: lifecycle_mode must be a string (\"legacy\", \"shadow\", or \"pilot\")"
-                ));
-            };
-            let parsed = mode_str.parse::<GithubLifecycleMode>().map_err(|err| {
-                ConfigError(format!("{file_name}: repository {repo_name:?}: {err}"))
-            })?;
-            if !parsed.is_legacy() {
-                modes.insert(repo_name.clone(), parsed);
-            }
+fn deserialize_string_mode<'de, D>(deserializer: D) -> Result<GithubLifecycleMode, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct LifecycleModeVisitor;
+
+    impl Visitor<'_> for LifecycleModeVisitor {
+        type Value = GithubLifecycleMode;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a string (\"legacy\", \"shadow\", or \"pilot\")")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            value.parse().map_err(E::custom)
         }
     }
-    Ok(modes)
+
+    deserializer.deserialize_str(LifecycleModeVisitor)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyRepositoryConfig {
+    forge: WorkflowForge,
+    #[serde(default = "crate::document::default_true")]
+    collect: bool,
+    #[serde(default)]
+    checkout: Option<PathBuf>,
+    #[serde(default)]
+    policy: RepositoryPolicy,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    bot: Option<String>,
+    #[serde(default)]
+    exclude_destination_branches: Vec<NonEmptyText>,
+    #[serde(default)]
+    ci_fix_only_own_pull_requests: bool,
+    #[serde(default)]
+    exclude_ci_check_keys: Vec<NonEmptyText>,
+    #[serde(default)]
+    review_yield: ReviewYieldPolicy,
+    #[serde(default)]
+    workflows: Option<Vec<String>>,
+    #[serde(default)]
+    caps: CapOverrides,
+    #[serde(default)]
+    steps: BTreeMap<String, BTreeMap<String, Step>>,
+    #[serde(default)]
+    bots: BTreeMap<String, BotOverride>,
+}
+
+impl From<LegacyRepositoryConfig> for RepositoryConfig {
+    fn from(value: LegacyRepositoryConfig) -> Self {
+        Self {
+            forge: value.forge,
+            collect: value.collect,
+            checkout: value.checkout,
+            policy: value.policy,
+            user: value.user,
+            bot: value.bot,
+            exclude_destination_branches: value.exclude_destination_branches,
+            ci_fix_only_own_pull_requests: value.ci_fix_only_own_pull_requests,
+            exclude_ci_check_keys: value.exclude_ci_check_keys,
+            review_yield: value.review_yield,
+            workflows: value.workflows,
+            caps: value.caps,
+            steps: value.steps,
+            bots: value.bots,
+            lifecycle_mode: GithubLifecycleMode::Legacy,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedRepositoryConfig {
+    forge: WorkflowForge,
+    #[serde(default = "crate::document::default_true")]
+    collect: bool,
+    #[serde(default)]
+    checkout: Option<PathBuf>,
+    #[serde(default)]
+    policy: RepositoryPolicy,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    bot: Option<String>,
+    #[serde(default)]
+    exclude_destination_branches: Vec<NonEmptyText>,
+    #[serde(default)]
+    ci_fix_only_own_pull_requests: bool,
+    #[serde(default)]
+    exclude_ci_check_keys: Vec<NonEmptyText>,
+    #[serde(default)]
+    review_yield: ReviewYieldPolicy,
+    #[serde(default)]
+    workflows: Option<Vec<String>>,
+    #[serde(default)]
+    caps: CapOverrides,
+    #[serde(default)]
+    steps: BTreeMap<String, BTreeMap<String, Step>>,
+    #[serde(default)]
+    bots: BTreeMap<String, BotOverride>,
+    #[serde(default, deserialize_with = "deserialize_string_mode")]
+    lifecycle_mode: GithubLifecycleMode,
+}
+
+impl From<NamedRepositoryConfig> for RepositoryConfig {
+    fn from(value: NamedRepositoryConfig) -> Self {
+        Self {
+            forge: value.forge,
+            collect: value.collect,
+            checkout: value.checkout,
+            policy: value.policy,
+            user: value.user,
+            bot: value.bot,
+            exclude_destination_branches: value.exclude_destination_branches,
+            ci_fix_only_own_pull_requests: value.ci_fix_only_own_pull_requests,
+            exclude_ci_check_keys: value.exclude_ci_check_keys,
+            review_yield: value.review_yield,
+            workflows: value.workflows,
+            caps: value.caps,
+            steps: value.steps,
+            bots: value.bots,
+            lifecycle_mode: value.lifecycle_mode,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RepositoryConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RepositoryConfigVisitor;
+
+        impl<'de> Visitor<'de> for RepositoryConfigVisitor {
+            type Value = RepositoryConfig;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a repository configuration table or positional sequence")
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                NamedRepositoryConfig::deserialize(MapAccessDeserializer::new(map)).map(Into::into)
+            }
+
+            fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                LegacyRepositoryConfig::deserialize(SeqAccessDeserializer::new(seq)).map(Into::into)
+            }
+        }
+
+        deserializer.deserialize_any(RepositoryConfigVisitor)
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct NamedContextDefinition {
+    webhook: Option<String>,
+    bot: Option<String>,
+    bots: Vec<String>,
+    worktrees: Vec<PathBuf>,
+    workflows: Option<Vec<String>>,
+    caps: CapOverrides,
+    steps: BTreeMap<String, BTreeMap<String, Step>>,
+    owners: BTreeMap<String, OwnerOverride>,
+    repositories: BTreeMap<String, RepositoryConfig>,
+}
+
+impl From<NamedContextDefinition> for ContextDefinition {
+    fn from(value: NamedContextDefinition) -> Self {
+        Self {
+            webhook: value.webhook,
+            bot: value.bot,
+            bots: value.bots,
+            worktrees: value.worktrees,
+            workflows: value.workflows,
+            caps: value.caps,
+            steps: value.steps,
+            owners: value.owners,
+            repositories: value.repositories,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PositionalContextDefinition {
+    webhook: Option<String>,
+    bot: Option<String>,
+    bots: Vec<String>,
+    worktrees: Vec<PathBuf>,
+    workflows: Option<Vec<String>>,
+    caps: CapOverrides,
+    steps: BTreeMap<String, BTreeMap<String, Step>>,
+    owners: BTreeMap<String, OwnerOverride>,
+    repositories: BTreeMap<String, LegacyRepositoryConfig>,
+}
+
+impl From<PositionalContextDefinition> for ContextDefinition {
+    fn from(value: PositionalContextDefinition) -> Self {
+        Self {
+            webhook: value.webhook,
+            bot: value.bot,
+            bots: value.bots,
+            worktrees: value.worktrees,
+            workflows: value.workflows,
+            caps: value.caps,
+            steps: value.steps,
+            owners: value.owners,
+            repositories: value
+                .repositories
+                .into_iter()
+                .map(|(name, repo)| (name, repo.into()))
+                .collect(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ContextDefinition {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ContextDefinitionVisitor;
+
+        impl<'de> Visitor<'de> for ContextDefinitionVisitor {
+            type Value = ContextDefinition;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a context configuration table or positional sequence")
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                NamedContextDefinition::deserialize(MapAccessDeserializer::new(map)).map(Into::into)
+            }
+
+            fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                PositionalContextDefinition::deserialize(SeqAccessDeserializer::new(seq))
+                    .map(Into::into)
+            }
+        }
+
+        deserializer.deserialize_any(ContextDefinitionVisitor)
+    }
 }

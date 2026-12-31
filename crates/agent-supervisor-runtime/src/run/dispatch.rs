@@ -60,9 +60,9 @@ pub struct WorkflowDispatcher<C> {
     pub notifications: Box<dyn WakeupDispatcher>,
 }
 
-fn error(message: impl Into<String>) -> RunError {
+fn error(message: impl std::fmt::Display) -> RunError {
     RunError::WakeupDispatch {
-        message: message.into(),
+        message: message.to_string(),
     }
 }
 

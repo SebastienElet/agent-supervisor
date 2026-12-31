@@ -19,7 +19,8 @@ use agent_supervisor_process::{
     git::GitDispatchPort,
     herdr::{
         AgentStartRequest, DispatchPane, DispatchSession, DispatchSnapshot, DispatchWorkspace,
-        HerdrControlPort, PreparedWorktree, WorktreeCreateOutcome, WorktreeTarget,
+        HerdrControlError, HerdrControlPort, PreparedWorktree, WorktreeCreateOutcome,
+        WorktreeTarget,
     },
 };
 use agent_supervisor_store::lifecycle::IntentionTarget;
@@ -54,7 +55,7 @@ impl Drop for TempDir {
 struct StubHerdr(DispatchSnapshot);
 
 impl HerdrControlPort for StubHerdr {
-    fn snapshot(&self) -> Result<DispatchSnapshot, String> {
+    fn snapshot(&self) -> Result<DispatchSnapshot, HerdrControlError> {
         Ok(self.0.clone())
     }
 
@@ -64,8 +65,10 @@ impl HerdrControlPort for StubHerdr {
         _branch: &str,
         _label: &str,
         _base: Option<&str>,
-    ) -> Result<WorktreeCreateOutcome, String> {
-        Err("unused".to_owned())
+    ) -> Result<WorktreeCreateOutcome, HerdrControlError> {
+        Err(HerdrControlError::CommandFailed {
+            detail: "unused".to_owned(),
+        })
     }
 
     fn open_worktree(
@@ -73,31 +76,33 @@ impl HerdrControlPort for StubHerdr {
         _cwd: &Path,
         _target: WorktreeTarget<'_>,
         _label: &str,
-    ) -> Result<PreparedWorktree, String> {
-        Err("unused".to_owned())
+    ) -> Result<PreparedWorktree, HerdrControlError> {
+        Err(HerdrControlError::CommandFailed {
+            detail: "unused".to_owned(),
+        })
     }
 
-    fn remove_worktree(&self, _workspace: &HerdrId) -> Result<(), String> {
+    fn remove_worktree(&self, _workspace: &HerdrId) -> Result<(), HerdrControlError> {
         Ok(())
     }
 
-    fn close_workspace(&self, _workspace: &HerdrId) -> Result<(), String> {
+    fn close_workspace(&self, _workspace: &HerdrId) -> Result<(), HerdrControlError> {
         Ok(())
     }
 
-    fn start_agent(&self, _request: &AgentStartRequest<'_>) -> Result<(), String> {
+    fn start_agent(&self, _request: &AgentStartRequest<'_>) -> Result<(), HerdrControlError> {
         Ok(())
     }
 
-    fn prompt_agent(&self, _pane_id: &str, _prompt: &str) -> Result<(), String> {
+    fn prompt_agent(&self, _pane_id: &str, _prompt: &str) -> Result<(), HerdrControlError> {
         Ok(())
     }
 
-    fn send_keys(&self, _pane_id: &str, _keys: &[&str]) -> Result<(), String> {
+    fn send_keys(&self, _pane_id: &str, _keys: &[&str]) -> Result<(), HerdrControlError> {
         Ok(())
     }
 
-    fn focus_pane(&self, _pane_id: &str) -> Result<(), String> {
+    fn focus_pane(&self, _pane_id: &str) -> Result<(), HerdrControlError> {
         Ok(())
     }
 }

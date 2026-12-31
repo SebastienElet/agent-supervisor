@@ -1,15 +1,18 @@
 mod candidates;
+mod filters;
+mod guards;
 mod profiles;
 mod workflows;
 mod workload;
 
 pub(super) use candidates::{decision_candidate, decision_work_id, issue_candidate, pr_work_id};
-pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_dispatch_target};
-pub(crate) use workflows::record_state_handled_guards;
-pub(super) use workflows::{
-    discard_ineligible_pending, evaluate, evaluate_snapshot, filter_resolved_candidates,
-    refresh_ignored,
+pub(super) use filters::{discard_ineligible_pending, filter_resolved_candidates};
+pub(crate) use guards::{
+    collect_ignored_tickets, finished_without_pr_matches_current_tickets,
+    record_state_handled_guards, source_reference_ticket_key, status_str_handled_guard,
 };
+pub(super) use profiles::{DispatchTarget, quota, resolve_profile_route, select_dispatch_target};
+pub(super) use workflows::{evaluate, evaluate_snapshot, refresh_ignored};
 
 use std::collections::{BTreeMap, BTreeSet};
 

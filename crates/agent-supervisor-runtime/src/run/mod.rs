@@ -70,7 +70,10 @@ pub use evaluate::{
 pub(crate) use personal::{
     has_active_session, is_personal, may_dispatch, retire_absorbed_ticket_decisions,
 };
-pub(crate) use planning::record_state_handled_guards;
+pub(crate) use planning::{
+    collect_ignored_tickets, finished_without_pr_matches_current_tickets,
+    record_state_handled_guards, source_reference_ticket_key, status_str_handled_guard,
+};
 
 pub(crate) fn planning_work_id_for_decision(
     decision: &agent_supervisor_store::store::DecisionRecord,

@@ -131,7 +131,7 @@ fn validate_repository<'a>(
             "repository {repo_name:?}: dispatch policies require a non-empty user"
         ));
     }
-    validate_repository_lifecycle_mode(config, repo_name, repo)?;
+    validate_repository_lifecycle_mode(repo_name, repo)?;
     if let Some(bot) = &repo.bot
         && !valid_bot_id(bot)
     {
@@ -171,11 +171,10 @@ fn validate_context_owners(
 }
 
 fn validate_repository_lifecycle_mode(
-    config: &WorkflowConfig,
     repo_name: &str,
     repo: &RepositoryConfig,
 ) -> Result<(), ConfigError> {
-    let lifecycle_mode = config.github_lifecycle_mode(repo_name);
+    let lifecycle_mode = repo.lifecycle_mode;
     if lifecycle_mode.is_legacy() {
         return Ok(());
     }

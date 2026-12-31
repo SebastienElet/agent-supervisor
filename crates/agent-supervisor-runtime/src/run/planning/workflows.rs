@@ -1,25 +1,31 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent_supervisor_config::Action;
-use agent_supervisor_domain::{AdapterId, AdapterResult, DependencyResolution, EventId, Timestamp};
+use agent_supervisor_domain::{AdapterId, Timestamp};
 use agent_supervisor_planning::{
-    CandidateKind, HandledGuard, NonLaunchingAction, NonLaunchingStep, Readiness, Reason,
+    CandidateKind, HandledGuard, NonLaunchingAction, NonLaunchingStep, Readiness,
     record_handled_guard,
 };
 use agent_supervisor_process::{herdr::HerdrSnapshot, route::RouteDecision};
-use agent_supervisor_store::store::{
-    DecisionId, DecisionRecord, DecisionStatus, MachineState, StatePaths,
-};
+use agent_supervisor_store::store::{DecisionStatus, MachineState, StatePaths};
 
 use crate::{
     plan::{Plan, PlanPolicy, PlanSnapshot, plan_with_guards},
     run::{
-        DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_POST_MERGE_VALIDATION, KIND_TICKET_COMMENT,
-        KIND_TICKET_UPDATE, RunError, evaluate::KIND_ISSUE_START, mark_decisions_obsolete,
+        DegradedScopes, KIND_FINISHED_WITHOUT_PR, KIND_TICKET_COMMENT, KIND_TICKET_UPDATE,
+        RunError, evaluate::KIND_ISSUE_START,
     },
 };
 
-use super::{decision_candidate, resolve_profile_route, resolved_snapshot};
+use super::{
+    decision_candidate,
+    guards::{
+        collect_ignored_tickets, decision_status_handled_guard,
+        finished_without_pr_matches_current_tickets, handled_ticket_revision_guard,
+        record_state_handled_guards,
+    },
+    resolve_profile_route, resolved_snapshot,
+};
 
 pub(in crate::run) fn evaluate(
     state: &MachineState,
@@ -32,45 +38,6 @@ pub(in crate::run) fn evaluate(
 ) -> Result<Plan, RunError> {
     let snapshot = resolved_snapshot(state, herdr, route, refreshed, policy);
     evaluate_snapshot(state, herdr, policy, now, paths, &snapshot)
-}
-
-pub(crate) fn record_state_handled_guards(
-    state: &MachineState,
-    policy: &PlanPolicy,
-    handled_events: &mut BTreeSet<String>,
-    handled_guards: &mut BTreeMap<String, HandledGuard>,
-) {
-    for key in &state.planning().handled_events {
-        record_handled_guard(handled_guards, key.clone(), HandledGuard::PersistedEvent);
-    }
-    for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
-        let event = ticket.event_id();
-        let issue_key = format!("issue:{}", ticket.key());
-        if state.decisions().iter().any(|decision| {
-            decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR
-                && decision.status().is_active()
-                && decision.event_ids().contains(&event)
-        }) {
-            handled_events.insert(issue_key.clone());
-            record_handled_guard(handled_guards, issue_key, HandledGuard::FinishedWithoutPr);
-        } else if crate::run::personal::has_handled_ticket_revision(
-            state,
-            std::slice::from_ref(&event),
-        ) {
-            let guard =
-                if crate::run::pr_links::work_is_published(state, ticket.key().as_str(), policy) {
-                    HandledGuard::MergedPr
-                } else {
-                    HandledGuard::PersistedEvent
-                };
-            handled_events.insert(issue_key.clone());
-            record_handled_guard(handled_guards, issue_key, guard);
-        } else if crate::run::personal::handled_post_merge_validation(state, ticket.key().as_str())
-        {
-            handled_events.insert(issue_key.clone());
-            record_handled_guard(handled_guards, issue_key, HandledGuard::PostMergeValidation);
-        }
-    }
 }
 
 pub(in crate::run) fn evaluate_snapshot(
@@ -95,14 +62,7 @@ pub(in crate::run) fn evaluate_snapshot(
             continue;
         };
         if decision.kind().as_str() == KIND_FINISHED_WITHOUT_PR && decision.status().is_active() {
-            let matches_current_ticket = decision.event_ids().iter().all(|event| {
-                let Some((tracker, ticket_id)) = event.ticket() else {
-                    return true;
-                };
-                agent_supervisor_domain::find_ticket(state.adapters(), tracker, ticket_id)
-                    .is_none_or(|ticket| ticket.event_id() == *event)
-            });
-            if matches_current_ticket {
+            if finished_without_pr_matches_current_tickets(state, decision) {
                 let key = format!("issue:{}", candidate.work_id);
                 planning.handled_events.insert(key.clone());
                 record_handled_guard(&mut handled_guards, key, HandledGuard::FinishedWithoutPr);
@@ -115,12 +75,7 @@ pub(in crate::run) fn evaluate_snapshot(
             }
             continue;
         }
-        if let Some(guard) = match decision.status() {
-            DecisionStatus::AwaitingHuman => Some(HandledGuard::AwaitingHuman),
-            DecisionStatus::Claimed => Some(HandledGuard::DecisionClaimed),
-            DecisionStatus::Sent => Some(HandledGuard::DecisionSent),
-            DecisionStatus::Pending | DecisionStatus::Handled | DecisionStatus::Obsolete => None,
-        } {
+        if let Some(guard) = decision_status_handled_guard(decision.status()) {
             let key = format!("issue:{}", candidate.work_id);
             planning.handled_events.insert(key.clone());
             record_handled_guard(&mut handled_guards, key, guard);
@@ -131,12 +86,7 @@ pub(in crate::run) fn evaluate_snapshot(
             )
             && crate::run::personal::has_handled_ticket_revision(state, decision.event_ids())
         {
-            let guard =
-                if crate::run::pr_links::work_is_published(state, &candidate.work_id, policy) {
-                    HandledGuard::MergedPr
-                } else {
-                    HandledGuard::PersistedEvent
-                };
+            let guard = handled_ticket_revision_guard(state, &candidate.work_id, policy);
             let key = decision.id().to_string();
             planning.handled_events.insert(key.clone());
             record_handled_guard(&mut handled_guards, key, guard);
@@ -247,214 +197,13 @@ pub(super) fn resolve_candidate_workflows(
     }
 }
 
-fn excluded_pr_policy_reason(
-    decision: &DecisionRecord,
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-    policy: &PlanPolicy,
-) -> Option<&'static str> {
-    let candidate = decision_candidate(decision, state, herdr)?;
-    if !matches!(candidate.kind, CandidateKind::Review | CandidateKind::CiFix) {
-        return None;
-    }
-    let resolution = policy
-        .candidate_repository(&candidate)
-        .and_then(|repo| policy.workflow_resolutions.get(repo))?;
-    match crate::run::dispatch::planning_pr_scope(
-        &resolution.resolved,
-        candidate.kind,
-        Some(&candidate.id),
-        Some(decision),
-        state,
-    ) {
-        crate::run::dispatch::PrScopeOutcome::ExcludedByPolicy(reason) => Some(reason),
-        crate::run::dispatch::PrScopeOutcome::Allowed
-        | crate::run::dispatch::PrScopeOutcome::Unavailable => None,
-    }
-}
-
-fn unresolved_resume_workflow_event(
-    decision: &DecisionRecord,
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-    policy: &PlanPolicy,
-) -> Option<&'static str> {
-    if decision.has_unverified_direct_submission()
-        || decision.kind().as_str() == KIND_POST_MERGE_VALIDATION
-    {
-        return None;
-    }
-    let candidate = decision_candidate(decision, state, herdr)?;
-    if candidate.kind != CandidateKind::Resume {
-        return None;
-    }
-    let resolution = policy
-        .candidate_repository(&candidate)
-        .and_then(|repo| policy.workflow_resolutions.get(repo))?;
-    crate::run::dispatch::resolved_step_for_candidate(resolution, &candidate, Some(decision), state)
-        .err()
-}
-
-pub(in crate::run) fn filter_resolved_candidates(
-    candidates: Vec<DecisionRecord>,
-    state: &MachineState,
-    herdr: &HerdrSnapshot,
-    policy: &PlanPolicy,
-    event_reasons: &mut BTreeMap<EventId, String>,
-) -> Vec<DecisionRecord> {
-    let mut kept = Vec::with_capacity(candidates.len());
-    for candidate in candidates {
-        if candidate.kind().as_str() == KIND_TICKET_UPDATE
-            && crate::run::personal::has_handled_ticket_revision(state, candidate.event_ids())
-        {
-            for event_id in candidate.event_ids() {
-                event_reasons.insert(
-                    event_id.clone(),
-                    "Ticket revision already handled".to_owned(),
-                );
-            }
-            continue;
-        }
-        if candidate.kind().as_str() == KIND_TICKET_UPDATE
-            && crate::run::personal::decision_matches_post_merge_request(&candidate, state, policy)
-        {
-            for event_id in candidate.event_ids() {
-                event_reasons.insert(
-                    event_id.clone(),
-                    "Explicit post-merge validation request supersedes ordinary ticket update"
-                        .to_owned(),
-                );
-            }
-            continue;
-        }
-        if let Some(reason) = excluded_pr_policy_reason(&candidate, state, herdr, policy) {
-            for event_id in candidate.event_ids() {
-                event_reasons.insert(event_id.clone(), reason.to_owned());
-            }
-            continue;
-        }
-        if let Some(event) = unresolved_resume_workflow_event(&candidate, state, herdr, policy) {
-            let reason = format!("No configured workflow step for `{event}`");
-            for event_id in candidate.event_ids() {
-                event_reasons.insert(event_id.clone(), reason.clone());
-            }
-            continue;
-        }
-        kept.push(candidate);
-    }
-    kept
-}
-
-pub(in crate::run) fn discard_ineligible_pending(
-    state: &mut MachineState,
-    herdr: &HerdrSnapshot,
-    policy: &PlanPolicy,
-    now: &Timestamp,
-) -> Result<Vec<DecisionId>, RunError> {
-    let obsolete: Vec<(DecisionId, String)> = state
-        .decisions()
-        .iter()
-        .filter(|decision| decision.status() == DecisionStatus::Pending)
-        .filter_map(|decision| {
-            if let Some(reason) = excluded_pr_policy_reason(decision, state, herdr, policy) {
-                return Some((decision.id().clone(), reason.to_owned()));
-            }
-            if let Some(event) = unresolved_resume_workflow_event(decision, state, herdr, policy) {
-                return Some((
-                    decision.id().clone(),
-                    format!("No configured workflow step for `{event}`"),
-                ));
-            }
-            if decision.kind().as_str() == KIND_TICKET_UPDATE
-                && !decision.has_unverified_direct_submission()
-                && crate::run::personal::has_handled_ticket_revision(state, decision.event_ids())
-            {
-                return Some((
-                    decision.id().clone(),
-                    "Ticket revision already handled".to_owned(),
-                ));
-            }
-            if matches!(
-                decision.kind().as_str(),
-                KIND_ISSUE_START | KIND_TICKET_UPDATE
-            ) && crate::run::personal::decision_matches_post_merge_request(
-                decision, state, policy,
-            ) {
-                return Some((
-                    decision.id().clone(),
-                    "Superseded by explicit post-merge validation request".to_owned(),
-                ));
-            }
-            if decision.kind().as_str() == KIND_POST_MERGE_VALIDATION
-                && !crate::run::personal::decision_matches_post_merge_request(
-                    decision, state, policy,
-                )
-            {
-                return Some((
-                    decision.id().clone(),
-                    "Post-merge validation request is no longer active".to_owned(),
-                ));
-            }
-            if !(matches!(
-                decision.kind().as_str(),
-                KIND_ISSUE_START
-                    | KIND_TICKET_UPDATE
-                    | KIND_TICKET_COMMENT
-                    | KIND_POST_MERGE_VALIDATION
-            ) || decision.id().as_str().starts_with("relaunch-"))
-            {
-                return None;
-            }
-            let mut candidate = decision_candidate(decision, state, herdr)?;
-            if candidate.repository.is_none() {
-                candidate.repository = policy.candidate_repository(&candidate).cloned();
-            }
-            if candidate
-                .dependencies
-                .iter()
-                .any(|dependency| dependency.resolution != DependencyResolution::Completed)
-            {
-                return Some((
-                    decision.id().clone(),
-                    format!("Planning eligibility changed: {:?}", Reason::WaitDependency),
-                ));
-            }
-            let reason = crate::plan::eligibility(&candidate, policy)?;
-            matches!(
-                reason,
-                Reason::NotAssigned
-                    | Reason::AssignedElsewhere
-                    | Reason::NoAgent
-                    | Reason::Closed
-                    | Reason::LinkedPr
-            )
-            .then(|| {
-                (
-                    decision.id().clone(),
-                    format!("Planning eligibility changed: {reason:?}"),
-                )
-            })
-        })
-        .collect();
-    let obsoleted = mark_decisions_obsolete(state, now, obsolete)?;
-    for id in &obsoleted {
-        crate::run::personal::reset_prelaunch_obsolete(state, id);
-    }
-    Ok(obsoleted)
-}
-
 pub(in crate::run) fn refresh_ignored(
     state: &mut MachineState,
     herdr: &HerdrSnapshot,
     paths: &StatePaths,
 ) -> Result<(), RunError> {
     let ignored = crate::control::ignored(paths).map_err(RunError::Store)?;
-    let mut work = BTreeSet::new();
-    for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
-        if ignored.contains(&crate::control::work_key(&ticket.event_id())) {
-            work.insert(ticket.key().to_string());
-        }
-    }
+    let mut work = collect_ignored_tickets(state, &ignored);
     for decision in state.decisions().iter().chain(state.history()) {
         if decision
             .event_ids()
@@ -467,4 +216,174 @@ pub(in crate::run) fn refresh_ignored(
     }
     state.planning_mut().ignored_work = work;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeMap,
+        error::Error,
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use agent_supervisor_domain::{NonEmptyText, RepositoryId};
+    use agent_supervisor_planning::{
+        Candidate, CandidateKind, HandledGuard, Priority, Readiness, Reason, RepositoryPolicy,
+        RepositoryRule, StepTrigger,
+    };
+    use agent_supervisor_store::store::{
+        DecisionId, DecisionKind, DecisionRecord, RunMode, StatePaths, StateStore,
+    };
+
+    use crate::{
+        control,
+        plan::{PlanPolicy, PlanSnapshot},
+        run::{KIND_CI_FAILURE, KIND_TICKET_UPDATE, evaluate::KIND_ISSUE_START},
+    };
+
+    use super::{
+        super::guards::tests::{
+            complete_decision, empty_herdr, make_pr, make_state, make_ticket, ts,
+        },
+        evaluate_snapshot, refresh_ignored,
+    };
+
+    fn policy() -> Result<PlanPolicy, Box<dyn Error>> {
+        let mut policy = PlanPolicy::default();
+        policy.repositories.insert(
+            RepositoryId::parse("acme/service")?,
+            RepositoryRule {
+                policy: RepositoryPolicy::Assigned,
+                user: Some("work-bot".to_owned()),
+                active_cap: None,
+            },
+        );
+        Ok(policy)
+    }
+
+    fn issue_candidate(id: &str, at: &str) -> Result<Candidate, Box<dyn Error>> {
+        Ok(Candidate {
+            id: id.to_owned(),
+            work_id: "acme/service#7".to_owned(),
+            repository: Some(RepositoryId::parse("acme/service")?),
+            human_request: None,
+            trigger: StepTrigger::IssueStart,
+            readiness: Readiness::Ready,
+            step_score: None,
+            kind: CandidateKind::Issue,
+            issue: true,
+            resume_authorized: false,
+            priority: Priority::P2,
+            queued_at: ts(at)?,
+            author: Some("work-bot".to_owned()),
+            assignees: vec!["work-bot".to_owned()],
+            labels: Vec::new(),
+            open: true,
+            linked_pr: false,
+            active_session: false,
+            metadata_complete: true,
+            dependencies: Vec::new(),
+            available: true,
+        })
+    }
+
+    #[test]
+    fn evaluate_snapshot_records_pending_decision_id_and_issue_guards() -> Result<(), Box<dyn Error>>
+    {
+        let at = "2026-12-16T11:00:00Z";
+        let policy = policy()?;
+        let herdr = empty_herdr()?;
+        let cases = [
+            (false, KIND_ISSUE_START, HandledGuard::PersistedEvent),
+            (true, KIND_TICKET_UPDATE, HandledGuard::MergedPr),
+        ];
+
+        for (has_open_pr, pending_kind, expected_guard) in cases {
+            let live_ticket = make_ticket("open", has_open_pr, at)?;
+            let event = live_ticket.event_id();
+            let mut state = make_state(at, vec![live_ticket], Vec::new())?;
+            complete_decision(
+                &mut state,
+                "completed-issue-start",
+                KIND_ISSUE_START,
+                event.clone(),
+                at,
+            )?;
+
+            let pending_id = DecisionId::parse("pending-dup-1")?;
+            state.insert_pending_decision(DecisionRecord::new_pending(
+                pending_id.clone(),
+                DecisionKind::parse(pending_kind)?,
+                vec![event],
+                NonEmptyText::parse("Pending duplicate")?,
+                ts(at)?,
+            )?)?;
+
+            let snapshot = PlanSnapshot {
+                candidates: vec![
+                    issue_candidate(pending_id.as_str(), at)?,
+                    issue_candidate("issue:acme/service#7", at)?,
+                ],
+                workload: Vec::new(),
+                quota_used_percent: None,
+                default_provider_pool: None,
+                profile_routes: BTreeMap::new(),
+                unresolved_workflow_events: BTreeMap::new(),
+                non_launching_steps: BTreeMap::new(),
+                review_yield_details: BTreeMap::new(),
+            };
+            let paths = StatePaths::new(PathBuf::from("/tmp/unused-workflows-test"), RunMode::Live);
+            let plan = evaluate_snapshot(&state, &herdr, &policy, &ts(at)?, &paths, &snapshot)?;
+
+            for expected_id in [pending_id.as_str(), "issue:acme/service#7"] {
+                let item = plan
+                    .items
+                    .iter()
+                    .find(|item| item.candidate.id == expected_id)
+                    .ok_or("missing planned item")?;
+                assert_eq!(item.reason, Reason::Handled);
+                assert_eq!(item.handled_guard, Some(expected_guard));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_ignored_retains_work_from_historical_decisions() -> Result<(), Box<dyn Error>> {
+        let at = "2026-12-16T11:00:00Z";
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let state_dir = std::env::temp_dir().join(format!(
+            "agent-supervisor-workflows-ignored-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&state_dir)?;
+        let store = StateStore::new(state_dir.clone(), RunMode::Live);
+        let pr = make_pr("open", at)?;
+        let pr_event = pr.head_event_id();
+        let mut state = make_state(at, Vec::new(), vec![pr])?;
+        let history_id = complete_decision(&mut state, "hist-ci-1", KIND_CI_FAILURE, pr_event, at)?;
+        assert!(state.decisions().is_empty());
+        assert_eq!(state.history().len(), 1);
+
+        let lock = match store.try_acquire_run_lock()? {
+            agent_supervisor_store::store::RunLockAcquisition::Acquired(lock) => lock,
+            agent_supervisor_store::store::RunLockAcquisition::Busy => return Err("busy".into()),
+        };
+        lock.save_state(&state)?;
+        lock.release()?;
+
+        control::ignore(&store, &history_id)?;
+        refresh_ignored(&mut state, &empty_herdr()?, store.paths())?;
+        let _ = fs::remove_dir_all(&state_dir);
+
+        assert!(
+            state
+                .planning()
+                .ignored_work
+                .contains("pr:github:acme/service#9")
+        );
+        Ok(())
+    }
 }
