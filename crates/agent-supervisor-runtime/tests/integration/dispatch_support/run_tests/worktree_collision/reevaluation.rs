@@ -125,6 +125,7 @@ fn seed_managed_cleanup(state: &mut MachineState, checkout: PathBuf, branch: &st
         workspace: HerdrId::parse("w-old")?,
         root_pane: HerdrId::parse("pane-old")?,
         checkout,
+        runtime: agent_supervisor_domain::HerdrRuntime::Tui,
         legacy_agent_name: None,
         repository: RepositoryId::parse(REPO)?,
         forge: Forge::Github,

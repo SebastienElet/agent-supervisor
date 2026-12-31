@@ -128,6 +128,8 @@ pub fn join_session(
         .find(|agent| agent.terminal_id().as_str() == terminal)
         .ok_or("No observed Herdr pane for this session")?
         .pane_id();
-    herdr.focus_pane(pane.as_str())?;
+    herdr
+        .focus_pane(pane.as_str())
+        .map_err(|err| err.to_string())?;
     Ok("Joined Herdr session".to_owned())
 }

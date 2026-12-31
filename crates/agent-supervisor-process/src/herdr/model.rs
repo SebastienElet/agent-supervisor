@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use agent_supervisor_domain::{
-    HerdrId, NonEmptyText, PartialError, SCHEMA_VERSION, TicketKey, ValidationError,
+    HerdrId, HerdrRuntime, NonEmptyText, PartialError, SCHEMA_VERSION, TicketKey, ValidationError,
 };
 
 pub use agent::{AgentSnapshot, AgentSnapshotInput};
@@ -42,6 +42,8 @@ struct DeserializedHerdrSnapshot {
     unresolved_workspaces: Vec<HerdrId>,
     #[serde(default)]
     partial_errors: Vec<PartialError>,
+    #[serde(default)]
+    unavailable_runtimes: BTreeSet<HerdrRuntime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,8 @@ pub struct HerdrSnapshot {
     unresolved_workspaces: Vec<HerdrId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     partial_errors: Vec<PartialError>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unavailable_runtimes: BTreeSet<HerdrRuntime>,
 }
 
 impl HerdrSnapshot {
@@ -125,6 +129,7 @@ impl HerdrSnapshot {
             active_issue_sessions: input.active_issue_sessions,
             unresolved_workspaces: Vec::new(),
             partial_errors: Vec::new(),
+            unavailable_runtimes: BTreeSet::new(),
         })
     }
 
@@ -158,6 +163,20 @@ impl HerdrSnapshot {
     #[must_use]
     pub fn partial_errors(&self) -> &[PartialError] {
         &self.partial_errors
+    }
+
+    #[must_use]
+    pub const fn unavailable_runtimes(&self) -> &BTreeSet<HerdrRuntime> {
+        &self.unavailable_runtimes
+    }
+
+    #[must_use]
+    pub fn is_runtime_unavailable(&self, runtime: HerdrRuntime) -> bool {
+        self.unavailable_runtimes.contains(&runtime)
+    }
+
+    pub fn mark_runtime_unavailable(&mut self, runtime: HerdrRuntime) {
+        self.unavailable_runtimes.insert(runtime);
     }
 
     #[must_use]
@@ -238,6 +257,80 @@ impl HerdrSnapshot {
     pub fn agent_by_pane(&self, pane_id: &HerdrId) -> Option<&AgentSnapshot> {
         self.agents.iter().find(|a| a.pane_id() == pane_id)
     }
+
+    /// Merges two disjoint runtime snapshots (for example Herdr TUI and Herdr Core) into one
+    /// validated snapshot.
+    ///
+    /// # Errors
+    /// Returns [`ValidationError`] if identifiers collide across snapshots or counters overflow.
+    pub fn merge(primary: Self, secondary: Self) -> Result<Self, ValidationError> {
+        let mut agents = primary.agents;
+        agents.extend(secondary.agents);
+        agents.sort_by(|a, b| {
+            (a.workspace_id(), a.tab_id(), a.pane_id(), a.terminal_id()).cmp(&(
+                b.workspace_id(),
+                b.tab_id(),
+                b.pane_id(),
+                b.terminal_id(),
+            ))
+        });
+        let counts = AgentStatusCounts::tally(agents.iter().map(AgentSnapshot::status));
+        let counters = SnapshotCounters {
+            workspaces: primary
+                .counters
+                .workspaces
+                .saturating_add(secondary.counters.workspaces),
+            tabs: primary
+                .counters
+                .tabs
+                .saturating_add(secondary.counters.tabs),
+            panes: primary
+                .counters
+                .panes
+                .saturating_add(secondary.counters.panes),
+            agents: count_u64(agents.len(), "agent count overflows u64")?,
+            idle: counts.idle,
+            working: counts.working,
+            blocked: counts.blocked,
+            done: counts.done,
+            unknown: counts.unknown,
+        };
+        let active_issue_sessions: Vec<TicketKey> = primary
+            .active_issue_sessions
+            .into_iter()
+            .chain(secondary.active_issue_sessions)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut merged = Self::new(HerdrSnapshotInput {
+            schema_version: SCHEMA_VERSION,
+            herdr_version: primary.herdr_version,
+            protocol: primary.protocol,
+            counters,
+            agents,
+            active_issue_sessions,
+        })?;
+        merged.unresolved_workspaces = primary
+            .unresolved_workspaces
+            .into_iter()
+            .chain(secondary.unresolved_workspaces)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut partial_errors = primary.partial_errors;
+        for err in secondary.partial_errors {
+            if !partial_errors.contains(&err) {
+                partial_errors.push(err);
+            }
+        }
+        merged.partial_errors = partial_errors;
+        merged.unavailable_runtimes = primary
+            .unavailable_runtimes
+            .into_iter()
+            .chain(secondary.unavailable_runtimes)
+            .collect();
+        Ok(merged)
+    }
 }
 
 fn count_u64(len: usize, reason: &'static str) -> Result<u64, ValidationError> {
@@ -263,6 +356,7 @@ impl TryFrom<DeserializedHerdrSnapshot> for HerdrSnapshot {
             .into_iter()
             .collect();
         snapshot.partial_errors = input.partial_errors;
+        snapshot.unavailable_runtimes = input.unavailable_runtimes;
         Ok(snapshot)
     }
 }

@@ -5,12 +5,20 @@ use serde_json::Value;
 use super::{CommandOptions, ProcessError, duration_to_ms, execute_command_raw};
 
 const LONG_LOCAL_OPERATION_TIMEOUT: Duration = Duration::from_secs(600);
+const HC_INTERACTIVE_OPERATION_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn program_name(program: &str) -> &str {
     Path::new(program)
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or(program)
+}
+
+fn is_hc_interactive_operation(program: &str, args: &[String]) -> bool {
+    program_name(program) == "hc"
+        && args
+            .first()
+            .is_some_and(|cmd| matches!(cmd.as_str(), "wait" | "send"))
 }
 
 fn is_long_local_operation(program: &str, args: &[String]) -> bool {
@@ -149,6 +157,8 @@ impl SystemJsonCommandRunner {
     pub(super) fn effective_timeout(&self, program: &str, args: &[String]) -> Duration {
         if is_long_local_operation(program, args) {
             self.timeout.max(LONG_LOCAL_OPERATION_TIMEOUT)
+        } else if is_hc_interactive_operation(program, args) {
+            self.timeout.max(HC_INTERACTIVE_OPERATION_TIMEOUT)
         } else {
             self.timeout
         }
@@ -180,7 +190,15 @@ impl SystemJsonCommandRunner {
             {
                 return Err(format!("worktree_create_failed: {message}"));
             }
-            return Err(format!("{program} rejected operation: {}", output.stderr));
+            let detail = if program_name(program) == "herdr-app"
+                && output.stderr.trim().is_empty()
+                && !output.stdout.trim().is_empty()
+            {
+                output.stdout.trim()
+            } else {
+                output.stderr.as_str()
+            };
+            return Err(format!("{program} rejected operation: {detail}"));
         }
         Ok(output)
     }

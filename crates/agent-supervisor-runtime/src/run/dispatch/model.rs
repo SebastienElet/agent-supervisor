@@ -5,8 +5,8 @@ use std::{
 };
 
 use agent_supervisor_config::{
-    DEFAULT_COMPLETION_CONFIRM_SECS as CONFIG_DEFAULT_COMPLETION_CONFIRM_SECS, WorkflowConfig,
-    WorkflowForge,
+    DEFAULT_COMPLETION_CONFIRM_SECS as CONFIG_DEFAULT_COMPLETION_CONFIRM_SECS, HerdrRuntime,
+    WorkflowConfig, WorkflowForge,
 };
 use agent_supervisor_domain::RepositoryId;
 
@@ -21,6 +21,7 @@ pub struct DispatchRepository {
     pub bot: Option<String>,
     pub user: Option<String>,
     pub checkout: PathBuf,
+    pub herdr_runtime: HerdrRuntime,
 }
 
 impl DispatchRepository {
@@ -81,6 +82,7 @@ pub struct Session {
     pub status: String,
     pub state_change_seq: u64,
     pub completion_seq: Option<u64>,
+    pub managed: bool,
 }
 
 impl Session {

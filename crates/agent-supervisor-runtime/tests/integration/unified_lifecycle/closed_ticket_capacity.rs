@@ -82,6 +82,7 @@ fn seed_managed_ticket(
             workflow: "ticket".to_owned(),
             step: "start".to_owned(),
             terminal_id: terminal_id.to_owned(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 1,
             before_completion: Some(0),
             submitted: true,

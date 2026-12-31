@@ -7,10 +7,10 @@ use super::{
     action_context::{self, Target},
     tui::TopArgs,
 };
-use agent_supervisor_domain::{NonEmptyText, now_utc_timestamp};
+use agent_supervisor_domain::{HerdrId, HerdrRuntime, NonEmptyText, now_utc_timestamp};
 use agent_supervisor_forge::priority::{CliPriorityAdapter, github_target};
 use agent_supervisor_planning::{CandidateKind, Priority, RepositoryPolicy};
-use agent_supervisor_process::herdr::HerdrCliAdapter;
+use agent_supervisor_process::herdr::{HerdrCliAdapter, HerdrControlPort, HerdrCoreControlAdapter};
 use agent_supervisor_runtime::{
     control, inspection,
     run::dispatch::{CommandRunnerBridge, DispatchCommand},
@@ -135,12 +135,18 @@ pub(super) fn perform(
     }
     if action == Action::Join {
         let bridge = CommandRunnerBridge(commands);
-        let herdr = HerdrCliAdapter { commands: &bridge };
         let work_id = target
             .item
             .as_ref()
             .map(|item| item.candidate.work_id.as_str());
-        return inspection::join_session(store, target.terminal_id.as_deref(), work_id, &herdr)
+        let runtime = resolve_join_runtime(store, target.terminal_id.as_deref(), work_id);
+        let tui_herdr = HerdrCliAdapter { commands: &bridge };
+        let core_herdr = HerdrCoreControlAdapter::new(&bridge);
+        let herdr: &dyn HerdrControlPort = match runtime {
+            HerdrRuntime::Tui => &tui_herdr,
+            HerdrRuntime::Core => &core_herdr,
+        };
+        return inspection::join_session(store, target.terminal_id.as_deref(), work_id, herdr)
             .map(Outcome::Message);
     }
     let snapshot = Snapshot::read_at(store, args.state.at.as_deref())?;
@@ -210,6 +216,33 @@ pub(super) fn perform(
             Err("Unsupported mutation".to_owned())
         }
     }
+}
+
+fn resolve_join_runtime(
+    store: &StateStore,
+    terminal_id: Option<&str>,
+    work_id: Option<&str>,
+) -> HerdrRuntime {
+    if let Some(id) = terminal_id.and_then(|raw| HerdrId::parse(raw).ok()) {
+        return id.runtime();
+    }
+    if let Some(work) = work_id
+        && let Ok(Some(state)) = store.load_state()
+        && let Some(execution) = state.planning().executions.get(work)
+    {
+        return execution.runtime;
+    }
+    if let Some(work) = work_id
+        && let Ok(observations) =
+            agent_supervisor_runtime::observations::Observations::load(store.paths())
+        && let Some(agent) = observations
+            .agents
+            .iter()
+            .find(|agent| agent.issue_key().is_some_and(|key| key.as_str() == work))
+    {
+        return agent.terminal_id().runtime();
+    }
+    HerdrRuntime::Tui
 }
 
 #[cfg(test)]

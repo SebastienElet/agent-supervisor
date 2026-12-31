@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 
-use agent_supervisor_domain::{DegradedScopes, NonEmptyText, Timestamp, elapsed_seconds};
+use agent_supervisor_domain::{
+    DegradedScopes, HerdrRuntime, NonEmptyText, Timestamp, elapsed_seconds,
+};
 use agent_supervisor_process::herdr::DispatchSnapshot;
 use agent_supervisor_store::{
     planning::{CompletionConfirmation, Execution},
@@ -22,10 +24,11 @@ pub(super) fn observe_finishes(
     state: &mut MachineState,
     now: &Timestamp,
     confirm_secs: NonZeroU32,
+    runtime_filter: Option<HerdrRuntime>,
 ) -> Result<(), RunError> {
     let executions = state.planning().executions.clone();
     for (work, execution) in executions {
-        if !execution.verified {
+        if !execution.verified || runtime_filter.is_some_and(|only| execution.runtime != only) {
             continue;
         }
         let Some(session) = herdr::session(snapshot, &execution.terminal_id) else {

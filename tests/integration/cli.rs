@@ -15,7 +15,15 @@ fn help_lists_the_supervisor_commands() -> Result<(), Box<dyn Error>> {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let help = String::from_utf8(output.stdout)?;
-    for command in ["route", "digest", "run", "validate", "resume-review"] {
+    for command in [
+        "route",
+        "digest",
+        "run",
+        "validate",
+        "doctor",
+        "setup",
+        "resume-review",
+    ] {
         assert!(
             help.lines()
                 .any(|line| line.split_whitespace().next() == Some(command)),
@@ -116,6 +124,64 @@ fn run_help_exposes_dry_run_and_json_flags() -> Result<(), Box<dyn Error>> {
         assert!(
             help.contains(flag),
             "{flag} is missing from `run --help`: {help}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_and_setup_help_expose_key_flags() -> Result<(), Box<dyn Error>> {
+    let doctor_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["doctor", "--help"])
+        .output()?;
+    assert!(doctor_out.status.success());
+    assert!(doctor_out.stderr.is_empty());
+    let doctor_help = String::from_utf8(doctor_out.stdout)?;
+    for flag in [
+        "--config-dir",
+        "--config",
+        "--state-dir",
+        "--timeout-secs",
+        "--json",
+    ] {
+        assert!(
+            doctor_help.contains(flag),
+            "{flag} is missing from `doctor --help`: {doctor_help}"
+        );
+    }
+
+    let setup_out = Command::new(env!("CARGO_BIN_EXE_agent-supervisor"))
+        .args(["setup", "--help"])
+        .output()?;
+    assert!(setup_out.status.success());
+    assert!(setup_out.stderr.is_empty());
+    let setup_help = String::from_utf8(setup_out.stdout)?;
+    for flag in [
+        "--config-dir",
+        "--state-dir",
+        "--repo",
+        "--bitbucket-repo",
+        "--bitbucket-discover",
+        "--bkt-context",
+        "--linear-team",
+        "--linear-workspace",
+        "--linear-assignee-id",
+        "--linear-discover",
+        "--context",
+        "--policy",
+        "--user",
+        "--checkout",
+        "--force",
+        "--dry-run",
+        "--install-service",
+        "--service-dir",
+        "--no-doctor",
+        "--timeout-secs",
+        "--json",
+    ] {
+        assert!(
+            setup_help.contains(flag),
+            "{flag} is missing from `setup --help`: {setup_help}"
         );
     }
     Ok(())

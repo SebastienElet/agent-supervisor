@@ -97,6 +97,7 @@ required_variables = ["ticket.id", "ticket.title"]
                 workspace: HerdrId::parse("w-impl")?,
                 root_pane: HerdrId::parse("pane-impl")?,
                 checkout: self.root.join("checkout-impl"),
+                runtime: agent_supervisor_domain::HerdrRuntime::Tui,
                 legacy_agent_name: None,
                 repository: RepositoryId::parse(REPO)?,
                 forge: Forge::Bitbucket,

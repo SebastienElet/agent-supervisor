@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use agent_supervisor_domain::naming::{
     ISSUE_BRANCH_DASH_PREFIX, PR_WORK_ID_PREFIXES, strip_pr_work_id_prefix,
 };
+pub use agent_supervisor_process::herdr::HERDR_AGENT_NAME_TAKEN_CODE;
 
 pub const DEFAULT_WORKSPACE_LABEL: &str = "work";
 pub const WORKSPACE_ITEM_LABEL_PREFIX: char = '#';
@@ -11,7 +12,6 @@ pub const DEFAULT_AGENT_NAME: &str = DEFAULT_WORKSPACE_LABEL;
 pub const PR_AGENT_NAME_PREFIX: &str = "pr-";
 pub const ISSUE_AGENT_NAME_PREFIX: &str = ISSUE_BRANCH_DASH_PREFIX;
 pub const HERDR_AGENT_NAME_MAX_LEN: usize = 32;
-pub const HERDR_AGENT_NAME_TAKEN_CODE: &str = "agent_name_taken";
 pub const MAX_AGENT_NAME_START_ATTEMPTS: usize = 16;
 
 #[must_use]
@@ -34,22 +34,6 @@ pub fn is_valid_herdr_agent_name(name: &str) -> bool {
             .copied()
             .is_some_and(is_herdr_agent_name_start)
         && bytes.iter().copied().all(is_herdr_agent_name_char)
-}
-
-#[must_use]
-pub fn is_herdr_agent_name_taken(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let payload = trimmed
-        .strip_prefix("herdr rejected operation:")
-        .map_or(trimmed, str::trim);
-    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(payload) {
-        return parsed
-            .pointer("/error/code")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            == Some(HERDR_AGENT_NAME_TAKEN_CODE);
-    }
-    payload.contains(HERDR_AGENT_NAME_TAKEN_CODE)
 }
 
 fn short_work_label(work_id: &str) -> Option<&str> {
@@ -330,26 +314,5 @@ mod tests {
         assert!(!is_valid_herdr_agent_name(
             &"a".repeat(HERDR_AGENT_NAME_MAX_LEN + 1)
         ));
-    }
-
-    #[test]
-    fn is_herdr_agent_name_taken_matches_only_duplicate_name_errors() {
-        assert!(is_herdr_agent_name_taken(
-            r#"herdr rejected operation: {"error":{"code":"agent_name_taken","message":"agent name 'issue-42' is already in use"},"id":"cli:agent:start"}"#
-        ));
-        assert!(is_herdr_agent_name_taken(
-            r#"{"error":{"code":"agent_name_taken","message":"duplicate"}}"#
-        ));
-        assert!(is_herdr_agent_name_taken(
-            "agent_name_taken: issue-42 already exists"
-        ));
-
-        assert!(!is_herdr_agent_name_taken(
-            r#"herdr rejected operation: {"error":{"code":"agent_not_ready","message":"blocked"},"id":"cli:agent:start"}"#
-        ));
-        assert!(!is_herdr_agent_name_taken(
-            r#"herdr rejected operation: {"error":{"code":"internal_error","message":"agent_name_taken in text"},"id":"cli:agent:start"}"#
-        ));
-        assert!(!is_herdr_agent_name_taken("start rejected"));
     }
 }

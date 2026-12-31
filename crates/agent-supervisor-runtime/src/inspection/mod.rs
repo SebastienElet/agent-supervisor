@@ -7,9 +7,7 @@ pub use events::self_update_summary;
 
 use std::collections::BTreeMap;
 
-use agent_supervisor_domain::{
-    AdapterResult, Timestamp, current_build, elapsed_seconds, now_utc_timestamp,
-};
+use agent_supervisor_domain::{Timestamp, current_build, elapsed_seconds, now_utc_timestamp};
 use agent_supervisor_planning::{CandidateKind, HandledGuard, record_handled_guard};
 use agent_supervisor_process::herdr::AgentSnapshot;
 use agent_supervisor_store::{
@@ -207,11 +205,7 @@ fn evaluate_plan(
     planning.ignored_work.clear();
     let ignored = control::ignored(store.paths()).map_err(|error| error.to_string())?;
     if let Some(state) = state {
-        for ticket in state.adapters().values().flat_map(AdapterResult::tickets) {
-            if ignored.contains(&control::work_key(&ticket.event_id())) {
-                planning.ignored_work.insert(ticket.key().to_string());
-            }
-        }
+        planning.ignored_work = crate::run::collect_ignored_tickets(state, &ignored);
         for candidate in &snapshot.candidates {
             if state
                 .decisions()
@@ -260,7 +254,7 @@ fn collect_handled_guards(
         matches!(
             decision.status.as_str(),
             "sent" | "claimed" | "awaiting_human"
-        ) || (decision.kind == "finished_without_pr"
+        ) || (decision.kind == crate::run::KIND_FINISHED_WITHOUT_PR
             && !matches!(decision.status.as_str(), "handled" | "expired" | "obsolete"))
     }) {
         let Some(guard) = decision_row_handled_guard(state, decision) else {
@@ -275,7 +269,7 @@ fn collect_handled_guards(
             record_handled_guard(&mut handled_guards, decision.id.clone(), guard);
         }
         if let Some(state) = state
-            && decision.kind == "finished_without_pr"
+            && decision.kind == crate::run::KIND_FINISHED_WITHOUT_PR
             && let Some(work_id) = state
                 .decisions()
                 .iter()
@@ -288,12 +282,7 @@ fn collect_handled_guards(
             record_handled_guard(&mut handled_guards, event_key, guard);
         }
         for source in &decision.sources {
-            if let Some(key) = source
-                .reference
-                .strip_prefix("github_issues:")
-                .or_else(|| source.reference.strip_prefix("gitlab_issues:"))
-                .or_else(|| source.reference.strip_prefix("linear:"))
-            {
+            if let Some(key) = crate::run::source_reference_ticket_key(&source.reference) {
                 let event_key = format!("issue:{key}");
                 planning.handled_events.insert(event_key.clone());
                 record_handled_guard(&mut handled_guards, event_key, guard);
@@ -307,30 +296,19 @@ fn decision_row_handled_guard(
     state: Option<&MachineState>,
     decision: &DecisionRow,
 ) -> Option<HandledGuard> {
-    if decision.kind == "finished_without_pr" {
-        let stale_revision = state.is_some_and(|state| {
+    if decision.kind == crate::run::KIND_FINISHED_WITHOUT_PR {
+        let matches_current = state.is_none_or(|state| {
             state
                 .decisions()
                 .iter()
                 .find(|record| record.id().as_str() == decision.id)
-                .is_some_and(|record| {
-                    record.event_ids().iter().any(|event| {
-                        let Some((tracker, ticket_id)) = event.ticket() else {
-                            return false;
-                        };
-                        agent_supervisor_domain::find_ticket(state.adapters(), tracker, ticket_id)
-                            .is_some_and(|ticket| ticket.event_id() != *event)
-                    })
+                .is_none_or(|record| {
+                    crate::run::finished_without_pr_matches_current_tickets(state, record)
                 })
         });
-        return (!stale_revision).then_some(HandledGuard::FinishedWithoutPr);
+        return matches_current.then_some(HandledGuard::FinishedWithoutPr);
     }
-    match decision.status.as_str() {
-        "awaiting_human" => Some(HandledGuard::AwaitingHuman),
-        "claimed" => Some(HandledGuard::DecisionClaimed),
-        "sent" => Some(HandledGuard::DecisionSent),
-        _ => None,
-    }
+    crate::run::status_str_handled_guard(decision.status.as_str())
 }
 
 fn countdown(last: Option<&Timestamp>, now: &Timestamp) -> String {

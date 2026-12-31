@@ -15,7 +15,17 @@ pub(in crate::lifecycle::observe) fn project_session(
     entry: &LifecycleEntry,
     ctx: &GithubObservationContext<'_>,
 ) -> Observation<ObservedSession> {
-    if ctx.herdr.has_unresolved_workspaces() || !ctx.herdr.partial_errors().is_empty() {
+    let entry_runtime = entry.lifecycle.session().terminal_id().map_or_else(
+        || {
+            ctx.policy
+                .herdr_runtime(entry.lifecycle.id().repository().id())
+        },
+        agent_supervisor_domain::HerdrId::runtime,
+    );
+    if ctx.herdr.has_unresolved_workspaces()
+        || !ctx.herdr.partial_errors().is_empty()
+        || ctx.herdr.is_runtime_unavailable(entry_runtime)
+    {
         return retain_or_unknown(
             entry.retained.session.as_ref(),
             ctx.now,
@@ -130,15 +140,5 @@ fn find_matching_agent<'a>(
 }
 
 pub(super) fn text_or_fallback(raw: &str) -> NonEmptyText {
-    NonEmptyText::parse(raw)
-        .or_else(|_| NonEmptyText::parse("unknown"))
-        .unwrap_or_else(|_| unreachable_fallback())
-}
-
-#[expect(
-    clippy::panic,
-    reason = "compile-time constant non-empty ASCII fallback cannot fail validation"
-)]
-fn unreachable_fallback() -> NonEmptyText {
-    panic!("static non-empty text fallback failed")
+    NonEmptyText::parse_or_fallback(raw, "unknown")
 }

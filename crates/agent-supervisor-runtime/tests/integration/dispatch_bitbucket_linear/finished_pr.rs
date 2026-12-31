@@ -991,6 +991,7 @@ fn legacy_merged_cleanup(
             workspace: agent_supervisor_domain::HerdrId::parse(workspace)?,
             root_pane: agent_supervisor_domain::HerdrId::parse(pane)?,
             checkout,
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             legacy_agent_name: None,
             repository: RepositoryId::parse(REPO)?,
             forge: Forge::Bitbucket,

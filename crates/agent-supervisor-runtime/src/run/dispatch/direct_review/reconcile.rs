@@ -2,7 +2,7 @@ use agent_supervisor_domain::{EventId, PullRequest, Timestamp};
 use agent_supervisor_forge::dispatch::ReviewVerdict;
 use agent_supervisor_process::{
     git::{GitDispatchPort, JsonGitAdapter},
-    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrSnapshot},
+    herdr::HerdrSnapshot,
 };
 use agent_supervisor_store::{
     planning::DirectReview,
@@ -10,13 +10,18 @@ use agent_supervisor_store::{
 };
 
 use super::{
-    super::{CommandRunnerBridge, DispatchCommand, WorkflowDispatcher, herdr, review_yield},
+    super::{CommandRunnerBridge, DispatchCommand, WorkflowDispatcher, review_yield},
     CHANGED_REVIEWER, MISSING_VERDICT, REVIEWER_QUESTION, UNCERTAIN_SUBMISSION, UNSCOPED_VERDICT,
     continuation::{is_authorized_continuation, legacy_review, recheck_legacy_review},
     direct_step, finish_review, is_delivered_direct_review, is_merge_queue_recovery_decision,
-    is_review_verdict_wait,
+    is_review_verdict_wait, is_uncertain_submission_wait,
     merge_queue::pr_recovery_attempts,
-    note, park_review, settle_descendant_review,
+    note, park_review,
+    session::{
+        confirmed_review_binding, has_live_review_session, has_unconfirmed_execution,
+        resolve_review_checkout,
+    },
+    settle_descendant_review,
 };
 use crate::{
     plan::PlanPolicy,
@@ -185,6 +190,17 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         {
             return Ok(());
         }
+        if can_retry_uncertain_submission(decision, requested, verdict, attempts, step.limit)
+            && !has_live_review_session(&self.commands, state, pr, work_id, herdr)
+        {
+            return state
+                .resume_resolved_human_wait(
+                    decision.id(),
+                    now.clone(),
+                    note("Review verdict missing after an unverified direct submission; no live session remains")?,
+                )
+                .map_err(RunError::Store);
+        }
         reconcile_missing_verdict(
             state,
             decision,
@@ -287,6 +303,22 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
     }
 }
 
+fn can_retry_uncertain_submission(
+    decision: &DecisionRecord,
+    requested: Option<bool>,
+    verdict: ReviewVerdict,
+    attempts: u8,
+    limit: u32,
+) -> bool {
+    requested == Some(true)
+        && verdict == ReviewVerdict::Missing
+        && is_uncertain_submission_wait(decision)
+        && decision
+            .human_context()
+            .is_none_or(|context| context.question.is_none())
+        && u32::from(attempts) < limit
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "missing verdict handling joins request status, continuation, attempts and legacy recheck"
@@ -360,73 +392,6 @@ fn settle_pending_observed_review(
         finish_review(state, &decision, event, &work_id, now)?;
     }
     Ok(())
-}
-
-fn confirmed_review_binding(state: &MachineState, work_id: &str) -> Option<(String, String)> {
-    if let Some(execution) = state.planning().executions.get(work_id) {
-        return (execution.submitted && execution.verified && execution.is_completion_confirmed())
-            .then(|| (execution.decision_id.clone(), execution.terminal_id.clone()));
-    }
-    state
-        .planning()
-        .session_cleanups
-        .iter()
-        .find_map(|(terminal, record)| {
-            let retained = record.retained.as_ref()?;
-            (!record.closed
-                && record.work_id == work_id
-                && retained
-                    .completion
-                    .as_ref()
-                    .is_some_and(|completion| completion.confirmed))
-            .then(|| (retained.decision_id.clone(), terminal.clone()))
-        })
-}
-
-fn resolve_review_checkout(
-    state: &MachineState,
-    pr: &PullRequest,
-    terminal_id: &str,
-    bridge: &CommandRunnerBridge<'_>,
-) -> Option<(String, Option<String>)> {
-    if let Some(launch) = state
-        .planning()
-        .session_cleanups
-        .get(terminal_id)
-        .and_then(|record| record.launch.as_ref())
-    {
-        if launch.forge != pr.forge()
-            || !launch
-                .repository
-                .as_str()
-                .eq_ignore_ascii_case(pr.repository().as_str())
-            || pr
-                .source_branch()
-                .is_some_and(|branch| branch.as_str() != launch.branch)
-        {
-            return None;
-        }
-        return Some((
-            launch.checkout.to_string_lossy().into_owned(),
-            Some(launch.branch.clone()),
-        ));
-    }
-    let snapshot = HerdrCliAdapter { commands: bridge }.snapshot().ok()?;
-    let checkout = herdr::workspace_checkout_for_terminal(&snapshot, terminal_id)?;
-    Some((
-        checkout.to_string_lossy().into_owned(),
-        pr.source_branch().map(|branch| branch.as_str().to_owned()),
-    ))
-}
-
-fn has_unconfirmed_execution(state: &MachineState, work_id: &str, decision_id: &str) -> bool {
-    state
-        .planning()
-        .executions
-        .get(work_id)
-        .is_some_and(|execution| {
-            execution.decision_id == decision_id && !execution.is_completion_confirmed()
-        })
 }
 
 fn reconcile_unresolved_verdict(

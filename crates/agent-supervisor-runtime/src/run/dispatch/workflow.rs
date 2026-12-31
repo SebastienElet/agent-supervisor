@@ -48,6 +48,7 @@ impl Launch {
         self,
         candidate: &Candidate,
         terminal_id: &str,
+        runtime: agent_supervisor_domain::HerdrRuntime,
     ) -> (super::Execution, LaunchPrompt) {
         let expects_pr = self.definition.next.contains_key("pr_opened");
         (
@@ -57,6 +58,7 @@ impl Launch {
                 workflow: self.workflow,
                 step: self.step,
                 terminal_id: terminal_id.to_owned(),
+                runtime,
                 before_seq: 0,
                 before_completion: None,
                 submitted: false,

@@ -3,10 +3,8 @@ use std::path::PathBuf;
 use agent_supervisor_config::{Harness, ResolvedProfile, ResolvedWorkflowConfig};
 use agent_supervisor_domain::{CommitSha, Forge};
 use agent_supervisor_planning::Candidate;
-use agent_supervisor_process::herdr::HerdrControlPort;
+use agent_supervisor_process::herdr::{HerdrControlError, HerdrControlPort, StartedAgent};
 use agent_supervisor_store::store::{MachineState, RunLock};
-
-use serde_json::Value;
 
 use super::{
     StartAgentOptions, StartAgentOutcome, SubmitReadiness,
@@ -20,6 +18,7 @@ use crate::run::{
 
 pub(in crate::run::dispatch) struct StartedSession {
     pub session: Session,
+    pub spawned: Option<StartedAgent>,
     pub context_file: Option<PathBuf>,
     pub started_with_system_prompt_file: bool,
     pub claude_session_id: Option<String>,
@@ -30,40 +29,38 @@ pub(in crate::run::dispatch) enum VerifyStartOutcome {
     Skipped,
     PrHeadChanged(CommitSha),
     ParkForHuman(String),
-}
-
-fn parse_herdr_api_error(raw: &str) -> Option<(String, Option<String>)> {
-    let trimmed = raw.trim();
-    let payload = trimmed
-        .strip_prefix("herdr rejected operation:")
-        .map_or(trimmed, str::trim);
-    let parsed: Value = serde_json::from_str(payload).ok()?;
-    let code = parsed
-        .pointer("/error/code")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let message = parsed
-        .pointer("/error/message")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(sanitize_reason_value);
-    Some((sanitize_reason_value(code), message))
+    ParkForHumanLive {
+        started: StartedAgent,
+        reason: String,
+    },
 }
 
 pub(in crate::run::dispatch) fn start_not_ready_reason(
-    raw: &str,
+    err: &HerdrControlError,
     allowed_codes: &[&str],
 ) -> Option<String> {
-    let (code, message) = parse_herdr_api_error(raw)?;
-    if !allowed_codes.iter().any(|allowed| *allowed == code) {
+    let (code, message) = match err {
+        HerdrControlError::Api { code, message, .. } => (code.as_str(), message.as_deref()),
+        HerdrControlError::CommandFailed { .. }
+        | HerdrControlError::InvalidResponse { .. }
+        | HerdrControlError::UnconfirmedOperation { .. } => return None,
+    };
+    let sanitized_code = sanitize_reason_value(code);
+    if !allowed_codes
+        .iter()
+        .any(|allowed| *allowed == sanitized_code)
+    {
         return None;
     }
+    let sanitized_message = message.map(sanitize_reason_value);
     let prefix = recovery::AGENT_START_NOT_READY_PREFIX;
-    Some(message.map_or_else(
-        || format!("{prefix}{code}; inspect session or configuration before relaunch"),
-        |msg| format!("{prefix}{code}: {msg}; inspect session or configuration before relaunch"),
+    Some(sanitized_message.map_or_else(
+        || format!("{prefix}{sanitized_code}; inspect session or configuration before relaunch"),
+        |msg| {
+            format!(
+                "{prefix}{sanitized_code}: {msg}; inspect session or configuration before relaunch"
+            )
+        },
     ))
 }
 
@@ -77,7 +74,7 @@ pub(in crate::run::dispatch) fn cleanup_ephemeral_for_parked_start(
             Ok(()) => reason,
             Err(cleanup) => format!(
                 "{reason} (cleanup of {workspace_id} failed: {})",
-                sanitize_reason_value(&cleanup)
+                sanitize_reason_value(&cleanup.to_string())
             ),
         }
     } else if let Some(workspace_id) = prepared.opened_workspace() {
@@ -85,7 +82,7 @@ pub(in crate::run::dispatch) fn cleanup_ephemeral_for_parked_start(
             Ok(()) => reason,
             Err(cleanup) => format!(
                 "{reason} (closing workspace {workspace_id} failed: {})",
-                sanitize_reason_value(&cleanup)
+                sanitize_reason_value(&cleanup.to_string())
             ),
         }
     } else {
@@ -111,7 +108,9 @@ fn ensure_agent_ready(
         &prepared.live_agent_names,
         options,
     ) {
-        Ok(StartAgentOutcome::Ready(session)) => Ok(StartAgentOutcome::Ready(session)),
+        Ok(
+            outcome @ (StartAgentOutcome::Ready { .. } | StartAgentOutcome::NotReadyLive { .. }),
+        ) => Ok(outcome),
         Ok(StartAgentOutcome::NotReady(reason)) => Ok(StartAgentOutcome::NotReady(
             cleanup_ephemeral_for_parked_start(herdr_port, prepared, reason),
         )),
@@ -180,9 +179,12 @@ pub(in crate::run::dispatch) fn verify_and_start_session(
             launch.profile.as_ref(),
             StartAgentOptions::default(),
         )? {
-            StartAgentOutcome::Ready(session) => session,
+            StartAgentOutcome::Ready { session, .. } => session,
             StartAgentOutcome::NotReady(reason) => {
                 return Ok(VerifyStartOutcome::ParkForHuman(reason));
+            }
+            StartAgentOutcome::NotReadyLive { started, reason } => {
+                return Ok(VerifyStartOutcome::ParkForHumanLive { started, reason });
             }
         }
     } else {
@@ -273,6 +275,7 @@ fn finalize_session_start(
             .cloned();
         return Ok(VerifyStartOutcome::Ready(StartedSession {
             session,
+            spawned: None,
             context_file: written_context,
             started_with_system_prompt_file: false,
             claude_session_id,
@@ -288,7 +291,7 @@ fn finalize_session_start(
     } else {
         StartAgentOptions::default()
     };
-    let session = match ensure_agent_ready(
+    let (session, spawned) = match ensure_agent_ready(
         herdr_port,
         candidate,
         batch,
@@ -297,8 +300,11 @@ fn finalize_session_start(
         launch.profile.as_ref(),
         start_options,
     )? {
-        StartAgentOutcome::Ready(session) => session,
+        StartAgentOutcome::Ready { session, spawned } => (session, spawned),
         StartAgentOutcome::NotReady(reason) => return Ok(VerifyStartOutcome::ParkForHuman(reason)),
+        StartAgentOutcome::NotReadyLive { started, reason } => {
+            return Ok(VerifyStartOutcome::ParkForHumanLive { started, reason });
+        }
     };
     if let Some(session_id) = fresh_claude_session_id.as_ref() {
         state
@@ -308,6 +314,7 @@ fn finalize_session_start(
     }
     Ok(VerifyStartOutcome::Ready(StartedSession {
         session,
+        spawned,
         context_file: written_context,
         started_with_system_prompt_file: is_claude_entry_skill,
         claude_session_id: fresh_claude_session_id,
@@ -315,37 +322,4 @@ fn finalize_session_start(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::start_not_ready_reason;
-    use agent_supervisor_domain::NonEmptyText;
-
-    #[test]
-    fn start_not_ready_reason_parses_sanitizes_and_rejects_unrelated_errors()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let with_newlines = "herdr rejected operation: {\"error\":{\"code\":\"agent_prompt_stalled\",\"message\":\"stalled\\non dialog\"}}\n";
-        let reason = start_not_ready_reason(with_newlines, &["agent_prompt_stalled"])
-            .ok_or("expected stalled prompt reason")?;
-        assert!(NonEmptyText::parse(reason.clone()).is_ok(), "{reason}");
-        assert!(reason.contains("agent_prompt_stalled: stalled\\non dialog"));
-
-        let without_message = r#"{"error":{"code":"timeout"}}"#;
-        let timeout_reason =
-            start_not_ready_reason(without_message, &["timeout"]).ok_or("expected timeout")?;
-        assert!(
-            timeout_reason
-                .starts_with("agent start did not reach a ready prompt: timeout; inspect session"),
-            "{timeout_reason}"
-        );
-
-        assert!(start_not_ready_reason("not json", &["timeout"]).is_none());
-        assert!(start_not_ready_reason(r#"{"error":{"code":""}}"#, &["timeout"]).is_none());
-        assert!(
-            start_not_ready_reason(
-                r#"herdr rejected operation: {"error":{"code":"agent_not_found","message":"missing"}}"#,
-                &["agent_prompt_stalled", "agent_blocked"],
-            )
-            .is_none()
-        );
-        Ok(())
-    }
-}
+mod tests;

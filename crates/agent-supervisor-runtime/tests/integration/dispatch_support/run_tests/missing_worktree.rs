@@ -92,6 +92,7 @@ fn setup_multi_repo_harness(
             bot: Some("work-bot".to_owned()),
             user: Some("work-bot".to_owned()),
             checkout: repo_b,
+            herdr_runtime: agent_supervisor_config::HerdrRuntime::Tui,
         },
     );
     Ok(config)

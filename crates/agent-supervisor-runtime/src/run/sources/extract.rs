@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_supervisor_config::{GithubLifecycleMode, WorkflowConfig, WorkflowForge};
+use agent_supervisor_config::{GithubLifecycleMode, HerdrRuntime, WorkflowConfig, WorkflowForge};
 use agent_supervisor_domain::{Forge, ProviderPoolPolicy, ProviderPoolQuota, RepositoryId};
 use agent_supervisor_planning::RepositoryRule;
 
@@ -12,6 +12,7 @@ pub(super) struct ExtractedRepositories {
     pub(super) planning_repos: BTreeMap<RepositoryId, RepositoryRule>,
     pub(super) repository_forges: BTreeMap<RepositoryId, Forge>,
     pub(super) github_lifecycle_modes: BTreeMap<RepositoryId, GithubLifecycleMode>,
+    pub(super) herdr_runtimes: BTreeMap<RepositoryId, HerdrRuntime>,
     pub(super) dispatch_repos: BTreeMap<RepositoryId, DispatchRepository>,
     pub(super) active_contexts: BTreeSet<String>,
 }
@@ -26,6 +27,7 @@ pub(super) fn extract_context_repositories(
     let mut planning_repos = BTreeMap::new();
     let mut repository_forges = BTreeMap::new();
     let mut github_lifecycle_modes = BTreeMap::new();
+    let mut herdr_runtimes = BTreeMap::new();
     let mut dispatch_repos = BTreeMap::new();
     let mut active_contexts = BTreeSet::new();
 
@@ -34,9 +36,11 @@ pub(super) fn extract_context_repositories(
         for (repo_name, repo) in &context.repositories {
             let repo_id = RepositoryId::parse(repo_name).map_err(RunError::Validation)?;
             repository_forges.insert(repo_id.clone(), repo.forge.into());
-            let lifecycle_mode = loaded.github_lifecycle_mode(repo_name);
-            if !lifecycle_mode.is_legacy() {
-                github_lifecycle_modes.insert(repo_id.clone(), lifecycle_mode);
+            if !repo.lifecycle_mode.is_legacy() {
+                github_lifecycle_modes.insert(repo_id.clone(), repo.lifecycle_mode);
+            }
+            if repo.herdr_runtime.is_core() {
+                herdr_runtimes.insert(repo_id.clone(), repo.herdr_runtime);
             }
             if repo.collect {
                 context_active = true;
@@ -71,6 +75,7 @@ pub(super) fn extract_context_repositories(
                         bot: effective_bot.map(str::to_owned),
                         user: repo.user.clone(),
                         checkout: checkout.clone(),
+                        herdr_runtime: repo.herdr_runtime,
                     },
                 );
             }
@@ -86,6 +91,7 @@ pub(super) fn extract_context_repositories(
         planning_repos,
         repository_forges,
         github_lifecycle_modes,
+        herdr_runtimes,
         dispatch_repos,
         active_contexts,
     })

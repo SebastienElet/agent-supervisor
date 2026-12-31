@@ -97,6 +97,15 @@ forge = "github"
         ),
         (
             r#"version = 1
+"$__toml_private_datetime" = { secret = "inline-secret-forbidden" }
+
+[contexts.work.repositories."acme-corp/service"]
+forge = "github"
+"#,
+            "unknown field",
+        ),
+        (
+            r#"version = 1
 
 [caps]
 active_agents = 0
@@ -108,7 +117,12 @@ forge = "github"
         ),
     ] {
         fs::write(cfg.join("config.toml"), body)?;
-        assert_validate_rejects(&cfg, tmp.path(), &[expected], &[secret_token])?;
+        assert_validate_rejects(
+            &cfg,
+            tmp.path(),
+            &[expected],
+            &[secret_token, "inline-secret-forbidden"],
+        )?;
     }
     Ok(())
 }

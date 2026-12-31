@@ -14,9 +14,13 @@ mod tests;
 mod validation;
 mod webhook;
 mod workflow;
+mod write;
+#[cfg(test)]
+mod write_tests;
 
 use std::{collections::BTreeMap, fmt, path::Path};
 
+pub use agent_supervisor_domain::HerdrRuntime;
 pub use document::{
     BitbucketSettings, BotOverride, ConfigDocument, ContextDefinition,
     DEFAULT_COMPLETION_CONFIRM_SECS, DEFAULT_POST_MERGE_VALIDATION_LABEL, DefaultSettings,
@@ -38,6 +42,10 @@ pub use runtime_settings::{
 };
 pub use sources::{SourceContexts, SourceScope, identifier};
 pub use webhook::WebhookDestinationConfig;
+pub use write::{
+    ConfigWriteError, WriteConfigOutcome, render_config_toml, validate_writable_config_dir,
+    write_config_toml,
+};
 
 use paths::TrustedDirectory;
 
@@ -123,10 +131,8 @@ impl WorkflowConfig {
         file_name: &str,
     ) -> Result<Self, ConfigError> {
         let body = directory.read(file_name)?;
-        let mut raw_table: toml::Table =
+        let raw_table: toml::Table =
             toml::from_str(&body).map_err(|error| ConfigError(format!("{file_name}: {error}")))?;
-        let github_lifecycle_modes =
-            lifecycle::extract_github_lifecycle_modes(&mut raw_table, file_name)?;
         let mut document: ConfigDocument = toml::Value::Table(raw_table)
             .try_into()
             .map_err(|error| ConfigError(format!("{file_name}: {error}")))?;
@@ -138,6 +144,13 @@ impl WorkflowConfig {
             }
         }
         let source_contexts = sources::derive_source_contexts(&document.contexts);
+        let github_lifecycle_modes = document
+            .contexts
+            .values()
+            .flat_map(|context| context.repositories.iter())
+            .filter(|&(_, repo)| !repo.lifecycle_mode.is_legacy())
+            .map(|(repo_name, repo)| (repo_name.clone(), repo.lifecycle_mode))
+            .collect();
         let config = Self {
             document,
             source_contexts,
@@ -238,6 +251,26 @@ impl WorkflowConfig {
     #[must_use]
     pub const fn github_lifecycle_modes(&self) -> &BTreeMap<String, GithubLifecycleMode> {
         &self.github_lifecycle_modes
+    }
+
+    #[must_use]
+    pub fn herdr_runtime(&self, repository: &str) -> HerdrRuntime {
+        for context in self.document.contexts.values() {
+            if let Some(repo) = context.repositories.get(repository) {
+                return repo.herdr_runtime;
+            }
+        }
+        HerdrRuntime::Tui
+    }
+
+    #[must_use]
+    pub fn herdr_runtimes(&self) -> BTreeMap<String, HerdrRuntime> {
+        self.document
+            .contexts
+            .values()
+            .flat_map(|context| context.repositories.iter())
+            .map(|(repo_name, repo)| (repo_name.clone(), repo.herdr_runtime))
+            .collect()
     }
 
     /// Finds the declaring `(context_name, forge)` for `repository`, if declared.

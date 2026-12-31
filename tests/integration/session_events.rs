@@ -35,7 +35,10 @@ pub(crate) fn run_events_cli(args: &[&str], stdin_bytes: &[u8]) -> Result<Output
 
 #[test]
 fn removed_events_ingest_subcommand_is_rejected() -> Result<(), Box<dyn Error>> {
-    let output = run_events_cli(&["events", "ingest"], b"{}")?;
+    let output = bin_command()
+        .env_clear()
+        .args(["events", "ingest"])
+        .output()?;
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr)?;
@@ -75,6 +78,7 @@ fn agent_question_and_linear_reservations_use_local_state() -> Result<(), Box<dy
             submitted: true,
             verified: true,
             expects_pr: true,
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 0,
             before_completion: None,
             completion: None,
@@ -198,6 +202,7 @@ fn seed_direct_review_for_stop_cli(
             submitted: true,
             verified: true,
             expects_pr: false,
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 0,
             before_completion: None,
             completion: None,

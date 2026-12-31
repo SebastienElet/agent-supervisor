@@ -1,16 +1,23 @@
 mod control;
+mod core;
 mod error;
 mod model;
 mod parse;
 mod reader;
 mod sessions;
 
-pub use agent_supervisor_domain::{AgentStatus, HerdrId};
+pub use agent_supervisor_domain::{AgentStatus, HerdrId, HerdrRuntime};
 pub use control::{
-    AgentStartRequest, DispatchPane, DispatchSession, DispatchSnapshot, DispatchWorkspace,
-    HerdrCliAdapter, HerdrControlPort, HerdrWorkspacePort, PreparedWorktree,
+    AgentStartRequest, AgentStartResult, DispatchPane, DispatchSession, DispatchSnapshot,
+    DispatchWorkspace, HERDR_AGENT_NAME_TAKEN_CODE, HerdrCliAdapter, HerdrControlError,
+    HerdrControlPort, HerdrWorkspacePort, PreparedWorktree, StartedAgent,
     SystemHerdrWorkspaceAdapter, WorkspaceSummary, WorkspaceWorktree, WorktreeCreateOutcome,
     WorktreeTarget,
+};
+pub use core::{
+    CompositeHerdrSnapshotReader, HerdrCoreControlAdapter, HerdrCoreSnapshotReader,
+    HerdrCoreWorkspaceAdapter, MultiRuntimeHerdrWorkspaceAdapter, build_core_agent_argv,
+    resolve_worktree_checkout_path,
 };
 pub use error::HerdrError;
 pub use model::{

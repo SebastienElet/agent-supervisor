@@ -324,3 +324,121 @@ forge = "github"
     assert!(!rendered.contains("acme/harness"), "{rendered}");
     Ok(())
 }
+
+fn repo_in<'a>(
+    config: &'a super::WorkflowConfig,
+    context: &str,
+    repo: &str,
+) -> Result<&'a super::RepositoryConfig, Box<dyn Error>> {
+    config
+        .document()
+        .contexts
+        .get(context)
+        .and_then(|ctx| ctx.repositories.get(repo))
+        .ok_or_else(|| format!("missing {context}/{repo}").into())
+}
+
+#[test]
+fn github_lifecycle_mode_rejects_non_string_toml_forms() -> Result<(), Box<dyn Error>> {
+    for (label, raw) in [
+        ("table", "{ pilot = {} }"),
+        ("array", "[\"pilot\"]"),
+        ("integer", "1"),
+        ("boolean", "true"),
+    ] {
+        let body = format!(
+            "version = 1\n[contexts.work.repositories.\"acme/service\"]\nforge = \"github\"\npolicy = \"trusted\"\nuser = \"work-bot\"\ncheckout = \"/tmp/acme-service\"\nlifecycle_mode = {raw}\n"
+        );
+        let err = load_lifecycle_test_config(&format!("non-string-{label}"), &body)?
+            .err()
+            .ok_or("expected non-string lifecycle_mode to be rejected")?;
+        assert!(
+            err.to_string().contains("expected a string"),
+            "{label}: {err}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn positional_repository_array_keeps_14_field_contract_and_rejects_15th_element()
+-> Result<(), Box<dyn Error>> {
+    use super::GithubLifecycleMode::Legacy;
+
+    let named = load_lifecycle_test_config(
+        "named-collect-default",
+        "version = 1\n[contexts.work.repositories.\"acme/service\"]\nforge = \"github\"\n",
+    )??;
+    let named_repo = repo_in(&named, "work", "acme/service")?;
+    assert!(named_repo.collect);
+    assert_eq!(named_repo.lifecycle_mode, Legacy);
+
+    let positional_14 = load_lifecycle_test_config(
+        "positional-repo-14",
+        "version = 1\n[contexts.work.repositories]\n\"acme/service\" = [\"github\", true, \"/tmp/acme-service\", \"trusted\", \"work-bot\", \"work-bot\", [], false, [], \"disabled\", [], {}, {}, {}]\n",
+    )??;
+    let repo_14 = repo_in(&positional_14, "work", "acme/service")?;
+    assert!(repo_14.collect);
+    assert_eq!(repo_14.lifecycle_mode, Legacy);
+    assert_eq!(positional_14.github_lifecycle_mode("acme/service"), Legacy);
+
+    let positional_15 = load_lifecycle_test_config(
+        "positional-repo-15",
+        "version = 1\n[contexts.work.repositories]\n\"acme/service\" = [\"github\", true, \"/tmp/acme-service\", \"trusted\", \"work-bot\", \"work-bot\", [], false, [], \"disabled\", [], {}, {}, {}, \"pilot\"]\n",
+    )?;
+    assert!(positional_15.is_err());
+    Ok(())
+}
+
+#[test]
+fn positional_context_rejects_explicit_lifecycle_mode_and_accepts_mode_free_repos()
+-> Result<(), Box<dyn Error>> {
+    use super::GithubLifecycleMode::Legacy;
+
+    let header = "version = 1\n[webhooks.hook]\nurl = \"https://hooks.example.com/work\"\nsecret_env = \"HOOK_SECRET\"\n[contexts]\n";
+    for (label, mode_field) in [
+        ("pilot", r#", lifecycle_mode = "pilot""#),
+        ("legacy", r#", lifecycle_mode = "legacy""#),
+    ] {
+        let body = format!(
+            "{header}work = [\"hook\", \"work-bot\", [], [], [], {{}}, {{}}, {{}}, {{ \"acme/service\" = {{ forge = \"github\", checkout = \"/tmp/acme-service\"{mode_field} }} }}]\n"
+        );
+        let err = load_lifecycle_test_config(&format!("positional-ctx-{label}"), &body)?
+            .err()
+            .ok_or("expected lifecycle_mode under positional context to be rejected")?;
+        assert!(err.to_string().contains("unknown field"), "{label}: {err}");
+    }
+
+    let body = format!(
+        "{header}work = [\"hook\", \"work-bot\", [], [], [], {{}}, {{}}, {{}}, {{ \"acme/service\" = {{ forge = \"github\", checkout = \"/tmp/acme-service\" }} }}]\n"
+    );
+    let accepted = load_lifecycle_test_config("positional-ctx-mode-free", &body)??;
+    let repo = repo_in(&accepted, "work", "acme/service")?;
+    assert!(repo.collect);
+    assert_eq!(repo.lifecycle_mode, Legacy);
+    assert_eq!(accepted.github_lifecycle_mode("acme/service"), Legacy);
+    Ok(())
+}
+
+#[test]
+fn distinct_contexts_hold_independent_lifecycle_modes_and_reject_duplicate_repos()
+-> Result<(), Box<dyn Error>> {
+    use super::GithubLifecycleMode::{Pilot, Shadow};
+
+    let distinct = load_lifecycle_test_config(
+        "distinct-contexts",
+        "version = 1\n[contexts.work.repositories.\"acme/service\"]\nforge = \"github\"\npolicy = \"trusted\"\nuser = \"work-bot\"\ncheckout = \"/tmp/acme-service\"\nlifecycle_mode = \"pilot\"\n[contexts.personal.repositories.\"other/repo\"]\nforge = \"github\"\npolicy = \"observe\"\nlifecycle_mode = \"shadow\"\n",
+    )??;
+    assert_eq!(distinct.github_lifecycle_mode("acme/service"), Pilot);
+    assert_eq!(distinct.github_lifecycle_mode("other/repo"), Shadow);
+
+    let duplicate = load_lifecycle_test_config(
+        "duplicate-contexts",
+        "version = 1\n[contexts.work.repositories.\"acme/service\"]\nforge = \"github\"\ncheckout = \"/tmp/acme-service\"\nlifecycle_mode = \"pilot\"\n[contexts.personal.repositories.\"acme/service\"]\nforge = \"github\"\nlifecycle_mode = \"shadow\"\n",
+    )?;
+    let err = duplicate
+        .err()
+        .ok_or("expected duplicate repository across contexts to be rejected")?;
+    assert!(err.to_string().contains("multiple contexts"), "{err}");
+    Ok(())
+}

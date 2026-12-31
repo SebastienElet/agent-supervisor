@@ -255,6 +255,7 @@ impl Harness {
                     bot: Some("work-bot".to_owned()),
                     user: Some("work-bot".to_owned()),
                     checkout: PathBuf::from("/tmp/acme-corp/service"),
+                    herdr_runtime: agent_supervisor_config::HerdrRuntime::Tui,
                 },
             )]),
             completion_confirm_secs: std::num::NonZeroU32::new(

@@ -96,6 +96,7 @@ pub(super) fn seed_active_w2_work(
             workflow: "default".to_owned(),
             step: "implement".to_owned(),
             terminal_id: "term_0002".to_owned(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 1,
             before_completion: Some(10),
             submitted: true,

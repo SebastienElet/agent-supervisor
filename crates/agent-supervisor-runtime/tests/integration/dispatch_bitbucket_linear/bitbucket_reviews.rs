@@ -37,6 +37,7 @@ fn bitbucket_review_requested_pr_opened_transition_and_origin_guard_work() -> Te
             workflow: "ticket".to_owned(),
             step: "start".to_owned(),
             terminal_id: "term-1".to_owned(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 0,
             before_completion: None,
             submitted: true,

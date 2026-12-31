@@ -1,6 +1,7 @@
 mod continuation;
 mod merge_queue;
 mod reconcile;
+mod session;
 
 pub(super) use continuation::append_continuation_note;
 pub(in crate::run) use continuation::is_direct_review_continuation;
@@ -57,6 +58,12 @@ pub(in crate::run) fn is_review_verdict_wait(decision: &DecisionRecord) -> bool 
                 MERGE_QUEUE_RECOVERY_LIMIT,
             ],
         )
+}
+
+pub(super) fn is_uncertain_submission_wait(decision: &DecisionRecord) -> bool {
+    is_delivered_direct_review(decision)
+        && decision.status() == DecisionStatus::AwaitingHuman
+        && has_final_reason(decision, &[UNCERTAIN_SUBMISSION])
 }
 
 fn has_final_reason(decision: &DecisionRecord, reasons: &[&str]) -> bool {

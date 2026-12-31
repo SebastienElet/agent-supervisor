@@ -155,6 +155,7 @@ workflows = ["ticket"]
                 bot: Some("work-bot".to_owned()),
                 user: Some("work-bot".to_owned()),
                 checkout: PathBuf::from("/tmp/demo/repo"),
+                herdr_runtime: agent_supervisor_config::HerdrRuntime::Tui,
             },
         )]),
         completion_confirm_secs: NonZeroU32::new(DEFAULT_COMPLETION_CONFIRM_SECS)

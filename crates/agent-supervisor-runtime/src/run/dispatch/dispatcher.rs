@@ -10,14 +10,14 @@ use crate::{
     },
     webhook::{WebhookRouteTarget, WebhookRoutingConfig},
 };
-use agent_supervisor_domain::{Forge, PartialError, PullRequest, Timestamp};
+use agent_supervisor_domain::{Forge, HerdrId, HerdrRuntime, PartialError, PullRequest, Timestamp};
 use agent_supervisor_forge::dispatch::{
     BitbucketDispatchAdapter, DispatchForgePort, GithubDispatchAdapter,
 };
 use agent_supervisor_planning::{Candidate, RepositoryPolicy};
 use agent_supervisor_process::{
     git::JsonGitAdapter,
-    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrSnapshot},
+    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrCoreControlAdapter, HerdrSnapshot},
 };
 use agent_supervisor_store::store::{DecisionRecord, MachineState, RunLock};
 use agent_supervisor_webhook::WebhookDelivery;
@@ -114,8 +114,21 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         state: &MachineState,
         _herdr: &dyn HerdrSource,
     ) -> Result<FinishedWithoutPrAction, RunError> {
+        let runtime = state
+            .planning()
+            .executions
+            .iter()
+            .find(|(work, execution)| {
+                finish_alerts::matches_finished_without_pr_alert(state, work, execution, decision)
+            })
+            .map_or(HerdrRuntime::Tui, |(_, execution)| execution.runtime);
         let bridge = CommandRunnerBridge(&self.commands);
-        let herdr_port = HerdrCliAdapter { commands: &bridge };
+        let tui_herdr = HerdrCliAdapter { commands: &bridge };
+        let core_herdr = HerdrCoreControlAdapter::new(&bridge);
+        let herdr_port: &dyn HerdrControlPort = match runtime {
+            HerdrRuntime::Tui => &tui_herdr,
+            HerdrRuntime::Core => &core_herdr,
+        };
         let snapshot = herdr_port.snapshot().map_err(error)?;
         Ok(finish_alerts::recheck_from_dispatch_snapshot(
             decision, state, &snapshot,
@@ -140,15 +153,40 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         state: &mut MachineState,
         now: &Timestamp,
     ) -> Result<(), RunError> {
+        let (has_tui, has_core) = active_recovery_runtimes(state);
         let bridge = CommandRunnerBridge(&self.commands);
-        let herdr_port = HerdrCliAdapter { commands: &bridge };
-        recovery::recover(
-            &herdr_port,
-            lock,
-            state,
-            now,
-            self.config.completion_confirm_secs,
-        )?;
+        let tui_result = if has_tui {
+            let herdr_port = HerdrCliAdapter { commands: &bridge };
+            Some(recovery::recover_for_runtime(
+                &herdr_port,
+                HerdrRuntime::Tui,
+                lock,
+                state,
+                now,
+                self.config.completion_confirm_secs,
+            ))
+        } else {
+            None
+        };
+        let core_result = if has_core {
+            let herdr_port = HerdrCoreControlAdapter::new(&bridge);
+            Some(recovery::recover_for_runtime(
+                &herdr_port,
+                HerdrRuntime::Core,
+                lock,
+                state,
+                now,
+                self.config.completion_confirm_secs,
+            ))
+        } else {
+            None
+        };
+        match (tui_result, core_result) {
+            (Some(Err(err)), None) | (None | Some(Err(_)), Some(Err(err))) => {
+                return Err(err);
+            }
+            _ => {}
+        }
         recovery::silence_waits(&self.config, state, now)
     }
 
@@ -283,4 +321,29 @@ impl<C: DispatchCommand> WakeupDispatcher for WorkflowDispatcher<C> {
         )
         .map(|outcome| (outcome, None))
     }
+}
+
+fn active_recovery_runtimes(state: &MachineState) -> (bool, bool) {
+    let mut has_tui = false;
+    let mut has_core = false;
+    for execution in state.planning().executions.values() {
+        match execution.runtime {
+            HerdrRuntime::Tui => has_tui = true,
+            HerdrRuntime::Core => has_core = true,
+        }
+    }
+    for (terminal, record) in &state.planning().session_cleanups {
+        if record.closed || record.request.is_some() || record.retained.is_none() {
+            continue;
+        }
+        let runtime = record.launch.as_ref().map_or_else(
+            || HerdrId::parse(terminal).map_or(HerdrRuntime::Tui, |id| id.runtime()),
+            |launch| launch.runtime,
+        );
+        match runtime {
+            HerdrRuntime::Tui => has_tui = true,
+            HerdrRuntime::Core => has_core = true,
+        }
+    }
+    (has_tui, has_core)
 }

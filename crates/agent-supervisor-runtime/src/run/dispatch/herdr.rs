@@ -17,18 +17,21 @@ pub(super) use start::{
 use std::{collections::BTreeSet, path::Path};
 
 use agent_supervisor_config::ResolvedProfile;
-use agent_supervisor_domain::Forge;
+use agent_supervisor_domain::{Forge, HerdrRuntime};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
-    herdr::{AgentStartRequest, DispatchSession, DispatchSnapshot, HerdrControlPort},
+    herdr::{
+        AgentStartRequest, AgentStartResult, DispatchSession, DispatchSnapshot, HerdrControlError,
+        HerdrControlPort, StartedAgent,
+    },
     route::Agent,
 };
 use agent_supervisor_store::cleanup::WorkspaceLaunch;
 
 use super::{Session, error};
 use crate::{
-    naming::{MAX_AGENT_NAME_START_ATTEMPTS, is_herdr_agent_name_taken, resolve_agent_name},
+    naming::{MAX_AGENT_NAME_START_ATTEMPTS, resolve_agent_name},
     run::{RunError, WakeupBatch},
 };
 
@@ -40,6 +43,7 @@ pub(super) fn to_session(session: DispatchSession) -> Session {
         status: session.status,
         state_change_seq: session.state_change_seq,
         completion_seq: session.completion_seq,
+        managed: session.managed,
     }
 }
 
@@ -83,34 +87,56 @@ pub(super) fn workspace_checkout_for_terminal<'a>(
 }
 
 pub(super) enum StartAgentOutcome {
-    Ready(Session),
+    Ready {
+        session: Session,
+        spawned: Option<StartedAgent>,
+    },
     NotReady(String),
+    NotReadyLive {
+        started: StartedAgent,
+        reason: String,
+    },
 }
 
+#[cfg(test)]
 pub(crate) fn start_agent_with_unique_name(
     herdr_port: &dyn HerdrControlPort,
     work_id: &str,
     live_agent_names: &BTreeSet<String>,
     template: AgentStartRequest<'_>,
-) -> Result<String, String> {
+) -> Result<String, HerdrControlError> {
+    start_agent_session_with_unique_name(herdr_port, work_id, live_agent_names, template)
+        .map(|(name, _)| name)
+}
+
+pub(crate) fn start_agent_session_with_unique_name(
+    herdr_port: &dyn HerdrControlPort,
+    work_id: &str,
+    live_agent_names: &BTreeSet<String>,
+    template: AgentStartRequest<'_>,
+) -> Result<(String, AgentStartResult), HerdrControlError> {
     let mut taken = live_agent_names.clone();
-    let mut last_error = String::new();
+    let mut last_error = None;
     for _ in 0..MAX_AGENT_NAME_START_ATTEMPTS {
         let name = resolve_agent_name(work_id, taken.iter().map(String::as_str));
         let request = AgentStartRequest {
             name: &name,
             ..template
         };
-        match herdr_port.start_agent(&request) {
-            Ok(()) => return Ok(name),
-            Err(err) if is_herdr_agent_name_taken(&err) => {
+        match herdr_port.start_agent_session(&request) {
+            Ok(result) => return Ok((name, result)),
+            Err(err) if err.is_agent_name_taken() => {
                 taken.insert(name);
-                last_error = err;
+                last_error = Some(err);
             }
             Err(err) => return Err(err),
         }
     }
-    Err(last_error)
+    Err(
+        last_error.unwrap_or_else(|| HerdrControlError::CommandFailed {
+            detail: String::new(),
+        }),
+    )
 }
 
 pub(super) fn start_agent(
@@ -137,8 +163,10 @@ pub(super) fn start_agent(
             "existing session uses a different agent; quota must be verified for that agent",
         ));
     }
-    if session.agent.is_none()
-        && let Err(err) = start_agent_with_unique_name(
+    let mut spawned = None;
+    let mut target_terminal_id = session.terminal_id.clone();
+    if session.agent.is_none() {
+        match start_agent_session_with_unique_name(
             herdr_port,
             &candidate.work_id,
             live_agent_names,
@@ -151,17 +179,53 @@ pub(super) fn start_agent(
                 session_id: options.session_id,
                 append_system_prompt_file: options.append_system_prompt_file,
             },
-        )
-    {
-        if let Some(reason) =
-            start_not_ready_reason(&err, &["agent_not_ready", "agent_blocked", "timeout"])
-        {
-            return Ok(StartAgentOutcome::NotReady(reason));
+        ) {
+            Ok((_, AgentStartResult::Unchanged)) => {}
+            Ok((_, AgentStartResult::Spawned(started))) => {
+                started
+                    .terminal_id
+                    .as_str()
+                    .clone_into(&mut target_terminal_id);
+                spawned = Some(started);
+            }
+            Ok((
+                _,
+                AgentStartResult::NotReadyLive {
+                    started,
+                    code,
+                    message,
+                },
+            )) => {
+                let err = HerdrControlError::Api {
+                    code,
+                    message,
+                    raw: String::new(),
+                };
+                let reason = start_not_ready_reason(
+                    &err,
+                    &["agent_not_ready", "agent_blocked", "timeout"],
+                )
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}terminal {} did not reach a ready prompt; inspect session before relaunch",
+                        super::recovery::AGENT_START_NOT_READY_PREFIX,
+                        started.terminal_id
+                    )
+                });
+                return Ok(StartAgentOutcome::NotReadyLive { started, reason });
+            }
+            Err(err) => {
+                if let Some(reason) =
+                    start_not_ready_reason(&err, &["agent_not_ready", "agent_blocked", "timeout"])
+                {
+                    return Ok(StartAgentOutcome::NotReady(reason));
+                }
+                return Err(error(err));
+            }
         }
-        return Err(error(err));
     }
     let snapshot = herdr_port.snapshot().map_err(error)?;
-    let Some(observed) = self::session(&snapshot, &session.terminal_id) else {
+    let Some(observed) = self::session(&snapshot, &target_terminal_id) else {
         return Err(error("agent start has no observable session"));
     };
     if profile.is_some() && observed.agent.as_deref() != Some(kind) {
@@ -170,7 +234,10 @@ pub(super) fn start_agent(
     if !["idle", "done"].contains(&observed.status.as_str()) {
         return Err(error("session is not ready for a controlled prompt"));
     }
-    Ok(StartAgentOutcome::Ready(observed))
+    Ok(StartAgentOutcome::Ready {
+        session: observed,
+        spawned,
+    })
 }
 
 fn workspace_owned_by_other_work(
@@ -203,6 +270,7 @@ pub(super) fn record_launch(
     session: &Session,
     launch: super::workflow::Launch,
     workspace_launch: Option<WorkspaceLaunch>,
+    runtime: HerdrRuntime,
 ) -> super::workflow::LaunchPrompt {
     let verified_launch = workspace_launch
         .filter(|workspace| {
@@ -243,7 +311,7 @@ pub(super) fn record_launch(
             record.legacy_recovery_blocked = record.launch.is_none();
         }
     }
-    let (execution, prompt) = launch.into_execution(candidate, &session.terminal_id);
+    let (execution, prompt) = launch.into_execution(candidate, &session.terminal_id, runtime);
     state
         .planning_mut()
         .executions
@@ -286,5 +354,144 @@ pub(super) fn verify_ready_for_submit(
             super::ci::LocalCheckoutCheck::Mismatch(reason) => SubmitReadiness::Mismatch(reason),
         },
         None => SubmitReadiness::Ready(session),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::RefCell,
+        collections::{BTreeSet, VecDeque},
+        path::Path,
+    };
+
+    use agent_supervisor_domain::HerdrId;
+    use agent_supervisor_process::herdr::{
+        AgentStartRequest, DispatchSnapshot, HerdrControlError, HerdrControlPort, PreparedWorktree,
+        WorktreeCreateOutcome, WorktreeTarget,
+    };
+
+    use super::start_agent_with_unique_name;
+    use crate::naming::MAX_AGENT_NAME_START_ATTEMPTS;
+
+    struct RetryTestHerdr {
+        start_results: RefCell<VecDeque<Result<(), HerdrControlError>>>,
+        started_names: RefCell<Vec<String>>,
+    }
+
+    impl HerdrControlPort for RetryTestHerdr {
+        fn snapshot(&self) -> Result<DispatchSnapshot, HerdrControlError> {
+            Err(HerdrControlError::CommandFailed {
+                detail: "unused".to_owned(),
+            })
+        }
+        fn create_worktree(
+            &self,
+            _cwd: &Path,
+            _branch: &str,
+            _label: &str,
+            _base: Option<&str>,
+        ) -> Result<WorktreeCreateOutcome, HerdrControlError> {
+            Err(HerdrControlError::CommandFailed {
+                detail: "unused".to_owned(),
+            })
+        }
+        fn open_worktree(
+            &self,
+            _cwd: &Path,
+            _target: WorktreeTarget<'_>,
+            _label: &str,
+        ) -> Result<PreparedWorktree, HerdrControlError> {
+            Err(HerdrControlError::CommandFailed {
+                detail: "unused".to_owned(),
+            })
+        }
+        fn remove_worktree(&self, _workspace: &HerdrId) -> Result<(), HerdrControlError> {
+            Ok(())
+        }
+        fn close_workspace(&self, _workspace: &HerdrId) -> Result<(), HerdrControlError> {
+            Ok(())
+        }
+        fn start_agent(&self, request: &AgentStartRequest<'_>) -> Result<(), HerdrControlError> {
+            self.started_names
+                .borrow_mut()
+                .push(request.name.to_owned());
+            self.start_results
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Ok(()))
+        }
+        fn prompt_agent(&self, _pane_id: &str, _prompt: &str) -> Result<(), HerdrControlError> {
+            Ok(())
+        }
+        fn send_keys(&self, _pane_id: &str, _keys: &[&str]) -> Result<(), HerdrControlError> {
+            Ok(())
+        }
+        fn focus_pane(&self, _pane_id: &str) -> Result<(), HerdrControlError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn start_agent_with_unique_name_exhausts_retries_and_skips_codeless_json()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut results = VecDeque::new();
+        for attempt in 1..=MAX_AGENT_NAME_START_ATTEMPTS {
+            results.push_back(Err(HerdrControlError::from_cli_error(format!(
+                r#"herdr rejected operation: {{"error":{{"code":"agent_name_taken","message":"attempt {attempt}"}}}}"#
+            ))));
+        }
+        let herdr = RetryTestHerdr {
+            start_results: RefCell::new(results),
+            started_names: RefCell::new(Vec::new()),
+        };
+        let template = AgentStartRequest {
+            name: "",
+            kind: "codex",
+            pane_id: "w1:p1",
+            model: None,
+            settings: None,
+            session_id: None,
+            append_system_prompt_file: None,
+        };
+        let err =
+            start_agent_with_unique_name(&herdr, "acme/service#42", &BTreeSet::new(), template)
+                .err()
+                .ok_or("expected retry exhaustion error")?;
+        assert_eq!(
+            herdr.started_names.borrow().len(),
+            MAX_AGENT_NAME_START_ATTEMPTS
+        );
+        assert_eq!(
+            err,
+            HerdrControlError::Api {
+                code: "agent_name_taken".to_owned(),
+                message: Some(format!("attempt {MAX_AGENT_NAME_START_ATTEMPTS}")),
+                raw: format!(
+                    r#"herdr rejected operation: {{"error":{{"code":"agent_name_taken","message":"attempt {MAX_AGENT_NAME_START_ATTEMPTS}"}}}}"#
+                ),
+            }
+        );
+
+        let codeless_raw =
+            "  herdr rejected operation: {\"error\":{\"message\":\"agent_name_taken\"}}".to_owned();
+        let no_retry = RetryTestHerdr {
+            start_results: RefCell::new(VecDeque::from([Err(HerdrControlError::from_cli_error(
+                codeless_raw.clone(),
+            ))])),
+            started_names: RefCell::new(Vec::new()),
+        };
+        let err =
+            start_agent_with_unique_name(&no_retry, "acme/service#42", &BTreeSet::new(), template)
+                .err()
+                .ok_or("expected codeless json error")?;
+        assert_eq!(no_retry.started_names.borrow().len(), 1);
+        assert_eq!(
+            err,
+            HerdrControlError::CommandFailed {
+                detail: codeless_raw
+            }
+        );
+        Ok(())
     }
 }

@@ -1,5 +1,6 @@
 mod config;
 mod digest;
+mod doctor;
 mod events;
 mod forge;
 mod inspect;
@@ -7,6 +8,7 @@ mod linear;
 mod resume_review;
 mod route;
 mod run;
+mod setup;
 
 use std::process::ExitCode;
 
@@ -48,6 +50,12 @@ enum SupervisorCommand {
     Top(TopArgs),
     #[command(about = "Validate trusted config.toml, webhook secrets, workflows and prompts")]
     Validate(config::ValidateArgs),
+    #[command(about = "Check runtime prerequisites, configuration, tools, checkouts and scheduler")]
+    Doctor(doctor::DoctorArgs),
+    #[command(
+        about = "Initialize trusted config.toml, state directory, optional scheduler service and run doctor"
+    )]
+    Setup(setup::SetupArgs),
     #[command(
         about = "Run an opted-in review workflow with revision-bound forge gates",
         long_about = "Run an opted-in review workflow with revision-bound forge gates.\n\nAutomated codex exec reviews run read-only and isolated (--ignore-user-config, --ignore-rules, cleared environment, separate agent_home), so they do not load global AGENTS.md or skills automatically. Supply instruction or criteria Markdown files explicitly via the workflow step's prompt and prompt_files fields in config.toml."
@@ -74,6 +82,8 @@ fn main() -> ExitCode {
         SupervisorCommand::Status(args) => run_status(&args),
         SupervisorCommand::Top(args) => run_top(&args),
         SupervisorCommand::Validate(args) => config::run_validate(&args),
+        SupervisorCommand::Doctor(args) => doctor::run_cli(&args),
+        SupervisorCommand::Setup(args) => setup::run_cli(&args),
         SupervisorCommand::Review(args) => forge::run_cli(&args),
         SupervisorCommand::Events(args) => events::run_cli(&args),
         SupervisorCommand::ResumeReview(args) => resume_review::run_cli(&args),

@@ -8,11 +8,11 @@ mod workspace;
 
 use std::{collections::BTreeSet, time::Duration};
 
-use agent_supervisor_domain::{AdapterResult, NonEmptyText};
+use agent_supervisor_domain::{AdapterResult, HerdrId, HerdrRuntime, NonEmptyText};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, GithubCleanupAdapter};
 use agent_supervisor_process::{
     git::{GitRepositoryPort, SystemGitAdapter},
-    herdr::{HerdrSnapshot, HerdrWorkspacePort, SystemHerdrWorkspaceAdapter},
+    herdr::{HerdrSnapshot, HerdrWorkspacePort, MultiRuntimeHerdrWorkspaceAdapter},
 };
 use agent_supervisor_store::{
     cleanup::SessionCleanup,
@@ -48,6 +48,8 @@ pub(crate) fn run(
     config: &CleanupConfig,
     inputs: &CleanupInputs<'_>,
 ) -> Result<Vec<DecisionId>, RunError> {
+    let (use_tui, use_core) = cleanup_runtimes(state);
+    let herdr = MultiRuntimeHerdrWorkspaceAdapter::for_runtimes(config.timeout, use_tui, use_core);
     run_with_ports(
         lock,
         state,
@@ -56,14 +58,42 @@ pub(crate) fn run(
             github: &GithubCleanupAdapter {
                 timeout: config.timeout,
             },
-            herdr: &SystemHerdrWorkspaceAdapter {
-                timeout: config.timeout,
-            },
+            herdr: &herdr,
             git: &SystemGitAdapter {
                 timeout: config.timeout,
             },
         },
     )
+}
+
+fn cleanup_runtimes(state: &MachineState) -> (bool, bool) {
+    let mut use_tui = false;
+    let mut use_core = false;
+    for execution in state.planning().executions.values() {
+        if execution.submitted && execution.verified {
+            match execution.runtime {
+                HerdrRuntime::Tui => use_tui = true,
+                HerdrRuntime::Core => use_core = true,
+            }
+        }
+    }
+    for (terminal, record) in &state.planning().session_cleanups {
+        if record.closed {
+            continue;
+        }
+        let runtime = record.launch.as_ref().map_or_else(
+            || HerdrId::parse(terminal).map_or(HerdrRuntime::Tui, |id| id.runtime()),
+            |launch| launch.runtime,
+        );
+        match runtime {
+            HerdrRuntime::Tui => use_tui = true,
+            HerdrRuntime::Core => use_core = true,
+        }
+    }
+    if !use_tui && !use_core {
+        use_tui = true;
+    }
+    (use_tui, use_core)
 }
 
 /// Runs workspace closure with explicit adapters.

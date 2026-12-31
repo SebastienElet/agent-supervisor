@@ -49,6 +49,7 @@ mod dispatch;
 mod dispatch_bitbucket_linear;
 mod dispatch_multi_context;
 mod forge_permissions;
+mod herdr_core;
 mod herdr_unresolved_workspace;
 mod inspection_plan;
 mod issue_016;

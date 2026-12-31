@@ -52,6 +52,7 @@ fn obsolete_pr_alerts_release_repository_capacity_immediately() -> Result<(), Bo
                     workflow: "pull_request".into(),
                     step: "review".into(),
                     terminal_id: "old-session".into(),
+                    runtime: agent_supervisor_domain::HerdrRuntime::Tui,
                     before_seq: 0,
                     before_completion: None,
                     submitted: true,

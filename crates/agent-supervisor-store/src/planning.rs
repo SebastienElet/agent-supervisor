@@ -1,6 +1,6 @@
 use agent_supervisor_domain::{
-    CommitSha, EventId, Forge, HerdrId, NonEmptyText, ProviderCircuit, PullRequestKey,
-    RepositoryId, Timestamp,
+    CommitSha, EventId, Forge, HerdrId, HerdrRuntime, NonEmptyText, ProviderCircuit,
+    PullRequestKey, RepositoryId, Timestamp,
     profile::{ResolvedProfile, validate_definition},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
@@ -214,6 +214,8 @@ pub struct Execution {
     pub workflow: String,
     pub step: String,
     pub terminal_id: String,
+    #[serde(default, skip_serializing_if = "HerdrRuntime::is_tui")]
+    pub runtime: HerdrRuntime,
     pub before_seq: u64,
     pub before_completion: Option<u64>,
     pub submitted: bool,
@@ -246,11 +248,15 @@ impl Execution {
                 && &completion.observed_at <= updated_at
                 && Some(completion.completion_seq) > self.before_completion
         });
+        let valid_runtime = !self.submitted
+            || HerdrId::parse(&self.terminal_id)
+                .is_ok_and(|id| id.runtime() == self.runtime && !id.is_core_pending());
         !work.trim().is_empty()
             && crate::store::DecisionId::parse(&self.decision_id).is_ok()
             && !self.workflow.trim().is_empty()
             && !self.step.trim().is_empty()
             && (!self.submitted || !self.terminal_id.trim().is_empty())
+            && valid_runtime
             && (!self.verified || self.submitted)
             && valid_completion
             && self.profile.as_ref().is_none_or(|profile| {

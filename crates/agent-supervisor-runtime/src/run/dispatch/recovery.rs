@@ -24,7 +24,7 @@ pub(in crate::run) use submissions::{
 
 use std::{collections::BTreeSet, num::NonZeroU32};
 
-use agent_supervisor_domain::{NonEmptyText, Timestamp};
+use agent_supervisor_domain::{HerdrRuntime, NonEmptyText, Timestamp};
 use agent_supervisor_process::herdr::HerdrControlPort;
 use agent_supervisor_store::{
     derive_decision_id,
@@ -85,24 +85,30 @@ pub(super) fn alert(
     Ok(())
 }
 
-pub(super) fn recover(
+pub(super) fn recover_for_runtime(
     herdr: &dyn HerdrControlPort,
+    runtime: HerdrRuntime,
     lock: &RunLock,
     state: &mut MachineState,
     now: &Timestamp,
     confirm_secs: NonZeroU32,
 ) -> Result<(), RunError> {
-    if state.planning().executions.is_empty() && !has_retained_cleanup_executions(state) {
+    let has_executions = state
+        .planning()
+        .executions
+        .values()
+        .any(|execution| execution.runtime == runtime);
+    if !has_executions && !has_retained_cleanup_executions(state, Some(runtime)) {
         return Ok(());
     }
     let before = serde_json::to_vec(state).ok();
     let snapshot = herdr.snapshot().map_err(error)?;
-    prune(state, now, |terminal| {
+    prune(state, now, Some(runtime), |terminal| {
         herdr::session_status(&snapshot, terminal)
     })?;
     let incomplete = state.planning().executions.clone();
     for (key, execution) in incomplete {
-        if execution.verified {
+        if execution.verified || execution.runtime != runtime {
             continue;
         }
         let id = DecisionId::parse(&execution.decision_id).map_err(RunError::Store)?;
@@ -130,9 +136,9 @@ pub(super) fn recover(
             alert_unverified_start(state, &key, &execution, &decision, now)?;
         }
     }
-    observe_finishes(&snapshot, state, now, confirm_secs)?;
-    observe_retained_finishes(&snapshot, state, now, confirm_secs);
-    prune(state, now, |terminal| {
+    observe_finishes(&snapshot, state, now, confirm_secs, Some(runtime))?;
+    observe_retained_finishes(&snapshot, state, now, confirm_secs, Some(runtime));
+    prune(state, now, Some(runtime), |terminal| {
         herdr::session_status(&snapshot, terminal)
     })?;
     if before.is_none() || serde_json::to_vec(state).ok() != before {
