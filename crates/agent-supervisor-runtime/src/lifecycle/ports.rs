@@ -239,7 +239,7 @@ impl LiveGithubLifecyclePort<'_> {
                     &label,
                 )
                 .map_err(|err| LaunchEffectOutcome::FailedBeforeEffect {
-                    reason: parse_non_empty(&err, "failed to open worktree"),
+                    reason: parse_non_empty(&err.to_string(), "failed to open worktree"),
                 })?
         } else {
             match self
@@ -254,7 +254,7 @@ impl LiveGithubLifecyclePort<'_> {
                 }
                 Err(err) => {
                     return Err(LaunchEffectOutcome::FailedBeforeEffect {
-                        reason: parse_non_empty(&err, "failed to create worktree"),
+                        reason: parse_non_empty(&err.to_string(), "failed to create worktree"),
                     });
                 }
             }
@@ -278,7 +278,7 @@ impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
                 return ExternalProbeResult {
                     outcome: ProbeOutcome::StillUnknown {
                         reason: UnknownReason::SourceUnavailable {
-                            detail: parse_non_empty(&err, "herdr probe unavailable"),
+                            detail: parse_non_empty(&err.to_string(), "herdr probe unavailable"),
                         },
                     },
                     observed_session: None,
@@ -354,14 +354,14 @@ impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
         ) {
             let reason = if prepared.created_checkout {
                 match self.herdr.remove_worktree(&prepared.workspace_id) {
-                    Ok(()) => err,
+                    Ok(()) => err.to_string(),
                     Err(cleanup) => format!(
                         "{err}. Cleanup of {} failed: {cleanup}",
                         prepared.workspace_id
                     ),
                 }
             } else {
-                err
+                err.to_string()
             };
             return LaunchEffectOutcome::Uncertain {
                 reason: parse_non_empty(&reason, "agent start failed"),
@@ -371,7 +371,7 @@ impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
         }
         if let Err(err) = self.herdr.prompt_agent(&pane_id, self.prompt) {
             return LaunchEffectOutcome::Uncertain {
-                reason: parse_non_empty(&err, "agent prompt failed"),
+                reason: parse_non_empty(&err.to_string(), "agent prompt failed"),
                 terminal_id: None,
                 pane_id: Some(pane_id),
             };
@@ -434,24 +434,14 @@ impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
         match self.herdr.remove_worktree(&workspace_id) {
             Ok(()) => CleanupEffectOutcome::Removed,
             Err(err) => CleanupEffectOutcome::Uncertain {
-                reason: parse_non_empty(&err, "workspace removal failed"),
+                reason: parse_non_empty(&err.to_string(), "workspace removal failed"),
             },
         }
     }
 }
 
 pub(super) fn parse_non_empty(raw: &str, fallback: &'static str) -> NonEmptyText {
-    NonEmptyText::parse(raw)
-        .or_else(|_| NonEmptyText::parse(fallback))
-        .unwrap_or_else(|_| unreachable_fallback())
-}
-
-#[expect(
-    clippy::panic,
-    reason = "static ASCII fallback text is guaranteed non-empty"
-)]
-fn unreachable_fallback() -> NonEmptyText {
-    panic!("static non-empty fallback text invalid")
+    NonEmptyText::parse_or_fallback(raw, fallback)
 }
 
 #[cfg(test)]

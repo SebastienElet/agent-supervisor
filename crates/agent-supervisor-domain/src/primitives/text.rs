@@ -139,6 +139,51 @@ impl NonEmptyText {
         }
         Ok(Self(value))
     }
+
+    #[must_use]
+    pub fn parse_or_fallback(raw: &str, fallback: &'static str) -> Self {
+        Self::parse(raw)
+            .or_else(|_| Self::parse(fallback))
+            .unwrap_or_else(|_| Self("unknown".to_owned()))
+    }
 }
 
 impl_string_newtype!(NonEmptyText);
+
+#[cfg(test)]
+mod tests {
+    use super::NonEmptyText;
+
+    #[test]
+    fn parse_or_fallback_preserves_strict_raw_validation_without_trimming() {
+        assert_eq!(
+            NonEmptyText::parse_or_fallback("valid text", "fallback").as_str(),
+            "valid text"
+        );
+        assert_eq!(
+            NonEmptyText::parse_or_fallback(" failure\n", "fallback").as_str(),
+            "fallback"
+        );
+        assert_eq!(
+            NonEmptyText::parse_or_fallback(" leading", "fallback").as_str(),
+            "fallback"
+        );
+        assert_eq!(
+            NonEmptyText::parse_or_fallback("trailing ", "fallback").as_str(),
+            "fallback"
+        );
+        assert_eq!(
+            NonEmptyText::parse_or_fallback("", "fallback").as_str(),
+            "fallback"
+        );
+        assert_eq!(
+            NonEmptyText::parse_or_fallback("line1\nline2", "fallback").as_str(),
+            "fallback"
+        );
+        assert_eq!(
+            NonEmptyText::parse_or_fallback(" failure\n", " bad\n").as_str(),
+            "unknown"
+        );
+        assert_eq!(NonEmptyText::parse_or_fallback("", "").as_str(), "unknown");
+    }
+}

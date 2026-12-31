@@ -9,8 +9,8 @@ use agent_supervisor_domain::{
 };
 use agent_supervisor_forge::dispatch::GithubDispatchAdapter;
 use agent_supervisor_process::herdr::{
-    AgentStartRequest, DispatchPane, DispatchSession, DispatchSnapshot, HerdrControlPort,
-    PreparedWorktree, WorktreeCreateOutcome, WorktreeTarget,
+    AgentStartRequest, DispatchPane, DispatchSession, DispatchSnapshot, HerdrControlError,
+    HerdrControlPort, PreparedWorktree, WorktreeCreateOutcome, WorktreeTarget,
 };
 use agent_supervisor_store::lifecycle::IntentionTarget;
 
@@ -22,18 +22,20 @@ use crate::naming::MAX_AGENT_NAME_START_ATTEMPTS;
 
 struct LaunchStubHerdr {
     snapshots: RefCell<VecDeque<DispatchSnapshot>>,
-    start_results: RefCell<VecDeque<Result<(), String>>>,
+    start_results: RefCell<VecDeque<Result<(), HerdrControlError>>>,
     started_names: RefCell<Vec<String>>,
     removed_workspaces: RefCell<Vec<String>>,
     created_checkout: bool,
 }
 
 impl HerdrControlPort for LaunchStubHerdr {
-    fn snapshot(&self) -> Result<DispatchSnapshot, String> {
+    fn snapshot(&self) -> Result<DispatchSnapshot, HerdrControlError> {
         self.snapshots
             .borrow_mut()
             .pop_front()
-            .ok_or_else(|| "no snapshot queued".to_owned())
+            .ok_or_else(|| HerdrControlError::CommandFailed {
+                detail: "no snapshot queued".to_owned(),
+            })
     }
 
     fn create_worktree(
@@ -42,9 +44,13 @@ impl HerdrControlPort for LaunchStubHerdr {
         _branch: &str,
         _label: &str,
         _base: Option<&str>,
-    ) -> Result<WorktreeCreateOutcome, String> {
+    ) -> Result<WorktreeCreateOutcome, HerdrControlError> {
         Ok(WorktreeCreateOutcome::Created(PreparedWorktree {
-            workspace_id: HerdrId::parse("w-new").map_err(|err| err.to_string())?,
+            workspace_id: HerdrId::parse("w-new").map_err(|err| {
+                HerdrControlError::InvalidResponse {
+                    detail: err.to_string(),
+                }
+            })?,
             root_pane_id: Some("pane-new".to_owned()),
             created_checkout: self.created_checkout,
             already_open: false,
@@ -56,22 +62,24 @@ impl HerdrControlPort for LaunchStubHerdr {
         _cwd: &Path,
         _target: WorktreeTarget<'_>,
         _label: &str,
-    ) -> Result<PreparedWorktree, String> {
-        Err("unused".to_owned())
+    ) -> Result<PreparedWorktree, HerdrControlError> {
+        Err(HerdrControlError::CommandFailed {
+            detail: "unused".to_owned(),
+        })
     }
 
-    fn remove_worktree(&self, workspace: &HerdrId) -> Result<(), String> {
+    fn remove_worktree(&self, workspace: &HerdrId) -> Result<(), HerdrControlError> {
         self.removed_workspaces
             .borrow_mut()
             .push(workspace.as_str().to_owned());
         Ok(())
     }
 
-    fn close_workspace(&self, _workspace: &HerdrId) -> Result<(), String> {
+    fn close_workspace(&self, _workspace: &HerdrId) -> Result<(), HerdrControlError> {
         Ok(())
     }
 
-    fn start_agent(&self, request: &AgentStartRequest<'_>) -> Result<(), String> {
+    fn start_agent(&self, request: &AgentStartRequest<'_>) -> Result<(), HerdrControlError> {
         self.started_names
             .borrow_mut()
             .push(request.name.to_owned());
@@ -81,15 +89,15 @@ impl HerdrControlPort for LaunchStubHerdr {
             .unwrap_or(Ok(()))
     }
 
-    fn prompt_agent(&self, _pane_id: &str, _prompt: &str) -> Result<(), String> {
+    fn prompt_agent(&self, _pane_id: &str, _prompt: &str) -> Result<(), HerdrControlError> {
         Ok(())
     }
 
-    fn send_keys(&self, _pane_id: &str, _keys: &[&str]) -> Result<(), String> {
+    fn send_keys(&self, _pane_id: &str, _keys: &[&str]) -> Result<(), HerdrControlError> {
         Ok(())
     }
 
-    fn focus_pane(&self, _pane_id: &str) -> Result<(), String> {
+    fn focus_pane(&self, _pane_id: &str) -> Result<(), HerdrControlError> {
         Ok(())
     }
 }
@@ -145,7 +153,10 @@ fn execute_launch_uses_readable_collision_aware_name_and_retries_on_concurrent_c
     let taken_err = r#"herdr rejected operation: {"error":{"code":"agent_name_taken","message":"agent name 'issue-7-2' already in use"},"id":"cli:agent:start"}"#;
     let herdr = LaunchStubHerdr {
         snapshots: RefCell::new(VecDeque::from([pre_snapshot, post_snapshot])),
-        start_results: RefCell::new(VecDeque::from([Err(taken_err.to_owned()), Ok(())])),
+        start_results: RefCell::new(VecDeque::from([
+            Err(HerdrControlError::from_cli_error(taken_err.to_owned())),
+            Ok(()),
+        ])),
         started_names: RefCell::new(Vec::new()),
         removed_workspaces: RefCell::new(Vec::new()),
         created_checkout: true,
@@ -191,7 +202,11 @@ fn execute_launch_rolls_back_fresh_worktree_when_duplicate_name_retries_exhaust(
     let herdr = LaunchStubHerdr {
         snapshots: RefCell::new(VecDeque::from([empty_snapshot])),
         start_results: RefCell::new(
-            std::iter::repeat_n(Err(taken_err.to_owned()), MAX_AGENT_NAME_START_ATTEMPTS).collect(),
+            std::iter::repeat_n(
+                Err(HerdrControlError::from_cli_error(taken_err.to_owned())),
+                MAX_AGENT_NAME_START_ATTEMPTS,
+            )
+            .collect(),
         ),
         started_names: RefCell::new(Vec::new()),
         removed_workspaces: RefCell::new(Vec::new()),

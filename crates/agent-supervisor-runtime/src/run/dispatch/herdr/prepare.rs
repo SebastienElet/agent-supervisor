@@ -105,6 +105,28 @@ impl PreparedSession {
             .as_ref()
             .or(self.opened_workspace.as_ref())
     }
+
+    #[cfg(test)]
+    pub(super) const fn for_test_created(session: Session, workspace_id: HerdrId) -> Self {
+        Self {
+            session,
+            workspace_launch: None,
+            live_agent_names: BTreeSet::new(),
+            created_checkout: Some(workspace_id),
+            opened_workspace: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn for_test_opened(session: Session, workspace_id: HerdrId) -> Self {
+        Self {
+            session,
+            workspace_launch: None,
+            live_agent_names: BTreeSet::new(),
+            created_checkout: None,
+            opened_workspace: Some(workspace_id),
+        }
+    }
 }
 
 pub(in crate::run::dispatch) enum WorkspacePreparation {

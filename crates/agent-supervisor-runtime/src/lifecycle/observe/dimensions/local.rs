@@ -130,15 +130,5 @@ fn find_matching_agent<'a>(
 }
 
 pub(super) fn text_or_fallback(raw: &str) -> NonEmptyText {
-    NonEmptyText::parse(raw)
-        .or_else(|_| NonEmptyText::parse("unknown"))
-        .unwrap_or_else(|_| unreachable_fallback())
-}
-
-#[expect(
-    clippy::panic,
-    reason = "compile-time constant non-empty ASCII fallback cannot fail validation"
-)]
-fn unreachable_fallback() -> NonEmptyText {
-    panic!("static non-empty text fallback failed")
+    NonEmptyText::parse_or_fallback(raw, "unknown")
 }
