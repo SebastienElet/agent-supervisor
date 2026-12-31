@@ -14,6 +14,7 @@ fn test_execution(decision_id: &str, terminal_id: &str) -> Execution {
         workflow: "ticket".to_owned(),
         step: "start".to_owned(),
         terminal_id: terminal_id.to_owned(),
+        runtime: agent_supervisor_domain::HerdrRuntime::Tui,
         before_seq: 0,
         before_completion: None,
         submitted: true,

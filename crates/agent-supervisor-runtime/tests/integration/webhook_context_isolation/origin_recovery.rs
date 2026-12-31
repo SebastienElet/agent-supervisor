@@ -64,6 +64,7 @@ fn missing_herdr_agent_recovers_origin_from_persisted_context_and_execution() ->
             workflow: "ticket".to_owned(),
             step: "start".to_owned(),
             terminal_id: "term_closed_2".to_owned(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 1,
             before_completion: None,
             submitted: true,

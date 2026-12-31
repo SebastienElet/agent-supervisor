@@ -8,13 +8,13 @@ use super::{
     PreparedWorktree,
 };
 
-pub(super) fn is_worktree_collision(failure: &str) -> bool {
+pub(in crate::herdr) fn is_worktree_collision(failure: &str) -> bool {
     failure.contains("already exists")
         || failure.contains("already checked out at")
         || failure.contains("already used by worktree at")
 }
 
-pub(super) fn collision_checkout_path(failure: &str) -> Option<PathBuf> {
+pub(in crate::herdr) fn collision_checkout_path(failure: &str) -> Option<PathBuf> {
     let path = if let Some((_, rest)) = failure
         .split_once("already checked out at '")
         .or_else(|| failure.split_once("already used by worktree at '"))
@@ -109,6 +109,7 @@ pub(super) fn parse_dispatch_snapshot(
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 completion_seq: agent.get("completion_seq").and_then(Value::as_u64),
+                managed: true,
             })
         })
         .collect();

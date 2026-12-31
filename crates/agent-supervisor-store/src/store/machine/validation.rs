@@ -202,7 +202,22 @@ fn validate_session_cleanups(
     cleanups: &std::collections::BTreeMap<String, crate::cleanup::SessionCleanup>,
     updated_at: &Timestamp,
 ) -> Result<(), StoreError> {
-    for record in cleanups.values() {
+    for (terminal, record) in cleanups {
+        if let Some(launch) = &record.launch {
+            let terminal_runtime = agent_supervisor_domain::HerdrId::parse(terminal)
+                .map(|id| id.runtime())
+                .ok();
+            if launch.workspace.runtime() != launch.runtime
+                || launch.root_pane.runtime() != launch.runtime
+                || launch.workspace.is_core_pending()
+                || launch.root_pane.is_core_pending()
+                || terminal_runtime.is_some_and(|runtime| runtime != launch.runtime)
+            {
+                return Err(StoreError::InvalidCombination {
+                    reason: "invalid persisted workspace launch runtime binding",
+                });
+            }
+        }
         if let Some(event) = &record.delivered_event
             && (!matches!(event, agent_supervisor_domain::EventId::Ticket { .. })
                 || record.work_id.starts_with("pr:"))
@@ -262,6 +277,7 @@ mod tests {
                 workflow: "review".to_owned(),
                 step: "inspect".to_owned(),
                 terminal_id: "term-1".to_owned(),
+                runtime: agent_supervisor_domain::HerdrRuntime::Tui,
                 before_seq: 1,
                 before_completion: None,
                 submitted: true,

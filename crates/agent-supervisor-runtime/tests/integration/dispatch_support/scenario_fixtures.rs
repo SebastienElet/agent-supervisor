@@ -148,6 +148,7 @@ priority = 999
             bot: Some("work-bot".to_owned()),
             user: Some("work-bot".to_owned()),
             checkout: PathBuf::from("/tmp/acme-corp/alpha"),
+            herdr_runtime: agent_supervisor_config::HerdrRuntime::Tui,
         },
     );
     h.policy.repositories.insert(

@@ -232,6 +232,7 @@ fn build_workspace_launch(
     checkout: Option<std::path::PathBuf>,
     forge: Forge,
     branch: &str,
+    runtime: agent_supervisor_domain::HerdrRuntime,
 ) -> Option<WorkspaceLaunch> {
     Some(WorkspaceLaunch {
         workspace,
@@ -241,6 +242,7 @@ fn build_workspace_launch(
         repository: candidate.repository.clone()?,
         forge,
         branch: branch.to_owned(),
+        runtime,
     })
 }
 
@@ -250,6 +252,7 @@ fn existing_workspace_launch(
     session: &Session,
     forge: Forge,
     branch: &str,
+    runtime: agent_supervisor_domain::HerdrRuntime,
 ) -> Option<WorkspaceLaunch> {
     if session.agent.is_some() {
         return None;
@@ -276,9 +279,14 @@ fn existing_workspace_launch(
         checkout,
         forge,
         branch,
+        runtime,
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "records launch ownership, runtime and workspace cleanup binding from prepared checkout"
+)]
 fn build_prepared_session(
     candidate: &Candidate,
     prepared: PreparedWorktree,
@@ -287,6 +295,7 @@ fn build_prepared_session(
     live_agent_names: BTreeSet<String>,
     forge: Forge,
     branch: &str,
+    runtime: agent_supervisor_domain::HerdrRuntime,
 ) -> PreparedSession {
     let workspace_launch = (!prepared.already_open || session.agent.is_none())
         .then(|| {
@@ -297,6 +306,7 @@ fn build_prepared_session(
                 checkout,
                 forge,
                 branch,
+                runtime,
             )
         })
         .flatten();
@@ -317,9 +327,16 @@ fn prepare_existing_session(
     session: Session,
     existing_branch: &str,
     forge: Forge,
+    runtime: agent_supervisor_domain::HerdrRuntime,
 ) -> WorkspacePreparation {
-    let workspace_launch =
-        existing_workspace_launch(snapshot, candidate, &session, forge, existing_branch);
+    let workspace_launch = existing_workspace_launch(
+        snapshot,
+        candidate,
+        &session,
+        forge,
+        existing_branch,
+        runtime,
+    );
     WorkspacePreparation::Ready(Box::new(PreparedSession {
         session,
         workspace_launch,
@@ -370,6 +387,7 @@ pub(in crate::run::dispatch) fn prepare_workspace(
             session,
             &existing_branch,
             forge,
+            herdr_port.runtime(),
         ));
     }
     let repository = candidate
@@ -388,13 +406,8 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         expected_local_head,
         is_review: candidate.kind == CandidateKind::Review,
     };
-    let prepared = match unpack_open_result(acquire_worktree(
-        herdr_port,
-        git_port,
-        state,
-        &request,
-        diagnostics,
-    )?) {
+    let acquired = acquire_worktree(herdr_port, git_port, state, &request, diagnostics)?;
+    let prepared = match unpack_open_result(acquired) {
         Ok(prepared) => prepared,
         Err(outcome) => return Ok(outcome),
     };
@@ -452,15 +465,15 @@ pub(in crate::run::dispatch) fn prepare_workspace(
         cleanup_prepared_workspace(herdr_port, &prepared);
         return Ok(WorkspacePreparation::IncompatibleProfile);
     }
-    Ok(WorkspacePreparation::Ready(Box::new(
-        build_prepared_session(
-            candidate,
-            prepared,
-            session,
-            checkout,
-            live_agent_names,
-            forge,
-            &matched_branch,
-        ),
-    )))
+    let ready = build_prepared_session(
+        candidate,
+        prepared,
+        session,
+        checkout,
+        live_agent_names,
+        forge,
+        &matched_branch,
+        herdr_port.runtime(),
+    );
+    Ok(WorkspacePreparation::Ready(Box::new(ready)))
 }

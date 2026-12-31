@@ -248,6 +248,7 @@ fn probe_skips_missing_checkout_and_still_finds_later_valid_workspace()
             status: "working".to_owned(),
             state_change_seq: 1,
             completion_seq: None,
+            managed: true,
         }],
     };
     let herdr = StubHerdr(snapshot);

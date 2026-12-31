@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr};
 
-use agent_supervisor_domain::NonEmptyText;
+use agent_supervisor_domain::{HerdrRuntime, NonEmptyText};
 use agent_supervisor_planning::RepositoryPolicy;
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -85,6 +85,34 @@ where
     deserializer.deserialize_str(LifecycleModeVisitor)
 }
 
+fn deserialize_string_runtime<'de, D>(deserializer: D) -> Result<HerdrRuntime, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct HerdrRuntimeVisitor;
+
+    impl Visitor<'_> for HerdrRuntimeVisitor {
+        type Value = HerdrRuntime;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a string (\"tui\" or \"core\")")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            value.parse().map_err(|_| {
+                E::custom(format!(
+                    "invalid herdr_runtime {value:?}; expected \"tui\" or \"core\""
+                ))
+            })
+        }
+    }
+
+    deserializer.deserialize_str(HerdrRuntimeVisitor)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LegacyRepositoryConfig {
@@ -135,6 +163,7 @@ impl From<LegacyRepositoryConfig> for RepositoryConfig {
             steps: value.steps,
             bots: value.bots,
             lifecycle_mode: GithubLifecycleMode::Legacy,
+            herdr_runtime: HerdrRuntime::Tui,
         }
     }
 }
@@ -171,6 +200,8 @@ struct NamedRepositoryConfig {
     bots: BTreeMap<String, BotOverride>,
     #[serde(default, deserialize_with = "deserialize_string_mode")]
     lifecycle_mode: GithubLifecycleMode,
+    #[serde(default, deserialize_with = "deserialize_string_runtime")]
+    herdr_runtime: HerdrRuntime,
 }
 
 impl From<NamedRepositoryConfig> for RepositoryConfig {
@@ -191,6 +222,7 @@ impl From<NamedRepositoryConfig> for RepositoryConfig {
             steps: value.steps,
             bots: value.bots,
             lifecycle_mode: value.lifecycle_mode,
+            herdr_runtime: value.herdr_runtime,
         }
     }
 }

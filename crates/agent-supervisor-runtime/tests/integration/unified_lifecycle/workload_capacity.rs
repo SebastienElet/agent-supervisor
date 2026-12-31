@@ -75,6 +75,7 @@ fn issue_327_live_workload_retains_repo_slot_until_confirmed_and_reholds_on_newe
             workflow: "ticket".to_owned(),
             step: "start".to_owned(),
             terminal_id: "term-1".to_owned(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 1,
             before_completion: Some(1),
             submitted: true,

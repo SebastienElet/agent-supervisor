@@ -208,6 +208,7 @@ fn collect_workspace_sessions(
                 status: "idle".to_owned(),
                 state_change_seq: 0,
                 completion_seq: None,
+                managed: true,
             }
         };
         sessions.push((found, branch_name.to_owned()));

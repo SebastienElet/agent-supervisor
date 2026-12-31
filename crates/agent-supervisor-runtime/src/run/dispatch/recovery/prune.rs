@@ -1,4 +1,6 @@
-use agent_supervisor_domain::{AdapterResult, AgentStatus, NonEmptyText, Timestamp};
+use agent_supervisor_domain::{
+    AdapterResult, AgentStatus, HerdrId, HerdrRuntime, NonEmptyText, Timestamp,
+};
 use agent_supervisor_process::herdr::{AgentSnapshot, DispatchSnapshot, HerdrSnapshot};
 use agent_supervisor_store::store::{DecisionId, DecisionStatus, MachineState};
 
@@ -21,8 +23,9 @@ pub(in crate::run::dispatch) fn prune_dispatch_snapshot(
     state: &mut MachineState,
     snapshot: &DispatchSnapshot,
     now: &Timestamp,
+    runtime: HerdrRuntime,
 ) -> Result<Vec<DecisionId>, RunError> {
-    prune(state, now, |terminal| {
+    prune(state, now, Some(runtime), |terminal| {
         herdr::session_status(snapshot, terminal)
     })
 }
@@ -32,7 +35,15 @@ pub(in crate::run) fn prune_bindings(
     snapshot: &HerdrSnapshot,
     now: &Timestamp,
 ) -> Result<Vec<DecisionId>, RunError> {
-    prune(state, now, |terminal| {
+    let tui_down = snapshot.is_runtime_unavailable(HerdrRuntime::Tui);
+    let core_down = snapshot.is_runtime_unavailable(HerdrRuntime::Core);
+    let runtime_filter = match (tui_down, core_down) {
+        (true, true) => return Ok(Vec::new()),
+        (true, false) => Some(HerdrRuntime::Core),
+        (false, true) => Some(HerdrRuntime::Tui),
+        (false, false) => None,
+    };
+    prune(state, now, runtime_filter, |terminal| {
         snapshot
             .agents()
             .iter()
@@ -44,14 +55,17 @@ pub(in crate::run) fn prune_bindings(
 pub(in crate::run::dispatch) fn prune(
     state: &mut MachineState,
     now: &Timestamp,
+    runtime_filter: Option<HerdrRuntime>,
     session_status: impl Fn(&str) -> Option<AgentStatus>,
 ) -> Result<Vec<DecisionId>, RunError> {
+    let matches_runtime = |rt: HerdrRuntime| runtime_filter.is_none_or(|only| only == rt);
     let dead: Vec<_> = state
         .planning()
         .executions
         .iter()
         .filter(|(_, execution)| {
-            !execution.submitted || session_status(&execution.terminal_id).is_none()
+            matches_runtime(execution.runtime)
+                && (!execution.submitted || session_status(&execution.terminal_id).is_none())
         })
         .map(|(work, execution)| (work.clone(), execution.clone()))
         .collect();
@@ -81,17 +95,18 @@ pub(in crate::run::dispatch) fn prune(
             retired.push((origin.id().clone(), SESSION_INACTIVE_REASON));
         }
     }
-    prune_retained_cleanups(state, &session_status);
-    state
-        .planning_mut()
-        .claude_sessions
-        .retain(|terminal, _| session_status(terminal).is_some());
+    prune_retained_cleanups(state, runtime_filter, &session_status);
+    state.planning_mut().claude_sessions.retain(|terminal, _| {
+        let rt = HerdrId::parse(terminal).map_or(HerdrRuntime::Tui, |id| id.runtime());
+        !matches_runtime(rt) || session_status(terminal).is_some()
+    });
     let resumed: Vec<_> = state
         .planning()
         .executions
         .iter()
         .filter(|(_, execution)| {
-            execution.verified
+            matches_runtime(execution.runtime)
+                && execution.verified
                 && session_status(&execution.terminal_id) == Some(AgentStatus::Working)
         })
         .map(|(work, execution)| (work.clone(), execution.clone()))
@@ -112,6 +127,15 @@ pub(in crate::run::dispatch) fn prune(
     for decision in state.decisions().iter().filter(|decision| {
         [START_UNVERIFIED_KIND, FINISHED_WITHOUT_PR_KIND].contains(&decision.kind().as_str())
     }) {
+        if let Some(only_rt) = runtime_filter
+            && state.planning().executions.iter().any(|(work, execution)| {
+                execution.runtime != only_rt
+                    && (matches_start_unverified_alert(state, work, execution, decision)
+                        || matches_finished_without_pr_alert(state, work, execution, decision))
+            })
+        {
+            continue;
+        }
         let (live, retire_reason) = alert_liveness(state, decision, &session_status);
         if !live && !holds_operator_question(decision) {
             retired.push((decision.id().clone(), retire_reason));

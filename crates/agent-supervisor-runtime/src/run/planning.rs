@@ -16,7 +16,7 @@ pub(super) use workflows::{evaluate, evaluate_snapshot, refresh_ignored};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_supervisor_domain::AdapterId;
+use agent_supervisor_domain::{AdapterId, HerdrRuntime};
 use agent_supervisor_planning::{CandidateKind, Readiness, StepTrigger};
 use agent_supervisor_process::{
     herdr::{AgentStatus, HerdrSnapshot},
@@ -51,7 +51,9 @@ pub(super) fn resolved_snapshot(
                 candidate.readiness = Readiness::ReviewVerdictHuman;
                 return Some(candidate);
             }
+            let candidate_rt = candidate_runtime(state, policy, &candidate);
             candidate.available &= !herdr.has_unresolved_workspaces()
+                && !herdr.is_runtime_unavailable(candidate_rt)
                 && decision_is_justified(state, refreshed, herdr, decision, policy);
             if candidate.issue {
                 super::pr_links::apply_ticket_publication(&mut candidate, state, policy, refreshed);
@@ -112,12 +114,28 @@ fn decision_is_justified(
     })
 }
 
+fn candidate_runtime(
+    state: &MachineState,
+    policy: &PlanPolicy,
+    candidate: &agent_supervisor_planning::Candidate,
+) -> HerdrRuntime {
+    if let Some(execution) = state.planning().executions.get(&candidate.work_id) {
+        return execution.runtime;
+    }
+    policy
+        .candidate_repository(candidate)
+        .map_or(HerdrRuntime::Tui, |repo| policy.herdr_runtime(repo))
+}
+
 fn execution_is_active(state: &MachineState, herdr: &HerdrSnapshot, work: &str) -> bool {
     state
         .planning()
         .executions
         .get(work)
         .is_some_and(|execution| {
+            if herdr.is_runtime_unavailable(execution.runtime) {
+                return !execution.is_completion_confirmed();
+            }
             herdr.agents().iter().any(|agent| {
                 agent.terminal_id().as_str() == execution.terminal_id
                     && (!execution.verified
@@ -248,7 +266,9 @@ fn add_unrepresented_tickets(
             {
                 candidate.readiness = Readiness::DispatchBlocked;
             }
+            let candidate_rt = candidate_runtime(state, policy, &candidate);
             candidate.available &= !herdr.has_unresolved_workspaces()
+                && !herdr.is_runtime_unavailable(candidate_rt)
                 && refreshed.get(&adapter.adapter()).is_some_and(|degraded| {
                     !degraded.covers_ticket(ticket.tracker(), ticket.id(), Some(ticket))
                 });

@@ -139,6 +139,7 @@ fn explicitly_stopped_direct_review_rejects_continuation() -> Result<(), Box<dyn
             workflow: "review".to_owned(),
             step: "review".to_owned(),
             terminal_id: "term-1".to_owned(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 0,
             before_completion: None,
             submitted: true,

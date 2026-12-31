@@ -1,17 +1,35 @@
 use std::{collections::BTreeSet, num::NonZeroU32};
 
-use agent_supervisor_domain::{AgentStatus, Timestamp, elapsed_seconds};
+use agent_supervisor_domain::{AgentStatus, HerdrId, HerdrRuntime, Timestamp, elapsed_seconds};
 use agent_supervisor_process::herdr::DispatchSnapshot;
 use agent_supervisor_store::{planning::CompletionConfirmation, store::MachineState};
 
 use super::herdr;
 
-pub(super) fn has_retained_cleanup_executions(state: &MachineState) -> bool {
+fn cleanup_runtime(
+    terminal: &str,
+    record: &agent_supervisor_store::cleanup::SessionCleanup,
+) -> HerdrRuntime {
+    record.launch.as_ref().map_or_else(
+        || HerdrId::parse(terminal).map_or(HerdrRuntime::Tui, |id| id.runtime()),
+        |launch| launch.runtime,
+    )
+}
+
+pub(super) fn has_retained_cleanup_executions(
+    state: &MachineState,
+    runtime_filter: Option<HerdrRuntime>,
+) -> bool {
     state
         .planning()
         .session_cleanups
-        .values()
-        .any(|record| !record.closed && record.request.is_none() && record.retained.is_some())
+        .iter()
+        .any(|(terminal, record)| {
+            !record.closed
+                && record.request.is_none()
+                && record.retained.is_some()
+                && runtime_filter.is_none_or(|only| cleanup_runtime(terminal, record) == only)
+        })
 }
 
 pub(super) fn observe_retained_finishes(
@@ -19,6 +37,7 @@ pub(super) fn observe_retained_finishes(
     state: &mut MachineState,
     now: &Timestamp,
     confirm_secs: NonZeroU32,
+    runtime_filter: Option<HerdrRuntime>,
 ) {
     let active_terminals: BTreeSet<String> = state
         .planning()
@@ -27,7 +46,11 @@ pub(super) fn observe_retained_finishes(
         .map(|execution| execution.terminal_id.clone())
         .collect();
     for (terminal, record) in &mut state.planning_mut().session_cleanups {
-        if record.closed || record.request.is_some() || active_terminals.contains(terminal) {
+        if record.closed
+            || record.request.is_some()
+            || active_terminals.contains(terminal)
+            || runtime_filter.is_some_and(|only| cleanup_runtime(terminal, record) != only)
+        {
             continue;
         }
         let Some(retained) = record.retained.as_mut() else {
@@ -71,10 +94,15 @@ pub(super) fn observe_retained_finishes(
 
 pub(super) fn prune_retained_cleanups(
     state: &mut MachineState,
+    runtime_filter: Option<HerdrRuntime>,
     session_status: &impl Fn(&str) -> Option<AgentStatus>,
 ) {
     for (terminal, record) in &mut state.planning_mut().session_cleanups {
-        if record.closed || record.request.is_some() || record.retained.is_none() {
+        if record.closed
+            || record.request.is_some()
+            || record.retained.is_none()
+            || runtime_filter.is_some_and(|only| cleanup_runtime(terminal, record) != only)
+        {
             continue;
         }
         match session_status(terminal) {

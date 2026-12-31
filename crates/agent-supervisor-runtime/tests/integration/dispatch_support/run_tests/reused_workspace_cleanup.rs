@@ -518,6 +518,7 @@ fn reused_workspace_belonging_to_different_work_id_is_skipped_as_ownership_unver
                     workspace: HerdrId::parse("w1")?,
                     root_pane: HerdrId::parse("pane-w1")?,
                     checkout: wt_path,
+                    runtime: agent_supervisor_domain::HerdrRuntime::Tui,
                     legacy_agent_name: None,
                     repository: RepositoryId::parse(REPO)?,
                     forge: Forge::Github,

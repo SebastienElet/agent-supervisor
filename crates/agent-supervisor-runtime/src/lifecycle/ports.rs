@@ -11,8 +11,8 @@ use agent_supervisor_forge::dispatch::GithubDispatchAdapter;
 use agent_supervisor_process::{
     git::GitDispatchPort,
     herdr::{
-        AgentStartRequest, HerdrControlPort, PreparedWorktree, WorktreeCreateOutcome,
-        WorktreeTarget,
+        AgentStartRequest, AgentStartResult, HerdrControlPort, PreparedWorktree,
+        WorktreeCreateOutcome, WorktreeTarget,
     },
 };
 use agent_supervisor_store::lifecycle::IntentionTarget;
@@ -21,7 +21,8 @@ use super::observe::{default_github_branch, github_ticket_work_key};
 use crate::{
     naming::item_workspace_label,
     run::dispatch::{
-        WorkspaceCheckoutInspection, inspect_workspace_checkout, start_agent_with_unique_name,
+        WorkspaceCheckoutInspection, inspect_workspace_checkout,
+        start_agent_session_with_unique_name,
     },
 };
 
@@ -268,6 +269,74 @@ impl LiveGithubLifecyclePort<'_> {
         };
         Ok((prepared, pane_id))
     }
+    fn start_lifecycle_agent(
+        &self,
+        request: &LaunchEffectRequest,
+        prepared: &PreparedWorktree,
+        pane_id: String,
+    ) -> Result<String, LaunchEffectOutcome> {
+        let live_names = self
+            .herdr
+            .snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .live_agent_names()
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+            })
+            .unwrap_or_default();
+        let work_id = github_ticket_work_key(&request.work_item_id);
+        match start_agent_session_with_unique_name(
+            self.herdr,
+            &work_id,
+            &live_names,
+            AgentStartRequest {
+                name: "",
+                kind: self.agent_kind,
+                pane_id: &pane_id,
+                model: None,
+                settings: None,
+                session_id: None,
+                append_system_prompt_file: None,
+            },
+        ) {
+            Ok((_, AgentStartResult::Unchanged)) => Ok(pane_id),
+            Ok((_, AgentStartResult::Spawned(started))) => Ok(started.pane_id.as_str().to_owned()),
+            Ok((
+                _,
+                AgentStartResult::NotReadyLive {
+                    started,
+                    code,
+                    message,
+                },
+            )) => {
+                let detail = message.unwrap_or(code);
+                Err(LaunchEffectOutcome::Uncertain {
+                    reason: parse_non_empty(&detail, "agent start not ready"),
+                    terminal_id: Some(started.terminal_id),
+                    pane_id: Some(started.pane_id.as_str().to_owned()),
+                })
+            }
+            Err(err) => {
+                let reason = if prepared.created_checkout {
+                    match self.herdr.remove_worktree(&prepared.workspace_id) {
+                        Ok(()) => err.to_string(),
+                        Err(cleanup) => format!(
+                            "{err}. Cleanup of {} failed: {cleanup}",
+                            prepared.workspace_id
+                        ),
+                    }
+                } else {
+                    err.to_string()
+                };
+                Err(LaunchEffectOutcome::Uncertain {
+                    reason: parse_non_empty(&reason, "agent start failed"),
+                    terminal_id: None,
+                    pane_id: Some(pane_id),
+                })
+            }
+        }
+    }
 }
 
 impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
@@ -327,48 +396,10 @@ impl LifecycleExecutionPort for LiveGithubLifecyclePort<'_> {
             Ok(acquired) => acquired,
             Err(outcome) => return outcome,
         };
-        let live_names = self
-            .herdr
-            .snapshot()
-            .map(|snapshot| {
-                snapshot
-                    .live_agent_names()
-                    .map(str::to_owned)
-                    .collect::<BTreeSet<_>>()
-            })
-            .unwrap_or_default();
-        let work_id = github_ticket_work_key(&request.work_item_id);
-        if let Err(err) = start_agent_with_unique_name(
-            self.herdr,
-            &work_id,
-            &live_names,
-            AgentStartRequest {
-                name: "",
-                kind: self.agent_kind,
-                pane_id: &pane_id,
-                model: None,
-                settings: None,
-                session_id: None,
-                append_system_prompt_file: None,
-            },
-        ) {
-            let reason = if prepared.created_checkout {
-                match self.herdr.remove_worktree(&prepared.workspace_id) {
-                    Ok(()) => err.to_string(),
-                    Err(cleanup) => format!(
-                        "{err}. Cleanup of {} failed: {cleanup}",
-                        prepared.workspace_id
-                    ),
-                }
-            } else {
-                err.to_string()
-            };
-            return LaunchEffectOutcome::Uncertain {
-                reason: parse_non_empty(&reason, "agent start failed"),
-                terminal_id: None,
-                pane_id: Some(pane_id),
-            };
-        }
+        let pane_id = match self.start_lifecycle_agent(request, &prepared, pane_id) {
+            Ok(pane_id) => pane_id,
+            Err(outcome) => return outcome,
+        };
         if let Err(err) = self.herdr.prompt_agent(&pane_id, self.prompt) {
             return LaunchEffectOutcome::Uncertain {
                 reason: parse_non_empty(&err.to_string(), "agent prompt failed"),

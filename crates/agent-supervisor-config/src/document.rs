@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU32, path::PathBuf};
 
-use agent_supervisor_domain::{NonEmptyText, RepositoryId};
+use agent_supervisor_domain::{HerdrRuntime, NonEmptyText, RepositoryId};
 use agent_supervisor_planning::{CapacityCaps, RepositoryPolicy, StepScores, wakeup::WakeupPolicy};
 use agent_supervisor_store::{
     incidents::PublicationConfig, loop_detection::LoopDetectionConfig,
@@ -209,6 +209,8 @@ pub struct RepositoryConfig {
     pub bots: BTreeMap<String, BotOverride>,
     #[serde(skip_serializing_if = "GithubLifecycleMode::is_legacy")]
     pub lifecycle_mode: GithubLifecycleMode,
+    #[serde(skip_serializing_if = "HerdrRuntime::is_tui")]
+    pub herdr_runtime: HerdrRuntime,
 }
 
 impl RepositoryConfig {

@@ -1,5 +1,5 @@
 mod error;
-mod parse;
+pub(super) mod parse;
 mod workspaces;
 
 pub use error::{HERDR_AGENT_NAME_TAKEN_CODE, HerdrControlError};
@@ -11,7 +11,7 @@ pub use workspaces::{
 
 use std::path::{Path, PathBuf};
 
-use agent_supervisor_domain::HerdrId;
+use agent_supervisor_domain::{HerdrId, HerdrRuntime};
 use serde_json::Value;
 
 use crate::command::JsonCommandRunner;
@@ -43,6 +43,7 @@ pub struct DispatchSession {
     pub status: String,
     pub state_change_seq: u64,
     pub completion_seq: Option<u64>,
+    pub managed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +104,31 @@ pub struct AgentStartRequest<'a> {
     pub append_system_prompt_file: Option<&'a Path>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedAgent {
+    pub workspace_id: HerdrId,
+    pub terminal_id: HerdrId,
+    pub pane_id: HerdrId,
+    pub checkout_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentStartResult {
+    Unchanged,
+    Spawned(StartedAgent),
+    NotReadyLive {
+        started: StartedAgent,
+        code: String,
+        message: Option<String>,
+    },
+}
+
 pub trait HerdrControlPort {
+    #[must_use]
+    fn runtime(&self) -> HerdrRuntime {
+        HerdrRuntime::Tui
+    }
+
     /// # Errors
     /// Returns an error if reading or validating the Herdr snapshot fails.
     fn snapshot(&self) -> Result<DispatchSnapshot, HerdrControlError>;
@@ -139,6 +164,18 @@ pub trait HerdrControlPort {
     /// # Errors
     /// Returns an error if starting the Herdr agent fails.
     fn start_agent(&self, request: &AgentStartRequest<'_>) -> Result<(), HerdrControlError>;
+
+    /// Starts an agent and optionally returns updated session topology (used by Herdr Core).
+    ///
+    /// # Errors
+    /// Returns an error if starting the Herdr agent fails before a live session exists.
+    fn start_agent_session(
+        &self,
+        request: &AgentStartRequest<'_>,
+    ) -> Result<AgentStartResult, HerdrControlError> {
+        self.start_agent(request)
+            .map(|()| AgentStartResult::Unchanged)
+    }
 
     /// # Errors
     /// Returns an error if prompting the Herdr agent fails.

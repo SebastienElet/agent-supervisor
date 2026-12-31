@@ -36,6 +36,7 @@ fn attach_qwen_execution(
             workflow: "ticket".into(),
             step: "start".into(),
             terminal_id: terminal_id.into(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 1,
             before_completion: None,
             submitted: true,

@@ -96,8 +96,26 @@ pub(super) fn live_workload(
             provider_pool,
         });
     }
+    append_unobserved_executions(state, herdr, &mut active_works, &mut workload);
+    workload.extend(crate::lifecycle::lifecycle_capacity_workloads(
+        state,
+        &mut active_works,
+    ));
+    workload
+}
+
+fn append_unobserved_executions(
+    state: &MachineState,
+    herdr: &HerdrSnapshot,
+    active_works: &mut BTreeSet<String>,
+    workload: &mut Vec<Workload>,
+) {
     for (work_id, execution) in &state.planning().executions {
-        if execution.submitted && !execution.verified && active_works.insert(work_id.clone()) {
+        let uncertain_unavailable =
+            herdr.is_runtime_unavailable(execution.runtime) && !execution.is_completion_confirmed();
+        if ((execution.submitted && !execution.verified) || uncertain_unavailable)
+            && active_works.insert(work_id.clone())
+        {
             let repository = crate::run::parse_work_repository(work_id);
             workload.push(Workload {
                 work_id: work_id.clone(),
@@ -108,9 +126,4 @@ pub(super) fn live_workload(
             });
         }
     }
-    workload.extend(crate::lifecycle::lifecycle_capacity_workloads(
-        state,
-        &mut active_works,
-    ));
-    workload
 }
