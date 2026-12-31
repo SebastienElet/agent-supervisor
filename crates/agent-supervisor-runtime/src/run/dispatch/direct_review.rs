@@ -1,10 +1,18 @@
 mod continuation;
+mod merge_queue;
 mod reconcile;
 mod session;
 
 pub(super) use continuation::append_continuation_note;
 pub(in crate::run) use continuation::is_direct_review_continuation;
 use continuation::legacy_review;
+use merge_queue::{
+    MAX_RECOVERY_ATTEMPTS, MERGE_QUEUE_RECOVERY_LIMIT, has_stopped_or_disposed_review,
+    pr_recovery_attempts,
+};
+pub(in crate::run) use merge_queue::{
+    is_merge_queue_recovery_decision, is_merge_queue_recovery_eligible,
+};
 use review_yield::same_account;
 
 use agent_supervisor_domain::{EventId, NonEmptyText, PullRequest, Timestamp};
@@ -47,6 +55,7 @@ pub(in crate::run) fn is_review_verdict_wait(decision: &DecisionRecord) -> bool 
                 UNCERTAIN_SUBMISSION,
                 REVIEWER_QUESTION,
                 CHANGED_REVIEWER,
+                MERGE_QUEUE_RECOVERY_LIMIT,
             ],
         )
 }
@@ -75,14 +84,23 @@ pub(super) fn record_attempt(
 ) -> Result<(), RunError> {
     let id =
         agent_supervisor_store::store::DecisionId::parse(&candidate.id).map_err(RunError::Store)?;
-    let Some([event @ EventId::PullRequestHead { .. }]) =
-        state.active_decision(&id).map(DecisionRecord::event_ids)
-    else {
+    let Some(decision) = state.active_decision(&id).cloned() else {
+        return Err(super::error(
+            "Direct review submission has no active decision",
+        ));
+    };
+    let [event @ EventId::PullRequestHead { pr, .. }] = decision.event_ids() else {
         return Err(super::error(
             "Direct review submission has no pull request head",
         ));
     };
     let event = event.clone();
+    let pr = pr.clone();
+    let is_recovery = is_merge_queue_recovery_decision(&decision);
+    let prior_recoveries = pr_recovery_attempts(state, &pr);
+    if is_recovery && has_stopped_or_disposed_review(state, &pr) {
+        return Err(super::error("Direct review has an explicit stop recorded"));
+    }
     let Some(review) = state.planning_mut().direct_reviews.get_mut(&event) else {
         return Err(super::error(
             "Direct review submission has no verdict lookup",
@@ -100,7 +118,16 @@ pub(super) fn record_attempt(
         return Err(super::error("Direct review has an explicit stop recorded"));
     }
     review.stopped = None;
-    if review.verdict_observed || (review.attempts >= MAX_ATTEMPTS && !authorized_continuation) {
+    if is_recovery {
+        if prior_recoveries >= MAX_RECOVERY_ATTEMPTS && !authorized_continuation {
+            return Err(super::error(
+                "Direct review merge queue recovery attempt limit reached",
+            ));
+        }
+        review.recovery_attempts = prior_recoveries.saturating_add(1);
+    } else if review.verdict_observed
+        || (review.attempts >= MAX_ATTEMPTS && !authorized_continuation)
+    {
         return Err(super::error(
             "Direct review already completed or at its attempt limit",
         ));
@@ -158,6 +185,11 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let Some(reviewer) = human::review_account(&pr, policy).map(str::to_owned) else {
             return Ok(false);
         };
+        if is_merge_queue_recovery_decision(decision) {
+            return self.may_launch_merge_queue_recovery(
+                state, batch, candidate, decision, &pr, &step, &reviewer, policy,
+            );
+        }
         if !review_yield::check_direct_review_pre_dispatch(
             &self.commands,
             self.config.bkt_context.as_deref(),
@@ -189,6 +221,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             verdict
         };
         let legacy_attempt = u8::from(legacy_review(state, &event).is_some());
+        let recovery_attempts = pr_recovery_attempts(state, &pr.key());
         let progress = state
             .planning_mut()
             .direct_reviews
@@ -198,6 +231,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 attempts: legacy_attempt,
                 step_result: step.result.clone(),
                 verdict_observed: false,
+                recovery_attempts,
                 continuation: None,
                 stopped: None,
                 disposition: None,
@@ -330,6 +364,11 @@ fn settle_descendant_review(
     review.verdict_observed = true;
     let reviewer = review.reviewer.clone();
     let step_result = review.step_result.clone();
+    let recovery_attempts = verdict_event
+        .pull_request()
+        .map_or(review.recovery_attempts, |pr| {
+            pr_recovery_attempts(state, pr)
+        });
     let descendant_entry = state
         .planning_mut()
         .direct_reviews
@@ -339,12 +378,14 @@ fn settle_descendant_review(
             attempts: 1,
             step_result: step_result.clone(),
             verdict_observed: true,
+            recovery_attempts,
             continuation: None,
             stopped: None,
             disposition: None,
         });
     descendant_entry.stopped = None;
     descendant_entry.verdict_observed = true;
+    descendant_entry.recovery_attempts = descendant_entry.recovery_attempts.max(recovery_attempts);
     state
         .planning_mut()
         .step_results

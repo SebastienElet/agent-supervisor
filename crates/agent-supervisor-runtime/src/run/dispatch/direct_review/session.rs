@@ -102,3 +102,77 @@ fn tracked_live_review_session(
         .iter()
         .any(|agent| agent.issue_key().is_some_and(|key| key.as_str() == work_id))
 }
+
+pub(super) fn confirmed_review_binding(
+    state: &MachineState,
+    work_id: &str,
+) -> Option<(String, String)> {
+    if let Some(execution) = state.planning().executions.get(work_id) {
+        return (execution.submitted && execution.verified && execution.is_completion_confirmed())
+            .then(|| (execution.decision_id.clone(), execution.terminal_id.clone()));
+    }
+    state
+        .planning()
+        .session_cleanups
+        .iter()
+        .find_map(|(terminal, record)| {
+            let retained = record.retained.as_ref()?;
+            (!record.closed
+                && record.work_id == work_id
+                && retained
+                    .completion
+                    .as_ref()
+                    .is_some_and(|completion| completion.confirmed))
+            .then(|| (retained.decision_id.clone(), terminal.clone()))
+        })
+}
+
+pub(super) fn resolve_review_checkout(
+    state: &MachineState,
+    pr: &PullRequest,
+    terminal_id: &str,
+    bridge: &CommandRunnerBridge<'_>,
+) -> Option<(String, Option<String>)> {
+    if let Some(launch) = state
+        .planning()
+        .session_cleanups
+        .get(terminal_id)
+        .and_then(|record| record.launch.as_ref())
+    {
+        if launch.forge != pr.forge()
+            || !launch
+                .repository
+                .as_str()
+                .eq_ignore_ascii_case(pr.repository().as_str())
+            || pr
+                .source_branch()
+                .is_some_and(|branch| branch.as_str() != launch.branch)
+        {
+            return None;
+        }
+        return Some((
+            launch.checkout.to_string_lossy().into_owned(),
+            Some(launch.branch.clone()),
+        ));
+    }
+    let snapshot = HerdrCliAdapter { commands: bridge }.snapshot().ok()?;
+    let checkout = herdr::workspace_checkout_for_terminal(&snapshot, terminal_id)?;
+    Some((
+        checkout.to_string_lossy().into_owned(),
+        pr.source_branch().map(|branch| branch.as_str().to_owned()),
+    ))
+}
+
+pub(super) fn has_unconfirmed_execution(
+    state: &MachineState,
+    work_id: &str,
+    decision_id: &str,
+) -> bool {
+    state
+        .planning()
+        .executions
+        .get(work_id)
+        .is_some_and(|execution| {
+            execution.decision_id == decision_id && !execution.is_completion_confirmed()
+        })
+}

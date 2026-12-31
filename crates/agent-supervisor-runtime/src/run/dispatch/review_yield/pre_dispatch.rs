@@ -8,8 +8,9 @@ use agent_supervisor_planning::CandidateKind;
 use agent_supervisor_store::store::{DecisionStatus, MachineState};
 
 use super::{
-    super::{CommandRunnerBridge, DispatchCommand, error, scope},
-    PreDispatchReviewCheck, ReviewYieldEvaluation, evaluate_live_snapshot, evaluate_pull_request,
+    super::{CommandRunnerBridge, DispatchCommand, error, is_merge_queue_recovery_decision, scope},
+    PreDispatchReviewCheck, ReviewYieldEvaluation, evaluate_live_snapshot_with_recovery,
+    evaluate_pull_request,
 };
 use crate::{
     plan::PlanPolicy,
@@ -22,6 +23,7 @@ pub(in crate::run::dispatch) fn pre_dispatch_check(
     reviewer: &str,
     yield_policy: ReviewYieldPolicy,
     config: &ResolvedWorkflowConfig,
+    allow_approved_unassigned: bool,
 ) -> PreDispatchReviewCheck {
     if yield_policy.is_disabled() {
         return PreDispatchReviewCheck::Proceed;
@@ -41,7 +43,7 @@ pub(in crate::run::dispatch) fn pre_dispatch_check(
     {
         return PreDispatchReviewCheck::SkipDeferred;
     }
-    match evaluate_live_snapshot(reviewer, &live) {
+    match evaluate_live_snapshot_with_recovery(reviewer, &live, allow_approved_unassigned) {
         ReviewYieldEvaluation::Disabled | ReviewYieldEvaluation::SoleReviewer => {
             PreDispatchReviewCheck::Proceed
         }
@@ -53,7 +55,8 @@ pub(in crate::run::dispatch) fn pre_dispatch_check(
             other_reviewers,
             configured_withdraw_login,
         } => {
-            if yield_policy.allows_withdrawal()
+            if !allow_approved_unassigned
+                && yield_policy.allows_withdrawal()
                 && let Some(login) = configured_withdraw_login
                     .as_deref()
                     .or_else(|| (reviewer.parse::<u64>().is_err()).then_some(reviewer))
@@ -78,12 +81,20 @@ pub(in crate::run::dispatch) fn pre_dispatch_for_commands<C: DispatchCommand>(
     pr: &PullRequest,
     reviewer: &str,
     resolved: &ResolvedWorkflowConfig,
+    allow_approved_unassigned: bool,
 ) -> PreDispatchReviewCheck {
     if resolved.review_yield.is_disabled() {
         return PreDispatchReviewCheck::Proceed;
     }
     with_dispatch_forge(commands, bkt_context, pr.forge(), |forge| {
-        pre_dispatch_check(forge, pr, reviewer, resolved.review_yield, resolved)
+        pre_dispatch_check(
+            forge,
+            pr,
+            reviewer,
+            resolved.review_yield,
+            resolved,
+            allow_approved_unassigned,
+        )
     })
 }
 
@@ -97,7 +108,8 @@ pub(in crate::run::dispatch) fn check_engine_review_pre_dispatch<C: DispatchComm
     resolved: &ResolvedWorkflowConfig,
 ) -> Result<bool, RunError> {
     if resolved.review_yield.is_enabled() {
-        let outcome = pre_dispatch_for_commands(commands, bkt_context, pr, reviewer, resolved);
+        let outcome =
+            pre_dispatch_for_commands(commands, bkt_context, pr, reviewer, resolved, false);
         return apply_pre_dispatch_outcome(state, batch, outcome);
     }
     if resolved.exclude_destination_branches.is_empty() {
@@ -134,7 +146,18 @@ pub(in crate::run::dispatch) fn check_direct_review_pre_dispatch<C: DispatchComm
     else {
         return Ok(true);
     };
-    let outcome = pre_dispatch_for_commands(commands, bkt_context, pr, reviewer, resolved);
+    let allow_approved_unassigned = batch
+        .decisions
+        .first()
+        .is_some_and(is_merge_queue_recovery_decision);
+    let outcome = pre_dispatch_for_commands(
+        commands,
+        bkt_context,
+        pr,
+        reviewer,
+        resolved,
+        allow_approved_unassigned,
+    );
     apply_pre_dispatch_outcome(state, batch, outcome)
 }
 
@@ -178,7 +201,7 @@ pub(in crate::run::dispatch) fn reconcile_pending_withdrawal<C: DispatchCommand>
         return Ok(false);
     };
     if let PreDispatchReviewCheck::Obsolete(reason) =
-        pre_dispatch_for_commands(commands, bkt_context, pr, reviewer, resolved)
+        pre_dispatch_for_commands(commands, bkt_context, pr, reviewer, resolved, false)
     {
         state
             .mark_decision_obsolete(

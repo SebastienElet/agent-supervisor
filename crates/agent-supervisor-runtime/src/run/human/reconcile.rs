@@ -376,7 +376,8 @@ fn review_obsolete_reason(
                     || decision.has_unverified_direct_submission())
                 || crate::run::dispatch::is_review_verdict_wait(decision)
                 || crate::run::dispatch::is_review_overlap_wait(decision)
-                || crate::run::dispatch::is_direct_review_continuation(state, decision));
+                || crate::run::dispatch::is_direct_review_continuation(state, decision)
+                || crate::run::dispatch::is_merge_queue_recovery_decision(decision));
         if current.head_sha() != head_sha
             || (!waiting_for_verdict && awaits_review(current, policy) == Some(false))
         {

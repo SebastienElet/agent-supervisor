@@ -248,6 +248,7 @@ fn seed_parked_review_state(
             attempts: 2,
             step_result: "steps.ticket.review.result".to_owned(),
             verdict_observed: false,
+            recovery_attempts: 0,
             continuation: None,
             stopped: None,
             disposition: None,

@@ -971,3 +971,47 @@ fn session_cleanup_revision_resolution_round_trips_and_validates_invariants()
     assert!(serde_json::from_value::<MachineState>(delivered_missing_event).is_err());
     Ok(())
 }
+
+#[test]
+fn direct_review_recovery_attempts_defaults_omits_zero_and_round_trips()
+-> Result<(), Box<dyn Error>> {
+    let mut raw: Value = serde_json::from_str(FIXTURE_V0_5_0_RETAINED_CLEANUP)?;
+    let loaded_legacy: MachineState = serde_json::from_value(raw.clone())?;
+    let legacy_review = loaded_legacy
+        .planning()
+        .direct_reviews
+        .values()
+        .next()
+        .ok_or("legacy direct_review")?;
+    assert_eq!(legacy_review.recovery_attempts, 0);
+    let legacy_json = serde_json::to_value(&loaded_legacy)?;
+    let first_review = legacy_json
+        .pointer("/planning/direct_reviews")
+        .and_then(Value::as_object)
+        .and_then(|map| map.values().next())
+        .ok_or("serialized direct_review")?;
+    assert!(first_review.get("recovery_attempts").is_none());
+
+    let review = raw
+        .pointer_mut("/planning/direct_reviews")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.values_mut().next())
+        .and_then(Value::as_object_mut)
+        .ok_or("fixture direct_review")?;
+    review.insert("recovery_attempts".to_owned(), json!(2));
+    let loaded: MachineState = serde_json::from_value(raw)?;
+    assert_eq!(
+        loaded
+            .planning()
+            .direct_reviews
+            .values()
+            .next()
+            .ok_or("direct_review")?
+            .recovery_attempts,
+        2
+    );
+    let round_tripped: MachineState =
+        serde_json::from_str(&serde_json::to_string_pretty(&loaded)?)?;
+    assert_eq!(round_tripped, loaded);
+    Ok(())
+}

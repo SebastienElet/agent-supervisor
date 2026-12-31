@@ -1,6 +1,7 @@
 mod bitbucket;
 mod github;
 mod linear;
+pub(crate) mod merge_queue;
 pub(crate) mod review_verdict;
 
 use agent_supervisor_domain::RepositoryId;
@@ -11,6 +12,7 @@ use crate::{Result, WithdrawReviewOutcome};
 pub use bitbucket::BitbucketDispatchAdapter;
 pub use github::GithubDispatchAdapter;
 pub use linear::LinearDispatchAdapter;
+pub use merge_queue::{ApprovedMergeQueueState, MergeQueueStatus, approved_merge_queue_state};
 pub use review_verdict::{ReviewVerdict, bitbucket_comments_page_verdict, review_verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

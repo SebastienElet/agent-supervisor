@@ -171,6 +171,14 @@ pub struct DirectReviewDisposition {
     pub disposed_at: Timestamp,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference"
+)]
+const fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectReview {
@@ -178,6 +186,8 @@ pub struct DirectReview {
     pub attempts: u8,
     pub step_result: String,
     pub verdict_observed: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub recovery_attempts: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<DirectReviewContinuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

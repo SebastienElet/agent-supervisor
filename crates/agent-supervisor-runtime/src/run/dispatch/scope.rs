@@ -211,48 +211,7 @@ pub(super) fn verify_before_submit(
         );
     };
     if kind == CandidateKind::Review && config.review_yield.is_enabled() {
-        let Ok(live) = forge.view_pull_request_reviewers(pr.repository(), pr.number().get()) else {
-            return Ok(PreSubmitVerification::Skip);
-        };
-        match check_live_pr_head(pr.head_sha(), live.head_ref_oid.as_deref()) {
-            HeadCheck::Match => {}
-            HeadCheck::Moved(live_head) => {
-                return Ok(PreSubmitVerification::PrHeadChanged(live_head));
-            }
-            HeadCheck::MissingOrInvalid => {
-                return Err(error("PR head changed before prompt submission"));
-            }
-        }
-        if !live.is_open
-            || live.is_draft
-            || !allows_target(
-                config,
-                kind,
-                live.base_ref_name.as_deref(),
-                live.author.as_deref(),
-            )
-        {
-            return Ok(PreSubmitVerification::Skip);
-        }
-        let Some(reviewer) = state
-            .planning()
-            .direct_reviews
-            .get(&pr.head_event_id())
-            .map(|review| review.reviewer.as_str())
-            .or(config.forge_account.as_deref())
-        else {
-            return Ok(PreSubmitVerification::Skip);
-        };
-        return Ok(
-            if matches!(
-                super::review_yield::evaluate_live_snapshot(reviewer, &live),
-                super::review_yield::ReviewYieldEvaluation::SoleReviewer
-            ) {
-                PreSubmitVerification::Proceed
-            } else {
-                PreSubmitVerification::Skip
-            },
-        );
+        return verify_review_yield_before_submit(forge, batch, pr, state, config);
     }
     if matches!(kind, CandidateKind::Review | CandidateKind::CiFix)
         && (!config.exclude_destination_branches.is_empty()
@@ -300,4 +259,63 @@ pub(super) fn verify_before_submit(
         );
     }
     Ok(PreSubmitVerification::Proceed)
+}
+
+fn verify_review_yield_before_submit(
+    forge: &dyn DispatchForgePort,
+    batch: &WakeupBatch,
+    pr: &agent_supervisor_domain::PullRequest,
+    state: &MachineState,
+    config: &ResolvedWorkflowConfig,
+) -> Result<PreSubmitVerification, RunError> {
+    let Ok(live) = forge.view_pull_request_reviewers(pr.repository(), pr.number().get()) else {
+        return Ok(PreSubmitVerification::Skip);
+    };
+    match check_live_pr_head(pr.head_sha(), live.head_ref_oid.as_deref()) {
+        HeadCheck::Match => {}
+        HeadCheck::Moved(live_head) => {
+            return Ok(PreSubmitVerification::PrHeadChanged(live_head));
+        }
+        HeadCheck::MissingOrInvalid => {
+            return Err(error("PR head changed before prompt submission"));
+        }
+    }
+    if !live.is_open
+        || live.is_draft
+        || !allows_target(
+            config,
+            CandidateKind::Review,
+            live.base_ref_name.as_deref(),
+            live.author.as_deref(),
+        )
+    {
+        return Ok(PreSubmitVerification::Skip);
+    }
+    let Some(reviewer) = state
+        .planning()
+        .direct_reviews
+        .get(&pr.head_event_id())
+        .map(|review| review.reviewer.as_str())
+        .or(config.forge_account.as_deref())
+    else {
+        return Ok(PreSubmitVerification::Skip);
+    };
+    let allow_approved_unassigned = batch
+        .decisions
+        .first()
+        .is_some_and(super::is_merge_queue_recovery_decision);
+    Ok(
+        if matches!(
+            super::review_yield::evaluate_live_snapshot_with_recovery(
+                reviewer,
+                &live,
+                allow_approved_unassigned,
+            ),
+            super::review_yield::ReviewYieldEvaluation::SoleReviewer
+        ) {
+            PreSubmitVerification::Proceed
+        } else {
+            PreSubmitVerification::Skip
+        },
+    )
 }

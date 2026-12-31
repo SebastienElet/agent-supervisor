@@ -11,7 +11,10 @@ use crate::{
     run::{DegradedScopes, planning},
 };
 
-use super::{ReviewYieldEvaluation, evaluate_pull_request, is_review_overlap_wait};
+use super::{
+    ReviewYieldEvaluation, evaluate_pull_request, evaluate_pull_request_with_recovery,
+    is_review_overlap_wait,
+};
 
 pub(in crate::run) fn annotate_planning_reviews(
     state: &MachineState,
@@ -81,7 +84,9 @@ fn annotate_existing_reviews(
         if pr_degraded {
             continue;
         }
-        match evaluate_pull_request(pr, policy) {
+        let allow_approved_unassigned =
+            crate::run::dispatch::is_merge_queue_recovery_decision(decision);
+        match evaluate_pull_request_with_recovery(pr, policy, allow_approved_unassigned) {
             ReviewYieldEvaluation::YieldToOthers {
                 other_reviewers, ..
             } => {
