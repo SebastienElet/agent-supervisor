@@ -123,10 +123,8 @@ impl WorkflowConfig {
         file_name: &str,
     ) -> Result<Self, ConfigError> {
         let body = directory.read(file_name)?;
-        let mut raw_table: toml::Table =
+        let raw_table: toml::Table =
             toml::from_str(&body).map_err(|error| ConfigError(format!("{file_name}: {error}")))?;
-        let github_lifecycle_modes =
-            lifecycle::extract_github_lifecycle_modes(&mut raw_table, file_name)?;
         let mut document: ConfigDocument = toml::Value::Table(raw_table)
             .try_into()
             .map_err(|error| ConfigError(format!("{file_name}: {error}")))?;
@@ -138,6 +136,13 @@ impl WorkflowConfig {
             }
         }
         let source_contexts = sources::derive_source_contexts(&document.contexts);
+        let github_lifecycle_modes = document
+            .contexts
+            .values()
+            .flat_map(|context| context.repositories.iter())
+            .filter(|&(_, repo)| !repo.lifecycle_mode.is_legacy())
+            .map(|(repo_name, repo)| (repo_name.clone(), repo.lifecycle_mode))
+            .collect();
         let config = Self {
             document,
             source_contexts,

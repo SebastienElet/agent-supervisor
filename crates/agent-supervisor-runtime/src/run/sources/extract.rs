@@ -34,9 +34,8 @@ pub(super) fn extract_context_repositories(
         for (repo_name, repo) in &context.repositories {
             let repo_id = RepositoryId::parse(repo_name).map_err(RunError::Validation)?;
             repository_forges.insert(repo_id.clone(), repo.forge.into());
-            let lifecycle_mode = loaded.github_lifecycle_mode(repo_name);
-            if !lifecycle_mode.is_legacy() {
-                github_lifecycle_modes.insert(repo_id.clone(), lifecycle_mode);
+            if !repo.lifecycle_mode.is_legacy() {
+                github_lifecycle_modes.insert(repo_id.clone(), repo.lifecycle_mode);
             }
             if repo.collect {
                 context_active = true;

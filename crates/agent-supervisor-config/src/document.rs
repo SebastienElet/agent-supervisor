@@ -9,9 +9,9 @@ use agent_supervisor_store::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BudgetConfig, CapOverrides, DecisionRetryPolicy, Permission, Profile, ProviderPoolPolicy,
-    ReviewConfig, ReviewYieldPolicy, SelfUpdateConfig, Step, WebhookDestinationConfig, Workflow,
-    WorkflowForge, WorktreeOverlapConfig,
+    BudgetConfig, CapOverrides, DecisionRetryPolicy, GithubLifecycleMode, Permission, Profile,
+    ProviderPoolPolicy, ReviewConfig, ReviewYieldPolicy, SelfUpdateConfig, Step,
+    WebhookDestinationConfig, Workflow, WorkflowForge, WorktreeOverlapConfig,
     model::{Settings, is_disabled_review_yield},
 };
 
@@ -158,7 +158,7 @@ impl BotOverride {
     }
 }
 
-const fn default_true() -> bool {
+pub(crate) const fn default_true() -> bool {
     true
 }
 
@@ -178,36 +178,37 @@ const fn is_observe_policy(policy: &RepositoryPolicy) -> bool {
     matches!(policy, RepositoryPolicy::Observe)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepositoryConfig {
     pub forge: WorkflowForge,
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[serde(skip_serializing_if = "is_true")]
     pub collect: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub checkout: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "is_observe_policy")]
+    #[serde(skip_serializing_if = "is_observe_policy")]
     pub policy: RepositoryPolicy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude_destination_branches: Vec<NonEmptyText>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ci_fix_only_own_pull_requests: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude_ci_check_keys: Vec<NonEmptyText>,
-    #[serde(default, skip_serializing_if = "is_disabled_review_yield")]
+    #[serde(skip_serializing_if = "is_disabled_review_yield")]
     pub review_yield: ReviewYieldPolicy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workflows: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "CapOverrides::is_empty")]
+    #[serde(skip_serializing_if = "CapOverrides::is_empty")]
     pub caps: CapOverrides,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub steps: BTreeMap<String, BTreeMap<String, Step>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bots: BTreeMap<String, BotOverride>,
+    #[serde(skip_serializing_if = "GithubLifecycleMode::is_legacy")]
+    pub lifecycle_mode: GithubLifecycleMode,
 }
 
 impl RepositoryConfig {
@@ -221,26 +222,25 @@ impl RepositoryConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ContextDefinition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bots: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub worktrees: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflows: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "CapOverrides::is_empty")]
+    #[serde(skip_serializing_if = "CapOverrides::is_empty")]
     pub caps: CapOverrides,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub steps: BTreeMap<String, BTreeMap<String, Step>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub owners: BTreeMap<String, OwnerOverride>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub repositories: BTreeMap<String, RepositoryConfig>,
 }
 
