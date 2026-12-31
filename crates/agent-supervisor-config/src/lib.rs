@@ -14,6 +14,9 @@ mod tests;
 mod validation;
 mod webhook;
 mod workflow;
+mod write;
+#[cfg(test)]
+mod write_tests;
 
 use std::{collections::BTreeMap, fmt, path::Path};
 
@@ -38,6 +41,10 @@ pub use runtime_settings::{
 };
 pub use sources::{SourceContexts, SourceScope, identifier};
 pub use webhook::WebhookDestinationConfig;
+pub use write::{
+    ConfigWriteError, WriteConfigOutcome, render_config_toml, validate_writable_config_dir,
+    write_config_toml,
+};
 
 use paths::TrustedDirectory;
 
