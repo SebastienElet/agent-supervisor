@@ -40,11 +40,13 @@ pub(super) fn build_dispatch_snapshot(
         else {
             continue;
         };
-        let checkout = terminal_checkout_path(terminal, location)
-            .map(|path| path.to_string_lossy().into_owned());
-        workspaces_by_id
+        let checkout = dispatch_checkout_path(terminal, location);
+        let entry = workspaces_by_id
             .entry(workspace_id.as_str().to_owned())
-            .or_insert(checkout);
+            .or_insert(None);
+        if entry.is_none() {
+            *entry = checkout;
+        }
         panes.push(DispatchPane {
             workspace_id: Some(workspace_id.as_str().to_owned()),
             terminal_id: Some(terminal_id.as_str().to_owned()),
@@ -85,6 +87,24 @@ pub(super) fn build_dispatch_snapshot(
         panes,
         agents,
     }
+}
+
+fn dispatch_checkout_path(
+    terminal: &CoreTerminal,
+    location: Option<&AppTerminalLocation>,
+) -> Option<String> {
+    let path = terminal_checkout_path(terminal, location)?;
+    if !is_managed_terminal(terminal) && path.is_dir() && !has_git_entry_in_ancestors(&path) {
+        return None;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
+fn has_git_entry_in_ancestors(path: &Path) -> bool {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolved
+        .ancestors()
+        .any(|ancestor| std::fs::symlink_metadata(ancestor.join(".git")).is_ok())
 }
 
 pub(super) fn build_herdr_snapshot(
