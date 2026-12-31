@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use agent_supervisor_domain::{ActorId, Forge, HerdrId, PullRequestNumber, RepositoryId};
+use agent_supervisor_domain::{
+    ActorId, ErrorCode, Forge, HerdrId, PullRequestNumber, RepositoryId,
+};
 use agent_supervisor_forge::cleanup::{CleanupForgePort, CleanupIssue, CleanupPullRequestSummary};
 use agent_supervisor_process::{
     git::SystemGitAdapter,
@@ -197,18 +199,19 @@ fn finish_and_run_cleanup(
     h: &Harness,
     dispatcher: &WorkflowDispatcher<ReusedWorkspaceHerdr>,
     source: &MutableAdapter,
+    first_done_minute: u8,
 ) -> TestResult {
     dispatcher.commands.mark_done(1);
     run_pass_at(
         h,
-        minute_ts(14, 5)?,
+        minute_ts(14, first_done_minute)?,
         &dispatcher.commands,
         &[source],
         dispatcher,
     )?;
     run_pass_at(
         h,
-        minute_ts(14, 11)?,
+        minute_ts(14, first_done_minute + 6)?,
         &dispatcher.commands,
         &[source],
         dispatcher,
@@ -297,15 +300,36 @@ fn reused_workspace_after_failed_worktree_create_records_launch_and_closes_on_cl
         &dispatcher.commands,
         &[&source],
         &dispatcher,
+    )?;
+    assert!(failed.sent_decisions.is_empty());
+    assert!(
+        failed.partial_errors.iter().any(|err| {
+            err.code().map(ErrorCode::as_str) == Some("dispatch_failed")
+                && err
+                    .message()
+                    .as_str()
+                    .contains("herdr worktree create timed out")
+        }),
+        "{:?}",
+        failed.partial_errors
     );
-    assert!(failed.is_err(), "expected timed-out worktree create error");
     assert_eq!(dispatcher.commands.inner.state.borrow().workspaces.len(), 1);
     let after_fail = h.store.load_state()?.ok_or("state after failed pass")?;
     assert!(after_fail.planning().session_cleanups.is_empty());
+    assert!(!after_fail.planning().retry_after.is_empty());
+
+    let backed_off = run_pass_at(
+        &h,
+        minute_ts(14, 3)?,
+        &dispatcher.commands,
+        &[&source],
+        &dispatcher,
+    )?;
+    assert!(backed_off.sent_decisions.is_empty());
 
     let reused = run_pass_at(
         &h,
-        minute_ts(14, 3)?,
+        minute_ts(14, 8)?,
         &dispatcher.commands,
         &[&source],
         &dispatcher,
@@ -341,7 +365,7 @@ fn reused_workspace_after_failed_worktree_create_records_launch_and_closes_on_cl
     assert_eq!(launch.root_pane.as_str(), "pane-1");
     assert_eq!(launch.branch, "issue-1-workflow");
 
-    finish_and_run_cleanup(&h, &dispatcher, &source)?;
+    finish_and_run_cleanup(&h, &dispatcher, &source, 11)?;
 
     let final_state = h.store.load_state()?.ok_or("final state")?;
     let final_record = final_state
@@ -411,7 +435,7 @@ fn already_open_worktree_reused_to_start_agent_records_launch_and_closes_on_clea
     assert_eq!(launch.root_pane.as_str(), "pane-w1");
     assert_eq!(launch.branch, "issue-1-workflow");
 
-    finish_and_run_cleanup(&h, &dispatcher, &source)?;
+    finish_and_run_cleanup(&h, &dispatcher, &source, 5)?;
 
     let final_state = h.store.load_state()?.ok_or("final state")?;
     let final_record = final_state
@@ -496,7 +520,7 @@ fn reused_workspace_belonging_to_different_work_id_is_skipped_as_ownership_unver
         )?;
         assert_eq!(pass.sent_decisions.len(), 1);
 
-        finish_and_run_cleanup(&h, &dispatcher, &source)?;
+        finish_and_run_cleanup(&h, &dispatcher, &source, 5)?;
 
         let final_state = h.store.load_state()?.ok_or("final state")?;
         let final_record = final_state
@@ -568,7 +592,7 @@ fn pre_existing_workspace_with_running_agent_and_no_prior_launch_remains_unverif
         0
     );
 
-    finish_and_run_cleanup(&h, &dispatcher, &source)?;
+    finish_and_run_cleanup(&h, &dispatcher, &source, 5)?;
 
     let final_state = h.store.load_state()?.ok_or("final state")?;
     let final_record = final_state
