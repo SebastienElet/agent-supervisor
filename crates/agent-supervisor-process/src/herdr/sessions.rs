@@ -50,11 +50,11 @@ pub(super) struct SessionEnrichment {
     pub partial_errors: Vec<PartialError>,
 }
 
-struct WorkspaceTask {
-    workspace_id: Option<HerdrId>,
-    checkout_path: PathBuf,
-    repo_root: Option<PathBuf>,
-    raw_status: AgentStatus,
+pub(super) struct WorkspaceTask {
+    pub workspace_id: Option<HerdrId>,
+    pub checkout_path: PathBuf,
+    pub repo_root: Option<PathBuf>,
+    pub raw_status: AgentStatus,
 }
 
 enum WorkspaceResolution {
@@ -80,6 +80,13 @@ pub(super) fn read(
 ) -> Result<SessionEnrichment, HerdrError> {
     let value: Value = serde_json::from_slice(raw).map_err(HerdrError::InvalidJson)?;
     let tasks = collect_workspace_tasks(&value)?;
+    resolve_workspace_tasks(&tasks, options)
+}
+
+pub(super) fn resolve_workspace_tasks(
+    tasks: &[WorkspaceTask],
+    options: &GitReadOptions<'_>,
+) -> Result<SessionEnrichment, HerdrError> {
     if tasks.is_empty() {
         return Ok(SessionEnrichment {
             identities: BTreeMap::new(),
@@ -90,7 +97,7 @@ pub(super) fn read(
     }
 
     let pass_deadline = Instant::now() + options.overall_deadline;
-    let resolutions = resolve_all_tasks(&tasks, options, pass_deadline);
+    let resolutions = resolve_all_tasks(tasks, options, pass_deadline);
 
     let mut identities = BTreeMap::new();
     let mut active_worktrees = Vec::new();

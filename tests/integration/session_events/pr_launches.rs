@@ -66,6 +66,7 @@ fn assert_agent_question_for_pr_launch(
             submitted: false,
             verified: false,
             expects_pr: false,
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 0,
             before_completion: None,
             completion: None,

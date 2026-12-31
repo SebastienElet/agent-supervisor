@@ -29,6 +29,7 @@ fn seed_incompatible_session_state(h: &Harness, mode: &str) -> TestResult {
                 workflow: "ticket".to_owned(),
                 step: "start".to_owned(),
                 terminal_id: "term-1".to_owned(),
+                runtime: agent_supervisor_domain::HerdrRuntime::Tui,
                 before_seq: 1,
                 before_completion: None,
                 submitted: true,

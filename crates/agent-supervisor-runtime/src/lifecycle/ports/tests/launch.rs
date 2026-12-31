@@ -131,6 +131,7 @@ fn execute_launch_uses_readable_collision_aware_name_and_retries_on_concurrent_c
             status: "working".to_owned(),
             state_change_seq: 1,
             completion_seq: None,
+            managed: true,
         }],
     };
     let post_snapshot = DispatchSnapshot {
@@ -148,6 +149,7 @@ fn execute_launch_uses_readable_collision_aware_name_and_retries_on_concurrent_c
             status: "working".to_owned(),
             state_change_seq: 2,
             completion_seq: None,
+            managed: true,
         }],
     };
     let taken_err = r#"herdr rejected operation: {"error":{"code":"agent_name_taken","message":"agent name 'issue-7-2' already in use"},"id":"cli:agent:start"}"#;

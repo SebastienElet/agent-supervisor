@@ -212,6 +212,7 @@ fn cleanup_record(closed: bool) -> Result<SessionCleanup, Box<dyn Error>> {
             workspace: HerdrId::parse("w1")?,
             root_pane: HerdrId::parse("p1")?,
             checkout: PathBuf::from("/tmp/acme-service-7"),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             legacy_agent_name: None,
             repository: repo()?,
             forge: Forge::Github,

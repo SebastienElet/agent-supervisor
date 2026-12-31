@@ -56,6 +56,8 @@ fn sample_doc(repo: &str, policy: RepositoryPolicy, user: Option<&str>) -> Confi
             caps: CapOverrides::default(),
             steps: BTreeMap::new(),
             bots: BTreeMap::new(),
+            lifecycle_mode: crate::GithubLifecycleMode::Legacy,
+            herdr_runtime: crate::HerdrRuntime::Tui,
         },
     );
     let mut contexts = BTreeMap::new();

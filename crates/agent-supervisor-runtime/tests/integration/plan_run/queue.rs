@@ -42,6 +42,7 @@ fn bind_execution(
             workflow: "ticket".into(),
             step: "start".into(),
             terminal_id: terminal_id.to_owned(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 0,
             before_completion: None,
             submitted: true,

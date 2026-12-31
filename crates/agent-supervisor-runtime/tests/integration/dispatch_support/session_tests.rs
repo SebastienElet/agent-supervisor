@@ -284,6 +284,7 @@ fn recovery_drops_the_unsubmitted_execution_of_an_interrupted_start() -> TestRes
             workflow: "ticket".to_owned(),
             step: "start".to_owned(),
             terminal_id: String::new(),
+            runtime: agent_supervisor_domain::HerdrRuntime::Tui,
             before_seq: 0,
             before_completion: None,
             submitted: false,

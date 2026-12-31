@@ -20,6 +20,7 @@ mod write_tests;
 
 use std::{collections::BTreeMap, fmt, path::Path};
 
+pub use agent_supervisor_domain::HerdrRuntime;
 pub use document::{
     BitbucketSettings, BotOverride, ConfigDocument, ContextDefinition,
     DEFAULT_COMPLETION_CONFIRM_SECS, DEFAULT_POST_MERGE_VALIDATION_LABEL, DefaultSettings,
@@ -250,6 +251,26 @@ impl WorkflowConfig {
     #[must_use]
     pub const fn github_lifecycle_modes(&self) -> &BTreeMap<String, GithubLifecycleMode> {
         &self.github_lifecycle_modes
+    }
+
+    #[must_use]
+    pub fn herdr_runtime(&self, repository: &str) -> HerdrRuntime {
+        for context in self.document.contexts.values() {
+            if let Some(repo) = context.repositories.get(repository) {
+                return repo.herdr_runtime;
+            }
+        }
+        HerdrRuntime::Tui
+    }
+
+    #[must_use]
+    pub fn herdr_runtimes(&self) -> BTreeMap<String, HerdrRuntime> {
+        self.document
+            .contexts
+            .values()
+            .flat_map(|context| context.repositories.iter())
+            .map(|(repo_name, repo)| (repo_name.clone(), repo.herdr_runtime))
+            .collect()
     }
 
     /// Finds the declaring `(context_name, forge)` for `repository`, if declared.

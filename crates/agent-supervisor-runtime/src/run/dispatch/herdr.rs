@@ -17,12 +17,13 @@ pub(super) use start::{
 use std::{collections::BTreeSet, path::Path};
 
 use agent_supervisor_config::ResolvedProfile;
-use agent_supervisor_domain::Forge;
+use agent_supervisor_domain::{Forge, HerdrRuntime};
 use agent_supervisor_planning::Candidate;
 use agent_supervisor_process::{
     git::GitDispatchPort,
     herdr::{
-        AgentStartRequest, DispatchSession, DispatchSnapshot, HerdrControlError, HerdrControlPort,
+        AgentStartRequest, AgentStartResult, DispatchSession, DispatchSnapshot, HerdrControlError,
+        HerdrControlPort, StartedAgent,
     },
     route::Agent,
 };
@@ -42,6 +43,7 @@ pub(super) fn to_session(session: DispatchSession) -> Session {
         status: session.status,
         state_change_seq: session.state_change_seq,
         completion_seq: session.completion_seq,
+        managed: session.managed,
     }
 }
 
@@ -85,16 +87,34 @@ pub(super) fn workspace_checkout_for_terminal<'a>(
 }
 
 pub(super) enum StartAgentOutcome {
-    Ready(Session),
+    Ready {
+        session: Session,
+        spawned: Option<StartedAgent>,
+    },
     NotReady(String),
+    NotReadyLive {
+        started: StartedAgent,
+        reason: String,
+    },
 }
 
+#[cfg(test)]
 pub(crate) fn start_agent_with_unique_name(
     herdr_port: &dyn HerdrControlPort,
     work_id: &str,
     live_agent_names: &BTreeSet<String>,
     template: AgentStartRequest<'_>,
 ) -> Result<String, HerdrControlError> {
+    start_agent_session_with_unique_name(herdr_port, work_id, live_agent_names, template)
+        .map(|(name, _)| name)
+}
+
+pub(crate) fn start_agent_session_with_unique_name(
+    herdr_port: &dyn HerdrControlPort,
+    work_id: &str,
+    live_agent_names: &BTreeSet<String>,
+    template: AgentStartRequest<'_>,
+) -> Result<(String, AgentStartResult), HerdrControlError> {
     let mut taken = live_agent_names.clone();
     let mut last_error = None;
     for _ in 0..MAX_AGENT_NAME_START_ATTEMPTS {
@@ -103,8 +123,8 @@ pub(crate) fn start_agent_with_unique_name(
             name: &name,
             ..template
         };
-        match herdr_port.start_agent(&request) {
-            Ok(()) => return Ok(name),
+        match herdr_port.start_agent_session(&request) {
+            Ok(result) => return Ok((name, result)),
             Err(err) if err.is_agent_name_taken() => {
                 taken.insert(name);
                 last_error = Some(err);
@@ -143,8 +163,10 @@ pub(super) fn start_agent(
             "existing session uses a different agent; quota must be verified for that agent",
         ));
     }
-    if session.agent.is_none()
-        && let Err(err) = start_agent_with_unique_name(
+    let mut spawned = None;
+    let mut target_terminal_id = session.terminal_id.clone();
+    if session.agent.is_none() {
+        match start_agent_session_with_unique_name(
             herdr_port,
             &candidate.work_id,
             live_agent_names,
@@ -157,17 +179,53 @@ pub(super) fn start_agent(
                 session_id: options.session_id,
                 append_system_prompt_file: options.append_system_prompt_file,
             },
-        )
-    {
-        if let Some(reason) =
-            start_not_ready_reason(&err, &["agent_not_ready", "agent_blocked", "timeout"])
-        {
-            return Ok(StartAgentOutcome::NotReady(reason));
+        ) {
+            Ok((_, AgentStartResult::Unchanged)) => {}
+            Ok((_, AgentStartResult::Spawned(started))) => {
+                started
+                    .terminal_id
+                    .as_str()
+                    .clone_into(&mut target_terminal_id);
+                spawned = Some(started);
+            }
+            Ok((
+                _,
+                AgentStartResult::NotReadyLive {
+                    started,
+                    code,
+                    message,
+                },
+            )) => {
+                let err = HerdrControlError::Api {
+                    code,
+                    message,
+                    raw: String::new(),
+                };
+                let reason = start_not_ready_reason(
+                    &err,
+                    &["agent_not_ready", "agent_blocked", "timeout"],
+                )
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}terminal {} did not reach a ready prompt; inspect session before relaunch",
+                        super::recovery::AGENT_START_NOT_READY_PREFIX,
+                        started.terminal_id
+                    )
+                });
+                return Ok(StartAgentOutcome::NotReadyLive { started, reason });
+            }
+            Err(err) => {
+                if let Some(reason) =
+                    start_not_ready_reason(&err, &["agent_not_ready", "agent_blocked", "timeout"])
+                {
+                    return Ok(StartAgentOutcome::NotReady(reason));
+                }
+                return Err(error(err));
+            }
         }
-        return Err(error(err));
     }
     let snapshot = herdr_port.snapshot().map_err(error)?;
-    let Some(observed) = self::session(&snapshot, &session.terminal_id) else {
+    let Some(observed) = self::session(&snapshot, &target_terminal_id) else {
         return Err(error("agent start has no observable session"));
     };
     if profile.is_some() && observed.agent.as_deref() != Some(kind) {
@@ -176,7 +234,10 @@ pub(super) fn start_agent(
     if !["idle", "done"].contains(&observed.status.as_str()) {
         return Err(error("session is not ready for a controlled prompt"));
     }
-    Ok(StartAgentOutcome::Ready(observed))
+    Ok(StartAgentOutcome::Ready {
+        session: observed,
+        spawned,
+    })
 }
 
 fn workspace_owned_by_other_work(
@@ -209,6 +270,7 @@ pub(super) fn record_launch(
     session: &Session,
     launch: super::workflow::Launch,
     workspace_launch: Option<WorkspaceLaunch>,
+    runtime: HerdrRuntime,
 ) -> super::workflow::LaunchPrompt {
     let verified_launch = workspace_launch
         .filter(|workspace| {
@@ -249,7 +311,7 @@ pub(super) fn record_launch(
             record.legacy_recovery_blocked = record.launch.is_none();
         }
     }
-    let (execution, prompt) = launch.into_execution(candidate, &session.terminal_id);
+    let (execution, prompt) = launch.into_execution(candidate, &session.terminal_id, runtime);
     state
         .planning_mut()
         .executions

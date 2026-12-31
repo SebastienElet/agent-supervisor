@@ -1,13 +1,19 @@
 use std::collections::BTreeSet;
 
 use agent_supervisor_config::{Action, ResolvedProfile, WorkflowForge};
-use agent_supervisor_domain::{Forge, PartialError, RepositoryId};
+use agent_supervisor_domain::{Forge, HerdrRuntime, PartialError, RepositoryId};
 use agent_supervisor_forge::dispatch::{
     BitbucketDispatchAdapter, DispatchForgePort, GithubDispatchAdapter, LinearDispatchAdapter,
 };
 use agent_supervisor_planning::{Candidate, CandidateKind, StepTrigger};
-use agent_supervisor_process::{git::JsonGitAdapter, herdr::HerdrCliAdapter};
-use agent_supervisor_store::store::{MachineState, RunLock};
+use agent_supervisor_process::{
+    git::JsonGitAdapter,
+    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrCoreControlAdapter, StartedAgent},
+};
+use agent_supervisor_store::{
+    cleanup::{SessionCleanup, WorkspaceLaunch},
+    store::{MachineState, RunLock},
+};
 
 use super::{
     CommandRunnerBridge, DispatchCommand, DispatchPorts, DispatchRepository, WorkflowDispatcher,
@@ -37,6 +43,67 @@ fn restore_pre_launch_state(
     }
 }
 
+fn apply_spawned_workspace_launch(
+    workspace_launch: Option<WorkspaceLaunch>,
+    spawned: Option<&StartedAgent>,
+    candidate: &Candidate,
+    forge: Forge,
+    branch: &str,
+    runtime: HerdrRuntime,
+) -> Option<WorkspaceLaunch> {
+    let Some(spawned) = spawned else {
+        return workspace_launch;
+    };
+    let mut launch = workspace_launch.or_else(|| {
+        Some(WorkspaceLaunch {
+            workspace: spawned.workspace_id.clone(),
+            root_pane: spawned.pane_id.clone(),
+            checkout: spawned.checkout_path.clone()?,
+            legacy_agent_name: None,
+            repository: candidate.repository.clone()?,
+            forge,
+            branch: branch.to_owned(),
+            runtime,
+        })
+    })?;
+    launch.workspace = spawned.workspace_id.clone();
+    launch.root_pane = spawned.pane_id.clone();
+    if let Some(path) = &spawned.checkout_path {
+        launch.checkout.clone_from(path);
+    }
+    launch.runtime = runtime;
+    Some(launch)
+}
+
+fn record_preserved_live_cleanup(
+    state: &mut MachineState,
+    candidate: &Candidate,
+    spawned: &StartedAgent,
+    workspace_launch: Option<WorkspaceLaunch>,
+    forge: Forge,
+    branch: &str,
+    runtime: HerdrRuntime,
+) {
+    let resolved = apply_spawned_workspace_launch(
+        workspace_launch,
+        Some(spawned),
+        candidate,
+        forge,
+        branch,
+        runtime,
+    );
+    let terminal_key = spawned.terminal_id.as_str().to_owned();
+    let entry = state
+        .planning_mut()
+        .session_cleanups
+        .entry(terminal_key)
+        .or_insert_with(|| SessionCleanup::new(candidate.work_id.clone(), resolved.clone()));
+    if entry.work_id == candidate.work_id && entry.launch.is_none() {
+        entry.launch = resolved;
+        entry.legacy_recovery_blocked = entry.launch.is_none();
+    }
+}
+
 impl<C: DispatchCommand> WorkflowDispatcher<C> {
     pub(super) fn launch(
         &self,
@@ -49,7 +116,17 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
     ) -> Result<WakeupOutcome, RunError> {
         let (repo, entry) = workflow::resolve_checkout(&self.config, candidate)?;
         let bridge = CommandRunnerBridge(&self.commands);
-        let herdr_port = HerdrCliAdapter { commands: &bridge };
+        let runtime = state
+            .planning()
+            .executions
+            .get(&candidate.work_id)
+            .map_or(entry.herdr_runtime, |exec| exec.runtime);
+        let tui_herdr = HerdrCliAdapter { commands: &bridge };
+        let core_herdr = HerdrCoreControlAdapter::new(&bridge);
+        let herdr_port: &dyn HerdrControlPort = match runtime {
+            HerdrRuntime::Tui => &tui_herdr,
+            HerdrRuntime::Core => &core_herdr,
+        };
         let git_port = JsonGitAdapter { commands: &bridge };
         let github_port = GithubDispatchAdapter { commands: &bridge };
         let bitbucket_port = BitbucketDispatchAdapter {
@@ -65,7 +142,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
             WorkflowForge::Bitbucket => &bitbucket_port,
         };
         let ports = DispatchPorts {
-            herdr: &herdr_port,
+            herdr: herdr_port,
             git: &git_port,
             forge: forge_port,
             linear: &linear_port,
@@ -111,7 +188,12 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let forge_kind = Forge::from(entry.forge);
         let prior_snapshot = if state.planning().executions.contains_key(&candidate.work_id) {
             let snapshot = ports.herdr.snapshot().map_err(error)?;
-            recovery::prune_dispatch_snapshot(state, &snapshot, &batch.evaluated_at)?;
+            recovery::prune_dispatch_snapshot(
+                state,
+                &snapshot,
+                &batch.evaluated_at,
+                ports.herdr.runtime(),
+            )?;
             Some(snapshot)
         } else {
             None
@@ -181,7 +263,7 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         let existing = found.session;
         let existing_branch = found.branch;
         if existing.as_ref().is_some_and(|session| {
-            ["working", "blocked", "unknown"].contains(&session.status.as_str())
+            !session.managed || ["working", "blocked", "unknown"].contains(&session.status.as_str())
         }) {
             return Ok(WakeupOutcome::Skipped);
         }
@@ -288,11 +370,37 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 );
                 return park_decision_for_human(lock, state, batch, candidate, &reason);
             }
+            herdr::VerifyStartOutcome::ParkForHumanLive { started, reason } => {
+                restore_pre_launch_state(state, pre_launch_state, true, &candidate.work_id);
+                record_preserved_live_cleanup(
+                    state,
+                    candidate,
+                    &started,
+                    prepared.workspace_launch.take(),
+                    forge_kind,
+                    &launch.branch,
+                    ports.herdr.runtime(),
+                );
+                return park_decision_for_human(lock, state, batch, candidate, &reason);
+            }
         };
-        let workspace_launch = prepared.workspace_launch.take();
+        let workspace_launch = apply_spawned_workspace_launch(
+            prepared.workspace_launch.take(),
+            started.spawned.as_ref(),
+            candidate,
+            forge_kind,
+            &launch.branch,
+            ports.herdr.runtime(),
+        );
         recovery::stamp_launch_origin_context(state, candidate, entry)?;
-        let prompt =
-            herdr::record_launch(state, candidate, &started.session, launch, workspace_launch);
+        let prompt = herdr::record_launch(
+            state,
+            candidate,
+            &started.session,
+            launch,
+            workspace_launch.clone(),
+            ports.herdr.runtime(),
+        );
 
         match Self::submit(
             ports.herdr,
@@ -310,11 +418,25 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
                 restore_pre_launch_state(
                     state,
                     pre_launch_state,
-                    prepared.ephemeral_workspace().is_none(),
+                    prepared.ephemeral_workspace().is_none() || started.spawned.is_some(),
                     &candidate.work_id,
                 );
-                let reason =
-                    herdr::cleanup_ephemeral_for_parked_start(ports.herdr, &prepared, reason);
+                let reason = if ports.herdr.runtime().is_core()
+                    && let Some(spawned) = started.spawned.as_ref()
+                {
+                    record_preserved_live_cleanup(
+                        state,
+                        candidate,
+                        spawned,
+                        workspace_launch,
+                        forge_kind,
+                        "",
+                        HerdrRuntime::Core,
+                    );
+                    reason
+                } else {
+                    herdr::cleanup_ephemeral_for_parked_start(ports.herdr, &prepared, reason)
+                };
                 park_decision_for_human(lock, state, batch, candidate, &reason)
             }
         }

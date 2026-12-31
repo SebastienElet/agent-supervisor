@@ -293,6 +293,8 @@ fn build_repository_config(
         caps: CapOverrides::default(),
         steps: BTreeMap::new(),
         bots: BTreeMap::new(),
+        lifecycle_mode: agent_supervisor_config::GithubLifecycleMode::Legacy,
+        herdr_runtime: agent_supervisor_config::HerdrRuntime::Tui,
     }
 }
 

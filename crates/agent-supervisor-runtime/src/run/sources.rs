@@ -167,6 +167,7 @@ impl RunSources {
             repositories: extracted.planning_repos,
             repository_forges: extracted.repository_forges,
             github_lifecycle_modes: extracted.github_lifecycle_modes,
+            herdr_runtimes: extracted.herdr_runtimes,
             caps: doc.effective_caps(),
             provider_pools: doc.provider_pools.clone(),
             step_scores: doc.step_scores,
@@ -261,6 +262,44 @@ impl RunSources {
             self.self_update = self_update;
         }
         Ok(())
+    }
+
+    /// Resolves which Herdr runtimes (`(use_tui, use_core)`) must be observed for this pass,
+    /// combining configured repositories with any persisted active executions or unclosed cleanups
+    /// so rolling back a repository never discards an active Core session.
+    #[must_use]
+    pub fn required_herdr_runtimes(
+        &self,
+        persisted_state: Option<&agent_supervisor_store::store::MachineState>,
+    ) -> (bool, bool) {
+        let (mut use_tui, mut use_core) = self.planning.configured_herdr_runtimes();
+        if let Some(state) = persisted_state {
+            for execution in state.planning().executions.values() {
+                match execution.runtime {
+                    agent_supervisor_domain::HerdrRuntime::Tui => use_tui = true,
+                    agent_supervisor_domain::HerdrRuntime::Core => use_core = true,
+                }
+            }
+            for (terminal, cleanup) in &state.planning().session_cleanups {
+                if cleanup.closed {
+                    continue;
+                }
+                let runtime = cleanup.launch.as_ref().map_or_else(
+                    || {
+                        agent_supervisor_domain::HerdrId::parse(terminal)
+                            .map_or(agent_supervisor_domain::HerdrRuntime::Tui, |id| {
+                                id.runtime()
+                            })
+                    },
+                    |launch| launch.runtime,
+                );
+                match runtime {
+                    agent_supervisor_domain::HerdrRuntime::Tui => use_tui = true,
+                    agent_supervisor_domain::HerdrRuntime::Core => use_core = true,
+                }
+            }
+        }
+        (use_tui, use_core)
     }
 
     /// Collects the repositories and worktree roots configured for the active supervisor contexts.

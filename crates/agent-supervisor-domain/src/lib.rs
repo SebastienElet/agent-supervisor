@@ -26,7 +26,7 @@ pub use entities::{
 };
 pub use error::ValidationError;
 pub use event_id::{EventId, EventSubject};
-pub use herdr::{AgentStatus, HerdrId};
+pub use herdr::{AgentStatus, CORE_HERDR_ID_PREFIX, HerdrId, HerdrRuntime};
 pub use primitives::{
     ActorId, AdapterId, Agent, CommitSha, CoordinatorId, ErrorCode, ExternalId, Forge,
     NonEmptyText, Permission, PullRequestKey, PullRequestNumber, RepositoryId, TicketKey,

@@ -5,7 +5,7 @@ use std::{
 
 use agent_supervisor_config::Action;
 use agent_supervisor_domain::{
-    AdapterResult, CommitSha, RepositoryId,
+    AdapterResult, CommitSha, HerdrRuntime, RepositoryId,
     lifecycle::{
         ObservedCheckout, PullRequestLifecycle, UnknownReason, WorkItemId, WorkItemObservations,
     },
@@ -13,7 +13,7 @@ use agent_supervisor_domain::{
 use agent_supervisor_forge::dispatch::GithubDispatchAdapter;
 use agent_supervisor_process::{
     git::{JsonGitAdapter, SystemGitAdapter},
-    herdr::HerdrCliAdapter,
+    herdr::{HerdrCliAdapter, HerdrControlPort, HerdrCoreControlAdapter},
 };
 use agent_supervisor_store::{lifecycle::LifecycleEntry, store::MachineState};
 
@@ -78,17 +78,23 @@ impl MultiRepoLiveGithubPort<'_> {
 
     fn with_live_port<T>(
         &self,
+        runtime: HerdrRuntime,
         repo_root: &Path,
         agent_kind: &str,
         prompt: &str,
         run: impl FnOnce(&LiveGithubLifecyclePort<'_>) -> T,
     ) -> T {
         let bridge = CommandRunnerBridge(&self.commands);
-        let herdr = HerdrCliAdapter { commands: &bridge };
+        let tui_herdr = HerdrCliAdapter { commands: &bridge };
+        let core_herdr = HerdrCoreControlAdapter::new(&bridge);
+        let herdr: &dyn HerdrControlPort = match runtime {
+            HerdrRuntime::Tui => &tui_herdr,
+            HerdrRuntime::Core => &core_herdr,
+        };
         let git = JsonGitAdapter { commands: &bridge };
         let github = GithubDispatchAdapter { commands: &bridge };
         let port = LiveGithubLifecyclePort {
-            herdr: &herdr,
+            herdr,
             git: &git,
             github: &github,
             repo_root,
@@ -96,6 +102,17 @@ impl MultiRepoLiveGithubPort<'_> {
             prompt,
         };
         run(&port)
+    }
+
+    fn resolve_runtime(
+        &self,
+        work_item_id: &WorkItemId,
+        terminal_id: Option<&agent_supervisor_domain::HerdrId>,
+    ) -> HerdrRuntime {
+        terminal_id.map_or_else(
+            || self.policy.herdr_runtime(work_item_id.repository().id()),
+            agent_supervisor_domain::HerdrId::runtime,
+        )
     }
 }
 
@@ -118,7 +135,11 @@ impl LifecycleExecutionPort for MultiRepoLiveGithubPort<'_> {
                 observed_pr: None,
             };
         };
-        self.with_live_port(repo_root, "codex", "", |port| port.probe_external(request))
+        let runtime =
+            self.resolve_runtime(&request.work_item_id, request.target.terminal_id.as_ref());
+        self.with_live_port(runtime, repo_root, "codex", "", |port| {
+            port.probe_external(request)
+        })
     }
 
     fn execute_launch(&self, request: &LaunchEffectRequest) -> LaunchEffectOutcome {
@@ -134,7 +155,9 @@ impl LifecycleExecutionPort for MultiRepoLiveGithubPort<'_> {
             };
         };
         let (agent_kind, prompt) = self.resolve_launch_settings(&request.work_item_id);
-        self.with_live_port(repo_root, &agent_kind, &prompt, |port| {
+        let runtime =
+            self.resolve_runtime(&request.work_item_id, request.target.terminal_id.as_ref());
+        self.with_live_port(runtime, repo_root, &agent_kind, &prompt, |port| {
             port.execute_launch(request)
         })
     }
@@ -151,7 +174,10 @@ impl LifecycleExecutionPort for MultiRepoLiveGithubPort<'_> {
                 ),
             };
         };
-        self.with_live_port(repo_root, "codex", "", |port| port.execute_cleanup(request))
+        let runtime = self.resolve_runtime(&request.work_item_id, Some(&request.terminal_id));
+        self.with_live_port(runtime, repo_root, "codex", "", |port| {
+            port.execute_cleanup(request)
+        })
     }
 }
 

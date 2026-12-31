@@ -1,5 +1,6 @@
 use agent_supervisor_domain::{
-    CommitSha, EventId, Forge, HerdrId, PullRequestKey, PullRequestNumber, RepositoryId, Timestamp,
+    CommitSha, EventId, Forge, HerdrId, HerdrRuntime, PullRequestKey, PullRequestNumber,
+    RepositoryId, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -68,6 +69,8 @@ pub struct WorkspaceLaunch {
     pub repository: RepositoryId,
     pub forge: Forge,
     pub branch: String,
+    #[serde(default, skip_serializing_if = "HerdrRuntime::is_tui")]
+    pub runtime: HerdrRuntime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

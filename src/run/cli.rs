@@ -15,7 +15,7 @@ use agent_supervisor_domain::now_utc_timestamp;
 use agent_supervisor_planning::budget::{
     BudgetPolicy, DEFAULT_WEEKLY_MORNING_REPORTS_COST_PERCENT, PLAN_WAKEUP_COST_HIGH_PERCENT,
 };
-use agent_supervisor_process::{herdr::HerdrSnapshotReader, route::SystemCodexbarRunner};
+use agent_supervisor_process::{herdr::CompositeHerdrSnapshotReader, route::SystemCodexbarRunner};
 use agent_supervisor_runtime::{
     cleanup::CleanupConfig,
     lifecycle::GithubLifecycleRuntime,
@@ -235,7 +235,9 @@ fn execute_cli(args: &RunArgs, preview: bool) -> Result<String, Box<CliError>> {
     let store = state_store(args, mode)?;
 
     let now = now_utc_timestamp().map_err(RunError::Validation)?;
-    let herdr = HerdrSnapshotReader::new();
+    let persisted_state = store.load_state().ok().flatten();
+    let (use_tui, use_core) = sources.required_herdr_runtimes(persisted_state.as_ref());
+    let herdr = CompositeHerdrSnapshotReader::for_runtimes(use_tui, use_core);
     let codexbar = SystemCodexbarRunner::new();
     let dispatcher = build_dispatcher(args, &sources, mode, preview)?;
     let blocked_scope = sources.blocked_scope();

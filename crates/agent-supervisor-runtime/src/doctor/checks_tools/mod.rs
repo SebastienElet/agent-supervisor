@@ -1,4 +1,5 @@
 mod forges;
+mod herdr_core;
 
 use std::{
     collections::BTreeSet,
@@ -44,7 +45,13 @@ pub(super) fn check_tools(
     let mut required_tool_dirs = BTreeSet::new();
 
     check_git(probe, &mut checks, &mut required_tool_dirs);
-    check_herdr(probe, &mut checks, &mut required_tool_dirs);
+    let (use_tui, use_core) = herdr_core::required_herdr_runtimes(loaded);
+    if use_tui {
+        check_herdr(probe, &mut checks, &mut required_tool_dirs);
+    }
+    if use_core {
+        herdr_core::check_herdr_core(probe, &mut checks, &mut required_tool_dirs);
+    }
     check_codexbar_tool(probe, loaded, &mut checks, &mut required_tool_dirs);
     forges::check_gh(probe, loaded, &mut checks, &mut required_tool_dirs);
     forges::check_bkt(probe, loaded, &mut checks, &mut required_tool_dirs);

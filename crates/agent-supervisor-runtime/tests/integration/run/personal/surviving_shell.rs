@@ -94,6 +94,7 @@ fn surviving_shell_releases_verified_ticket_work_but_preserves_operator_waits()
                 workflow: "default".to_owned(),
                 step: "start".to_owned(),
                 terminal_id: "term_shell_1".to_owned(),
+                runtime: agent_supervisor_domain::HerdrRuntime::Tui,
                 before_seq: 0,
                 before_completion: None,
                 submitted: true,

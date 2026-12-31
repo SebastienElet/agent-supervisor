@@ -84,6 +84,7 @@ fn apply_intervention_state(
                     workflow: "ticket".to_owned(),
                     step: "fix_ci".to_owned(),
                     terminal_id: "term-1".to_owned(),
+                    runtime: agent_supervisor_domain::HerdrRuntime::Tui,
                     before_seq: 0,
                     before_completion: None,
                     submitted: true,

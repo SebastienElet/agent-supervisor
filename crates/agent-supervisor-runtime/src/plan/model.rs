@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use agent_supervisor_config::{GithubLifecycleMode, WorkflowResolution};
+use agent_supervisor_config::{GithubLifecycleMode, HerdrRuntime, WorkflowResolution};
 use agent_supervisor_domain::{ProviderPoolPolicy, RepositoryId};
 use agent_supervisor_planning::{
     self as planning, Candidate, CapacityCaps, CapacityCounters, Reason, RepositoryRule,
@@ -21,6 +21,8 @@ pub struct PlanPolicy {
     pub repository_forges: BTreeMap<RepositoryId, agent_supervisor_domain::Forge>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub github_lifecycle_modes: BTreeMap<RepositoryId, GithubLifecycleMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub herdr_runtimes: BTreeMap<RepositoryId, HerdrRuntime>,
     pub caps: CapacityCaps,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_pools: BTreeMap<String, ProviderPoolPolicy>,
@@ -39,6 +41,39 @@ pub struct PlanPolicy {
 }
 
 impl PlanPolicy {
+    #[must_use]
+    pub fn herdr_runtime(&self, repository: &RepositoryId) -> HerdrRuntime {
+        self.herdr_runtimes
+            .get(repository)
+            .copied()
+            .unwrap_or(HerdrRuntime::Tui)
+    }
+
+    #[must_use]
+    pub fn configured_herdr_runtimes(&self) -> (bool, bool) {
+        if self.repositories.is_empty() && self.herdr_runtimes.is_empty() {
+            return (true, false);
+        }
+        let mut use_tui = false;
+        let mut use_core = false;
+        for repo in self.repositories.keys() {
+            match self.herdr_runtime(repo) {
+                HerdrRuntime::Tui => use_tui = true,
+                HerdrRuntime::Core => use_core = true,
+            }
+        }
+        for &runtime in self.herdr_runtimes.values() {
+            match runtime {
+                HerdrRuntime::Tui => use_tui = true,
+                HerdrRuntime::Core => use_core = true,
+            }
+        }
+        if !use_tui && !use_core {
+            use_tui = true;
+        }
+        (use_tui, use_core)
+    }
+
     #[must_use]
     pub(crate) fn github_lifecycle_mode(&self, repository: &RepositoryId) -> GithubLifecycleMode {
         self.github_lifecycle_modes
