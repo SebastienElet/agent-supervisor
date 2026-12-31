@@ -2407,3 +2407,662 @@ fn core_dispatch_preserves_error_on_broken_worktree_git_file() -> TestResult {
     lock.release()?;
     Ok(())
 }
+
+struct ClaudeReviewCoreRunner {
+    repo_root: PathBuf,
+    worktree_path: PathBuf,
+    claude_config_dir: Option<PathBuf>,
+    timeout_at_idle_prompt: bool,
+    space_created: RefCell<bool>,
+    status_state: RefCell<Option<String>>,
+    status_ms: RefCell<u64>,
+    session_id: RefCell<Option<String>>,
+    spawned_argv: RefCell<Vec<String>>,
+    sent_prompts: RefCell<Vec<String>>,
+    calls: RefCell<Vec<(String, Vec<String>)>>,
+}
+
+impl ClaudeReviewCoreRunner {
+    const fn new(
+        repo_root: PathBuf,
+        worktree_path: PathBuf,
+        claude_config_dir: Option<PathBuf>,
+        timeout_at_idle_prompt: bool,
+    ) -> Self {
+        Self {
+            repo_root,
+            worktree_path,
+            claude_config_dir,
+            timeout_at_idle_prompt,
+            space_created: RefCell::new(false),
+            status_state: RefCell::new(None),
+            status_ms: RefCell::new(1_700_000_000_000),
+            session_id: RefCell::new(None),
+            spawned_argv: RefCell::new(Vec::new()),
+            sent_prompts: RefCell::new(Vec::new()),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn encode_claude_project_dir(path: &Path) -> String {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        canonical
+            .to_string_lossy()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect()
+    }
+
+    fn write_entry_skill_transcript(&self) -> Result<(), RunError> {
+        let (Some(config_dir), Some(session_id)) = (
+            self.claude_config_dir.as_ref(),
+            self.session_id.borrow().clone(),
+        ) else {
+            return Ok(());
+        };
+        let project_dir = config_dir
+            .join("projects")
+            .join(Self::encode_claude_project_dir(&self.worktree_path));
+        fs::create_dir_all(&project_dir).map_err(|err| RunError::WakeupDispatch {
+            message: err.to_string(),
+        })?;
+        let line = json!({
+            "type": "user",
+            "message": { "content": "<command-name>/pr-verdict</command-name>" }
+        });
+        fs::write(
+            project_dir.join(format!("{session_id}.jsonl")),
+            format!("{line}\n"),
+        )
+        .map_err(|err| RunError::WakeupDispatch {
+            message: err.to_string(),
+        })
+    }
+
+    fn hc_ls_payload(&self) -> Value {
+        if !*self.space_created.borrow() {
+            return json!({ "terminals": [], "hidden_finished": 0 });
+        }
+        let status = self.status_state.borrow().clone();
+        let agent = if status.is_some() {
+            "claude-code"
+        } else {
+            "fish"
+        };
+        json!({
+            "terminals": [{
+                "address": "t84",
+                "agent": agent,
+                "cwd": self.worktree_path.to_string_lossy(),
+                "state": "live",
+                "status": status,
+                "turn": 0
+            }],
+            "hidden_finished": 0
+        })
+    }
+
+    fn hc_get_payload(&self, address: &str) -> Result<Value, RunError> {
+        if !*self.space_created.borrow() || address != "t84" {
+            return Err(RunError::WakeupDispatch {
+                message: format!(
+                    r#"hc rejected operation: {{"error":{{"kind":"not_found","message":"no terminal {address}"}}}}"#
+                ),
+            });
+        }
+        let status = self
+            .status_state
+            .borrow()
+            .as_ref()
+            .map(|state| json!({ "state": state, "app": "claude-code" }));
+        let status_ms = status.as_ref().map(|_| *self.status_ms.borrow());
+        Ok(json!({
+            "address": "t84",
+            "name": null,
+            "argv": self.spawned_argv.borrow().clone(),
+            "cwd": self.worktree_path.to_string_lossy(),
+            "labels": {
+                "herdr.space": "sp84",
+                "herdr.tab": "tb84",
+                "agent-supervisor.managed": "1",
+                "agent-supervisor.harness": "claude",
+                "agent-supervisor.name": "acme-service-7",
+                "agent-supervisor.checkout": self.worktree_path.to_string_lossy(),
+                "agent-supervisor.repo-root": self.repo_root.to_string_lossy()
+            },
+            "state": "live",
+            "status": status,
+            "status_ms": status_ms,
+            "reported": status.is_some(),
+            "turn": 0
+        }))
+    }
+
+    fn app_ls_payload(&self) -> Value {
+        if !*self.space_created.borrow() {
+            return json!({ "spaces": [], "recent": [] });
+        }
+        json!({
+            "spaces": [{
+                "id": "sp84",
+                "name": "acme/service#7",
+                "folder": self.worktree_path.to_string_lossy(),
+                "machine": null,
+                "active": false,
+                "tabs": [{
+                    "id": "tb84",
+                    "active": true,
+                    "terminals": [{ "terminal": "t84", "pane": "p84" }]
+                }]
+            }],
+            "recent": []
+        })
+    }
+    fn run_hc(&self, args: &[String]) -> Result<Value, RunError> {
+        match args.first().map(String::as_str) {
+            Some("server") => Ok(json!({"version": "0.1.23", "live": 0})),
+            Some("ls") => Ok(self.hc_ls_payload()),
+            Some("get") => {
+                let addr = args.last().map(String::as_str).unwrap_or_default();
+                self.hc_get_payload(addr)
+            }
+            Some("label") => Ok(json!({"address": "t84"})),
+            Some("wait") => {
+                let has_settings = self
+                    .spawned_argv
+                    .borrow()
+                    .iter()
+                    .any(|arg| arg == "--settings");
+                if self.timeout_at_idle_prompt || !has_settings {
+                    *self.status_state.borrow_mut() = None;
+                    Ok(json!({
+                        "terminal": "t84",
+                        "ended": false,
+                        "reason": "timeout",
+                        "status": null,
+                        "turn": 0,
+                        "children": []
+                    }))
+                } else {
+                    *self.status_state.borrow_mut() = Some("idle".to_owned());
+                    Ok(json!({
+                        "terminal": "t84",
+                        "ended": true,
+                        "reason": "status",
+                        "status": "idle",
+                        "turn": 0,
+                        "children": []
+                    }))
+                }
+            }
+            Some("send") => {
+                if let Some(prompt) = args.last() {
+                    self.sent_prompts.borrow_mut().push(prompt.clone());
+                }
+                *self.status_state.borrow_mut() = Some("working".to_owned());
+                *self.status_ms.borrow_mut() += 1000;
+                self.write_entry_skill_transcript()?;
+                Ok(json!({ "started": true, "status": "idle", "turn": 0 }))
+            }
+            _ => Err(RunError::WakeupDispatch {
+                message: format!("unexpected hc args: {args:?}"),
+            }),
+        }
+    }
+
+    fn run_herdr_app(&self, args: &[String]) -> Result<Value, RunError> {
+        match args.first().map(String::as_str) {
+            Some("status") => Ok(json!({"space": "sp0", "errors": []})),
+            Some("ls") => Ok(self.app_ls_payload()),
+            Some("do") if args.get(1).map(String::as_str) == Some("space.new") => {
+                let payload: Value = serde_json::from_str(args.get(2).map_or("{}", String::as_str))
+                    .map_err(|err| RunError::WakeupDispatch {
+                        message: err.to_string(),
+                    })?;
+                let launch_argv: Vec<String> = payload
+                    .get("argv")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let sid = launch_argv.windows(2).find_map(|pair| match pair {
+                    [flag, val] if flag == "--session-id" => Some(val.clone()),
+                    _ => None,
+                });
+                *self.session_id.borrow_mut() = sid;
+                *self.spawned_argv.borrow_mut() = launch_argv;
+                *self.space_created.borrow_mut() = true;
+                Ok(json!({ "space": "sp84", "tab": "tb84", "terminal": "t84" }))
+            }
+            Some("do") if args.get(1).map(String::as_str) == Some("space.close") => {
+                *self.space_created.borrow_mut() = false;
+                *self.status_state.borrow_mut() = None;
+                Ok(json!({ "ok": true }))
+            }
+            _ => Err(RunError::WakeupDispatch {
+                message: format!("unexpected herdr-app args: {args:?}"),
+            }),
+        }
+    }
+}
+
+impl DispatchCommand for ClaudeReviewCoreRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<Value, RunError> {
+        self.calls
+            .borrow_mut()
+            .push((program.to_owned(), args.to_vec()));
+        assert_ne!(program, "herdr");
+        match program {
+            "hc" => self.run_hc(args),
+            "herdr-app" => self.run_herdr_app(args),
+            "gh" => {
+                if args.first().map(String::as_str) == Some("pr")
+                    && args.get(1).map(String::as_str) == Some("view")
+                {
+                    Ok(json!({
+                        "number": 7,
+                        "title": "Review PR 7",
+                        "body": "Body",
+                        "url": "https://github.com/acme/service/pull/7",
+                        "headRefName": "feat/review-7",
+                        "headRefOid": PR_HEAD_SHA,
+                        "baseRefName": "main",
+                        "author": { "login": "contributor" },
+                        "reviews": [],
+                        "comments": [],
+                        "requested_reviewers": [{ "login": "alice" }]
+                    }))
+                } else {
+                    Ok(json!([[]]))
+                }
+            }
+            _ => Err(RunError::WakeupDispatch {
+                message: format!("unexpected program: {program} {args:?}"),
+            }),
+        }
+    }
+
+    fn run_text(&self, program: &str, args: &[String]) -> Result<String, RunError> {
+        self.calls
+            .borrow_mut()
+            .push((program.to_owned(), args.to_vec()));
+        if program == "hc" && args.first().map(String::as_str) == Some("read") {
+            return Ok(
+                "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ⏸ manual mode on · ? for shortcuts\n"
+                    .to_owned(),
+            );
+        }
+        if program == "git" {
+            let joined = args.join(" ");
+            if joined.contains("worktree list --porcelain -z") {
+                let mut out = format!(
+                    "worktree {}\0HEAD {PR_HEAD_SHA}\0branch refs/heads/main\0\0",
+                    self.repo_root.display()
+                );
+                if self.worktree_path.exists() {
+                    let _ = write!(
+                        out,
+                        "worktree {}\0HEAD {PR_HEAD_SHA}\0branch refs/heads/feat/review-7\0\0",
+                        self.worktree_path.display()
+                    );
+                }
+                return Ok(out);
+            }
+            if joined.contains("worktree add") {
+                fs::create_dir_all(&self.worktree_path).map_err(|err| {
+                    RunError::WakeupDispatch {
+                        message: err.to_string(),
+                    }
+                })?;
+                return Ok(String::new());
+            }
+            if joined.contains("rev-parse --verify") {
+                return Ok(PR_HEAD_SHA.to_owned());
+            }
+            if joined.contains("rev-parse HEAD") {
+                return Ok(PR_HEAD_SHA.to_owned());
+            }
+            if joined.contains("remote.origin.url") {
+                return Ok("git@github.com:acme/service.git".to_owned());
+            }
+            if joined.contains("branch --show-current") {
+                return Ok("feat/review-7".to_owned());
+            }
+            if joined.contains("status --porcelain") {
+                return Ok(String::new());
+            }
+            if joined.contains("worktree remove") || joined.contains("worktree prune") {
+                let _ = fs::remove_dir_all(&self.worktree_path);
+                return Ok(String::new());
+            }
+        }
+        Err(RunError::WakeupDispatch {
+            message: format!("unexpected text command: {program} {args:?}"),
+        })
+    }
+}
+
+fn write_claude_review_core_config(
+    config_dir: &Path,
+    checkout: &Path,
+    settings_path: Option<&Path>,
+) -> Result<PathBuf, Box<dyn Error>> {
+    fs::create_dir_all(config_dir.join("prompts"))?;
+    fs::write(
+        config_dir.join("prompts/review.md"),
+        "Review PR {{pr.id}} at {{pr.head}}.",
+    )?;
+    let settings_line = settings_path.map_or_else(String::new, |path| {
+        format!("settings = {:?}\n", path.to_string_lossy())
+    });
+    let config_path = config_dir.join("config.toml");
+    let body = format!(
+        r#"version = 1
+skills = ["pr-verdict"]
+
+[profiles.claude_review]
+harness = "claude"
+provider_pool = "codex"
+{settings_line}
+[workflows.review.steps.start]
+profile = "claude_review"
+on = ["review_requested"]
+priority = 80
+action = "agent"
+prompt = "prompts/review.md"
+skills = ["pr-verdict"]
+entry_skill = "pr-verdict"
+entry_skill_args = "{{{{pr.id}}}} — review head {{{{pr.head}}}}"
+variables = ["pr.id", "pr.head"]
+required_variables = ["pr.id", "pr.head"]
+
+[contexts.personal]
+workflows = ["review"]
+
+[contexts.personal.repositories."acme/service"]
+forge = "github"
+checkout = "{}"
+policy = "assigned"
+user = "alice"
+herdr_runtime = "core"
+"#,
+        checkout.display()
+    );
+    fs::write(&config_path, body)?;
+    Ok(config_path)
+}
+
+fn review_pr_for_core() -> Result<PullRequest, Box<dyn Error>> {
+    let raw = json!({
+        "forge": "github",
+        "repository": "acme/service",
+        "number": 7,
+        "title": "Review PR 7",
+        "state": "open",
+        "is_draft": false,
+        "head_sha": PR_HEAD_SHA,
+        "author": "contributor",
+        "source_branch": "feat/review-7",
+        "destination_branch": "main",
+        "updated_at": "2026-12-31T10:00:00Z",
+        "ci_runs": [],
+        "reviews": [],
+        "comments": [],
+        "threads": [],
+        "tasks": [],
+        "requested_reviewers": ["alice"]
+    });
+    Ok(serde_json::from_value(raw)?)
+}
+
+fn seed_core_review_fixture(
+    temp: &TempDir,
+    settings_path: Option<&Path>,
+) -> Result<(DispatchFixture, PullRequest), Box<dyn Error>> {
+    let config_dir = temp.path().join("config");
+    let state_dir = temp.path().join("state");
+    let repo_root = temp.path().join("repo");
+    init_git_repo(&repo_root)?;
+    let config_path = write_claude_review_core_config(&config_dir, &repo_root, settings_path)?;
+
+    let mut sources = RunSources::load_file(&config_path)?;
+    let mut budget = agent_supervisor_planning::budget::BudgetPolicy::default();
+    sources.configure_workflow_policies(&mut budget)?;
+    let dispatch = sources.dispatch.ok_or("expected dispatch config")?;
+    let store = StateStore::new(&state_dir, RunMode::Live);
+
+    let now = ts("2026-12-31T10:00:00Z")?;
+    let pr = review_pr_for_core()?;
+    let mut state = MachineState::empty(RunMode::Live, now.clone());
+    let adapter_result = AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Github,
+        collected_at: now.clone(),
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Points, 0, None, None, None)?,
+        tickets: Vec::new(),
+        pull_requests: vec![pr.clone()],
+        partial_errors: Vec::new(),
+    })?;
+    state.upsert_adapter(adapter_result);
+    let decision_id = DecisionId::parse("review_requested-acme-service-7")?;
+    let decision = DecisionRecord::new_pending(
+        decision_id.clone(),
+        DecisionKind::parse("review_requested")?,
+        vec![pr.head_event_id()],
+        NonEmptyText::parse("Review requested on acme/service#7")?,
+        now,
+    )?;
+    state.insert_pending_decision(decision.clone())?;
+    let RunLockAcquisition::Acquired(lock) = store.try_acquire_run_lock()? else {
+        return Err("could not acquire state lock".into());
+    };
+    lock.save_state(&state)?;
+    lock.release()?;
+
+    let candidate = make_candidate(
+        decision_id.as_str(),
+        "acme/service#7",
+        CandidateKind::Review,
+        vec!["alice"],
+        false,
+        false,
+    )?;
+    Ok((
+        DispatchFixture {
+            config_path,
+            repo_root,
+            store,
+            policy: sources.planning,
+            dispatch,
+            candidate,
+            decision,
+        },
+        pr,
+    ))
+}
+
+#[test]
+fn core_review_launch_uses_same_readiness_path_as_ticket_launch_and_sends_task() -> TestResult {
+    let temp = TempDir::new("core-review-ready")?;
+    let claude_config = temp.path().join("claude-config");
+    fs::create_dir_all(&claude_config)?;
+    let settings_path = temp.path().join("claude-settings.json");
+    fs::write(
+        &settings_path,
+        json!({
+            "env": {
+                "CLAUDE_CONFIG_DIR": claude_config.to_string_lossy(),
+                "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"
+            }
+        })
+        .to_string(),
+    )?;
+    let (fixture, pr) = seed_core_review_fixture(&temp, Some(&settings_path))?;
+    let pr_work_key = format!("pr:{}", pr.key());
+    let worktree = temp.path().join("wt-review-7");
+    let dispatcher = WorkflowDispatcher {
+        config: fixture.dispatch,
+        commands: ClaudeReviewCoreRunner::new(
+            fixture.repo_root,
+            worktree,
+            Some(claude_config),
+            false,
+        ),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let herdr = MixedSnapshotSource(empty_core_snapshot_with_tui_unavailable()?);
+    let adapter = StaticGithubSource(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Github,
+        collected_at: ts("2026-12-31T10:01:00Z")?,
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Points, 0, None, None, None)?,
+        tickets: Vec::new(),
+        pull_requests: vec![pr],
+        partial_errors: Vec::new(),
+    })?);
+    let policies = RunPolicies {
+        planning: fixture.policy.clone(),
+        wakeup: agent_supervisor_planning::wakeup::WakeupPolicy::default(),
+        blocked: agent_supervisor_runtime::run::BlockedConfig::default(),
+        blocked_scope: agent_supervisor_runtime::run::BlockedScope::default(),
+        budget: agent_supervisor_planning::budget::BudgetPolicy::default(),
+    };
+    let report = run_pass_with_planning(
+        &fixture.store,
+        ts("2026-12-31T10:01:00Z")?,
+        &herdr,
+        &[&adapter],
+        &StaticCodexQuota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert_eq!(report.sent_decisions.len(), 1);
+
+    let argv = dispatcher.commands.spawned_argv.borrow().clone();
+    assert_eq!(argv.first().map(String::as_str), Some("claude"));
+    assert!(argv.iter().any(|arg| arg == "--settings"), "{argv:?}");
+    assert!(argv.iter().any(|arg| arg == "--session-id"), "{argv:?}");
+    assert!(
+        argv.iter().any(|arg| arg == "--append-system-prompt-file"),
+        "{argv:?}"
+    );
+    let sent = dispatcher.commands.sent_prompts.borrow().clone();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent.first()
+            .is_some_and(|prompt| prompt.starts_with("/pr-verdict ")),
+        "{sent:?}"
+    );
+
+    let state = fixture
+        .store
+        .load_state()?
+        .ok_or("missing persisted state")?;
+    let exec = state
+        .planning()
+        .executions
+        .get(&pr_work_key)
+        .ok_or_else(|| {
+            format!(
+                "expected Core review execution for {pr_work_key}, got {:?}",
+                state.planning().executions.keys().collect::<Vec<_>>()
+            )
+        })?;
+    assert_eq!(exec.runtime, HerdrRuntime::Core);
+    assert!(exec.verified);
+    Ok(())
+}
+
+#[test]
+fn core_start_timeout_at_idle_prompt_closes_terminal_and_avoids_awaiting_human() -> TestResult {
+    let temp = TempDir::new("core-review-timeout-prompt")?;
+    let (fixture, pr) = seed_core_review_fixture(&temp, None)?;
+    let worktree = temp.path().join("wt-review-timeout");
+    let dispatcher = WorkflowDispatcher {
+        config: fixture.dispatch,
+        commands: ClaudeReviewCoreRunner::new(fixture.repo_root, worktree.clone(), None, true),
+        notifications: Box::new(DisabledWakeupDispatcher),
+    };
+    let herdr = MixedSnapshotSource(empty_core_snapshot_with_tui_unavailable()?);
+    let adapter = StaticGithubSource(AdapterResult::new(AdapterResultInput {
+        schema_version: SCHEMA_VERSION,
+        adapter: AdapterId::Github,
+        collected_at: ts("2026-12-31T10:01:00Z")?,
+        api_consumption: ApiConsumption::new(ConsumptionUnit::Points, 0, None, None, None)?,
+        tickets: Vec::new(),
+        pull_requests: vec![pr],
+        partial_errors: Vec::new(),
+    })?);
+    let policies = RunPolicies {
+        planning: fixture.policy.clone(),
+        wakeup: agent_supervisor_planning::wakeup::WakeupPolicy::default(),
+        blocked: agent_supervisor_runtime::run::BlockedConfig::default(),
+        blocked_scope: agent_supervisor_runtime::run::BlockedScope::default(),
+        budget: agent_supervisor_planning::budget::BudgetPolicy::default(),
+    };
+    let report = run_pass_with_planning(
+        &fixture.store,
+        ts("2026-12-31T10:01:00Z")?,
+        &herdr,
+        &[&adapter],
+        &StaticCodexQuota,
+        &dispatcher,
+        &policies,
+    )?;
+    assert!(report.sent_decisions.is_empty());
+
+    let argv = dispatcher.commands.spawned_argv.borrow().clone();
+    assert!(
+        argv.windows(2)
+            .any(|pair| matches!(pair, [flag, val] if flag == "--settings" && val == "{}")),
+        "Claude Core review launch without profile settings must pass --settings '{{}}': {argv:?}"
+    );
+    assert!(
+        !*dispatcher.commands.space_created.borrow(),
+        "orphaned idle Core space must be closed on start timeout"
+    );
+    assert!(
+        !worktree.exists(),
+        "newly created worktree must be removed after orphaned idle timeout"
+    );
+    assert!(
+        report.partial_errors.iter().any(|err| err
+            .code()
+            .map(agent_supervisor_domain::ErrorCode::as_str)
+            == Some("dispatch_failed")),
+        "expected retryable supervisor dispatch_failed diagnostic: {:?}",
+        report.partial_errors
+    );
+
+    let persisted = fixture
+        .store
+        .load_state()?
+        .ok_or("missing persisted state")?;
+    assert!(
+        persisted
+            .decisions()
+            .iter()
+            .all(|d| d.status() != DecisionStatus::AwaitingHuman),
+        "start timeout at idle prompt must not create an awaiting_human decision: {:?}",
+        persisted.decisions()
+    );
+    assert!(
+        persisted
+            .find_decision(fixture.decision.id())
+            .is_some_and(|d| d.status() == DecisionStatus::Pending)
+    );
+    assert!(persisted.planning().executions.is_empty());
+    assert!(persisted.planning().session_cleanups.is_empty());
+    assert!(
+        persisted
+            .planning()
+            .retry_after
+            .contains_key(fixture.decision.id().as_str())
+    );
+    Ok(())
+}

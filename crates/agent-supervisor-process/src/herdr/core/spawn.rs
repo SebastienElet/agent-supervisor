@@ -4,7 +4,9 @@ use agent_supervisor_domain::{AgentStatus, HerdrId};
 use serde_json::{Value, json};
 
 use super::{
-    super::{AgentStartRequest, AgentStartResult, HerdrControlError, StartedAgent},
+    super::{
+        AgentStartRequest, AgentStartResult, HerdrControlError, HerdrControlPort, StartedAgent,
+    },
     control::{HerdrCoreControlAdapter, PendingCoreWorkspace},
     model::{
         CoreWaitResult, LABEL_CHECKOUT, LABEL_HARNESS, LABEL_MANAGED, LABEL_NAME, LABEL_REPO_ROOT,
@@ -14,6 +16,16 @@ use super::{
 };
 
 const STARTUP_WAIT_TIMEOUT_SECS: &str = "8";
+
+enum StartupReadiness {
+    Ready(StartedAgent),
+    NotReadyLive {
+        started: StartedAgent,
+        code: String,
+        message: Option<String>,
+    },
+    PromptIdleTimeout(StartedAgent),
+}
 
 impl HerdrCoreControlAdapter<'_> {
     pub(super) fn label_terminal(
@@ -54,11 +66,42 @@ impl HerdrCoreControlAdapter<'_> {
         HerdrId::core_pane(&raw_pane, terminal_addr).map_err(invalid_response)
     }
 
-    pub(super) fn wait_for_startup_readiness(
+    fn terminal_shows_idle_agent_prompt(&self, terminal_addr: &str, kind: &str) -> bool {
+        let args = [
+            "read".to_owned(),
+            "--lines".to_owned(),
+            "20".to_owned(),
+            terminal_addr.to_owned(),
+        ];
+        let Ok(output) = self.commands.run_text("hc", &args) else {
+            return false;
+        };
+        screen_shows_idle_agent_prompt(kind, &output)
+    }
+
+    fn close_spawned_terminal(
+        &self,
+        pane_id: &HerdrId,
+        terminal_addr: &str,
+    ) -> Result<(), HerdrControlError> {
+        if let Some(app_pane) = pane_id.core_pane_id()
+            && app_pane != terminal_addr
+        {
+            let payload = json!({ "pane": app_pane }).to_string();
+            let _ = self.run_app_json(&["do", "pane.close", &payload])?;
+            return Ok(());
+        }
+        let _ = self.run_hc_json(&["kill", "--json", terminal_addr])?;
+        let _ = self.run_hc_json(&["rm", "--json", terminal_addr])?;
+        Ok(())
+    }
+
+    fn wait_for_startup_readiness(
         &self,
         started: StartedAgent,
         terminal_addr: &str,
-    ) -> Result<AgentStartResult, HerdrControlError> {
+        kind: &str,
+    ) -> Result<StartupReadiness, HerdrControlError> {
         let raw = self.run_hc_json(&[
             "wait",
             "--json",
@@ -77,7 +120,7 @@ impl HerdrCoreControlAdapter<'_> {
                     && wait.reason == "status"
                     && matches!(wait.status.as_deref(), Some("idle" | "done"))
                 {
-                    return Ok(AgentStartResult::Spawned(started));
+                    return Ok(StartupReadiness::Ready(started));
                 }
                 if wait.reason == "exit" {
                     return Err(HerdrControlError::CommandFailed {
@@ -85,6 +128,12 @@ impl HerdrCoreControlAdapter<'_> {
                             "herdr-core terminal {terminal_addr} exited during startup before reaching a ready prompt"
                         ),
                     });
+                }
+                if wait.reason == "timeout"
+                    && wait.status.is_none()
+                    && self.terminal_shows_idle_agent_prompt(terminal_addr, kind)
+                {
+                    return Ok(StartupReadiness::PromptIdleTimeout(started));
                 }
                 let code = match wait.status.as_deref() {
                     Some("blocked" | "error") => "agent_blocked".to_owned(),
@@ -97,13 +146,13 @@ impl HerdrCoreControlAdapter<'_> {
                     wait.reason,
                     wait.status.as_deref().unwrap_or("none")
                 ));
-                Ok(AgentStartResult::NotReadyLive {
+                Ok(StartupReadiness::NotReadyLive {
                     started,
                     code,
                     message,
                 })
             }
-            Err(err) => Ok(AgentStartResult::NotReadyLive {
+            Err(err) => Ok(StartupReadiness::NotReadyLive {
                 started,
                 code: "timeout".to_owned(),
                 message: Some(err.to_string()),
@@ -160,9 +209,41 @@ impl HerdrCoreControlAdapter<'_> {
             workspace_id,
             terminal_id,
             pane_id,
-            checkout_path: Some(pending.checkout_path),
+            checkout_path: Some(pending.checkout_path.clone()),
         };
-        self.wait_for_startup_readiness(started, terminal_addr)
+        match self.wait_for_startup_readiness(started, terminal_addr, request.kind)? {
+            StartupReadiness::Ready(started) => Ok(AgentStartResult::Spawned(started)),
+            StartupReadiness::NotReadyLive {
+                started,
+                code,
+                message,
+            } => Ok(AgentStartResult::NotReadyLive {
+                started,
+                code,
+                message,
+            }),
+            StartupReadiness::PromptIdleTimeout(started) => {
+                match self.close_workspace(&started.workspace_id) {
+                    Ok(()) => {
+                        if pending.created_checkout {
+                            self.restore_pending(pending);
+                        }
+                        Err(HerdrControlError::CommandFailed {
+                            detail: format!(
+                                "herdr-core terminal {} timed out waiting for status while showing an idle agent prompt; closed orphaned terminal",
+                                started.terminal_id
+                            ),
+                        })
+                    }
+                    Err(close_err) => Err(HerdrControlError::CommandFailed {
+                        detail: format!(
+                            "herdr-core terminal {} timed out waiting for status while showing an idle agent prompt (closing {} failed: {close_err})",
+                            started.terminal_id, started.workspace_id
+                        ),
+                    }),
+                }
+            }
+        }
     }
 
     pub(super) fn spawn_in_existing_space(
@@ -242,8 +323,72 @@ impl HerdrCoreControlAdapter<'_> {
             pane_id,
             checkout_path: Some(checkout),
         };
-        self.wait_for_startup_readiness(started, terminal_addr)
+        match self.wait_for_startup_readiness(started, terminal_addr, request.kind)? {
+            StartupReadiness::Ready(started) => Ok(AgentStartResult::Spawned(started)),
+            StartupReadiness::NotReadyLive {
+                started,
+                code,
+                message,
+            } => Ok(AgentStartResult::NotReadyLive {
+                started,
+                code,
+                message,
+            }),
+            StartupReadiness::PromptIdleTimeout(started) => {
+                match self.close_spawned_terminal(&started.pane_id, terminal_addr) {
+                    Ok(()) => Err(HerdrControlError::CommandFailed {
+                        detail: format!(
+                            "herdr-core terminal {} timed out waiting for status while showing an idle agent prompt; closed orphaned terminal",
+                            started.terminal_id
+                        ),
+                    }),
+                    Err(close_err) => Err(HerdrControlError::CommandFailed {
+                        detail: format!(
+                            "herdr-core terminal {} timed out waiting for status while showing an idle agent prompt (closing {} failed: {close_err})",
+                            started.terminal_id, started.pane_id
+                        ),
+                    }),
+                }
+            }
+        }
     }
+}
+
+fn screen_shows_idle_agent_prompt(kind: &str, output: &str) -> bool {
+    const DIALOG_CUES: &[&str] = &[
+        "enter to confirm",
+        "enter to continue",
+        "enter to select",
+        "esc to cancel",
+        "↑/↓ to navigate",
+        "do you trust",
+        "do you want to",
+        "choose the text style",
+    ];
+    let lower = output.to_ascii_lowercase();
+    if DIALOG_CUES.iter().any(|cue| lower.contains(cue)) {
+        return false;
+    }
+    output.lines().any(|line| {
+        let line = line.trim_end_matches('\r');
+        let rest = match kind {
+            "claude" => line.strip_prefix('❯'),
+            "codex" => line.strip_prefix('›'),
+            _ => line.strip_prefix('❯').or_else(|| line.strip_prefix('›')),
+        };
+        let Some(rest) = rest else {
+            return false;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return false;
+        }
+        !is_numbered_menu_choice(rest.trim_start())
+    })
+}
+
+fn is_numbered_menu_choice(text: &str) -> bool {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && text[digits..].starts_with('.')
 }
 
 pub(super) fn invalid_response(err: impl std::fmt::Display) -> HerdrControlError {

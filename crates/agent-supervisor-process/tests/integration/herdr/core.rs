@@ -844,3 +844,313 @@ fn core_workspace_adapter_blocks_unmanaged_shell_and_closes_owned_linked_worktre
     assert!(recorded.contains("\"id\":\"sp5\""));
     Ok(())
 }
+
+#[test]
+fn core_argv_defaults_claude_settings_when_profile_omits_them() -> TestResult {
+    let prompt_file = PathBuf::from("/tmp/context.md");
+    let claude_review = build_core_agent_argv(&AgentStartRequest {
+        name: "review",
+        kind: "claude",
+        pane_id: "hc:pending:pane:1",
+        model: None,
+        settings: None,
+        session_id: Some("11111111-2222-4333-8444-555555555555"),
+        append_system_prompt_file: Some(&prompt_file),
+    })?;
+    assert_eq!(
+        claude_review,
+        vec![
+            "claude",
+            "--settings",
+            "{}",
+            "--session-id",
+            "11111111-2222-4333-8444-555555555555",
+            "--append-system-prompt-file",
+            "/tmp/context.md",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn core_control_closes_new_space_on_timeout_at_idle_prompt() -> TestResult {
+    let prompt_file = PathBuf::from("/tmp/review-context.md");
+    let idle_prompt_runner = ScriptedRunner::new(
+        vec![
+            Ok(json!({"version": "0.1.23", "live": 0})),
+            Ok(json!({"space": "sp0"})),
+            Ok(json!({"space": "sp84", "tab": "tb84", "terminal": "t84"})),
+            Ok(json!({"address": "t84"})),
+            Ok(
+                json!({"spaces": [{"id": "sp84", "name": "repo#84", "folder": "/tmp/worktrees/repo/pr-84", "machine": null, "active": false, "tabs": [{"id": "tb84", "active": true, "terminals": [{"terminal": "t84", "pane": "p84"}]}]}]}),
+            ),
+            Ok(
+                json!({"terminal": "t84", "ended": false, "reason": "timeout", "status": null, "turn": 0, "children": []}),
+            ),
+            Ok(
+                json!({"hidden_finished": 0, "terminals": [{"address": "t84", "agent": "fish", "cwd": "/tmp/worktrees/repo/pr-84", "state": "live", "turn": 0}]}),
+            ),
+            Ok(
+                json!({"address": "t84", "argv": ["fish"], "cwd": "/tmp/worktrees/repo/pr-84", "labels": {"herdr.space": "sp84", "agent-supervisor.managed": "1", "agent-supervisor.harness": "claude"}, "state": "live", "status": null, "reported": false, "turn": 0}),
+            ),
+            Ok(
+                json!({"spaces": [{"id": "sp84", "name": "repo#84", "folder": "/tmp/worktrees/repo/pr-84", "machine": null, "active": false, "tabs": [{"id": "tb84", "active": true, "terminals": [{"terminal": "t84", "pane": "p84"}]}]}]}),
+            ),
+            Ok(json!({"ok": true})),
+        ],
+        vec![
+            Ok(String::new()),
+            Ok(
+                "────────────────────────────────────────\n❯\u{a0}Try \"write a test\"\n────────────────────────────────────────\n  ⏸ manual mode on · ? for shortcuts\n"
+                    .to_owned(),
+            ),
+            Ok(
+                "worktree /tmp/repo\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0worktree /tmp/worktrees/repo/pr-84\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/pr-84\0\0"
+                    .to_owned(),
+            ),
+            Ok(String::new()),
+        ],
+    );
+    let adapter = HerdrCoreControlAdapter::new(&idle_prompt_runner)
+        .with_worktrees_root(PathBuf::from("/tmp/worktrees"));
+    let WorktreeCreateOutcome::Created(prepared) =
+        adapter.create_worktree(Path::new("/tmp/repo"), "pr-84", "repo#84", None)?
+    else {
+        return Err("expected created worktree".into());
+    };
+    let pending_pane = prepared.root_pane_id.ok_or("expected pending pane")?;
+    let err = adapter
+        .start_agent_session(&AgentStartRequest {
+            name: "sup-84",
+            kind: "claude",
+            pane_id: &pending_pane,
+            model: None,
+            settings: None,
+            session_id: Some("11111111-2222-4333-8444-555555555584"),
+            append_system_prompt_file: Some(&prompt_file),
+        })
+        .err()
+        .ok_or("expected CommandFailed when start times out at idle prompt")?;
+    assert!(
+        matches!(err, HerdrControlError::CommandFailed { .. }),
+        "expected CommandFailed, got {err:?}"
+    );
+    adapter.remove_worktree(&prepared.workspace_id)?;
+    let calls = idle_prompt_runner.calls();
+    assert!(
+        calls.iter().any(|(prog, args)| {
+            prog == "herdr-app" && args.get(1).map(String::as_str) == Some("space.close")
+        }),
+        "expected orphaned space to be closed: {calls:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn core_control_closes_new_pane_in_existing_space_on_timeout_at_idle_prompt() -> TestResult {
+    let existing_space_runner = ScriptedRunner::new(
+        vec![
+            Ok(json!({
+                "address": "t90",
+                "argv": ["fish"],
+                "cwd": "/tmp/wt-90",
+                "labels": { "herdr.space": "sp90" },
+                "state": "live",
+                "status": null,
+                "reported": false,
+                "turn": 0
+            })),
+            Ok(json!({
+                "spaces": [{
+                    "id": "sp90",
+                    "name": "repo#90",
+                    "folder": "/tmp/wt-90",
+                    "machine": null,
+                    "active": false,
+                    "tabs": [{ "id": "tb90", "active": true, "terminals": [{ "terminal": "t90", "pane": "p90" }] }]
+                }]
+            })),
+            Ok(json!({ "tab": "tb91", "terminal": "t91" })),
+            Ok(json!({ "address": "t91" })),
+            Ok(json!({
+                "spaces": [{
+                    "id": "sp90",
+                    "name": "repo#90",
+                    "folder": "/tmp/wt-90",
+                    "machine": null,
+                    "active": false,
+                    "tabs": [
+                        { "id": "tb90", "active": false, "terminals": [{ "terminal": "t90", "pane": "p90" }] },
+                        { "id": "tb91", "active": true, "terminals": [{ "terminal": "t91", "pane": "p91" }] }
+                    ]
+                }]
+            })),
+            Ok(
+                json!({"terminal": "t91", "ended": false, "reason": "timeout", "status": null, "turn": 0, "children": []}),
+            ),
+            Ok(json!({ "ok": true })),
+        ],
+        vec![Ok("❯\n".to_owned())],
+    );
+    let existing_adapter = HerdrCoreControlAdapter::new(&existing_space_runner);
+    let err = existing_adapter
+        .start_agent_session(&AgentStartRequest {
+            name: "sup-90",
+            kind: "claude",
+            pane_id: "hc:pane:p90:t90",
+            model: None,
+            settings: None,
+            session_id: None,
+            append_system_prompt_file: None,
+        })
+        .err()
+        .ok_or("expected CommandFailed on existing-space idle prompt timeout")?;
+    assert!(matches!(err, HerdrControlError::CommandFailed { .. }));
+    let existing_calls = existing_space_runner.calls();
+    assert!(existing_calls.iter().any(|(prog, args)| {
+        prog == "herdr-app"
+            && args.get(1).map(String::as_str) == Some("pane.close")
+            && args
+                .get(2)
+                .is_some_and(|payload| payload.contains("\"p91\""))
+    }));
+    assert!(existing_calls.iter().all(|(prog, args)| {
+        !(prog == "herdr-app" && args.get(1).map(String::as_str) == Some("space.close"))
+    }));
+    Ok(())
+}
+
+#[test]
+fn core_control_keeps_interactive_dialog_live_on_start_timeout() -> TestResult {
+    let dialog_runner = ScriptedRunner::new(
+        vec![
+            Ok(json!({"version": "0.1.23", "live": 0})),
+            Ok(json!({"space": "sp0"})),
+            Ok(json!({"space": "sp85", "tab": "tb85", "terminal": "t85"})),
+            Ok(json!({"address": "t85"})),
+            Ok(
+                json!({"spaces": [{"id": "sp85", "name": "repo#85", "folder": "/tmp/worktrees/repo/pr-85", "machine": null, "active": false, "tabs": [{"id": "tb85", "active": true, "terminals": [{"terminal": "t85", "pane": "p85"}]}]}]}),
+            ),
+            Ok(
+                json!({"terminal": "t85", "ended": false, "reason": "timeout", "status": null, "turn": 0, "children": []}),
+            ),
+        ],
+        vec![
+            Ok(String::new()),
+            Ok(
+                "Do you trust the files in this folder?\n❯ 1. Yes, proceed\n  2. No, exit\nEnter to confirm · Esc to cancel\n"
+                    .to_owned(),
+            ),
+        ],
+    );
+    let dialog_adapter = HerdrCoreControlAdapter::new(&dialog_runner)
+        .with_worktrees_root(PathBuf::from("/tmp/worktrees"));
+    let WorktreeCreateOutcome::Created(dialog_prepared) =
+        dialog_adapter.create_worktree(Path::new("/tmp/repo"), "pr-85", "repo#85", None)?
+    else {
+        return Err("expected created worktree for dialog".into());
+    };
+    let dialog_pane = dialog_prepared.root_pane_id.ok_or("expected pane")?;
+    let dialog_result = dialog_adapter.start_agent_session(&AgentStartRequest {
+        name: "sup-85",
+        kind: "claude",
+        pane_id: &dialog_pane,
+        model: None,
+        settings: None,
+        session_id: None,
+        append_system_prompt_file: None,
+    })?;
+    assert!(
+        matches!(dialog_result, AgentStartResult::NotReadyLive { ref code, .. } if code == "timeout"),
+        "interactive dialog must stay NotReadyLive for human intervention: {dialog_result:?}"
+    );
+    assert!(dialog_runner.calls().iter().all(|(prog, args)| {
+        !(prog == "herdr-app" && args.get(1).map(String::as_str) == Some("space.close"))
+    }));
+    Ok(())
+}
+
+#[test]
+fn core_control_claude_review_launch_without_profile_settings_reaches_idle_and_sends_task()
+-> TestResult {
+    let prompt_file = PathBuf::from("/tmp/review-dispatch-context.md");
+    let runner = ScriptedRunner::new(
+        vec![
+            Ok(json!({"version": "0.1.23", "live": 0})),
+            Ok(json!({"space": "sp0"})),
+            Ok(json!({"space": "sp86", "tab": "tb86", "terminal": "t86"})),
+            Ok(json!({"address": "t86"})),
+            Ok(
+                json!({"spaces": [{"id": "sp86", "name": "repo#86", "folder": "/tmp/worktrees/repo/pr-86", "machine": null, "active": false, "tabs": [{"id": "tb86", "active": true, "terminals": [{"terminal": "t86", "pane": "p86"}]}]}]}),
+            ),
+            Ok(
+                json!({"terminal": "t86", "ended": true, "reason": "status", "status": "idle", "turn": 0, "children": []}),
+            ),
+            Ok(json!({
+                "address": "t86",
+                "argv": ["fish"],
+                "cwd": "/tmp/worktrees/repo/pr-86",
+                "labels": {
+                    "herdr.space": "sp86",
+                    "agent-supervisor.managed": "1",
+                    "agent-supervisor.harness": "claude"
+                },
+                "state": "live",
+                "status": { "state": "idle", "app": "claude-code" },
+                "status_ms": 1_700_000_000_000_u64,
+                "reported": true,
+                "turn": 0
+            })),
+            Ok(json!({ "started": true, "status": "idle", "turn": 0 })),
+        ],
+        vec![Ok(String::new())],
+    );
+    let adapter =
+        HerdrCoreControlAdapter::new(&runner).with_worktrees_root(PathBuf::from("/tmp/worktrees"));
+    let WorktreeCreateOutcome::Created(prepared) =
+        adapter.create_worktree(Path::new("/tmp/repo"), "pr-86", "repo#86", None)?
+    else {
+        return Err("expected created worktree".into());
+    };
+    let pending_pane = prepared.root_pane_id.ok_or("expected pending pane")?;
+    let AgentStartResult::Spawned(started) = adapter.start_agent_session(&AgentStartRequest {
+        name: "sup-86",
+        kind: "claude",
+        pane_id: &pending_pane,
+        model: None,
+        settings: None,
+        session_id: Some("11111111-2222-4333-8444-555555555586"),
+        append_system_prompt_file: Some(&prompt_file),
+    })?
+    else {
+        return Err("expected Spawned on claude-code idle readiness".into());
+    };
+    adapter.prompt_agent(started.pane_id.as_str(), "/pr-verdict 86")?;
+
+    let calls = runner.calls();
+    let space_new = calls
+        .iter()
+        .find(|(prog, args)| {
+            prog == "herdr-app" && args.get(1).map(String::as_str) == Some("space.new")
+        })
+        .ok_or("expected space.new call")?;
+    let payload: Value = serde_json::from_str(space_new.1.get(2).ok_or("missing payload")?)?;
+    assert_eq!(
+        payload.get("argv"),
+        Some(&json!([
+            "claude",
+            "--settings",
+            "{}",
+            "--session-id",
+            "11111111-2222-4333-8444-555555555586",
+            "--append-system-prompt-file",
+            "/tmp/review-dispatch-context.md"
+        ]))
+    );
+    assert!(calls.iter().any(|(prog, args)| {
+        prog == "hc"
+            && args.first().map(String::as_str) == Some("send")
+            && args.last().map(String::as_str) == Some("/pr-verdict 86")
+    }));
+    Ok(())
+}
