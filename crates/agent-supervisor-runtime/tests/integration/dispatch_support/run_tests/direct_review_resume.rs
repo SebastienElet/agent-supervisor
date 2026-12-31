@@ -4,6 +4,8 @@ mod bounded;
 mod continuation;
 #[path = "direct_review_resume/guards_and_relaunch.rs"]
 mod guards_and_relaunch;
+#[path = "direct_review_resume/unverified_submission.rs"]
+mod unverified_submission;
 
 use agent_supervisor_domain::NonEmptyText;
 use agent_supervisor_runtime::run::dispatch::DispatchConfig;

@@ -13,8 +13,10 @@ use super::{
     super::{CommandRunnerBridge, DispatchCommand, WorkflowDispatcher, herdr, review_yield},
     CHANGED_REVIEWER, MISSING_VERDICT, REVIEWER_QUESTION, UNCERTAIN_SUBMISSION, UNSCOPED_VERDICT,
     continuation::{is_authorized_continuation, legacy_review, recheck_legacy_review},
-    direct_step, finish_review, is_delivered_direct_review, is_review_verdict_wait, note,
-    park_review, settle_descendant_review,
+    direct_step, finish_review, is_delivered_direct_review, is_review_verdict_wait,
+    is_uncertain_submission_wait, note, park_review,
+    session::has_live_review_session,
+    settle_descendant_review,
 };
 use crate::{
     plan::PlanPolicy,
@@ -114,6 +116,17 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         }
         let attempts = progress.attempts;
         let step_result = progress.step_result.clone();
+        if can_retry_uncertain_submission(&decision, requested, verdict, attempts, step.limit)
+            && !has_live_review_session(&self.commands, state, pr, &candidate.work_id, herdr)
+        {
+            return state
+                .resume_resolved_human_wait(
+                    decision.id(),
+                    now.clone(),
+                    note("Review verdict missing after an unverified direct submission; no live session remains")?,
+                )
+                .map_err(RunError::Store);
+        }
         reconcile_missing_verdict(
             state,
             &decision,
@@ -211,6 +224,22 @@ impl<C: DispatchCommand> WorkflowDispatcher<C> {
         };
         settle_descendant_review(state, &launch_decision, launch_event, event, &work_id, now)
     }
+}
+
+fn can_retry_uncertain_submission(
+    decision: &DecisionRecord,
+    requested: Option<bool>,
+    verdict: ReviewVerdict,
+    attempts: u8,
+    limit: u32,
+) -> bool {
+    requested == Some(true)
+        && verdict == ReviewVerdict::Missing
+        && is_uncertain_submission_wait(decision)
+        && decision
+            .human_context()
+            .is_none_or(|context| context.question.is_none())
+        && u32::from(attempts) < limit
 }
 
 #[expect(
