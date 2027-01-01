@@ -31,6 +31,10 @@ pub fn build_core_agent_argv(request: &AgentStartRequest<'_>) -> Result<Vec<Stri
     if let Some(settings) = request.settings {
         argv.push("--settings".to_owned());
         argv.push(settings.to_string_lossy().into_owned());
+    } else if request.kind == "claude" {
+        // Claude Code skips OSC 7501 probing when user settings set CLAUDE_CODE_DISABLE_TERMINAL_TITLE unless --settings is passed.
+        argv.push("--settings".to_owned());
+        argv.push("{}".to_owned());
     }
     if let Some(session_id) = request.session_id {
         argv.push("--session-id".to_owned());
